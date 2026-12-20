@@ -43,6 +43,49 @@ pub(crate) fn now() -> NaiveDateTime {
     db::Times::now()
 }
 
+impl Vault {
+    /// The one way an entry's content is changed with a history version: runs `change` on the
+    /// entry as a tracked edit (the entry as it is now is filed as a new history version, the
+    /// oldest versions are dropped if the database's history limits are exceeded) and sets the
+    /// modification and access times to now.
+    ///
+    /// The exception is an entry whose current names collide (see [`Error::NameCollision`]: two
+    /// field names, attachment names or custom data keys that are the same once the characters a
+    /// file cannot hold are left out, which only a file another program wrote can have): the
+    /// version that would be filed would hold the collision too and could never be saved, so the
+    /// edit is made without one. That is what lets a single rename or removal repair the entry.
+    ///
+    /// Validation is the caller's business and happens before this: the only error here is an
+    /// entry that is not there, found before anything is touched.
+    pub(crate) fn edit_entry(
+        &mut self,
+        id: EntryId,
+        change: impl FnOnce(&mut db::EntryMut<'_>),
+    ) -> Result<()> {
+        let kid = id.to_kdbx();
+        let collides = crate::text::entry_names_collide(
+            &self.db().entry(kid).ok_or(Error::EntryNotFound(id))?,
+        );
+        let when = now();
+        let db = self.db_mut();
+        let Some(mut target) = db.entry_mut(kid) else {
+            return Err(Error::EntryNotFound(id));
+        };
+        if collides {
+            change(&mut target);
+            target.times.last_modification = Some(when);
+            target.times.last_access = Some(when);
+        } else {
+            let mut tracked = target.track_changes();
+            let mut target = tracked.as_mut();
+            change(&mut target);
+            target.times.last_modification = Some(when);
+            target.times.last_access = Some(when);
+        }
+        Ok(())
+    }
+}
+
 /// The earliest and latest Unix second a KDBX file can hold (years 1 and 9999).
 const MIN_UNIX: i64 = -62_135_596_800;
 const MAX_UNIX: i64 = 253_402_300_799;
@@ -99,6 +142,19 @@ pub(crate) fn normalize_tags(tags: &[String]) -> Vec<String> {
         .filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()))
         .map(str::to_owned)
         .collect()
+}
+
+/// Which input a field of the given name is, for [`Error::InvalidText`].
+fn field_input(name: &str) -> TextInput {
+    match name {
+        fields::TITLE => TextInput::Title,
+        fields::USERNAME => TextInput::UserName,
+        fields::PASSWORD => TextInput::Password,
+        fields::URL => TextInput::Url,
+        fields::NOTES => TextInput::Notes,
+        fields::OTP => TextInput::OneTimePassword,
+        _ => TextInput::FieldValue,
+    }
 }
 
 /// Whether a name is one the vault never sets or removes as a custom field: empty or blank, a
@@ -751,7 +807,15 @@ impl Vault {
                 return Err(Error::FieldNotFound);
             }
             match draft.text(name) {
-                Some(text) => draft.set(name, &text, *protected),
+                Some(text) => {
+                    // A protected value can hold a character a file cannot store (one that a
+                    // file by another program wrote); the writer leaves such characters out of
+                    // text that is not protected, so unprotecting would change the value.
+                    if !*protected && draft.flag(name) == Some(true) {
+                        check_text(&text, field_input(name))?;
+                    }
+                    draft.set(name, &text, *protected);
+                }
                 None if standard => draft.set(name, "", *protected),
                 None => return Err(Error::FieldNotFound),
             }
@@ -887,8 +951,17 @@ impl Vault {
     /// database's history limits ([`Vault::history_limits`]) are exceeded, and sets the
     /// modification and access times to now (as KeePassXC does).
     ///
+    /// The exception is an entry whose current field names, attachment names or custom data keys
+    /// collide once the characters a file cannot hold are left out (a file another program wrote;
+    /// see [`Error::NameCollision`]): its version would hold the collision and could never be
+    /// saved, so the change is made without a history version, which lets one rename or removal
+    /// repair the entry. A history version that holds the collision has to be deleted as well.
+    ///
     /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::InvalidText`] (a
-    /// character a file cannot store in any text that is set), [`Error::InvalidFieldName`] (an
+    /// character a file cannot store in any text that is set, or in the current value of a
+    /// protected field whose protection is switched off: a protected value can hold such a
+    /// character, unprotected text is written without it, so the value would change on save),
+    /// [`Error::InvalidFieldName`] (an
     /// empty, standard or reserved custom field name, to be set or removed; a name to be set
     /// with whitespace at its start or end, a repeated one, or a set and a remove of the same
     /// name), [`Error::FieldNotFound`], [`Error::InvalidIcon`], [`Error::InvalidTime`],
@@ -904,37 +977,30 @@ impl Vault {
         if plan.is_empty() {
             return Ok(false);
         }
-        let when = now();
-        let db = self.db_mut();
-        let Some(mut entry) = db.entry_mut(id.to_kdbx()) else {
-            return Err(Error::EntryNotFound(id));
-        };
-        let mut tracked = entry.track_changes();
-        let mut entry = tracked.as_mut();
-        for (name, op) in plan.fields {
-            match op {
-                FieldOp::Set { text, protected } => {
-                    entry.fields.insert(name, value_of(&text, protected));
-                }
-                FieldOp::Remove => {
-                    entry.fields.shift_remove(name.as_str());
+        self.edit_entry(id, move |entry| {
+            for (name, op) in plan.fields {
+                match op {
+                    FieldOp::Set { text, protected } => {
+                        entry.fields.insert(name, value_of(&text, protected));
+                    }
+                    FieldOp::Remove => {
+                        entry.fields.shift_remove(name.as_str());
+                    }
                 }
             }
-        }
-        if let Some(tags) = plan.tags {
-            entry.tags = tags;
-        }
-        if let Some((expires, time)) = plan.expiry {
-            entry.times.expires = Some(expires);
-            if let Some(time) = time {
-                entry.times.expiry = time;
+            if let Some(tags) = plan.tags {
+                entry.tags = tags;
             }
-        }
-        if let Some(icon) = plan.icon {
-            apply_icon(&mut entry, icon);
-        }
-        entry.times.last_modification = Some(when);
-        entry.times.last_access = Some(when);
+            if let Some((expires, time)) = plan.expiry {
+                entry.times.expires = Some(expires);
+                if let Some(time) = time {
+                    entry.times.expiry = time;
+                }
+            }
+            if let Some(icon) = plan.icon {
+                apply_icon(entry, icon);
+            }
+        })?;
         Ok(true)
     }
 
@@ -983,9 +1049,8 @@ impl Vault {
     /// colours, Auto-Type settings (with their associations) and custom data. As in KeePassXC the
     /// usage count is copied too.
     ///
-    /// The attachments' data is copied into the database's pool: the `keepass` fork has no way to
-    /// make two entries share one pool item, so the saved file holds the data twice until a
-    /// client that stores identical data once (KeePassXC does when it saves) rewrites it.
+    /// The attachments are shared, not copied: the copy points at the same items of the database's
+    /// attachment pool as the original, so the pool does not grow and the file does not get bigger.
     ///
     /// Errors: [`Error::EntryNotFound`].
     pub fn duplicate_entry(&mut self, id: EntryId) -> Result<EntryId> {
@@ -995,10 +1060,12 @@ impl Vault {
             .ok_or(Error::EntryNotFound(id))?;
         let group = source.parent().id();
         let template = (*source).clone();
-        let fallback = fallback_icon_of(&template);
-        let attachments: Vec<(String, Value<Vec<u8>>)> = source
+        let fallback = source.builtin_icon();
+        // The ids stay valid: the items are held by `source`, which is not changed, and nothing
+        // is removed from the pool before they are used.
+        let attachments: Vec<(String, db::AttachmentId)> = source
             .attachments_named()
-            .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
+            .map(|(name, attachment)| (name.to_owned(), attachment.id()))
             .collect();
         // The new title, in a buffer that is wiped on drop: the title may be protected.
         let title = template.get(fields::TITLE).unwrap_or_default();
@@ -1033,8 +1100,9 @@ impl Vault {
         copy.times.last_access = Some(when);
         copy.times.location_changed = Some(when);
         copy_icon(&mut copy, template.icon(), fallback);
-        for (name, data) in attachments {
-            copy.add_attachment(name, data);
+        for (name, attachment) in attachments {
+            let shared = copy.add_attachment_shared(name, attachment);
+            debug_assert!(shared.is_ok(), "the item is in the pool");
         }
         Ok(EntryId::from_kdbx(new_id))
     }
@@ -1113,39 +1181,6 @@ fn apply_icon(entry: &mut db::EntryMut<'_>, icon: IconTarget) {
 /// What a copy of an entry's title gets appended.
 const CLONE_SUFFIX: &str = " - Clone";
 
-/// The built-in icon number a file stores next to a custom icon, which a client shows when the
-/// custom icon is missing. `None` when the entry has no custom icon or no number.
-///
-/// The `keepass` fork keeps it private. It shows when the custom icon goes away, so this finds
-/// it out on a scratch database that holds nothing but the entry's icon state: a copy of the
-/// entry (stripped of everything that could be secret), its icon replaced by a new custom one
-/// (which keeps the number next to it), and that icon removed again.
-pub(crate) fn fallback_icon_of(entry: &Entry) -> Option<usize> {
-    if !matches!(entry.icon(), Some(db::Icon::Custom(_))) {
-        return None;
-    }
-    let mut probe = entry.clone();
-    probe.fields.clear();
-    probe.custom_data.clear();
-    probe.tags.clear();
-    probe.autotype = None;
-    probe.history = None;
-
-    let mut scratch = kdbx::new_database("");
-    let id = entry.id();
-    let icon = {
-        let mut root = scratch.root_mut();
-        let mut scratch_entry = root.add_entry_with_id(id).ok()?;
-        *scratch_entry = probe;
-        scratch_entry.set_icon_custom_new(Vec::new()).id()
-    };
-    scratch.custom_icon_mut(icon)?.remove();
-    match scratch.entry(id)?.icon() {
-        Some(db::Icon::BuiltIn(index)) => Some(*index),
-        _ => None,
-    }
-}
-
 /// Give `target` the icon `icon` (as found on another version of the entry), with the built-in
 /// number stored next to a custom one. A custom icon the database does not hold leaves the
 /// built-in number as the icon, as a client would show it.
@@ -1168,15 +1203,6 @@ pub(crate) fn copy_icon(
                 target.set_icon_builtin(index);
             }
         }
-    }
-}
-
-/// A copy of attachment data, keeping its protection flag.
-pub(crate) fn clone_data(data: &Value<Vec<u8>>) -> Value<Vec<u8>> {
-    if data.is_protected() {
-        Value::protected(data.get().clone())
-    } else {
-        Value::unprotected(data.get().clone())
     }
 }
 

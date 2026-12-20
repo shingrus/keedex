@@ -39,6 +39,8 @@ pub enum TextInput {
     DatabaseName,
     #[error("default user name")]
     DefaultUserName,
+    #[error("attachment name")]
+    AttachmentName,
 }
 
 /// Whether XML 1.0 allows the character in a document: tab, line feed, carriage return and
@@ -50,6 +52,27 @@ pub(crate) fn is_xml_char(c: char) -> bool {
         | '\u{20}'..='\u{D7FF}'
         | '\u{E000}'..='\u{FFFD}'
         | '\u{10000}'..='\u{10FFFF}')
+}
+
+/// Whether two of the names differ, but are the same once the characters XML 1.0 cannot hold are
+/// left out of them (the rule of the writer, which refuses to save such names).
+pub(crate) fn names_collide<'a>(names: impl Iterator<Item = &'a str> + Clone) -> bool {
+    if names.clone().all(|name| name.chars().all(is_xml_char)) {
+        return false;
+    }
+    let mut seen = std::collections::HashSet::new();
+    names
+        .map(|name| name.chars().filter(|c| is_xml_char(*c)).collect::<String>())
+        .any(|stripped| !seen.insert(stripped))
+}
+
+/// Whether the field names, attachment names or custom data keys of a version of an entry
+/// collide (see [`names_collide`]).
+pub(crate) fn entry_names_collide(entry: &kdbx::db::EntryRef<'_>) -> bool {
+    let attachments: Vec<&str> = entry.attachments_named().map(|(name, _)| name).collect();
+    names_collide(entry.fields.keys().map(String::as_str))
+        || names_collide(attachments.iter().copied())
+        || names_collide(entry.custom_data.keys().map(String::as_str))
 }
 
 /// The one place that decides whether a text can be stored: [`Error::InvalidText`] naming

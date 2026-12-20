@@ -628,10 +628,15 @@ fn invisible_characters_are_escaped_by_list_and_round_trip_through_paths() {
     let scratch = Scratch::new("invisible");
     let title = "zero\u{200B}width\u{202E}rtl\u{FEFF}\u{2028}x";
     let database = scratch.database(|db| {
-        add_entry(
-            db,
-            &[("Title", title), ("Password", "p\u{1B}w\\z"), ("-", "")],
-        );
+        {
+            let mut root = db.root_mut();
+            let mut entry = root.add_entry();
+            entry.set_unprotected("Title", title);
+            // Protected, as a password is in a real file: the writer leaves the characters XML
+            // cannot hold (ESC here) out of text that is not.
+            entry.set_protected("Password", "p\u{1B}w\\z");
+            entry.set_unprotected("-", "");
+        }
         add_entry(db, &[("Title", "-odd")]);
     });
     let list = text(&on(&database, "list", &[]).stdout);

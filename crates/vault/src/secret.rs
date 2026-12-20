@@ -52,6 +52,57 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Owned secret bytes: the contents of an attachment, which can be a scan of a passport or a key
+/// file.
+///
+/// Like [`Secret`], and for the same reasons: the buffer is zeroed on drop, there is no `Display`,
+/// no `Serialize` and no `PartialEq`, `Debug` prints a fixed marker (never the length or any
+/// byte), and the only way to read the bytes is [`SecretBytes::expose`]. `Clone` is allowed; each
+/// clone is wiped on its own drop.
+#[derive(Clone, Default)]
+pub struct SecretBytes(Zeroizing<Vec<u8>>);
+
+impl SecretBytes {
+    pub fn new(value: Vec<u8>) -> Self {
+        Self(Zeroizing::new(value))
+    }
+
+    /// The bytes. Do not store them in a long-lived plain `Vec`.
+    pub fn expose(&self) -> &[u8] {
+        &self.0
+    }
+
+    /// How many bytes there are.
+    pub fn len(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<Vec<u8>> for SecretBytes {
+    fn from(value: Vec<u8>) -> Self {
+        Self::new(value)
+    }
+}
+
+/// Copies the bytes into a buffer of its own that is wiped on drop. The slice stays where it is:
+/// it is not wiped, and wiping it is the caller's business (`From<Vec<u8>>` takes the buffer
+/// itself, which is wiped, instead of leaving a copy behind).
+impl From<&[u8]> for SecretBytes {
+    fn from(value: &[u8]) -> Self {
+        Self::new(value.to_vec())
+    }
+}
+
+impl fmt::Debug for SecretBytes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SecretBytes(***)")
+    }
+}
+
 /// What `Debug` of the input types prints in place of a text they hold: whether it is there, not
 /// what it is. (The database can protect titles, user names, URLs and notes, so the types that
 /// carry them must not print them.)
@@ -102,6 +153,25 @@ mod tests {
             s.0
         }
         let _ = field_type;
+    }
+
+    #[test]
+    fn secret_bytes_debug_is_redacted_and_the_bytes_are_wiped_on_drop() {
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<Zeroizing<Vec<u8>>>();
+        let bytes = SecretBytes::from(&[0x68u8, 0x75, 0x6e, 0x74, 0x65, 0x72][..]);
+        assert_eq!(format!("{bytes:?}"), "SecretBytes(***)");
+        assert_eq!(format!("{bytes:#?}"), "SecretBytes(***)");
+        assert!(!format!("{:?}", Some(bytes.clone())).contains("hunter"));
+        assert_eq!(bytes.expose(), b"hunter");
+        assert_eq!(bytes.len(), 6);
+        assert!(!bytes.is_empty());
+        assert!(SecretBytes::default().is_empty());
+        assert_eq!(SecretBytes::default().len(), 0);
+        let copy = bytes.clone();
+        assert_ne!(bytes.expose().as_ptr(), copy.expose().as_ptr());
+        drop(bytes);
+        assert_eq!(copy.expose(), b"hunter");
     }
 
     #[test]

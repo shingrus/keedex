@@ -130,13 +130,7 @@ impl Vault {
             })
             .collect();
 
-        let attachments = entry
-            .attachments_named()
-            .map(|(name, attachment)| AttachmentInfo {
-                name: name.to_string(),
-                size: attachment.data.get().len() as u64,
-            })
-            .collect();
+        let attachments = attachment_infos(&entry);
 
         let history = entry
             .history
@@ -150,6 +144,10 @@ impl Vault {
                         index: count(index),
                         modified: times(&old.times).modified,
                         title: standard(old, fields::TITLE).0,
+                        attachments: entry
+                            .historical(index)
+                            .map(|version| attachment_infos(&version))
+                            .unwrap_or_default(),
                     })
                     .collect()
             })
@@ -291,6 +289,17 @@ pub(crate) fn summarize(
 }
 
 /// An item count or position as `u32`, saturating (a database cannot really hold that many).
+/// The attachments of an entry or of one of its history versions: names and sizes, no data.
+fn attachment_infos(entry: &EntryRef<'_>) -> Vec<AttachmentInfo> {
+    entry
+        .attachments_named()
+        .map(|(name, attachment)| AttachmentInfo {
+            name: name.to_string(),
+            size: attachment.data.get().len() as u64,
+        })
+        .collect()
+}
+
 fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }

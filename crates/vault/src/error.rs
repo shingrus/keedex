@@ -111,7 +111,16 @@ pub enum Error {
     /// [`Vault::set_open_options`](crate::Vault::set_open_options) and save again), or
     /// [`Error::SaveMismatch`] when what was read back is not what was saved. The vault's state
     /// is unchanged: still dirty, and still holding the changes.
-    #[error("the saved database would not open again, so it was not written: {reason}")]
+    ///
+    /// For [`Error::TooLarge`]: attachments that were removed from an entry are still held by the
+    /// history versions that were filed before, and count towards the size. Clearing the history
+    /// of the entries with large attachments ([`Vault::clear_history`](crate::Vault::clear_history);
+    /// [`Vault::largest_history`](crate::Vault::largest_history) says which) or raising the limit
+    /// lets the database be saved.
+    #[error(
+        "the saved database would not open again, so it was not written: {reason}{}",
+        verification_hint(reason)
+    )]
     SaveVerification {
         #[source]
         reason: Box<Error>,
@@ -180,6 +189,99 @@ pub enum Error {
     /// The entry's one-time password configuration cannot be used. Holds no secret text.
     #[error("one-time password: {0}")]
     Totp(#[from] crate::totp::TotpError),
+
+    /// The entry (or the history version asked for) has no attachment of that exact,
+    /// case-sensitive name. Holds the name, which is never a secret.
+    #[error("the entry has no attachment named {0:?}")]
+    AttachmentNotFound(String),
+
+    /// The entry already has an attachment of that name; [`Vault::replace_attachment`] is the
+    /// way to overwrite it. Holds the name.
+    ///
+    /// [`Vault::replace_attachment`]: crate::Vault::replace_attachment
+    #[error("the entry already has an attachment named {0:?}")]
+    AttachmentExists(String),
+
+    /// A name that cannot be used for an attachment: empty or blank, `.` or `..`, or one that
+    /// holds a `/` or a `\\` (the name is written out as a file name by the shells). A name with
+    /// a character a file cannot store is [`Error::InvalidText`] instead. Holds the name.
+    #[error("{0:?} cannot be used as an attachment name")]
+    InvalidAttachmentName(String),
+
+    /// One attachment alone is larger than the database may hold at all: more than `limit`
+    /// bytes, which is [`OpenOptions::max_decompressed_bytes`](crate::OpenOptions), the size over
+    /// which the database would not open again. Refused when it is added, instead of when the
+    /// database is saved.
+    #[error("the attachment is larger than the {} a database may hold", kdbx::format_bytes(*limit))]
+    AttachmentTooLarge { limit: u64 },
+
+    /// Saving was refused because two names of the same kind in one place differ, but are the
+    /// same once the characters XML 1.0 cannot hold are left out of them (the file is written
+    /// without those characters, as KeePassXC does). The file would hold them as one name and
+    /// one would be lost, so nothing was written and the vault is unchanged. `name` is the name
+    /// as it would be written (a name, never a value).
+    ///
+    /// The vault's own operations refuse such characters ([`Error::InvalidText`]), so this comes
+    /// from a database that another program wrote, or from one that was changed outside the vault.
+    ///
+    /// How to repair it depends on `location`:
+    ///
+    /// - A field name or attachment name of an entry: rename or remove one of the two
+    ///   ([`Vault::update_entry`](crate::Vault::update_entry),
+    ///   [`Vault::rename_attachment`](crate::Vault::rename_attachment),
+    ///   [`Vault::remove_attachment`](crate::Vault::remove_attachment)). Such an edit of an entry
+    ///   with colliding names files no history version, since it would hold both names too. If
+    ///   the history versions hold both, they have to be deleted as well
+    ///   ([`Vault::delete_history`](crate::Vault::delete_history),
+    ///   [`Vault::clear_history`](crate::Vault::clear_history)): the next save names the version.
+    /// - A history version: delete that version (the same two functions).
+    /// - A custom data key of an entry, a group or the database: remove one of the two with
+    ///   [`Vault::remove_custom_data`](crate::Vault::remove_custom_data), which takes the key as
+    ///   it is stored; [`Vault::text_issues`](crate::Vault::text_issues) lists those keys.
+    #[error(
+        "cannot save: two {kind} names of {location} are the same once the characters XML 1.0 \
+         cannot hold are left out ({name:?}); {}",
+        collision_advice(*kind, *location)
+    )]
+    NameCollision {
+        kind: NameKind,
+        location: NameLocation,
+        name: String,
+    },
+}
+
+/// What the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameKind {
+    /// The names of the fields of an entry.
+    #[error("field")]
+    Field,
+    /// The names of the attachments of an entry.
+    #[error("attachment")]
+    Attachment,
+    /// The keys of custom data.
+    #[error("custom data key")]
+    CustomDataKey,
+}
+
+/// Where the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameLocation {
+    /// The current version of an entry.
+    #[error("entry {0}")]
+    Entry(EntryId),
+    /// A version in the history of an entry, at that position (0 is the oldest, as in
+    /// [`HistoryInfo::index`](crate::HistoryInfo::index)).
+    #[error("version {version} in the history of entry {entry}")]
+    HistoryVersion { entry: EntryId, version: u32 },
+    /// A group.
+    #[error("group {0}")]
+    Group(GroupId),
+    /// The metadata of the database.
+    #[error("the database metadata")]
+    Database,
 }
 
 /// Why a group cannot be moved or reordered; see [`Error::InvalidMove`].
@@ -195,6 +297,64 @@ pub enum MoveError {
     /// The database refused the move although the checks passed (the destination went away).
     #[error("the item cannot be moved there")]
     Refused,
+}
+
+/// What the message of [`Error::SaveVerification`] adds to its cause.
+fn verification_hint(reason: &Error) -> &'static str {
+    match reason {
+        Error::TooLarge { .. } => {
+            ". Attachments that were removed are still held by the history versions of their entries and count too: \
+             clearing the history of entries with large attachments, or raising the size limit, lets it be saved"
+        }
+        _ => "",
+    }
+}
+
+/// What to do about a [`Error::NameCollision`] at `location`.
+fn collision_advice(kind: NameKind, location: NameLocation) -> &'static str {
+    match (kind, location) {
+        (NameKind::CustomDataKey, NameLocation::Group(_) | NameLocation::Database) => {
+            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored)"
+        }
+        (NameKind::CustomDataKey, NameLocation::Entry(_)) => {
+            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored); \
+             a history version of the entry that holds both has to be deleted as well \
+             (delete_history, clear_history)"
+        }
+        (_, NameLocation::HistoryVersion { .. }) => {
+            "delete that history version (delete_history, clear_history)"
+        }
+        _ => {
+            "rename or remove one of them; a history version of the entry that holds both has to \
+             be deleted as well (delete_history, clear_history)"
+        }
+    }
+}
+
+impl NameKind {
+    fn from_kdbx(kind: kdbx::NameKind) -> Option<Self> {
+        match kind {
+            kdbx::NameKind::Field => Some(Self::Field),
+            kdbx::NameKind::Attachment => Some(Self::Attachment),
+            kdbx::NameKind::CustomDataKey => Some(Self::CustomDataKey),
+            _ => None,
+        }
+    }
+}
+
+impl NameLocation {
+    fn from_kdbx(location: kdbx::NameLocation) -> Option<Self> {
+        match location {
+            kdbx::NameLocation::Entry(id) => Some(Self::Entry(EntryId::from_kdbx(id))),
+            kdbx::NameLocation::EntryHistory { entry, version } => Some(Self::HistoryVersion {
+                entry: EntryId::from_kdbx(entry),
+                version,
+            }),
+            kdbx::NameLocation::Group(id) => Some(Self::Group(GroupId::from_kdbx(id))),
+            kdbx::NameLocation::Meta => Some(Self::Database),
+            _ => None,
+        }
+    }
 }
 
 impl From<kdbx::Error> for Error {
@@ -214,6 +374,20 @@ impl From<kdbx::Error> for Error {
             other @ kdbx::Error::UnknownKdf => Error::InvalidFile(other.to_string()),
             kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
             kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },
+            kdbx::Error::NameCollision {
+                kind,
+                location,
+                name,
+            } => match (NameKind::from_kdbx(kind), NameLocation::from_kdbx(location)) {
+                (Some(kind), Some(location)) => Error::NameCollision {
+                    kind,
+                    location,
+                    name,
+                },
+                _ => Error::Save(format!(
+                    "two names are the same once characters XML cannot hold are left out: {name:?}"
+                )),
+            },
             other @ (kdbx::Error::Save(_) | kdbx::Error::CannotWrite(_)) => {
                 Error::Save(other.to_string())
             }

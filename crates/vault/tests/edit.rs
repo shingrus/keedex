@@ -1023,7 +1023,16 @@ fn duplicate_copies_attachments() {
         .map(|e| (e.id, vault.entry(e.id).unwrap().attachments.len()))
         .find(|(_, n)| *n > 0)
         .expect("the sample has attachments");
+    let path = samples().join("keepass2/keepasskit-attachments.kdbx");
+    let pool = |vault: &Vault| {
+        kdbx::open(&vault.to_bytes().unwrap(), &credentials(&path))
+            .unwrap()
+            .num_attachments()
+    };
+    let before = pool(&vault);
     let copy = vault.duplicate_entry(with).unwrap();
+    // The copy shares the pool items of the original: the pool does not grow.
+    assert_eq!(pool(&vault), before);
     let vault = reopen_sample_bytes(&vault);
     let view = vault.entry(copy).unwrap();
     assert_eq!(view.attachments.len(), name_count);
@@ -1680,9 +1689,8 @@ fn restoring_a_version_brings_its_attachments_back() {
         }]
     );
     assert_eq!(view.history.len(), 2);
-    // (The fork cannot share a pool item between a version and the entry, so the restored
-    // attachment is a copy: see `restored_attachments_are_copies_in_the_pool`.)
-    assert_eq!(raw(&vault).num_attachments(), 2);
+    // The restored attachment is the pool item the old version uses, not a copy of it.
+    assert_eq!(raw(&vault).num_attachments(), 1);
 }
 
 #[test]
@@ -3520,10 +3528,9 @@ fn the_input_types_print_which_slots_are_set_and_never_what_they_hold() {
 }
 
 #[test]
-fn restored_attachments_are_copies_in_the_pool() {
-    // The fork cannot point an entry at a pool item that one of its versions uses, so a restore
-    // adds the version's data to the pool again. This pins that down, so that a fork that can do
-    // better is noticed (and `restore_history`'s documentation changed).
+fn restored_attachments_are_shared_in_the_pool() {
+    // A restore points the entry at the pool item the restored version uses: the pool does not
+    // grow, whether the attachment is on the entry now or not.
     let mut db = kdbx::new_database("Pool");
     let id = db
         .root_mut()
@@ -3542,5 +3549,6 @@ fn restored_attachments_are_copies_in_the_pool() {
     assert_eq!(raw(&vault).num_attachments(), 1);
     let old = vault.entry(id).unwrap().history[0].handle();
     assert!(vault.restore_history(id, old).unwrap());
-    assert_eq!(raw(&vault).num_attachments(), 2);
+    assert_eq!(raw(&vault).num_attachments(), 1);
+    assert_eq!(vault.attachment(id, "a.txt").unwrap().expose(), b"hello");
 }

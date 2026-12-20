@@ -3,12 +3,14 @@
 //! Shells (CLI, desktop, mobile) call into this crate and hold no logic of their own. No
 //! `keepass` or `kdbx::db` type appears in the public API.
 
+mod attachments;
 mod edit;
 mod error;
 pub mod generator;
 mod groups;
 mod history;
 mod ids;
+mod issues;
 mod model;
 mod options;
 mod read;
@@ -22,7 +24,7 @@ pub mod totp;
 mod vault;
 
 pub use edit::{Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange};
-pub use error::{Error, MoveError, Result};
+pub use error::{Error, MoveError, NameKind, NameLocation, Result};
 pub use generator::{
     GeneratorError, MAX_LENGTH as MAX_PASSWORD_LENGTH, PasswordPolicy, entropy_bits,
     generate_password,
@@ -30,6 +32,7 @@ pub use generator::{
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
+pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
@@ -38,7 +41,7 @@ pub use model::{
 pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;
 pub use save::{CredentialsSummary, PreparedSave, SaveOptions, SaveOutcome};
-pub use secret::Secret;
+pub use secret::{Secret, SecretBytes};
 pub use text::TextInput;
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,
