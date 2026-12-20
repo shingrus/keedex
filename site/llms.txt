@@ -1,0 +1,24 @@
+# Keedex
+
+> Keedex is an open-source, KeePass-compatible password manager, licensed GPL-3.0-only. It is in early development: nothing is released yet and there is no app to download.
+
+Keedex reads and writes ordinary .kdbx files. Your database is a single file that you keep, with no account and no server of its own holding it.
+
+Status today: there is a Rust core and a developer command-line tool in the repository. The desktop app for Windows and macOS is next; Android and iOS come later. No dates are promised.
+
+Key facts:
+
+- Opens KDBX 3.0, 3.1 and 4.x files; saves KDBX 4.1, so older files are upgraded when saved.
+- No account. If you share an entry or field as a one-time link, the encrypted secret is stored on 1time.io until it is opened or expires.
+- Merging two versions of a database entry by entry is not built yet. Today, saving refuses when the file changed on disk.
+
+## Project
+
+- [Keedex website](https://keedex.app/): overview, design principles and roadmap
+- [Source code on GitHub](https://github.com/shingrus/keedex): the Rust core, the command-line tool and the tests
+- [TASK.md](https://github.com/shingrus/keedex/blob/master/TASK.md): the design and plan document
+- [LICENSE](https://github.com/shingrus/keedex/blob/master/LICENSE): GNU GPL version 3 (GPL-3.0-only)
+
+## Optional
+
+- [1time.io](https://1time.io): the one-time-link service Keedex uses for sharing
