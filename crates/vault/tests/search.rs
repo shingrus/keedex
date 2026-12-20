@@ -464,13 +464,13 @@ fn an_empty_query_finds_nothing() {
 fn search_after_add_entry_sees_the_new_entry() {
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Db").unwrap();
     assert!(vault.search("mail").is_empty());
-    let first: EntryId = vault.add_entry("Mail", "me@example.com", "pw-one-secret");
+    let first: EntryId = vault.add_simple("Mail", "me@example.com", "pw-one-secret");
     assert_eq!(
         found(&vault, "mail"),
         1,
         "the index is built before the next add"
     );
-    let second = vault.add_entry("Mailbox two", "you@example.com", "pw-two-secret");
+    let second = vault.add_simple("Mailbox two", "you@example.com", "pw-two-secret");
     let hits = vault.search("mail");
     assert_eq!(
         hits.iter().map(|h| h.id).collect::<Vec<_>>(),
@@ -482,7 +482,7 @@ fn search_after_add_entry_sees_the_new_entry() {
     // The same on a database opened from a sample.
     let mut sample = open_sample("keepassxc/xml-rich");
     let before = found(&sample, "zzzunique");
-    sample.add_entry("zzzunique title", "u", "p");
+    sample.add_simple("zzzunique title", "u", "p");
     assert_eq!(found(&sample, "zzzunique"), before + 1);
 }
 

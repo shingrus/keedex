@@ -129,3 +129,22 @@ pub fn secrets_of(database: &Path) -> Vec<String> {
     }
     secrets
 }
+
+/// A short way to put an entry in the root group of a vault, for tests that need some content
+/// and do not care how it got there.
+pub trait AddSimple {
+    fn add_simple(&mut self, title: &str, user: &str, password: &str) -> EntryId;
+}
+
+impl AddSimple for Vault {
+    fn add_simple(&mut self, title: &str, user: &str, password: &str) -> EntryId {
+        let root = self.groups().root.id;
+        self.add_entry(
+            root,
+            vault::NewEntry::new(title)
+                .with_user_name(user)
+                .with_password(password),
+        )
+        .unwrap()
+    }
+}

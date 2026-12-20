@@ -3,8 +3,11 @@
 //! Shells (CLI, desktop, mobile) call into this crate and hold no logic of their own. No
 //! `keepass` or `kdbx::db` type appears in the public API.
 
+mod edit;
 mod error;
 pub mod generator;
+mod groups;
+mod history;
 mod ids;
 mod model;
 mod options;
@@ -13,19 +16,23 @@ mod reveal;
 mod save;
 mod search;
 pub mod secret;
+mod settings;
 pub mod totp;
 mod vault;
 
+pub use edit::{Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange};
 pub use error::{Error, Result};
 pub use generator::{
     GeneratorError, MAX_LENGTH as MAX_PASSWORD_LENGTH, PasswordPolicy, entropy_bits,
     generate_password,
 };
+pub use groups::{GroupChanges, GroupSetting, NewGroup};
+pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
 pub use kdbx::Credentials;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
-    GroupTree, GroupView, HistoryInfo, Icon, StandardField, Times,
+    GroupTree, GroupView, HistoryInfo, HistoryRef, Icon, StandardField, Times,
 };
 pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;

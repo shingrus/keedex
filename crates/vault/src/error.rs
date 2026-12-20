@@ -141,6 +141,33 @@ pub enum Error {
     #[error("entry {entry} has no history version {index}")]
     HistoryNotFound { entry: EntryId, index: u32 },
 
+    /// A custom field name that cannot be used: empty (or only blank), a standard field's name
+    /// (`Title`, `UserName`, `Password`, `URL`, `Notes`), a name the one-time password code
+    /// treats specially (`otp`, `TOTP Seed`, `TOTP Settings`, `TimeOtp-*`, `HmacOtp-*`, the
+    /// passkey key), a name given twice in one call, or one that is both set and removed in the
+    /// same call. Also returned when asked to remove a standard field. Holds the name, which is
+    /// never a secret.
+    #[error("cannot use {0:?} as a custom field name")]
+    InvalidFieldName(String),
+
+    /// A move or reorder the tree does not allow: a group into itself or one of its own
+    /// subgroups, the root group anywhere, or the position of the root. The text says which.
+    #[error("cannot move: {0}")]
+    InvalidMove(&'static str),
+
+    /// The root group cannot be deleted.
+    #[error("the root group cannot be deleted")]
+    CannotDeleteRoot,
+
+    /// An icon that does not exist: a built-in index of [`BUILT_IN_ICON_COUNT`](crate::BUILT_IN_ICON_COUNT)
+    /// or more, or a custom icon the database does not hold.
+    #[error("no such icon")]
+    InvalidIcon,
+
+    /// A time (Unix seconds) outside the years 1 to 9999 that a KDBX file can hold.
+    #[error("the time {0} is outside the range a database can hold")]
+    InvalidTime(i64),
+
     /// The entry's one-time password configuration cannot be used. Holds no secret text.
     #[error("one-time password: {0}")]
     Totp(#[from] crate::totp::TotpError),

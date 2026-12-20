@@ -62,7 +62,7 @@ fn create_with_a_key_file_only() {
 fn added_entries_survive_a_round_trip() {
     let credentials = Credentials::password(PASSWORD);
     let mut vault = Vault::create(&credentials, "Db").unwrap();
-    let id = vault.add_entry("Mail", "me@example.com", "entry-password-123");
+    let id = vault.add_simple("Mail", "me@example.com", "entry-password-123");
 
     let bytes = vault.to_bytes().unwrap();
     let reopened = Vault::from_bytes(&bytes, &credentials).unwrap();
@@ -91,7 +91,7 @@ fn is_dirty_follows_changes() {
     assert!(!vault.is_dirty());
 
     let before = vault.entries(Filter::All).len();
-    let id = vault.add_entry("New", "u", "p");
+    let id = vault.add_simple("New", "u", "p");
     assert!(vault.is_dirty());
     assert_eq!(vault.entries(Filter::All).len(), before + 1);
     assert_eq!(vault.entry(id).unwrap().summary.title, "New");
@@ -130,7 +130,7 @@ fn open_writes_nothing_and_remembers_the_path() {
 fn debug_output_shows_no_credentials() {
     let credentials = Credentials::password(PASSWORD);
     let mut vault = Vault::create(&credentials, "Db").unwrap();
-    vault.add_entry("t", "u", "entry-password-123");
+    vault.add_simple("t", "u", "entry-password-123");
     let printed = format!("{vault:?}");
     assert!(printed.contains("dirty"));
     assert!(!printed.contains(PASSWORD) && !printed.contains("entry-password-123"));
@@ -322,7 +322,7 @@ fn keepassxc_opens_a_created_database() {
     let path = dir.join("created.kdbx");
     let credentials = Credentials::password(PASSWORD);
     let mut vault = Vault::create(&credentials, "Made by Keedex").unwrap();
-    vault.add_entry("Mail", "me@example.com", "entry-password-123");
+    vault.add_simple("Mail", "me@example.com", "entry-password-123");
     std::fs::write(&path, vault.to_bytes().unwrap()).unwrap();
 
     let mut child = Command::new(KEEPASSXC_CLI)

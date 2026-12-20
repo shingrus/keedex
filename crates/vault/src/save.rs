@@ -1527,8 +1527,8 @@ mod tests {
         let credentials = Credentials::password("shape");
         let mut vault = Vault::create(&credentials, "Shape").unwrap();
         assert_eq!(Shape::of(vault.db()), shape(1, 0, 0, 0));
-        vault.add_entry("a", "u", "p");
-        vault.add_entry("b", "u", "p");
+        vault.add_test_entry("a", "u", "p");
+        vault.add_test_entry("b", "u", "p");
         let group = vault.db_mut().root_mut().add_group().id();
         let mut group = vault.db_mut().group_mut(group).unwrap();
         group.add_entry();
@@ -1720,7 +1720,7 @@ mod tests {
         let credentials = Credentials::password(PASSWORD);
         let mut vault = Vault::create(&credentials, "No locks").unwrap();
         assert_eq!(vault.save_as(&target).unwrap(), SaveOutcome::Saved);
-        vault.add_entry("one", "u", "p");
+        vault.add_test_entry("one", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert!(!vault.is_dirty());
         Vault::open(&target, &credentials).unwrap();

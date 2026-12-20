@@ -1555,9 +1555,11 @@ dependencies = [
 name = "vault"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "getrandom 0.4.4",
  "hmac",
  "kdbx",
+ "roxmltree",
  "sha1",
  "sha2",
  "thiserror",

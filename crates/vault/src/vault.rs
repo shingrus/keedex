@@ -4,10 +4,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use kdbx::Credentials;
-use kdbx::db::fields;
 
 use crate::error::{Error, Result};
-use crate::ids::EntryId;
 use crate::options::OpenOptions;
 
 /// An unlocked database held in memory.
@@ -196,6 +194,14 @@ impl Vault {
         &mut self.db
     }
 
+    /// Mutable access to the database for changes of user interface state only (a group shown
+    /// expanded or collapsed): it does *not* mark the vault dirty and does not touch the change
+    /// counter or the search index. Nothing that is content, or that a search or a save
+    /// comparison could care about, may be changed through it.
+    pub(crate) fn db_mut_ui(&mut self) -> &mut kdbx::Database {
+        &mut self.db
+    }
+
     /// The random number that tells this vault from every other one.
     pub(crate) fn id(&self) -> u64 {
         self.id
@@ -248,14 +254,24 @@ impl Vault {
     pub fn lock(self) {
         drop(self);
     }
+}
 
-    /// Add an entry to the root group and return its ID. Temporary: the write side replaces it.
-    pub fn add_entry(&mut self, title: &str, username: &str, password: &str) -> EntryId {
-        let mut root = self.db_mut().root_mut();
-        let mut entry = root.add_entry();
-        entry.set_unprotected(fields::TITLE, title);
-        entry.set_unprotected(fields::USERNAME, username);
-        entry.set_protected(fields::PASSWORD, password);
-        EntryId::from_kdbx(entry.id())
+#[cfg(test)]
+impl Vault {
+    /// Test helper: add an entry with a title, a user name and a password to the root group.
+    pub(crate) fn add_test_entry(
+        &mut self,
+        title: &str,
+        username: &str,
+        password: &str,
+    ) -> crate::ids::EntryId {
+        let root = crate::ids::GroupId::from_kdbx(self.db().root().id());
+        self.add_entry(
+            root,
+            crate::edit::NewEntry::new(title)
+                .with_user_name(username)
+                .with_password(password),
+        )
+        .expect("the root group exists")
     }
 }

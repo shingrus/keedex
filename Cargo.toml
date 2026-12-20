@@ -12,6 +12,7 @@ publish = false
 kdbx = { path = "crates/kdbx" }
 vault = { path = "crates/vault" }
 thiserror = "2"
+chrono = { version = "0.4", default-features = false }
 uuid = "1"
 getrandom = "0.4"
 hmac = { version = "0.13", features = ["zeroize"] }

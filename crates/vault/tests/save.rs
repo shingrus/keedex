@@ -150,7 +150,7 @@ fn every_sample_saves_and_reopens_with_the_same_data() {
         let mut vault = Vault::open(&path, &credentials).unwrap_or_else(|e| panic!("{label}: {e}"));
         let before = snapshot(&vault);
         // An edit, so that there is something to save.
-        let id = vault.add_entry("Saved by the save test", "user", "pw-123456");
+        let id = vault.add_simple("Saved by the save test", "user", "pw-123456");
         assert!(vault.is_dirty(), "{label}");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved, "{label}");
         assert!(!vault.is_dirty(), "{label}");
@@ -198,7 +198,7 @@ fn a_changed_file_is_not_nothing_to_save_even_without_unsaved_changes() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     let mut other = Vault::open(&path, &credentials).unwrap();
-    other.add_entry("Foreign", "u", "p");
+    other.add_simple("Foreign", "u", "p");
     other.save().unwrap();
     assert!(!vault.is_dirty());
     assert!(matches!(vault.save(), Err(Error::FileChanged)));
@@ -222,7 +222,7 @@ fn the_backup_holds_what_somebody_else_wrote_and_our_own_saves_leave_it_alone() 
         "where it would be"
     );
     assert!(!bak.exists());
-    vault.add_entry("one", "u", "p");
+    vault.add_simple("one", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     let v1 = fs::read(&path).unwrap();
     assert_ne!(v0, v1);
@@ -234,7 +234,7 @@ fn the_backup_holds_what_somebody_else_wrote_and_our_own_saves_leave_it_alone() 
 
     // Our own consecutive saves do not rotate it.
     for round in 0..3 {
-        vault.add_entry(&format!("more {round}"), "u", "p");
+        vault.add_simple(&format!("more {round}"), "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_ne!(fs::read(&path).unwrap(), v1);
         assert_eq!(fs::read(&bak).unwrap(), v0, "round {round}");
@@ -249,18 +249,18 @@ fn a_new_session_backs_up_what_the_previous_session_wrote() {
     let bak = dir.join("passwords.kdbx.bak");
 
     let mut first = Vault::open(&path, &credentials).unwrap();
-    first.add_entry("session one", "u", "p");
+    first.add_simple("session one", "u", "p");
     first.save().unwrap();
-    first.add_entry("session one again", "u", "p");
+    first.add_simple("session one again", "u", "p");
     first.save().unwrap();
     let end_of_session_one = fs::read(&path).unwrap();
     drop(first);
 
     let mut second = Vault::open(&path, &credentials).unwrap();
-    second.add_entry("session two", "u", "p");
+    second.add_simple("session two", "u", "p");
     second.save().unwrap();
     assert_eq!(fs::read(&bak).unwrap(), end_of_session_one);
-    second.add_entry("session two again", "u", "p");
+    second.add_simple("session two again", "u", "p");
     second.save().unwrap();
     assert_eq!(fs::read(&bak).unwrap(), end_of_session_one);
 }
@@ -273,16 +273,16 @@ fn an_overwritten_foreign_version_stays_in_the_backup_through_later_saves() {
 
     let mut ours = Vault::open(&path, &credentials).unwrap();
     let mut theirs = Vault::open(&path, &credentials).unwrap();
-    theirs.add_entry("theirs", "u", "p");
+    theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
     let foreign = fs::read(&path).unwrap();
 
-    ours.add_entry("ours", "u", "p");
+    ours.add_simple("ours", "u", "p");
     assert_eq!(ours.save_overwriting().unwrap(), SaveOutcome::Saved);
     assert_eq!(fs::read(&bak).unwrap(), foreign);
     // The very next ordinary saves must not replace it.
     for round in 0..2 {
-        ours.add_entry(&format!("later {round}"), "u", "p");
+        ours.add_simple(&format!("later {round}"), "u", "p");
         assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(fs::read(&bak).unwrap(), foreign, "round {round}");
     }
@@ -295,22 +295,22 @@ fn backup_can_be_switched_off() {
     let mut vault = Vault::open(&path, &credentials).unwrap();
     vault.set_save_options(SaveOptions::default().with_backup(false));
     assert!(!vault.save_options().backup);
-    vault.add_entry("one", "u", "p");
+    vault.add_simple("one", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     assert_eq!(dir.names(), ["passwords.kdbx"]);
 
     // Switched on again, the file is the vault's own: still no backup of its own writes.
     vault.set_save_options(SaveOptions::default());
-    vault.add_entry("two", "u", "p");
+    vault.add_simple("two", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     assert_eq!(dir.names(), ["passwords.kdbx"]);
 
     // But a foreign version that is replaced is backed up.
     let mut theirs = Vault::open(&path, &credentials).unwrap();
-    theirs.add_entry("theirs", "u", "p");
+    theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
     let foreign = fs::read(&path).unwrap();
-    vault.add_entry("three", "u", "p");
+    vault.add_simple("three", "u", "p");
     assert_eq!(vault.save_overwriting().unwrap(), SaveOutcome::Saved);
     assert_eq!(fs::read(dir.join("passwords.kdbx.bak")).unwrap(), foreign);
 }
@@ -323,7 +323,7 @@ fn the_backup_can_be_found_and_removed() {
     let mut vault = Vault::open(&path, &credentials).unwrap();
     assert_eq!(vault.backup_path(), Some(resolved(&bak)));
     assert!(!vault.remove_backup().unwrap(), "there is none yet");
-    vault.add_entry("one", "u", "p");
+    vault.add_simple("one", "u", "p");
     vault.save().unwrap();
     assert!(bak.exists());
     assert!(vault.remove_backup().unwrap());
@@ -331,7 +331,7 @@ fn the_backup_can_be_found_and_removed() {
     assert!(!vault.remove_backup().unwrap());
     assert!(!vault.is_dirty(), "removing the backup is not a change");
     // And it does not come back with the next ordinary save.
-    vault.add_entry("two", "u", "p");
+    vault.add_simple("two", "u", "p");
     vault.save().unwrap();
     assert!(!bak.exists());
     assert_eq!(dir.names(), ["passwords.kdbx"]);
@@ -376,7 +376,7 @@ fn a_backup_that_cannot_be_made_stops_the_save_before_anything_changes() {
     fs::write(bak.join("keep"), b"x").unwrap();
 
     let mut vault = Vault::open(&path, &credentials).unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     assert!(
         matches!(vault.save(), Err(Error::Io { path, .. }) if path.ends_with("passwords.kdbx.bak"))
     );
@@ -419,12 +419,12 @@ fn a_directory_that_cannot_be_written_is_an_io_error_and_changes_nothing() {
         let original = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
         // Make the lock file exist, so that the failure is the temporary file's.
-        vault.add_entry("first", "u", "p");
+        vault.add_simple("first", "u", "p");
         vault.save().unwrap();
         let after_first = fs::read(&path).unwrap();
         let bak = fs::read(dir.join("passwords.kdbx.bak")).unwrap();
         assert_eq!(bak, original);
-        vault.add_entry("lost?", "u", "p");
+        vault.add_simple("lost?", "u", "p");
 
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
         let result = vault.save();
@@ -465,7 +465,7 @@ fn a_directory_that_cannot_even_hold_the_lock_file_is_an_io_error() {
         let (path, credentials) = cheap_copy(&dir);
         let original = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
         let result = vault.save();
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
@@ -518,7 +518,7 @@ fn a_database_that_would_not_open_again_is_not_written() {
     let options = OpenOptions::default().with_max_decompressed_bytes(limit);
     let mut vault = Vault::open_with(&path, &credentials, &options).unwrap();
     // A title far over the limit: serialising is fine, opening the result would not be.
-    vault.add_entry(&"x".repeat(2 * limit as usize), "u", "p");
+    vault.add_simple(&"x".repeat(2 * limit as usize), "u", "p");
     assert!(vault.to_bytes().is_ok());
     match vault.save() {
         Err(Error::SaveVerification { reason }) => {
@@ -544,12 +544,12 @@ fn a_file_changed_by_another_writer_is_not_overwritten() {
 
     let mut ours = Vault::open(&path, &credentials).unwrap();
     let mut theirs = Vault::open(&path, &credentials).unwrap();
-    theirs.add_entry("theirs", "u", "p");
+    theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
     let foreign = fs::read(&path).unwrap();
     let after_theirs = dir.names();
 
-    ours.add_entry("ours", "u", "p");
+    ours.add_simple("ours", "u", "p");
     assert!(matches!(ours.save(), Err(Error::FileChanged)));
     assert!(ours.is_dirty());
     assert_eq!(fs::read(&path).unwrap(), foreign, "nothing written");
@@ -568,7 +568,7 @@ fn a_file_changed_by_another_writer_is_not_overwritten() {
     assert!(!titles.contains(&"theirs".to_string()));
 
     // After that the vault knows the file again.
-    ours.add_entry("more", "u", "p");
+    ours.add_simple("more", "u", "p");
     assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
 }
 
@@ -581,7 +581,7 @@ fn a_file_changed_back_to_the_same_bytes_is_not_a_change() {
     let bytes = fs::read(&path).unwrap();
     fs::write(&path, b"something else").unwrap();
     fs::write(&path, &bytes).unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
 }
 
@@ -591,7 +591,7 @@ fn a_file_that_was_replaced_by_a_garbage_file_is_a_change() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     fs::write(&path, b"").unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     assert!(matches!(vault.save(), Err(Error::FileChanged)));
     assert_eq!(fs::read(&path).unwrap(), b"");
 }
@@ -608,7 +608,7 @@ fn a_deleted_file_is_created_again() {
     Vault::open(&path, &credentials).unwrap();
 
     fs::remove_file(&path).unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     Vault::open(&path, &credentials).unwrap();
 }
@@ -637,7 +637,7 @@ fn save_as_a_new_path_changes_the_path() {
     );
 
     // Saves now go to the new path.
-    vault.add_entry("later", "u", "p");
+    vault.add_simple("later", "u", "p");
     vault.save().unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
     // The copy was written by this vault, so its own later saves make no backup.
@@ -697,13 +697,13 @@ fn save_as_the_vaults_own_path_is_a_save() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::NothingToSave);
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::Saved);
 
     let mut other = Vault::open(&path, &credentials).unwrap();
-    other.add_entry("theirs", "u", "p");
+    other.add_simple("theirs", "u", "p");
     other.save().unwrap();
-    vault.add_entry("y", "u", "p");
+    vault.add_simple("y", "u", "p");
     assert!(matches!(vault.save_as(&path), Err(Error::FileChanged)));
 }
 
@@ -730,7 +730,7 @@ mod unix {
         let original = fs::read(&real).unwrap();
 
         let mut vault = Vault::open(&link, &credentials).unwrap();
-        vault.add_entry("through the link", "u", "p");
+        vault.add_simple("through the link", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(vault.path(), Some(link.as_path()));
 
@@ -754,7 +754,7 @@ mod unix {
         assert_eq!(dir.names(), ["link.kdbx", "real"]);
 
         // And it is the same file for the change check.
-        vault.add_entry("again", "u", "p");
+        vault.add_simple("again", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(vault.save().unwrap(), SaveOutcome::NothingToSave);
         // The real path is the same file as the link.
@@ -786,11 +786,11 @@ mod unix {
         let (path, credentials) = cheap_copy(&dir);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         vault.save().unwrap();
         assert_eq!(mode(&path), 0o640);
         assert_eq!(mode(&dir.join("passwords.kdbx.bak")), 0o640);
-        vault.add_entry("two", "u", "p");
+        vault.add_simple("two", "u", "p");
         vault.save().unwrap();
         assert_eq!(mode(&path), 0o640);
 
@@ -807,7 +807,7 @@ mod unix {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
         let original = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         match vault.save() {
             Err(Error::Io { source, .. }) => {
                 assert_eq!(source.kind(), std::io::ErrorKind::PermissionDenied)
@@ -834,7 +834,7 @@ mod unix {
         let original = fs::read(&path).unwrap();
         let bak = dir.join("passwords.kdbx.bak");
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         vault.save().unwrap();
 
         let (file_inode, file_links) = inode_and_links(&path);
@@ -859,7 +859,7 @@ mod unix {
         fs::hard_link(&path, &bak).unwrap();
 
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
         assert_eq!(fs::read(&bak).unwrap(), original);
@@ -877,7 +877,7 @@ mod unix {
         assert_eq!(name.len(), 240);
         let path = copy_sample(&sample, &dir, &name);
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(dir.names(), [name.clone(), format!("{name}.bak")]);
         // The readable lock name `.<name>.lock` is 246 bytes: fine too.
@@ -890,7 +890,7 @@ mod unix {
         let original = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
         assert_eq!(vault.backup_path(), None);
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::SavedWithoutBackup);
         assert!(!vault.is_dirty(), "the save itself succeeded");
         assert_ne!(fs::read(&path).unwrap(), original);
@@ -921,13 +921,13 @@ mod unix {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
         assert!(dir.locks().is_empty());
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         vault.save().unwrap();
         assert_eq!(dir.locks(), [".passwords.kdbx.lock"]);
         let lock = dir.join(".passwords.kdbx.lock");
         assert_eq!(mode(&lock), 0o640);
         assert_eq!(fs::metadata(&lock).unwrap().len(), 0);
-        vault.add_entry("two", "u", "p");
+        vault.add_simple("two", "u", "p");
         vault.save().unwrap();
         assert_eq!(dir.locks(), [".passwords.kdbx.lock"], "never deleted");
         assert_eq!(fs::metadata(&lock).unwrap().len(), 0);
@@ -941,7 +941,7 @@ mod unix {
         copy_sample(&sample, &dir, "passwords.kdbx");
         symlink("passwords.kdbx", dir.join("link.kdbx")).unwrap();
         let mut vault = Vault::open(dir.join("link.kdbx"), &credentials).unwrap();
-        vault.add_entry("one", "u", "p");
+        vault.add_simple("one", "u", "p");
         vault.save().unwrap();
         assert_eq!(dir.locks(), [".passwords.kdbx.lock"]);
     }
@@ -1005,7 +1005,7 @@ fn credentials_can_be_changed_to_every_combination() {
         }
 
         // The vault goes on saving with the new credentials.
-        vault.add_entry(name, "u", "p");
+        vault.add_simple(name, "u", "p");
         vault.save().unwrap();
         assert_opens(&path, &new);
         previous = new;
@@ -1025,7 +1025,7 @@ fn an_empty_password_alone_is_a_password() {
     assert_refused(&path, &Credentials::password("x"));
     // Reopened, saved again, reopened.
     let mut again = Vault::open(&path, &credentials).unwrap();
-    again.add_entry("e", "u", "p");
+    again.add_simple("e", "u", "p");
     again.save().unwrap();
     assert_opens(&path, &credentials);
 }
@@ -1093,7 +1093,7 @@ fn saving_a_key_file_sample_keeps_its_credentials() {
         let path = copy_sample(&sample, &dir, "db.kdbx");
         let mut vault = Vault::open(&path, &credentials).unwrap();
         let summary = flags(&vault);
-        vault.add_entry("k", "u", "p");
+        vault.add_simple("k", "u", "p");
         vault.save().unwrap();
         assert_eq!(flags(&Vault::open(&path, &credentials).unwrap()), summary);
     }
@@ -1131,7 +1131,7 @@ fn a_vault_opened_with_raised_options_saves_and_reopens_with_them() {
     ));
     let options = OpenOptions::default().with_max_group_depth(200);
     let mut vault = Vault::open_with(&path, &credentials, &options).unwrap();
-    vault.add_entry("deep entry", "u", "p");
+    vault.add_simple("deep entry", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
 
     assert!(matches!(
@@ -1142,7 +1142,7 @@ fn a_vault_opened_with_raised_options_saves_and_reopens_with_them() {
     assert_eq!(reopened.entries(Filter::All).len(), 1);
     // The reopened vault keeps the options too.
     let mut reopened = reopened;
-    reopened.add_entry("another", "u", "p");
+    reopened.add_simple("another", "u", "p");
     reopened.save().unwrap();
 }
 
@@ -1153,7 +1153,7 @@ fn a_failed_save_changes_nothing_about_the_vault() {
     let dir = TempDir::new("failed-state");
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     let blocked = dir.join("blocked.kdbx");
     fs::write(&blocked, b"x").unwrap();
     assert!(matches!(vault.save_as(&blocked), Err(Error::FileExists)));
@@ -1196,7 +1196,7 @@ fn overwriting_with_nothing_to_save_never_replaces_a_newer_file() {
     let (path, credentials) = cheap_copy(&dir);
     let mut stale = Vault::open(&path, &credentials).unwrap();
     let mut newer = Vault::open(&path, &credentials).unwrap();
-    newer.add_entry("newer", "u", "p");
+    newer.add_simple("newer", "u", "p");
     newer.save().unwrap();
     let theirs = fs::read(&path).unwrap();
     let names = dir.names();
@@ -1304,7 +1304,7 @@ fn a_relative_path_keeps_pointing_at_the_same_file_when_the_working_directory_ch
     assert_eq!(path.canonicalize().unwrap(), expected);
 
     cwd.change(elsewhere.path());
-    vault.add_entry("saved where it was opened", "u", "p");
+    vault.add_simple("saved where it was opened", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     assert_ne!(fs::read(home.join("relative.kdbx")).unwrap(), before);
     assert_eq!(
@@ -1315,12 +1315,12 @@ fn a_relative_path_keeps_pointing_at_the_same_file_when_the_working_directory_ch
     assert_eq!(vault.path().unwrap().canonicalize().unwrap(), expected);
 
     // A relative save_as is made absolute against the directory of that moment.
-    vault.add_entry("copy", "u", "p");
+    vault.add_simple("copy", "u", "p");
     assert_eq!(vault.save_as("copy.kdbx").unwrap(), SaveOutcome::Saved);
     assert!(elsewhere.join("copy.kdbx").is_file());
     assert!(vault.path().unwrap().is_absolute());
     cwd.change(home.path());
-    vault.add_entry("again", "u", "p");
+    vault.add_simple("again", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     assert!(!home.join("copy.kdbx").exists());
     Vault::open(elsewhere.join("copy.kdbx"), &credentials).unwrap();
@@ -1360,7 +1360,7 @@ fn a_database_that_outgrew_its_limit_can_be_saved_after_raising_the_options() {
     let options = OpenOptions::default().with_max_decompressed_bytes(limit);
     let mut vault = Vault::open_with(&path, &credentials, &options).unwrap();
     assert_eq!(vault.open_options(), &options);
-    vault.add_entry(&"x".repeat(2 * limit as usize), "u", "p");
+    vault.add_simple(&"x".repeat(2 * limit as usize), "u", "p");
 
     // Every save fails the same way, and says why in a form a shell can match on.
     for _ in 0..2 {
@@ -1480,7 +1480,7 @@ fn changing_the_credentials_updates_the_master_key_changed_time() {
     );
     assert_ne!(Some(after), before);
     // An ordinary save leaves it alone.
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     vault.save().unwrap();
     assert_eq!(read_time(&path, &new), Some(after));
 }
@@ -1528,7 +1528,7 @@ fn two_savers_never_both_succeed_and_nothing_is_lost() {
             .map(|(mut vault, who)| {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
-                    vault.add_entry(&format!("{who} in round {round}"), "u", "p");
+                    vault.add_simple(&format!("{who} in round {round}"), "u", "p");
                     barrier.wait();
                     (who, vault.save(), vault.is_dirty())
                 })
@@ -1584,7 +1584,7 @@ fn helper_for_the_two_process_test() {
     );
     let credentials = credentials(&sample_path(CHEAP));
     let mut vault = Vault::open(path, &credentials).unwrap();
-    vault.add_entry(&format!("entry of {who}"), "u", "p");
+    vault.add_simple(&format!("entry of {who}"), "u", "p");
     // Opened and changed: tell the parent, then wait to be released together with the other.
     fs::write(ready, b"").unwrap();
     let start = std::time::Instant::now();
@@ -1692,8 +1692,8 @@ fn a_second_saver_waits_for_the_first_to_finish() {
     let (path, credentials) = cheap_copy(&dir);
     let mut first = Vault::open(&path, &credentials).unwrap();
     let mut second = Vault::open(&path, &credentials).unwrap();
-    first.add_entry("first", "u", "p");
-    second.add_entry("second", "u", "p");
+    first.add_simple("first", "u", "p");
+    second.add_simple("second", "u", "p");
 
     let lock = fs::OpenOptions::new()
         .write(true)
@@ -1748,14 +1748,14 @@ fn prepare_and_commit_work_on_bytes_alone() {
     assert!(vault.prepare_save_overwriting().unwrap().is_none());
 
     // A change is saved against the stored bytes.
-    vault.add_entry("two", "u", "p");
+    vault.add_simple("two", "u", "p");
     let second = vault.prepare_save(Some(&stored)).unwrap().unwrap();
     assert_ne!(second.bytes(), stored.as_slice());
     vault.commit_saved(&second).unwrap();
     assert!(!vault.is_dirty());
 
     // The stored file is no longer `stored`: that is a change.
-    vault.add_entry("three", "u", "p");
+    vault.add_simple("three", "u", "p");
     assert!(matches!(
         vault.prepare_save(Some(&stored)),
         Err(Error::FileChanged)
@@ -1782,7 +1782,7 @@ fn a_vault_changed_after_prepare_stays_dirty_after_commit() {
     let credentials = Credentials::password("race");
     let mut vault = Vault::create(&credentials, "Race").unwrap();
     let prepared = vault.prepare_save(None).unwrap().unwrap();
-    vault.add_entry("added while the shell was storing", "u", "p");
+    vault.add_simple("added while the shell was storing", "u", "p");
     vault.commit_saved(&prepared).unwrap();
     assert!(vault.is_dirty());
     // It knows the stored file now, and the next save carries the change.
@@ -1792,7 +1792,7 @@ fn a_vault_changed_after_prepare_stays_dirty_after_commit() {
 
     // set_credentials counts as a change too.
     let prepared = {
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         vault.prepare_save(Some(next.bytes())).unwrap().unwrap()
     };
     vault
@@ -1814,14 +1814,14 @@ fn a_vault_from_bytes_remembers_them_and_detects_a_changed_file() {
     assert!(vault.prepare_save(Some(&original)).unwrap().is_none());
 
     let mut other = Vault::from_bytes(&original, &credentials).unwrap();
-    other.add_entry("theirs", "u", "p");
+    other.add_simple("theirs", "u", "p");
     let theirs = other.to_bytes().unwrap();
     assert!(matches!(
         vault.prepare_save(Some(&theirs)),
         Err(Error::FileChanged)
     ));
     // Even without changes of its own, so that a shell reloads.
-    vault.add_entry("ours", "u", "p");
+    vault.add_simple("ours", "u", "p");
     assert!(matches!(
         vault.prepare_save(Some(&theirs)),
         Err(Error::FileChanged)
@@ -1842,7 +1842,7 @@ fn the_bytes_core_does_not_touch_the_vaults_own_path() {
     let (path, credentials) = cheap_copy(&dir);
     let stored = fs::read(&path).unwrap();
     let mut vault = Vault::open(&path, &credentials).unwrap();
-    vault.add_entry("x", "u", "p");
+    vault.add_simple("x", "u", "p");
     let prepared = vault.prepare_save(Some(&stored)).unwrap().unwrap();
     assert_eq!(fs::read(&path).unwrap(), stored, "the core writes nothing");
     vault.commit_saved(&prepared).unwrap();
@@ -1863,9 +1863,9 @@ fn a_save_that_loses_the_race_leaves_no_temporary_files() {
     let (path, credentials) = cheap_copy(&dir);
     let mut ours = Vault::open(&path, &credentials).unwrap();
     let mut theirs = Vault::open(&path, &credentials).unwrap();
-    theirs.add_entry("theirs", "u", "p");
+    theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
-    ours.add_entry("ours", "u", "p");
+    ours.add_simple("ours", "u", "p");
     assert!(matches!(ours.save(), Err(Error::FileChanged)));
     assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
 }
@@ -1899,7 +1899,7 @@ fn the_lock_wait_has_a_limit_and_a_busy_save_changes_nothing() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     vault.set_save_options(short);
-    vault.add_entry("waits", "u", "p");
+    vault.add_simple("waits", "u", "p");
     let before = fs::read(&path).unwrap();
     let names = dir.names();
 
@@ -1935,7 +1935,7 @@ fn a_save_that_waits_gets_the_lock_when_it_is_released_in_time() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     vault.set_save_options(SaveOptions::default().with_lock_timeout(Duration::from_secs(30)));
-    vault.add_entry("patient", "u", "p");
+    vault.add_simple("patient", "u", "p");
     let lock = hold_lock_of(&dir, "passwords.kdbx");
     let handle = std::thread::spawn(move || {
         let result = vault.save();
@@ -1964,7 +1964,7 @@ mod lock_file {
         let (path, credentials) = cheap_copy(&dir);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o660)).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         vault.save().unwrap();
         // Whatever the umask is.
         assert_eq!(mode(&dir.join(".passwords.kdbx.lock")), 0o660);
@@ -1981,7 +1981,7 @@ mod lock_file {
         };
         fs::set_permissions(&other, fs::Permissions::from_mode(0o755)).unwrap();
         let mut vault = Vault::open(&other, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         vault.save().unwrap();
         assert_eq!(mode(&dir.join(".other.kdbx.lock")), 0o644);
     }
@@ -2010,7 +2010,7 @@ mod lock_file {
         fs::write(&lock, b"").unwrap();
         fs::set_permissions(&lock, fs::Permissions::from_mode(0o444)).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert_eq!(mode(&lock), 0o444, "an existing lock file is left as it is");
     }
@@ -2022,7 +2022,7 @@ mod lock_file {
         let lock = dir.join(".passwords.kdbx.lock");
         let before = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
-        vault.add_entry("x", "u", "p");
+        vault.add_simple("x", "u", "p");
 
         // A dangling link: following it would create the file it points to.
         let elsewhere = dir.join("created-through-the-link");
@@ -2084,7 +2084,7 @@ fn a_database_protected_by_a_zero_byte_key_file_still_opens_and_saves() {
     Vault::from_bytes(&bytes, &empty).unwrap();
 
     // Saved again with the credentials it has, changes or not.
-    vault.add_entry("added", "u", "p");
+    vault.add_simple("added", "u", "p");
     assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     let reopened = Vault::open(&path, &empty).unwrap();
     assert_eq!(reopened.entries(Filter::All).len(), 2);
@@ -2277,7 +2277,7 @@ fn a_prepared_save_can_only_be_committed_by_the_vault_that_made_it() {
     ours.commit_saved(&prepared).unwrap();
     assert!(!ours.is_dirty());
     // And the other way round.
-    ours.add_entry("x", "u", "p");
+    ours.add_simple("x", "u", "p");
     let next = ours.prepare_save(Some(prepared.bytes())).unwrap().unwrap();
     assert!(matches!(
         theirs.commit_saved(&next),
@@ -2288,8 +2288,8 @@ fn a_prepared_save_can_only_be_committed_by_the_vault_that_made_it() {
     let stored = ours.to_bytes().unwrap();
     let mut first = Vault::from_bytes(&stored, &credentials).unwrap();
     let mut second = Vault::from_bytes(&stored, &credentials).unwrap();
-    first.add_entry("one", "u", "p");
-    second.add_entry("two", "u", "p");
+    first.add_simple("one", "u", "p");
+    second.add_simple("two", "u", "p");
     let from_first = first.prepare_save(Some(&stored)).unwrap().unwrap();
     assert!(matches!(
         second.commit_saved(&from_first),

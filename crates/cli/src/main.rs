@@ -277,6 +277,12 @@ impl From<Error> for Failure {
             | Error::NoPath
             | Error::SaveVerification { .. }
             | Error::SaveMismatch { .. } => exit::OTHER,
+            // Editing: a request the vault refuses (this CLI has no editing commands yet).
+            Error::InvalidFieldName(_)
+            | Error::InvalidMove(_)
+            | Error::CannotDeleteRoot
+            | Error::InvalidIcon
+            | Error::InvalidTime(_) => exit::OTHER,
             _ => exit::OTHER,
         };
         let mut message = error.to_string();

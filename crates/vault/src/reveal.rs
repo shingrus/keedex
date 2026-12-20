@@ -47,7 +47,7 @@ pub enum FieldRef {
 
 impl FieldRef {
     /// The name of the field in the file, and whether it is one of the five standard fields.
-    fn name(&self) -> (&str, bool) {
+    pub(crate) fn name(&self) -> (&str, bool) {
         match self {
             FieldRef::Title => (fields::TITLE, true),
             FieldRef::UserName => (fields::USERNAME, true),

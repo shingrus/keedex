@@ -14,8 +14,8 @@ use crate::model::{
 use crate::vault::Vault;
 use crate::{Error, Result};
 
-const DEFAULT_ENTRY_ICON: u32 = 0;
-const DEFAULT_GROUP_ICON: u32 = 48;
+pub(crate) const DEFAULT_ENTRY_ICON: u32 = 0;
+pub(crate) const DEFAULT_GROUP_ICON: u32 = 48;
 
 /// Fields that hold a one-time password secret or another key, by the names KeePassXC and the
 /// KeePass 2 plugins use. The vault treats them as protected whatever the file says. This is
@@ -238,7 +238,7 @@ fn node(group: &GroupRef<'_>, bin: Option<db::GroupId>) -> GroupNode {
 }
 
 /// KeePass semantics: the group's own setting, else its parent's; the root defaults to true.
-fn searchable(group: &GroupRef<'_>) -> bool {
+pub(crate) fn searchable(group: &GroupRef<'_>) -> bool {
     let db = group.database();
     let mut current = group.clone();
     loop {
@@ -297,7 +297,7 @@ fn count(n: usize) -> u32 {
 
 /// Tags trimmed, without empty ones and without case-insensitive duplicates; the first
 /// spelling of a tag stays.
-fn clean_tags(tags: &[String]) -> Vec<String> {
+pub(crate) fn clean_tags(tags: &[String]) -> Vec<String> {
     let mut seen = HashSet::new();
     tags.iter()
         .map(|t| t.trim())
@@ -323,7 +323,7 @@ pub(crate) fn is_always_hidden(name: &str) -> bool {
     HIDDEN_EXACT.contains(&name) || HIDDEN_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 
-fn icon(icon: Option<&db::Icon>, default: u32) -> Icon {
+pub(crate) fn icon(icon: Option<&db::Icon>, default: u32) -> Icon {
     match icon {
         Some(db::Icon::BuiltIn(index)) => Icon::BuiltIn(
             u32::try_from(*index)
@@ -336,7 +336,7 @@ fn icon(icon: Option<&db::Icon>, default: u32) -> Icon {
     }
 }
 
-fn times(times: &db::Times) -> Times {
+pub(crate) fn times(times: &db::Times) -> Times {
     Times {
         created: times.creation.map(|t| t.and_utc().timestamp()),
         modified: times.last_modification.map(|t| t.and_utc().timestamp()),

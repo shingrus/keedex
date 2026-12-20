@@ -365,10 +365,10 @@ mod tests {
         let credentials = kdbx::Credentials::password("x");
         let mut vault = Vault::create(&credentials, "Db").unwrap();
         assert!(vault.search.0.get().is_none());
-        vault.add_entry("One", "u", "p");
+        vault.add_test_entry("One", "u", "p");
         assert_eq!(vault.search("one").len(), 1);
         assert!(vault.search.0.get().is_some());
-        vault.add_entry("Two one", "u", "p");
+        vault.add_test_entry("Two one", "u", "p");
         assert!(vault.search.0.get().is_none(), "add_entry invalidates");
         assert_eq!(vault.search("one").len(), 2);
         vault.invalidate_search();
@@ -392,13 +392,31 @@ mod tests {
     }
 
     #[test]
+    fn db_mut_ui_neither_dirties_the_vault_nor_drops_the_index() {
+        let credentials = kdbx::Credentials::password("x");
+        let bytes = Vault::create(&credentials, "Db")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let mut vault = Vault::from_bytes(&bytes, &credentials).unwrap();
+        let _ = vault.search("anything");
+        assert!(vault.search.0.get().is_some());
+        let changes = vault.change_count();
+        let _ = vault.db_mut_ui();
+        assert!(!vault.is_dirty());
+        assert_eq!(vault.change_count(), changes);
+        assert!(vault.search.0.get().is_some());
+    }
+
+    #[test]
     fn the_index_holds_no_password() {
         let credentials = kdbx::Credentials::password("x");
         let mut vault = Vault::create(&credentials, "Db").unwrap();
-        vault.add_entry("Title", "user", "hunter2-secret");
+        vault.add_test_entry("Title", "user", "hunter2-secret");
         assert!(vault.search("hunter2").is_empty());
         let index = vault.search.0.get().expect("built by the search");
         assert!(index.entries.iter().all(|e| !e.text.contains("hunter2")));
-        assert_eq!(index.entries[0].text, "title\nuser");
+        // The empty URL and notes of the new entry are indexed as empty parts.
+        assert_eq!(index.entries[0].text.trim_end(), "title\nuser");
     }
 }

@@ -156,6 +156,41 @@ pub struct HistoryInfo {
     pub title: String,
 }
 
+impl HistoryInfo {
+    /// The handle that [`Vault::restore_history`](crate::Vault::restore_history),
+    /// [`Vault::delete_history`](crate::Vault::delete_history) and the other history operations
+    /// take: this version's position and its modification time.
+    pub fn handle(&self) -> HistoryRef {
+        HistoryRef::new(self.index, self.modified)
+    }
+}
+
+/// Names one history version of an entry for the operations that change history.
+///
+/// A KDBX file stores no identifier for a history version, and an edit can drop the oldest
+/// versions (which shifts every index), so a position alone could name a different version by
+/// the time it is used. The handle therefore carries the version's modification time as a
+/// guard: the operation takes the version at `index` only if its time is `modified`, and
+/// otherwise fails with [`Error::HistoryNotFound`](crate::Error::HistoryNotFound) and changes
+/// nothing. The guard is not a unique id: two versions saved in the same second share a time, so
+/// after a shift the guard can still match the neighbour with that time.
+///
+/// Take it from [`HistoryInfo::handle`] of a fresh [`EntryView`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct HistoryRef {
+    /// Position in the entry's history, oldest first (see [`HistoryInfo::index`]).
+    pub index: u32,
+    /// The version's last modification time (Unix seconds), `None` when the file has none.
+    pub modified: Option<i64>,
+}
+
+impl HistoryRef {
+    pub fn new(index: u32, modified: Option<i64>) -> Self {
+        Self { index, modified }
+    }
+}
+
 /// Everything the detail pane shows about an entry. The password is never part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryView {
