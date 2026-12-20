@@ -10,6 +10,9 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/index.html` | The page |
 | `site/styles.css` | Styles (light and dark through `prefers-color-scheme`) |
 | `site/favicon.svg` | Icon |
+| `site/sitemap.xml` | Sitemap with the one page. Update `lastmod` when the page changes meaningfully |
+| `site/robots.txt` | Allows all crawlers and points to the sitemap |
+| `site/llms.txt` | Short plain-text summary for language models ([llmstxt.org](https://llmstxt.org) format). Keep its status wording in step with the page |
 | `site/404.html` | Not-found page (served with status 404 for unknown paths, through `not_found_handling: "404-page"`) |
 | `site/_headers` | Security headers. Cloudflare reads it as header rules; it is not served |
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
@@ -41,13 +44,11 @@ address is `keedex.app` (plus the branch preview URLs, see below).
 
 ### Before the first deploy: clear the old DNS records
 
-The `keedex.app` and `www` hostnames currently have DNS records that point at origins which do not
-answer (522/525). Delete them first, because a custom domain cannot be created over an existing
-CNAME, and a CI deploy with `custom_domain` in the config fails, rather than asking, when a
-conflicting record exists.
-
-In the Cloudflare dashboard open **keedex.app → DNS → Records** and delete the existing records
-for `keedex.app` (the apex) and `www`. The `www` record is replaced below, under "www".
+A custom domain cannot be created over an existing DNS record for the same hostname, and a CI
+deploy with `custom_domain` in the config fails, rather than asking, when one exists. So before
+the first deploy, open **keedex.app → DNS → Records** in the Cloudflare dashboard and delete any
+existing A, AAAA or CNAME records for `keedex.app` (the apex). This was done for the current
+setup: the old records pointed at origins that did not answer (522/525).
 
 ### a) From this machine
 
@@ -91,35 +92,19 @@ are on `workers.dev` and are enabled by `preview_urls: true` in `wrangler.jsonc`
 on deploy. No dashboard step is needed for it. The zone is already on Cloudflare, so the DNS record
 and the certificate are created automatically, as long as the old records were deleted (see above).
 
-### www
+### Always Use HTTPS
 
-`www.keedex.app` redirects to `keedex.app`; it does not serve a copy of the site. A custom domain
-matches an exact hostname, so the Worker never sees `www` requests. The redirect is done by
-Cloudflare before any request reaches an origin. Two steps, in the dashboard:
-
-1. **DNS → Records**: add a proxied record for `www`, either `AAAA` with the value `100::` or `A`
-   with the value `192.0.2.0` (the custom domain docs list both). These are reserved placeholder
-   addresses; requests never reach them. The record must be proxied (orange cloud), or the
-   redirect does not apply.
-2. **Rules → Redirect Rules → Create rule → Redirect Rule**. The docs offer rule templates for
-   common cases; if there is one for redirecting www to the root domain, pick it and check the
-   settings. Otherwise name it, for example, "www to apex", and under "When incoming requests
-   match" choose **Wildcard pattern**:
-   - Request URL: `https://www.*`
-   - Target URL: `https://${1}`
-   - Status code: `301`
-   - Preserve query string: on
-
-   Deploy it. `${1}` is what `*` matched: `keedex.app/path`, so this is a redirect from
-   `www.keedex.app/*` to `https://keedex.app/*`. To also redirect plain HTTP, use the request URL
-   `http*://www.*` with the target URL `https://${2}`.
+In the Cloudflare dashboard, for the `keedex.app` zone, open **SSL/TLS → Edge Certificates** and
+turn on **Always Use HTTPS**. Without it, `http://keedex.app/` serves the page with a 200 instead
+of redirecting to HTTPS. It is on for the current setup.
 
 ## After a deploy
 
-Check the headers:
-`curl -sI https://keedex.app/ | grep -i -E 'content-security|x-frame|referrer'`.
-Check that `https://keedex.app/_headers` returns 404 and `https://keedex.app/nope` returns the
-404 page.
+- Plain HTTP redirects: `curl -sI http://keedex.app/` answers with a 301 to `https://keedex.app/`.
+- The headers are sent:
+  `curl -sI https://keedex.app/ | grep -i -E 'content-security|x-frame|referrer'`.
+- `https://keedex.app/_headers` returns 404, and `https://keedex.app/nope` returns the 404 page.
+- `https://keedex.app/sitemap.xml`, `/robots.txt` and `/llms.txt` return 200.
 
 `_headers` applies to responses served from `site/`. If you ever add a Worker script, it does not
 apply to responses the script generates; set headers in the script then.
