@@ -8,7 +8,7 @@
 
 use kdbx::db::{self, Entry, EntryRef, History, Value};
 
-use crate::edit::{clone_data, now};
+use crate::edit::{clone_data, copy_icon, fallback_icon_of, now};
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
 use crate::model::HistoryRef;
@@ -140,8 +140,14 @@ impl Vault {
     /// tracked edit as [`Vault::update_entry`], which may drop the oldest versions if the limits
     /// are exceeded), and the content of `version` becomes current: all fields with their
     /// protection, tags, expiry, icon, attachments (their data is copied), colours, Auto-Type
-    /// settings and custom data. The modification time becomes now; the creation time, location
-    /// and the history itself are kept. The restored version stays in the history.
+    /// settings and custom data. The modification and access times become now; the creation time,
+    /// location and the history itself are kept. The restored version stays in the history.
+    ///
+    /// An attachment that is not on the entry now is added to the database's pool as a new copy of
+    /// the version's data: the `keepass` fork has no way to point an entry at a pool item that
+    /// another version of it uses, so the file holds that data once more until a client that
+    /// stores identical data once (KeePassXC does when it saves) rewrites it. An attachment the
+    /// entry has already, with the same name and data, is left as it is.
     ///
     /// Returns `false`, touching nothing, when `version` has exactly the current content.
     ///
@@ -157,6 +163,7 @@ impl Vault {
         // Copy everything out before the edit: the edit adds a version, which can drop the very
         // version being restored (and the attachments only it used) when a limit is reached.
         let content: Entry = (*old).clone();
+        let fallback = fallback_icon_of(&content);
         let wanted: Vec<(String, Value<Vec<u8>>)> = old
             .attachments_named()
             .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
@@ -183,14 +190,9 @@ impl Vault {
         target.quality_check = content.quality_check;
         target.times.expires = content.times.expires;
         target.times.expiry = content.times.expiry;
-        match content.icon() {
-            Some(db::Icon::BuiltIn(index)) => target.set_icon_builtin(*index),
-            // An icon the database no longer holds leaves the entry without one.
-            Some(db::Icon::Custom(icon)) => {
-                let _ = target.set_icon_custom(*icon);
-            }
-            None => target.set_icon_none(),
-        }
+        // (A custom icon the database no longer holds leaves the built-in number stored next to
+        // it, or no icon if there is none.)
+        copy_icon(&mut target, content.icon(), fallback);
         for (name, data) in &current {
             if !wanted.iter().any(|(wanted_name, wanted_data)| {
                 wanted_name == name && wanted_data.get() == data.get()
@@ -206,6 +208,7 @@ impl Vault {
             }
         }
         target.times.last_modification = Some(when);
+        target.times.last_access = Some(when);
         Ok(true)
     }
 

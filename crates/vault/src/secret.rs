@@ -52,6 +52,21 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// What `Debug` of the input types prints in place of a text they hold: whether it is there, not
+/// what it is. (The database can protect titles, user names, URLs and notes, so the types that
+/// carry them must not print them.)
+pub(crate) fn presence(set: bool) -> Presence {
+    Presence(set)
+}
+
+pub(crate) struct Presence(bool);
+
+impl fmt::Debug for Presence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(if self.0 { "<set>" } else { "<none>" })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

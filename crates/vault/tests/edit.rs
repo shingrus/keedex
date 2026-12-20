@@ -3,6 +3,12 @@
 //! Every test that is about what ends up in the file goes through `to_bytes` and `from_bytes`.
 //! Tests use `Vault::create` or temporary copies of the samples; nothing under `samples/` is
 //! ever written, and no network is used.
+//!
+//! The tests of the section "another client" run KeePassXC's `keepassxc-cli` (the macOS app's,
+//! see `KEEPASSXC_CLI`). Where it is not installed they print a conspicuous `SKIPPED` banner to
+//! the terminal and pass. Set the environment variable `KEEDEX_REQUIRE_KEEPASSXC=1` to make them
+//! fail instead (for a machine or a CI job that is meant to have it), so that nothing is
+//! skipped without notice.
 
 mod common;
 
@@ -12,8 +18,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use common::*;
 use vault::{
     Credentials, Deletion, EntryChanges, EntryId, Error, ExpiryChange, FieldRef, Filter,
-    GroupChanges, GroupId, GroupSetting, HistoryLimits, HistoryRef, Icon, NewEntry, NewField,
-    NewGroup, OpenOptions, TotpChange, Vault,
+    GroupChanges, GroupId, GroupSetting, HistoryLimits, HistoryRef, Icon, MoveError, NewEntry,
+    NewField, NewGroup, OpenOptions, TextInput, TotpChange, Vault,
 };
 
 // ---- helpers -------------------------------------------------------------------------------
@@ -271,6 +277,9 @@ fn add_entry_refuses_bad_input_and_changes_nothing() {
         "TOTP Settings",
         "TimeOtp-Secret-Base32",
         "HmacOtp-Counter",
+        " leading",
+        "trailing ",
+        "\ttab",
     ] {
         let error = refused(vault, name, |v| {
             v.add_entry(
@@ -687,6 +696,16 @@ fn update_entry_refuses_bad_requests_as_a_whole() {
         ("remove standard", title().remove_field("Password"), |e| {
             matches!(e, Error::InvalidFieldName(_))
         }),
+        (
+            "leading whitespace",
+            title().set_field(NewField::new(" lead", "x", false)),
+            |e| matches!(e, Error::InvalidFieldName(_)),
+        ),
+        (
+            "trailing whitespace",
+            title().set_field(NewField::new("trail\t", "x", false)),
+            |e| matches!(e, Error::InvalidFieldName(_)),
+        ),
         ("remove missing", title().remove_field("Nope"), |e| {
             matches!(e, Error::FieldNotFound)
         }),
@@ -722,6 +741,34 @@ fn update_entry_refuses_bad_requests_as_a_whole() {
     for (what, changes, expected) in cases {
         let error = refused(vault, what, |v| v.update_entry(id, changes));
         assert!(expected(&error), "{what}: {error}");
+    }
+    // Removing is refused for the same reserved names as setting, also when the entry has no
+    // such field: a one-time password is changed only through `TotpChange`.
+    for name in [
+        "",
+        " ",
+        "Title",
+        "UserName",
+        "Password",
+        "URL",
+        "Notes",
+        "otp",
+        "TOTP Seed",
+        "TOTP Settings",
+        "TimeOtp-Secret-Base32",
+        "TimeOtp-Length",
+        "TimeOtp-Period",
+        "TimeOtp-Algorithm",
+        "HmacOtp-Counter",
+        "KPEX_PASSKEY_PRIVATE_KEY_PEM",
+    ] {
+        let error = refused(vault, name, |v| {
+            v.update_entry(id, title().remove_field(name))
+        });
+        assert!(
+            matches!(&error, Error::InvalidFieldName(n) if n == name),
+            "remove {name:?}: {error}"
+        );
     }
     assert!(matches!(
         refused(vault, "missing entry", |v| v.update_entry(
@@ -844,31 +891,67 @@ fn the_icon_can_be_changed() {
 // ---- moving, duplicating, deleting entries -------------------------------------------------
 
 #[test]
-fn move_entry_changes_the_location_time_and_files_one_history_version() {
-    let mut vault = fresh();
-    let id = add(&mut vault, "m");
-    let target = top(&mut vault, "Target");
-    let mut vault = reopen(&vault);
-    let modified = vault.entry(id).unwrap().times.modified;
+fn move_entry_sets_the_times_and_adds_no_history() {
+    let OldDb {
+        mut vault,
+        entry,
+        target,
+        ..
+    } = old_database();
     let before = secs();
-    assert!(vault.move_entry(id, target).unwrap());
+    assert!(vault.move_entry(entry, target).unwrap());
     let vault = reopen(&vault);
-    let view = vault.entry(id).unwrap();
+    let view = vault.entry(entry).unwrap();
     assert_eq!(view.summary.group, target);
     assert_eq!(view.summary.group_path, ["Target"]);
-    // As `keepassxc-cli mv` does: one version, the entry as it was, in its old group.
-    assert_eq!(view.history.len(), 1);
-    assert_eq!(view.history[0].title, "m");
-    assert_eq!(view.times.modified, modified);
+    // A move is no edit of the content: no history version (a copy of the entry would push real
+    // history out at the history limit).
+    assert!(view.history.is_empty());
+    // Location, modification and access time are all now, as KeePassXC 2.7.10 sets them.
     let db = raw(&vault);
-    let moved_at = kentry(&db, id)
-        .times
-        .location_changed
-        .unwrap()
-        .and_utc()
-        .timestamp();
-    assert!(moved_at >= before);
+    let times = &kentry(&db, entry).times;
+    for (what, time) in [
+        ("location", times.location_changed),
+        ("modification", times.last_modification),
+        ("access", times.last_access),
+    ] {
+        assert!(time.unwrap().and_utc().timestamp() >= before, "{what}");
+    }
+    assert_eq!(
+        view.times.modified,
+        times.last_modification.map(|t| t.and_utc().timestamp())
+    );
+    assert_eq!(times.creation, Some(at(OLD)), "the creation time is kept");
     assert_eq!(vault.entries(Filter::InGroup(target)).len(), 1);
+}
+
+#[test]
+fn ten_moves_at_a_history_limit_of_ten_leave_the_history_alone() {
+    let mut vault = fresh();
+    vault.set_history_limits(HistoryLimits::new(Some(10), None));
+    let id = edited(&mut vault, 4);
+    let (a, b) = (top(&mut vault, "A"), top(&mut vault, "B"));
+    let mut vault = reopen(&vault);
+    let before = history_titles(&vault, id);
+    assert_eq!(before, ["v0", "v1", "v2", "v3"]);
+    for i in 0..10 {
+        let to = if i % 2 == 0 { a } else { b };
+        assert!(vault.move_entry(id, to).unwrap());
+    }
+    let vault = reopen(&vault);
+    assert_eq!(
+        history_titles(&vault, id),
+        before,
+        "the real history is all still there"
+    );
+    assert_eq!(password(&vault, id), "password-v4");
+    assert_eq!(
+        vault
+            .reveal_history(id, 0, &FieldRef::Password)
+            .unwrap()
+            .expose(),
+        "password-v0"
+    );
 }
 
 #[test]
@@ -1189,15 +1272,18 @@ fn moves_the_tree_does_not_allow_are_refused() {
     let mut vault = reopen(&vault);
     let root = root(&vault);
     let vault = &mut vault;
-    for (what, group, to) in [
-        ("into itself", a, a),
-        ("into a child", a, b),
-        ("into a descendant", a, c),
-        ("the root", root, a),
-        ("the root into itself", root, root),
+    for (what, group, to, reason) in [
+        ("into itself", a, a, MoveError::IntoItself),
+        ("into a child", a, b, MoveError::IntoItself),
+        ("into a descendant", a, c, MoveError::IntoItself),
+        ("the root", root, a, MoveError::Root),
+        ("the root into itself", root, root, MoveError::Root),
     ] {
         let error = refused(vault, what, |v| v.move_group(group, to));
-        assert!(matches!(error, Error::InvalidMove(_)), "{what}: {error}");
+        assert!(
+            matches!(error, Error::InvalidMove(found) if found == reason),
+            "{what}: {error}"
+        );
     }
     let nowhere = GroupId::from_uuid(uuid::Uuid::from_u128(3));
     assert!(matches!(
@@ -1482,7 +1568,7 @@ fn reorder_groups_at_the_bounds() {
     let mut vault = vault;
     assert!(matches!(
         refused(&mut vault, "reorder the root", |v| v.reorder_group(root, 0)),
-        Error::InvalidMove(_)
+        Error::InvalidMove(MoveError::Root)
     ));
 }
 
@@ -1594,11 +1680,9 @@ fn restoring_a_version_brings_its_attachments_back() {
         }]
     );
     assert_eq!(view.history.len(), 2);
-    assert_eq!(
-        raw(&vault).num_attachments(),
-        2,
-        "the version and the entry each have one"
-    );
+    // (The fork cannot share a pool item between a version and the entry, so the restored
+    // attachment is a copy: see `restored_attachments_are_copies_in_the_pool`.)
+    assert_eq!(raw(&vault).num_attachments(), 2);
 }
 
 #[test]
@@ -1684,6 +1768,86 @@ fn at(seconds: i64) -> chrono::NaiveDateTime {
     chrono::DateTime::from_timestamp(seconds, 0)
         .unwrap()
         .naive_utc()
+}
+
+// ---- items with old times ------------------------------------------------------------------
+
+/// 2020-01-01 00:00:00 UTC: the time of everything in an [`OldDb`], long before the test runs, so
+/// that a time that was set to "now" is told from one that was left alone.
+const OLD: i64 = 1_577_836_800;
+
+/// A saved and reopened database whose entry "Old" (in the root group), groups "Target" and
+/// "Inner" (below the root) and recycle bin "Recycle Bin" (below the root, with an entry "Binned"
+/// and a group "Binned group" in it) have every time at [`OLD`], as has the metadata's recycle
+/// bin time.
+struct OldDb {
+    vault: Vault,
+    entry: EntryId,
+    target: GroupId,
+    inner: GroupId,
+    binned: EntryId,
+    binned_group: GroupId,
+}
+
+fn old_times(times: &mut kdbx::db::Times) {
+    times.creation = Some(at(OLD));
+    times.last_modification = Some(at(OLD));
+    times.last_access = Some(at(OLD));
+    times.location_changed = Some(at(OLD));
+}
+
+fn old_database() -> OldDb {
+    let mut db = kdbx::new_database("Old");
+    let mut group = |name: &str| {
+        let mut root = db.root_mut();
+        let mut group = root.add_group();
+        group.name = name.to_owned();
+        old_times(&mut group.times);
+        kdbx::db::GroupId::from_uuid(group.id().uuid())
+    };
+    let target = group("Target");
+    let inner = group("Inner");
+    let bin = group("Recycle Bin");
+    let entry = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "Old");
+        entry.set_protected("Password", "old-password");
+        old_times(&mut entry.times);
+        entry.id()
+    };
+    let (binned, binned_group) = {
+        let mut bin = db.group_mut(bin).unwrap();
+        let mut binned = bin.add_entry();
+        binned.set_unprotected("Title", "Binned");
+        old_times(&mut binned.times);
+        let binned = binned.id();
+        let mut sub = bin.add_group();
+        sub.name = "Binned group".to_owned();
+        old_times(&mut sub.times);
+        (binned, sub.id())
+    };
+    db.meta.recyclebin_uuid = Some(bin.uuid());
+    db.meta.recyclebin_changed = Some(at(OLD));
+    let vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    OldDb {
+        vault,
+        entry: EntryId::from_uuid(entry.uuid()),
+        target: GroupId::from_uuid(target.uuid()),
+        inner: GroupId::from_uuid(inner.uuid()),
+        binned: EntryId::from_uuid(binned.uuid()),
+        binned_group: GroupId::from_uuid(binned_group.uuid()),
+    }
+}
+
+/// The three times a move sets, of an entry and of a group, as Unix seconds.
+fn move_times(times: &kdbx::db::Times) -> [i64; 3] {
+    [
+        times.location_changed,
+        times.last_modification,
+        times.last_access,
+    ]
+    .map(|time| time.unwrap().and_utc().timestamp())
 }
 
 #[test]
@@ -1838,11 +2002,11 @@ fn unlimited_history_keeps_everything() {
 fn database_settings_persist() {
     let mut vault = fresh();
     assert_eq!(vault.database_name(), "Edits");
-    assert!(!vault.rename_database("Edits"));
+    assert!(!vault.rename_database("Edits").unwrap());
     assert!(!vault.is_dirty());
-    assert!(vault.rename_database("Renamed"));
-    assert!(vault.set_default_user_name("someone"));
-    assert!(!vault.set_default_user_name("someone"));
+    assert!(vault.rename_database("Renamed").unwrap());
+    assert!(vault.set_default_user_name("someone").unwrap());
+    assert!(!vault.set_default_user_name("someone").unwrap());
     let vault = reopen(&vault);
     assert_eq!(vault.database_name(), "Renamed");
     assert_eq!(vault.default_user_name(), "someone");
@@ -2110,12 +2274,25 @@ fn cli_ok(command: &[&str], database: &std::path::Path, rest: &[&str]) -> String
     out
 }
 
+/// Whether `keepassxc-cli` can be run. Where it is missing: a test fails if the environment
+/// variable `KEEDEX_REQUIRE_KEEPASSXC` is `1`, and otherwise says in capital letters that it
+/// checked nothing (written straight to the terminal, because the harness hides what a passing
+/// test prints) and returns `false`.
 fn have_keepassxc() -> bool {
-    let found = std::path::Path::new(KEEPASSXC_CLI).exists();
-    if !found {
-        eprintln!("SKIPPED: {KEEPASSXC_CLI} is not installed, nothing was checked");
+    use std::io::Write;
+    if std::path::Path::new(KEEPASSXC_CLI).exists() {
+        return true;
     }
-    found
+    assert!(
+        std::env::var("KEEDEX_REQUIRE_KEEPASSXC").as_deref() != Ok("1"),
+        "KEEDEX_REQUIRE_KEEPASSXC=1, but {KEEPASSXC_CLI} is not installed"
+    );
+    let _ = writeln!(
+        std::io::stderr(),
+        "\n!!!!!!!! SKIPPED: {KEEPASSXC_CLI} is not installed, so a cross-tool test checked \
+         NOTHING (set KEEDEX_REQUIRE_KEEPASSXC=1 to make this a failure) !!!!!!!!\n"
+    );
+    false
 }
 
 /// The UUID the way KDBX XML writes it.
@@ -2208,7 +2385,7 @@ fn keepassxc_reads_a_database_edited_by_every_operation() {
     vault.reorder_group(sub, 0).unwrap();
     vault.reorder_entry(copy, 0).unwrap();
     vault.set_group_expanded(sub, false).unwrap();
-    vault.rename_database("Cross tool");
+    vault.rename_database("Cross tool").unwrap();
     std::fs::write(&path, vault.to_bytes().unwrap()).unwrap();
 
     let info = cli_ok(&["db-info"], &path, &[]);
@@ -2428,4 +2605,942 @@ fn keepassxc_makes_a_recycle_bin_the_vault_can_use() {
     let other = add(&mut reread, "Other");
     assert_eq!(reread.delete_entry(other).unwrap(), Deletion::Recycled);
     assert_eq!(reread.recycle_bin(), Some(bin));
+}
+
+// ---- text a file cannot hold ---------------------------------------------------------------
+
+/// One character from each class XML 1.0 forbids, from both ends of the classes.
+const FORBIDDEN: [char; 11] = [
+    '\u{0}', '\u{1}', '\u{7}', '\u{8}', '\u{B}', '\u{C}', '\u{E}', '\u{1F}', '\u{FFFE}',
+    '\u{FFFF}', '\u{10}',
+];
+
+/// Characters at the edges of what XML allows, and so what must be accepted: tab, line feed,
+/// carriage return, the first character of the C1 block, the last before the surrogates, the
+/// first after them, the last before the non-characters, and an astral one.
+const EDGE: &str = "\t\n\r\u{85}\u{D7FF}\u{E000}\u{FFFD}\u{1F600}";
+
+type TextCase = (
+    TextInput,
+    Box<dyn Fn(&mut Vault, &str) -> Result<(), Error>>,
+);
+
+/// Every way to put a text into the database through the write side: the input it is, and a
+/// function that tries it with a given text.
+fn text_inputs(entry: EntryId, group: GroupId) -> Vec<TextCase> {
+    fn case<T>(
+        what: TextInput,
+        run: impl Fn(&mut Vault, &str) -> Result<T, Error> + 'static,
+    ) -> TextCase {
+        (what, Box::new(move |v, text| run(v, text).map(drop)))
+    }
+    let add = move |v: &mut Vault, new: NewEntry| {
+        let root = v.groups().root.id;
+        v.add_entry(root, new)
+    };
+    let update = move |v: &mut Vault, changes: EntryChanges| v.update_entry(entry, changes);
+    let update_group = move |v: &mut Vault, changes: GroupChanges| v.update_group(group, changes);
+    vec![
+        case(TextInput::Title, move |v, t| add(v, NewEntry::new(t))),
+        case(TextInput::UserName, move |v, t| {
+            add(v, NewEntry::new("x").with_user_name(t))
+        }),
+        case(TextInput::Password, move |v, t| {
+            add(v, NewEntry::new("x").with_password(t))
+        }),
+        case(TextInput::Url, move |v, t| {
+            add(v, NewEntry::new("x").with_url(t))
+        }),
+        case(TextInput::Notes, move |v, t| {
+            add(v, NewEntry::new("x").with_notes(t))
+        }),
+        case(TextInput::Tag, move |v, t| {
+            add(v, NewEntry::new("x").with_tags(["fine", t]))
+        }),
+        case(TextInput::FieldName, move |v, t| {
+            add(
+                v,
+                NewEntry::new("x").with_field(NewField::new(t, "v", false)),
+            )
+        }),
+        case(TextInput::FieldValue, move |v, t| {
+            add(
+                v,
+                NewEntry::new("x").with_field(NewField::new("n", t, true)),
+            )
+        }),
+        case(TextInput::OneTimePassword, move |v, t| {
+            add(v, NewEntry::new("x").with_totp(t))
+        }),
+        case(TextInput::Title, move |v, t| {
+            update(v, EntryChanges::new().with_title(t))
+        }),
+        case(TextInput::UserName, move |v, t| {
+            update(v, EntryChanges::new().with_user_name(t))
+        }),
+        case(TextInput::Password, move |v, t| {
+            update(v, EntryChanges::new().with_password(t))
+        }),
+        case(TextInput::Url, move |v, t| {
+            update(v, EntryChanges::new().with_url(t))
+        }),
+        case(TextInput::Notes, move |v, t| {
+            update(v, EntryChanges::new().with_notes(t))
+        }),
+        case(TextInput::Tag, move |v, t| {
+            update(v, EntryChanges::new().with_tags(["fine", t]))
+        }),
+        case(TextInput::FieldName, move |v, t| {
+            update(
+                v,
+                EntryChanges::new().set_field(NewField::new(t, "v", false)),
+            )
+        }),
+        case(TextInput::FieldValue, move |v, t| {
+            update(
+                v,
+                EntryChanges::new().set_field(NewField::new("n", t, false)),
+            )
+        }),
+        case(TextInput::OneTimePassword, move |v, t| {
+            update(v, EntryChanges::new().with_totp(TotpChange::Set(t.into())))
+        }),
+        case(TextInput::GroupName, move |v, t| {
+            let root = v.groups().root.id;
+            v.add_group(root, NewGroup::new(t))
+        }),
+        case(TextInput::GroupNotes, move |v, t| {
+            let root = v.groups().root.id;
+            v.add_group(root, NewGroup::new("g").with_notes(t))
+        }),
+        case(TextInput::GroupName, move |v, t| {
+            update_group(v, GroupChanges::new().with_name(t))
+        }),
+        case(TextInput::GroupNotes, move |v, t| {
+            update_group(v, GroupChanges::new().with_notes(t))
+        }),
+        case(TextInput::Tag, move |v, t| {
+            update_group(v, GroupChanges::new().with_tags(["fine", t]))
+        }),
+        case(TextInput::DatabaseName, |v, t| v.rename_database(t)),
+        case(TextInput::DefaultUserName, |v, t| {
+            v.set_default_user_name(t)
+        }),
+    ]
+}
+
+#[test]
+fn text_a_file_cannot_hold_is_refused_on_every_input_and_changes_nothing() {
+    let mut vault = fresh();
+    let entry = add(&mut vault, "keep");
+    let group = top(&mut vault, "Keep");
+    let mut vault = reopen(&vault);
+    let cases = text_inputs(entry, group);
+    assert!(cases.len() >= 24);
+    let before = snapshot(&vault);
+    for forbidden in FORBIDDEN {
+        let bad = format!("x{forbidden}y");
+        for (what, run) in &cases {
+            let error = run(&mut vault, &bad).expect_err(&format!("{what} with {forbidden:?}"));
+            assert!(
+                matches!(&error, Error::InvalidText { what: found } if found == what),
+                "{what} with {forbidden:?}: {error}"
+            );
+            assert!(!vault.is_dirty(), "{what} with {forbidden:?}: dirty");
+            // The text, which may be a password, is not in the error.
+            let shown = format!("{error} {error:?}");
+            assert!(
+                !shown.contains(&bad) && !shown.contains(forbidden),
+                "{shown}"
+            );
+        }
+        // Creating a database is an input too.
+        assert!(matches!(
+            Vault::create(&creds(), &bad),
+            Err(Error::InvalidText {
+                what: TextInput::DatabaseName
+            })
+        ));
+    }
+    assert_eq!(snapshot(&vault), before, "something changed");
+
+    // The characters at the edges of what XML allows are accepted by every input (apart from
+    // the one-time password, which has to be a secret).
+    let edge = format!("a{EDGE}b");
+    for (what, run) in &cases {
+        if *what != TextInput::OneTimePassword {
+            let mut vault = reopen(&vault);
+            run(&mut vault, &edge).unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+    }
+}
+
+#[test]
+fn a_database_with_the_edge_characters_reads_back_as_written() {
+    let mut vault = fresh();
+    let id = vault
+        .add_entry(
+            root(&vault),
+            NewEntry::new(format!("t{EDGE}"))
+                .with_user_name(format!("u{EDGE}"))
+                .with_password(format!("p{EDGE}"))
+                .with_url(format!("l{EDGE}"))
+                .with_notes(format!("n{EDGE}"))
+                .with_tags([format!("tag{}", &EDGE[3..])])
+                .with_field(NewField::new(
+                    format!("f{}", &EDGE[3..]),
+                    format!("v{EDGE}"),
+                    false,
+                )),
+        )
+        .unwrap();
+    let vault = reopen(&vault);
+    let view = vault.entry(id).unwrap();
+    assert_eq!(view.summary.title, format!("t{EDGE}"));
+    assert_eq!(view.summary.username, format!("u{EDGE}"));
+    assert_eq!(view.notes, format!("n{EDGE}"));
+    assert_eq!(password(&vault, id), format!("p{EDGE}"));
+    assert_eq!(view.fields[0].name, format!("f{}", &EDGE[3..]));
+    assert_eq!(
+        view.fields[0].value.as_deref(),
+        Some(format!("v{EDGE}").as_str())
+    );
+}
+
+#[test]
+fn keepassxc_opens_a_database_holding_the_edge_characters_xml_allows() {
+    if !have_keepassxc() {
+        return;
+    }
+    let scratch = Scratch::new("edge");
+    let path = scratch.file("edge.kdbx");
+    let mut vault = fresh();
+    let work = vault
+        .add_group(
+            root(&vault),
+            NewGroup::new(format!("group{EDGE}")).with_notes(format!("notes{EDGE}")),
+        )
+        .unwrap();
+    let nameless = vault.add_group(root(&vault), NewGroup::new("")).unwrap();
+    vault
+        .add_entry(
+            work,
+            NewEntry::new(format!("title{EDGE}"))
+                .with_user_name(format!("user{EDGE}"))
+                .with_password(format!("pass{EDGE}"))
+                .with_url(format!("url{EDGE}"))
+                .with_notes(format!("notes{EDGE}"))
+                .with_tags([format!("tag{}", &EDGE[3..])])
+                .with_field(NewField::new(
+                    format!("name{}", &EDGE[3..]),
+                    format!("value{EDGE}"),
+                    false,
+                ))
+                .with_field(NewField::new("secret", format!("hidden{EDGE}"), true)),
+        )
+        .unwrap();
+    vault
+        .add_entry(nameless, NewEntry::new("in the nameless group"))
+        .unwrap();
+    vault.rename_database(&format!("db{EDGE}")).unwrap();
+    vault
+        .set_default_user_name(&format!("default{EDGE}"))
+        .unwrap();
+    std::fs::write(&path, vault.to_bytes().unwrap()).unwrap();
+
+    let info = cli_ok(&["db-info"], &path, &[]);
+    assert!(info.contains("Name: db"), "{info}");
+    let xml = cli_ok(&["export", "--format", "xml"], &path, &[]);
+    let doc = roxmltree::Document::parse(&xml).expect("KeePassXC's export is XML");
+    let all_text: String = doc.descendants().filter_map(|n| n.text()).collect();
+    // The two that are different in XML text: the carriage returns that a parser turns into line
+    // feeds (so compare with them normalised) and the rest, which survive as they are.
+    let wanted = EDGE.replace("\r\n", "\n").replace('\r', "\n");
+    for what in [
+        "title", "user", "pass", "url", "notes", "value", "hidden", "db", "default",
+    ] {
+        assert!(
+            all_text.contains(&format!("{what}{wanted}")),
+            "{what} did not come out of KeePassXC as it went in"
+        );
+    }
+    assert!(all_text.contains("in the nameless group"));
+    let tree = cli_ok(&["ls", "-R", "-f"], &path, &[]);
+    assert!(tree.contains("in the nameless group"), "{tree}");
+}
+
+// ---- moves: times and history --------------------------------------------------------------
+
+#[test]
+fn moving_recycling_and_restoring_an_entry_set_the_three_times_and_add_no_history() {
+    let OldDb {
+        mut vault,
+        entry,
+        target,
+        binned,
+        ..
+    } = old_database();
+    let before = secs();
+    // Moved.
+    assert!(vault.move_entry(entry, target).unwrap());
+    // Recycled (a second entry, so that each time is its own).
+    let other = vault
+        .add_entry(root(&vault), NewEntry::new("other"))
+        .unwrap();
+    assert_eq!(vault.delete_entry(other).unwrap(), Deletion::Recycled);
+    // Restored from the bin: a move out of it.
+    assert!(vault.move_entry(binned, target).unwrap());
+
+    let vault = reopen(&vault);
+    let db = raw(&vault);
+    for (what, id) in [("moved", entry), ("recycled", other), ("restored", binned)] {
+        let times = &kentry(&db, id).times;
+        for time in move_times(times) {
+            assert!(time >= before, "{what}: a time was not set to now");
+        }
+        assert!(
+            vault.entry(id).unwrap().history.is_empty(),
+            "{what}: history"
+        );
+    }
+    // The creation time of the entries that existed is untouched.
+    for id in [entry, binned] {
+        assert_eq!(kentry(&db, id).times.creation, Some(at(OLD)));
+    }
+}
+
+#[test]
+fn moving_and_recycling_a_group_set_the_three_times_and_leave_what_is_inside_alone() {
+    let OldDb {
+        mut vault,
+        entry,
+        target,
+        inner,
+        binned_group,
+        ..
+    } = old_database();
+    // Something inside `inner`, with old times, to see that it is not touched.
+    let before = secs();
+    assert!(vault.move_entry(entry, inner).unwrap());
+    let moved_entry_times = move_times(&kentry(&raw(&vault), entry).times);
+    assert!(vault.move_group(inner, target).unwrap());
+    assert_eq!(vault.delete_group(target).unwrap(), Deletion::Recycled);
+    let root = root(&vault);
+    assert!(
+        vault.move_group(binned_group, root).unwrap(),
+        "out of the bin"
+    );
+
+    let vault = reopen(&vault);
+    let db = raw(&vault);
+    for (what, id) in [
+        ("moved", inner),
+        ("recycled", target),
+        ("restored", binned_group),
+    ] {
+        let times = &kgroup(&db, id).times;
+        for time in move_times(times) {
+            assert!(time >= before, "{what}: a time was not set to now");
+        }
+        assert_eq!(times.creation, Some(at(OLD)), "{what}: creation");
+    }
+    // The entry in the moved groups: nothing but its own move touched it.
+    assert_eq!(move_times(&kentry(&db, entry).times), moved_entry_times);
+}
+
+#[test]
+fn updating_sets_the_access_time_with_the_modification_time() {
+    let OldDb {
+        mut vault,
+        entry,
+        target,
+        ..
+    } = old_database();
+    let before = secs();
+    assert!(
+        vault
+            .update_entry(entry, EntryChanges::new().with_notes("changed"))
+            .unwrap()
+    );
+    assert!(
+        vault
+            .update_group(target, GroupChanges::new().with_notes("changed"))
+            .unwrap()
+    );
+    let db = raw(&reopen(&vault));
+    for (what, times) in [
+        ("entry", &kentry(&db, entry).times),
+        ("group", &kgroup(&db, target).times),
+    ] {
+        for time in [times.last_modification, times.last_access] {
+            assert!(time.unwrap().and_utc().timestamp() >= before, "{what}");
+        }
+        assert_eq!(times.location_changed, Some(at(OLD)), "{what}");
+    }
+}
+
+#[test]
+fn restoring_a_version_sets_the_access_time_with_the_modification_time() {
+    let mut db = kdbx::new_database("Restore");
+    let id = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "one");
+        old_times(&mut entry.times);
+        entry.edit_tracking(|e| e.set_unprotected("Title", "two"));
+        old_times(&mut entry.times);
+        entry.id()
+    };
+    let mut vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    let id = EntryId::from_uuid(id.uuid());
+    let before = secs();
+    let version = vault.entry(id).unwrap().history[0].handle();
+    assert!(vault.restore_history(id, version).unwrap());
+    let db = raw(&reopen(&vault));
+    let times = &kentry(&db, id).times;
+    for time in [times.last_modification, times.last_access] {
+        assert!(time.unwrap().and_utc().timestamp() >= before);
+    }
+    assert_eq!(times.creation, Some(at(OLD)));
+    assert_eq!(times.location_changed, Some(at(OLD)));
+}
+
+#[test]
+fn switching_the_recycle_bin_records_the_time() {
+    let OldDb { mut vault, .. } = old_database();
+    let before = secs();
+    assert!(vault.set_recycle_bin_enabled(false));
+    let changed = raw(&reopen(&vault)).meta.recyclebin_changed.unwrap();
+    assert!(changed.and_utc().timestamp() >= before);
+}
+
+#[test]
+fn keepassxc_merges_a_moved_and_a_recycled_entry_without_conflicts() {
+    if !have_keepassxc() {
+        return;
+    }
+    let scratch = Scratch::new("merge");
+    let mut vault = fresh();
+    let target = top(&mut vault, "Target");
+    let moved = add(&mut vault, "Moved");
+    let recycled = add(&mut vault, "Recycled");
+    let base = vault.to_bytes().unwrap();
+    // Time passes between the copy and the changes (times are whole seconds).
+    std::thread::sleep(std::time::Duration::from_millis(2100));
+
+    let merge = |name: &str, newer: &[u8]| {
+        let (old, new) = (
+            scratch.file(&format!("{name}-old.kdbx")),
+            scratch.file(&format!("{name}-new.kdbx")),
+        );
+        std::fs::write(&old, &base).unwrap();
+        std::fs::write(&new, newer).unwrap();
+        let (ok, out, err) = cli(&["merge", "-s"], &old, &[new.to_str().unwrap()]);
+        assert!(ok, "merge failed: {err}");
+        (old, format!("{out}\n{err}"))
+    };
+
+    // What the vault does: KeePassXC takes both as newer than its copy, which is what they are.
+    let mut changed = reopen_from(&base);
+    assert!(changed.move_entry(moved, target).unwrap());
+    assert_eq!(changed.delete_entry(recycled).unwrap(), Deletion::Recycled);
+    let (merged, report) = merge("vault", &changed.to_bytes().unwrap());
+    let report_lower = report.to_lowercase();
+    assert!(
+        !report_lower.contains("conflict"),
+        "KeePassXC reports conflicts:\n{report}"
+    );
+    assert!(
+        !report_lower.contains("older source"),
+        "KeePassXC finds a change older:\n{report}"
+    );
+    for title in ["Moved", "Recycled"] {
+        assert!(
+            report.contains(&format!("Synchronizing from newer source {title}")),
+            "{title} was not taken as a newer change:\n{report}"
+        );
+    }
+    let tree = cli_ok(&["ls", "-R", "-f"], &merged, &[]);
+    assert!(tree.contains("Target/Moved"), "{tree}");
+    assert!(tree.contains("Recycle Bin/Recycled"), "{tree}");
+
+    // The control: the same move made as the first version did it (a history version equal to
+    // the entry, the modification time as it was) is taken as older than KeePassXC's own copy.
+    // (If KeePassXC stopped saying so, this test would no longer prove anything.)
+    let mut db = kdbx::open(&base, &creds()).unwrap();
+    db.entry_mut(kdbx::db::EntryId::from_uuid(moved.uuid()))
+        .unwrap()
+        .track_changes()
+        .move_to(kdbx::db::GroupId::from_uuid(target.uuid()))
+        .unwrap();
+    let (_, report) = merge("control", &kdbx::save(&db, &creds()).unwrap());
+    assert!(
+        report.contains("Synchronizing from older source Moved"),
+        "the control is no longer taken as older, so the check above proves nothing:\n{report}"
+    );
+}
+
+/// A vault from bytes made with [`creds`].
+fn reopen_from(bytes: &[u8]) -> Vault {
+    Vault::from_bytes(bytes, &creds()).unwrap()
+}
+
+// ---- one-time passwords --------------------------------------------------------------------
+
+/// The text of the entry's `otp` field in the saved file.
+fn stored_otp(vault: &Vault, id: EntryId) -> String {
+    kentry(&raw(vault), id)
+        .fields
+        .get("otp")
+        .expect("an otp field")
+        .get()
+        .clone()
+}
+
+/// The code the vault computes for the entry at `unix_seconds`.
+fn code_at(vault: &Vault, id: EntryId, unix_seconds: u64) -> String {
+    vault
+        .totp_at(id, unix_seconds)
+        .unwrap()
+        .expect("a one-time password")
+        .code()
+        .to_owned()
+}
+
+#[test]
+fn a_bare_secret_is_stored_as_the_uri_keepassxc_writes() {
+    let mut vault = fresh();
+    let named = vault
+        .add_entry(
+            root(&vault),
+            NewEntry::new("My Site")
+                .with_user_name("me@example.com")
+                .with_totp("jbsw y3dp ehpk 3pxp"),
+        )
+        .unwrap();
+    // No title and no user name: KeePassXC's own stand-ins.
+    let bare = vault.add_entry(root(&vault), NewEntry::new("")).unwrap();
+    vault
+        .update_entry(
+            bare,
+            EntryChanges::new().with_totp(TotpChange::Set("GEZDGNBVGY3Q====".into())),
+        )
+        .unwrap();
+    // The label is the title and user name as the same update leaves them.
+    let relabelled = add(&mut vault, "Before");
+    vault
+        .update_entry(
+            relabelled,
+            EntryChanges::new()
+                .with_title("A&B Ünï")
+                .with_user_name("x y")
+                .with_totp(TotpChange::Set("JBSWY3DPEHPK3PXP".into())),
+        )
+        .unwrap();
+
+    let mut vault = reopen(&vault);
+    assert_eq!(
+        stored_otp(&vault, named),
+        "otpauth://totp/My%20Site:me%40example.com?secret=JBSWY3DPEHPK3PXP&period=30&digits=6\
+         &algorithm=SHA1&issuer=My%20Site"
+    );
+    assert_eq!(
+        stored_otp(&vault, bare),
+        "otpauth://totp/KeePassXC:none?secret=GEZDGNBVGY3Q&period=30&digits=6&algorithm=SHA1\
+         &issuer=KeePassXC"
+    );
+    assert_eq!(
+        stored_otp(&vault, relabelled),
+        "otpauth://totp/A%26B%20%C3%9Cn%C3%AF:x%20y?secret=JBSWY3DPEHPK3PXP&period=30&digits=6\
+         &algorithm=SHA1&issuer=A%26B%20%C3%9Cn%C3%AF"
+    );
+    // It is protected in the file, and the vault reads the same codes as from the bare secret.
+    assert!(
+        kentry(&raw(&vault), named)
+            .fields
+            .get("otp")
+            .unwrap()
+            .is_protected()
+    );
+    let plain =
+        vault::TotpConfig::from_fields(|name| (name == "otp").then_some("JBSWY3DPEHPK3PXP"))
+            .unwrap()
+            .unwrap();
+    for time in [59, 1_111_111_109, 2_000_000_000] {
+        assert_eq!(code_at(&vault, named, time), plain.code_at(time).code());
+        assert_eq!(
+            code_at(&vault, relabelled, time),
+            plain.code_at(time).code()
+        );
+    }
+    // Setting the same secret again is no change.
+    assert!(
+        !vault
+            .update_entry(
+                named,
+                EntryChanges::new().with_totp(TotpChange::Set("JBSWY3DPEHPK3PXP".into()))
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn the_other_shapes_of_a_one_time_password_are_stored_as_given() {
+    let mut vault = fresh();
+    let shapes = [
+        "otpauth://totp/Example:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8&period=60&issuer=Example",
+        "otpauth://totp?secret=JBSWY3DPEHPK3PXP",
+        "steam://JBSWY3DPEHPK3PXP",
+        "key=JBSWY3DPEHPK3PXP&size=6&step=30&otpHashMode=Sha1&type=Totp",
+    ];
+    for shape in shapes {
+        let added = vault
+            .add_entry(root(&vault), NewEntry::new("t").with_totp(shape))
+            .unwrap();
+        let updated = add(&mut vault, "u");
+        vault
+            .update_entry(
+                updated,
+                EntryChanges::new().with_totp(TotpChange::Set(shape.into())),
+            )
+            .unwrap();
+        let vault = reopen(&vault);
+        assert_eq!(stored_otp(&vault, added), shape);
+        assert_eq!(stored_otp(&vault, updated), shape);
+    }
+}
+
+/// An entry the way KeePass 2 keeps a one-time password, with a legacy pair next to it.
+fn entry_with_every_otp_field() -> (Vault, EntryId, EntryId) {
+    let mut db = kdbx::new_database("Otp");
+    let mut make = |title: &str| {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", title);
+        entry.set_protected("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP");
+        entry.set_protected("TimeOtp-Secret", "plain");
+        entry.set_unprotected("TimeOtp-Length", "8");
+        entry.set_unprotected("TimeOtp-Period", "60");
+        entry.set_unprotected("TimeOtp-Algorithm", "HMAC-SHA-256");
+        entry.set_protected("TOTP Seed", "JBSWY3DPEHPK3PXP");
+        entry.set_unprotected("TOTP Settings", "30;8");
+        entry.set_unprotected("Keep", "this");
+        EntryId::from_uuid(entry.id().uuid())
+    };
+    let (set, clear) = (make("set"), make("clear"));
+    let vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    (vault, set, clear)
+}
+
+#[test]
+fn setting_or_clearing_a_one_time_password_removes_every_other_field_of_one() {
+    let (mut vault, set, clear) = entry_with_every_otp_field();
+    vault
+        .update_entry(
+            set,
+            EntryChanges::new().with_totp(TotpChange::Set("GEZDGNBVGY3TQOJQ".into())),
+        )
+        .unwrap();
+    vault
+        .update_entry(clear, EntryChanges::new().with_totp(TotpChange::Clear))
+        .unwrap();
+    let vault = reopen(&vault);
+    let db = raw(&vault);
+    let names = |id| -> Vec<String> { kentry(&db, id).fields.keys().cloned().collect() };
+    assert_eq!(names(set), ["Title", "Keep", "otp"]);
+    assert_eq!(names(clear), ["Title", "Keep"]);
+    assert_eq!(vault.totp_at(set, 59).unwrap().unwrap().digits(), 6);
+    assert!(vault.totp_at(clear, 59).unwrap().is_none());
+}
+
+#[test]
+fn keepassxc_gives_the_codes_the_vault_gives_for_what_it_stored() {
+    if !have_keepassxc() {
+        return;
+    }
+    let scratch = Scratch::new("totp");
+    let path = scratch.file("totp.kdbx");
+    let mut vault = fresh();
+    let secret_7_bytes = "GEZDGNBVGY3Q";
+    let cases = [
+        ("bare", "JBSWY3DPEHPK3PXP"),
+        ("spaced", "jbsw y3dp ehpk 3pxp"),
+        ("seven bytes", secret_7_bytes),
+        ("lower", "gezdgnbvgy3tqojq"),
+        (
+            "sha256 8 digits 60 s",
+            "otpauth://totp/Example:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA256&digits=8&period=60&issuer=Example",
+        ),
+        (
+            "sha512 7 digits 45 s",
+            "otpauth://totp/Example:me?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&algorithm=SHA512&digits=7&period=45",
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (title, otp) in cases {
+        // Once added, once set by an update, as the two paths are not the same code.
+        let added = vault
+            .add_entry(
+                root(&vault),
+                NewEntry::new(format!("added {title}"))
+                    .with_user_name("me")
+                    .with_totp(otp),
+            )
+            .unwrap();
+        let updated = add(&mut vault, &format!("updated {title}"));
+        vault
+            .update_entry(
+                updated,
+                EntryChanges::new().with_totp(TotpChange::Set(otp.into())),
+            )
+            .unwrap();
+        ids.push((format!("added {title}"), added));
+        ids.push((format!("updated {title}"), updated));
+    }
+    let vault = reopen(&vault);
+    std::fs::write(&path, vault.to_bytes().unwrap()).unwrap();
+
+    // `keepassxc-cli show -t` can only say what the code is now, so the vault's code is taken for
+    // the same moment, and tried again when a period went by between the two.
+    for (title, id) in &ids {
+        let mut matched = false;
+        for _attempt in 0..5 {
+            let period = vault.totp_at(*id, 0).unwrap().unwrap().period();
+            let start = u64::try_from(secs()).unwrap();
+            let shown = cli_ok(&["show", "-t"], &path, &[title]);
+            let end = u64::try_from(secs()).unwrap();
+            if start / period != end / period {
+                continue;
+            }
+            let expected = code_at(&vault, *id, start);
+            assert_eq!(shown.trim(), expected, "{title}");
+            matched = true;
+            break;
+        }
+        assert!(matched, "{title}: no attempt fell inside one period");
+    }
+}
+
+// ---- duplicates and restores ---------------------------------------------------------------
+
+/// The built-in icon number stored next to the entry's custom icon: found by taking the custom
+/// icon out of a copy of the saved database, which makes the entry fall back to it.
+fn fallback_of(vault: &Vault, id: EntryId) -> Option<usize> {
+    let mut db = raw(vault);
+    let kid = kdbx::db::EntryId::from_uuid(id.uuid());
+    let icon = match db.entry(kid).unwrap().icon() {
+        Some(kdbx::db::Icon::Custom(icon)) => *icon,
+        other => panic!("no custom icon: {other:?}"),
+    };
+    db.custom_icon_mut(icon).unwrap().remove();
+    match db.entry(kid).unwrap().icon() {
+        Some(kdbx::db::Icon::BuiltIn(index)) => Some(*index),
+        _ => None,
+    }
+}
+
+/// An entry with custom data, Auto-Type associations, a custom icon with the built-in number 12
+/// next to it, colours and an attachment. The vault cannot make those, so `kdbx` does.
+fn rich_entry() -> (Vault, EntryId) {
+    use kdbx::db::{
+        AutoType, AutoTypeAssociation, CustomDataItem, CustomDataValue, DataTransferObfuscation,
+        Value,
+    };
+    let mut db = kdbx::new_database("Rich");
+    let id = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "Rich");
+        entry.set_protected("Password", "rich-password");
+        entry.set_icon_builtin(12);
+        entry.set_icon_custom_new(b"not really an image".to_vec());
+        entry.custom_data.insert(
+            "plugin-key".into(),
+            CustomDataItem {
+                value: Some(CustomDataValue::String("plugin value".into())),
+                last_modification_time: Some(at(OLD)),
+            },
+        );
+        entry.autotype = Some(AutoType {
+            enabled: true,
+            default_sequence: Some("{USERNAME}{TAB}{PASSWORD}{ENTER}".into()),
+            data_transfer_obfuscation: DataTransferObfuscation::UseClipboard,
+            associations: vec![
+                AutoTypeAssociation {
+                    window: "Firefox*".into(),
+                    sequence: "{PASSWORD}{ENTER}".into(),
+                },
+                AutoTypeAssociation {
+                    window: "*Bank*".into(),
+                    sequence: String::new(),
+                },
+            ],
+        });
+        entry.override_url = Some("cmd://open {URL}".into());
+        entry.add_attachment("a.txt", Value::protected(b"hello".to_vec()));
+        EntryId::from_uuid(entry.id().uuid())
+    };
+    let vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    (vault, id)
+}
+
+#[test]
+fn a_duplicate_keeps_custom_data_auto_type_associations_and_the_custom_icon_with_its_number() {
+    let (mut vault, id) = rich_entry();
+    assert_eq!(fallback_of(&vault, id), Some(12), "the sample is as meant");
+    let copy = vault.duplicate_entry(id).unwrap();
+    let vault = reopen(&vault);
+    let db = raw(&vault);
+    let (a, b) = (kentry(&db, id), kentry(&db, copy));
+    assert_eq!(b.custom_data, a.custom_data);
+    assert!(!b.custom_data.is_empty());
+    assert_eq!(b.autotype, a.autotype);
+    assert_eq!(b.autotype.as_ref().unwrap().associations.len(), 2);
+    assert_eq!(b.override_url, a.override_url);
+    // The same custom icon (not a second one), and the number next to it, on both.
+    assert_eq!(b.icon(), a.icon());
+    assert!(matches!(b.icon(), Some(kdbx::db::Icon::Custom(_))));
+    assert_eq!(db.num_custom_icons(), 1);
+    assert_eq!(fallback_of(&vault, id), Some(12));
+    assert_eq!(fallback_of(&vault, copy), Some(12));
+    assert_eq!(
+        vault.entry(copy).unwrap().attachments,
+        vault.entry(id).unwrap().attachments
+    );
+    assert_eq!(vault.entry(copy).unwrap().summary.title, "Rich - Clone");
+}
+
+#[test]
+fn a_duplicate_of_an_entry_with_a_protected_title_keeps_it_protected() {
+    let mut db = kdbx::new_database("Protected");
+    let id = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_protected("Title", "Hidden title");
+        EntryId::from_uuid(entry.id().uuid())
+    };
+    let mut vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    let copy = vault.duplicate_entry(id).unwrap();
+    let vault = reopen(&vault);
+    let title = kentry(&raw(&vault), copy)
+        .fields
+        .get("Title")
+        .unwrap()
+        .clone();
+    assert!(title.is_protected());
+    assert_eq!(title.get(), "Hidden title - Clone");
+}
+
+#[test]
+fn a_restored_version_keeps_its_custom_icon_with_the_number_next_to_it() {
+    let (mut vault, id) = rich_entry();
+    vault
+        .update_entry(id, EntryChanges::new().with_title("Edited"))
+        .unwrap();
+    vault
+        .update_entry(id, EntryChanges::new().with_icon(Icon::BuiltIn(3)))
+        .unwrap();
+    assert_eq!(vault.entry(id).unwrap().summary.icon, Icon::BuiltIn(3));
+    let first = vault.entry(id).unwrap().history[0].handle();
+    assert!(vault.restore_history(id, first).unwrap());
+    let vault = reopen(&vault);
+    let view = vault.entry(id).unwrap();
+    assert_eq!(view.summary.title, "Rich");
+    assert!(matches!(view.summary.icon, Icon::Custom(_)));
+    assert_eq!(fallback_of(&vault, id), Some(12));
+    assert_eq!(raw(&vault).num_custom_icons(), 1);
+    // Custom data, Auto-Type and the attachment came back with it.
+    let db = raw(&vault);
+    let entry = kentry(&db, id);
+    assert!(entry.custom_data.contains_key("plugin-key"));
+    assert_eq!(entry.autotype.as_ref().unwrap().associations.len(), 2);
+    assert_eq!(view.attachments.len(), 1);
+}
+
+#[test]
+fn the_input_types_print_which_slots_are_set_and_never_what_they_hold() {
+    let new = NewEntry::new("the-title")
+        .with_user_name("the-user")
+        .with_password("the-password")
+        .with_url("https://the-url.example")
+        .with_notes("the-notes")
+        .with_tags(["the-tag"])
+        .with_field(NewField::new("the-field-name", "the-field-value", false))
+        .with_totp("JBSWY3DPEHPK3PXP");
+    let changes = EntryChanges::new()
+        .with_title("the-title")
+        .with_user_name("the-user")
+        .with_password("the-password")
+        .with_url("https://the-url.example")
+        .with_notes("the-notes")
+        .with_tags(["the-tag"])
+        .with_totp(TotpChange::Set("JBSWY3DPEHPK3PXP".into()))
+        .set_field(NewField::new("the-field-name", "the-field-value", false))
+        .remove_field("the-removed-name");
+    let group = NewGroup::new("the-group").with_notes("the-group-notes");
+    let group_changes = GroupChanges::new()
+        .with_name("the-group")
+        .with_notes("the-group-notes")
+        .with_tags(["the-tag"]);
+    let field = NewField::new("the-field-name", "the-field-value", true);
+    for (what, text) in [
+        ("NewEntry", format!("{new:?} {new:#?}")),
+        ("EntryChanges", format!("{changes:?} {changes:#?}")),
+        ("NewGroup", format!("{group:?} {group:#?}")),
+        (
+            "GroupChanges",
+            format!("{group_changes:?} {group_changes:#?}"),
+        ),
+        ("NewField", format!("{field:?} {field:#?}")),
+    ] {
+        for secret in [
+            "the-title",
+            "the-user",
+            "the-password",
+            "the-url",
+            "the-notes",
+            "the-tag",
+            "the-field-value",
+            "the-group",
+            "JBSWY3",
+            "the-removed-name",
+        ] {
+            assert!(!text.contains(secret), "{what} prints {secret}: {text}");
+        }
+    }
+    // Which slots are set is shown.
+    let shown = format!("{changes:?}");
+    assert!(
+        shown.contains("title: <set>") && shown.contains("icon: None"),
+        "{shown}"
+    );
+    let shown = format!("{:?}", EntryChanges::new());
+    assert!(shown.contains("title: <none>"), "{shown}");
+    assert!(format!("{new:?}").contains("password: <set>"));
+}
+
+#[test]
+fn restored_attachments_are_copies_in_the_pool() {
+    // The fork cannot point an entry at a pool item that one of its versions uses, so a restore
+    // adds the version's data to the pool again. This pins that down, so that a fork that can do
+    // better is noticed (and `restore_history`'s documentation changed).
+    let mut db = kdbx::new_database("Pool");
+    let id = db
+        .root_mut()
+        .add_entry()
+        .edit(|e| {
+            e.set_unprotected("Title", "with");
+            e.add_attachment("a.txt", kdbx::db::Value::unprotected(b"hello".to_vec()));
+        })
+        .id();
+    db.entry_mut(id).unwrap().edit_tracking(|e| {
+        e.set_unprotected("Title", "without");
+        e.as_mut().remove_attachment_by_name("a.txt");
+    });
+    let id = EntryId::from_uuid(id.uuid());
+    let mut vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    assert_eq!(raw(&vault).num_attachments(), 1);
+    let old = vault.entry(id).unwrap().history[0].handle();
+    assert!(vault.restore_history(id, old).unwrap());
+    assert_eq!(raw(&vault).num_attachments(), 2);
 }

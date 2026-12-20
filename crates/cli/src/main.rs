@@ -40,7 +40,8 @@ Exit codes:
      the system clock being set before 1970, and the reader of the output closing the pipe
      before a single line was delivered (as `| true` does; nothing is printed then)
   2  usage error (bad arguments or options, --no-password without --key-file, a malformed
-     escape in an entry path, a KEEDEX_PASSWORD that is not valid UTF-8)
+     escape in an entry path, a KEEDEX_PASSWORD that is not valid UTF-8, text with a control
+     character a database cannot store)
   3  wrong password or key file (any file is accepted as a key file, so one that is not the
      right one gives this too)
   4  the database or key file cannot be read, or the database is damaged, or asks for more than
@@ -277,12 +278,10 @@ impl From<Error> for Failure {
             | Error::NoPath
             | Error::SaveVerification { .. }
             | Error::SaveMismatch { .. } => exit::OTHER,
-            // Editing: a request the vault refuses (this CLI has no editing commands yet).
-            Error::InvalidFieldName(_)
-            | Error::InvalidMove(_)
-            | Error::CannotDeleteRoot
-            | Error::InvalidIcon
-            | Error::InvalidTime(_) => exit::OTHER,
+            // A text the file cannot hold is bad input, like a malformed argument.
+            Error::InvalidText { .. } => exit::USAGE,
+            // Everything else, among it the requests the vault refuses when editing (this CLI
+            // has no editing commands yet).
             _ => exit::OTHER,
         };
         let mut message = error.to_string();
@@ -1297,6 +1296,17 @@ mod tests {
             exit::NOT_FOUND
         );
         assert_eq!(code(Error::Save("x".into())), exit::OTHER);
+        // Input the file cannot hold is a bad argument; the other editing refusals are failures.
+        assert_eq!(
+            code(Error::InvalidText {
+                what: vault::TextInput::Notes
+            }),
+            exit::USAGE
+        );
+        assert_eq!(
+            code(Error::InvalidMove(vault::MoveError::Root)),
+            exit::OTHER
+        );
         for error in [
             Error::FileChanged,
             Error::FileExists,

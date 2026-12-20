@@ -2,6 +2,8 @@
 //! history settings are with the operations they govern, in `groups.rs` and `history.rs`.)
 
 use crate::edit::now;
+use crate::error::Result;
+use crate::text::{TextInput, check_text};
 use crate::vault::Vault;
 
 impl Vault {
@@ -13,15 +15,21 @@ impl Vault {
 
     /// Rename the database (its metadata name; the root group keeps its own name) and record the
     /// time. Returns `false`, touching nothing, when it already has this name.
-    pub fn rename_database(&mut self, name: &str) -> bool {
+    ///
+    /// Errors, with nothing changed: [`Error::InvalidText`] when the name holds a character a
+    /// file cannot store.
+    ///
+    /// [`Error::InvalidText`]: crate::Error::InvalidText
+    pub fn rename_database(&mut self, name: &str) -> Result<bool> {
+        check_text(name, TextInput::DatabaseName)?;
         if self.database_name() == name {
-            return false;
+            return Ok(false);
         }
         let when = now();
         let meta = &mut self.db_mut().meta;
         meta.database_name = Some(name.to_owned());
         meta.database_name_changed = Some(when);
-        true
+        Ok(true)
     }
 
     /// The user name that new entries are meant to start with (empty when there is none).
@@ -31,14 +39,20 @@ impl Vault {
 
     /// Set the default user name and record the time. Returns `false`, touching nothing, when it
     /// already is this.
-    pub fn set_default_user_name(&mut self, user_name: &str) -> bool {
+    ///
+    /// Errors, with nothing changed: [`Error::InvalidText`] when the name holds a character a
+    /// file cannot store.
+    ///
+    /// [`Error::InvalidText`]: crate::Error::InvalidText
+    pub fn set_default_user_name(&mut self, user_name: &str) -> Result<bool> {
+        check_text(user_name, TextInput::DefaultUserName)?;
         if self.default_user_name() == user_name {
-            return false;
+            return Ok(false);
         }
         let when = now();
         let meta = &mut self.db_mut().meta;
         meta.default_username = Some(user_name.to_owned());
         meta.default_username_changed = Some(when);
-        true
+        Ok(true)
     }
 }

@@ -434,6 +434,85 @@ fn from_otp_field(otp: &str) -> Result<TotpConfig, TotpError> {
     )
 }
 
+/// The canonical base32 form of `otp` (upper case, no spaces or padding) when it is a bare
+/// secret, the last shape [`from_otp_field`] tries; `None` when it is an `otpauth://` URI, a
+/// `steam://` secret or a KeeOtp query string, which are stored as they are.
+pub(crate) fn canonical_bare_secret(otp: &str) -> Result<Option<Zeroizing<String>>, TotpError> {
+    let otp = otp.trim();
+    if strip_prefix_ci(otp, "otpauth://").is_some()
+        || strip_prefix_ci(otp, "steam://").is_some()
+        || has_key_item(otp)
+    {
+        return Ok(None);
+    }
+    Ok(Some(encode_base32(&decode_base32(otp)?)))
+}
+
+/// The URI KeePassXC 2.7 writes for an entry set up with default settings
+/// (`otpauth://totp/%1:%2?secret=%3&period=%4&digits=%5&issuer=%1`, from its own binary), with
+/// the hash algorithm spelled out: `otpauth://totp/<title>:<user name>?secret=<secret>&period=30&
+/// digits=6&algorithm=SHA1&issuer=<title>`. Title and user name are percent-encoded; when empty,
+/// KeePassXC's `KeePassXC` and `none` stand in. `secret` is canonical base32.
+pub(crate) fn default_uri(secret: &str, title: &str, user_name: &str) -> Zeroizing<String> {
+    let issuer = percent_encode(if title.is_empty() { "KeePassXC" } else { title });
+    let account = percent_encode(if user_name.is_empty() {
+        "none"
+    } else {
+        user_name
+    });
+    let mut uri = Zeroizing::new(String::new());
+    uri.push_str("otpauth://totp/");
+    uri.push_str(&issuer);
+    uri.push(':');
+    uri.push_str(&account);
+    uri.push_str("?secret=");
+    uri.push_str(secret);
+    uri.push_str("&period=30&digits=6&algorithm=SHA1&issuer=");
+    uri.push_str(&issuer);
+    uri
+}
+
+/// Percent-encode everything but the unreserved characters of RFC 3986, as Qt's
+/// `QUrl::toPercentEncoding` does. In a buffer that is wiped on drop: a title can be protected.
+fn percent_encode(text: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(text.len()));
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => {
+                const HEX: &[u8; 16] = b"0123456789ABCDEF";
+                out.push('%');
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 15)]));
+            }
+        }
+    }
+    out
+}
+
+/// Base32 (RFC 4648 alphabet, upper case) without padding.
+fn encode_base32(bytes: &[u8]) -> Zeroizing<String> {
+    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    let mut out = Zeroizing::new(String::with_capacity(bytes.len() * 8 / 5 + 1));
+    let mut acc: u32 = 0;
+    let mut have: u32 = 0;
+    for &byte in bytes {
+        acc = (acc << 8) | u32::from(byte);
+        have += 8;
+        while have >= 5 {
+            have -= 5;
+            out.push(char::from(ALPHABET[((acc >> have) & 31) as usize]));
+        }
+        acc &= (1 << have) - 1;
+    }
+    if have > 0 {
+        out.push(char::from(ALPHABET[((acc << (5 - have)) & 31) as usize]));
+    }
+    out
+}
+
 /// `rest` is everything after `otpauth://`: `totp/label?query`, or `totp?query`.
 fn from_otpauth(rest: &str) -> Result<TotpConfig, TotpError> {
     // The type ends at the first `/` or `?`, whichever comes first.
@@ -1735,5 +1814,73 @@ mod tests {
         let printed = format!("{c:?} {c:#?}");
         assert!(!printed.contains("94287082"), "{printed}");
         assert!(printed.contains("period") && printed.contains("seconds_remaining"));
+    }
+
+    #[test]
+    fn base32_encoding_matches_rfc_4648_without_padding() {
+        for (plain, encoded) in [
+            ("f", "MY"),
+            ("fo", "MZXQ"),
+            ("foo", "MZXW6"),
+            ("foob", "MZXW6YQ"),
+            ("fooba", "MZXW6YTB"),
+            ("foobar", "MZXW6YTBOI"),
+        ] {
+            assert_eq!(encode_base32(plain.as_bytes()).as_str(), encoded);
+            assert_eq!(decode_base32(encoded).unwrap().as_slice(), plain.as_bytes());
+        }
+        // Every length round-trips.
+        let bytes: Vec<u8> = (0..40u8).map(|i| i.wrapping_mul(37)).collect();
+        for n in 1..=bytes.len() {
+            let encoded = encode_base32(&bytes[..n]);
+            assert_eq!(decode_base32(&encoded).unwrap().as_slice(), &bytes[..n]);
+        }
+    }
+
+    #[test]
+    fn only_a_bare_secret_is_made_canonical() {
+        let canonical = |text: &str| canonical_bare_secret(text).unwrap().map(|s| s.to_string());
+        assert_eq!(
+            canonical("jbsw y3dp-ehpk 3pxp==").as_deref(),
+            Some("JBSWY3DPEHPK3PXP")
+        );
+        assert_eq!(
+            canonical("  GEZDGNBVGY3Q====\n").as_deref(),
+            Some("GEZDGNBVGY3Q")
+        );
+        for other in [
+            "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP",
+            "OTPAUTH://totp/x?secret=JBSWY3DPEHPK3PXP",
+            "steam://JBSWY3DPEHPK3PXP",
+            "key=JBSWY3DPEHPK3PXP&size=6",
+        ] {
+            assert_eq!(canonical(other), None, "{other}");
+        }
+        assert!(canonical_bare_secret("not base32 !").is_err());
+        assert!(canonical_bare_secret("   ").is_err());
+    }
+
+    #[test]
+    fn the_default_uri_reads_back_as_the_same_configuration() {
+        let uri = default_uri("JBSWY3DPEHPK3PXP", "Ex ample/ü", "me@x");
+        assert_eq!(
+            uri.as_str(),
+            "otpauth://totp/Ex%20ample%2F%C3%BC:me%40x?secret=JBSWY3DPEHPK3PXP&period=30&digits=6\
+             &algorithm=SHA1&issuer=Ex%20ample%2F%C3%BC"
+        );
+        let read = TotpConfig::from_fields(|name| (name == "otp").then_some(uri.as_str()))
+            .unwrap()
+            .unwrap();
+        let plain = TotpConfig::from_fields(|name| (name == "otp").then_some("JBSWY3DPEHPK3PXP"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read.code_at(1_234_567_890).code(),
+            plain.code_at(1_234_567_890).code()
+        );
+        assert_eq!(
+            (read.digits(), read.period(), read.algorithm()),
+            (6, 30, Algorithm::Sha1)
+        );
     }
 }

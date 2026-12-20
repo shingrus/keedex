@@ -13,8 +13,14 @@
 //!   database. One call to [`Vault::update_entry`] is one tracked edit, so it adds at most one
 //!   history version however many fields change.
 //! - Times are Unix seconds in the public API and seconds in the file; "now" comes from [`now`].
+//! - Every text that comes in goes through [`check_text`] before anything else: a character a KDBX
+//!   file cannot hold (see `text.rs`) is refused with [`Error::InvalidText`].
+//! - Changing an entry's modification time also sets its access time, and moving an entry or a
+//!   group (including recycling it, and taking it out of the bin) sets location-changed,
+//!   modification and access time to now and adds no history version, as KeePassXC 2.7.10 does.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use chrono::NaiveDateTime;
 use kdbx::db::{self, Entry, Value, fields};
@@ -26,6 +32,7 @@ use crate::model::{BUILT_IN_ICON_COUNT, Icon};
 use crate::read::{DEFAULT_ENTRY_ICON, clean_tags, icon as read_icon};
 use crate::reveal::FieldRef;
 use crate::secret::Secret;
+use crate::text::{TextInput, check_text};
 use crate::totp::TotpConfig;
 use crate::vault::Vault;
 
@@ -48,6 +55,14 @@ pub(crate) fn from_unix(seconds: i64) -> Result<NaiveDateTime> {
     chrono::DateTime::from_timestamp(seconds, 0)
         .map(|time| time.naive_utc())
         .ok_or(Error::InvalidTime(seconds))
+}
+
+/// The times of an item that was moved (to another group, into or out of the recycle bin), as
+/// KeePassXC 2.7.10 sets them: location-changed, modification and access time are now.
+pub(crate) fn mark_moved(times: &mut db::Times, when: NaiveDateTime) {
+    times.location_changed = Some(when);
+    times.last_modification = Some(when);
+    times.last_access = Some(when);
 }
 
 /// An icon that has been checked against the database.
@@ -86,17 +101,33 @@ pub(crate) fn normalize_tags(tags: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// A custom field name the vault does not accept in input: empty or blank, a standard field's
-/// name, or one the one-time password code treats specially. Those are written only through
-/// their own slots (the standard fields and [`TotpChange`]).
-fn check_custom_name(name: &str) -> Result<()> {
-    let reserved = name.trim().is_empty()
+/// Whether a name is one the vault never sets or removes as a custom field: empty or blank, a
+/// standard field's name, or one the one-time password code treats specially. Those are written
+/// only through their own slots (the standard fields and [`TotpChange`]).
+fn is_reserved_name(name: &str) -> bool {
+    name.trim().is_empty()
         || fields::KNOWN_FIELDS.contains(&name)
         || crate::read::is_always_hidden(name)
         || name == "TOTP Settings"
         || name.starts_with("TimeOtp-")
-        || name.starts_with("HmacOtp-");
-    if reserved {
+        || name.starts_with("HmacOtp-")
+}
+
+/// A custom field name the vault does not accept to be set: a reserved one, or one with
+/// whitespace at its start or end (clients trim names, so it would not read back as it was
+/// written).
+fn check_custom_name(name: &str) -> Result<()> {
+    if is_reserved_name(name) || name != name.trim() {
+        Err(Error::InvalidFieldName(name.to_owned()))
+    } else {
+        Ok(())
+    }
+}
+
+/// A name to be removed: not a reserved one, exactly as for setting. (Whitespace at its ends is
+/// not refused: a field of such a name that another client wrote can be removed.)
+fn check_removable_name(name: &str) -> Result<()> {
+    if is_reserved_name(name) {
         Err(Error::InvalidFieldName(name.to_owned()))
     } else {
         Ok(())
@@ -111,6 +142,21 @@ fn check_custom_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<()
         if !seen.insert(name) {
             return Err(Error::InvalidFieldName(name.to_owned()));
         }
+    }
+    Ok(())
+}
+
+/// Every tag storable.
+pub(crate) fn check_tags(tags: &[String]) -> Result<()> {
+    tags.iter()
+        .try_for_each(|tag| check_text(tag, TextInput::Tag))
+}
+
+/// The custom fields to be set: storable names and values.
+fn check_new_fields(new: &[NewField]) -> Result<()> {
+    for field in new {
+        check_text(&field.name, TextInput::FieldName)?;
+        check_text(field.value.expose(), TextInput::FieldValue)?;
     }
     Ok(())
 }
@@ -137,13 +183,37 @@ fn value_of(text: &str, protected: bool) -> Value<String> {
     }
 }
 
-/// Check a one-time password value the way the reader will read it.
-fn check_totp(value: &Secret) -> Result<()> {
+/// What to store in the `otp` field for a one-time password value the caller gave, after
+/// checking it the way the reader will read it ([`Error::Totp`] if it cannot be used).
+///
+/// A bare base32 secret is not stored as typed: KeePassXC does not read it back as a one-time
+/// password. It is stored as the `otpauth://` URI KeePassXC itself writes (see
+/// [`crate::totp::default_uri`]), with the title and user name as label. Every other shape (an
+/// `otpauth://` URI, `steam://`, the KeeOtp query string) is stored as given.
+fn stored_otp(value: &Secret, title: &str, user_name: &str) -> Result<Zeroizing<String>> {
+    check_text(value.expose(), TextInput::OneTimePassword)?;
     match TotpConfig::from_fields(|name| (name == fields::OTP).then(|| value.expose()))? {
-        Some(_) => Ok(()),
+        Some(_) => {}
         // A blank value is no configuration at all, which is not what `Set` asks for.
-        None => Err(crate::totp::TotpError::EmptySecret.into()),
+        None => return Err(crate::totp::TotpError::EmptySecret.into()),
     }
+    Ok(match crate::totp::canonical_bare_secret(value.expose())? {
+        Some(secret) => crate::totp::default_uri(&secret, title, user_name),
+        None => Zeroizing::new(value.expose().to_owned()),
+    })
+}
+
+/// The fields a one-time password can be kept in besides `otp`, which setting or clearing one
+/// removes: the legacy KeePassXC pair and KeePass 2's `TimeOtp-*`.
+fn other_otp_fields(entry: &Entry) -> Vec<String> {
+    entry
+        .fields
+        .keys()
+        .filter(|name| {
+            *name == "TOTP Seed" || *name == "TOTP Settings" || name.starts_with("TimeOtp-")
+        })
+        .cloned()
+        .collect()
 }
 
 // ---- input types ---------------------------------------------------------------------------
@@ -151,8 +221,9 @@ fn check_totp(value: &Secret) -> Result<()> {
 /// A custom field to set: its name, its value and whether the file protects the value.
 ///
 /// The name must not be empty, one of the five standard fields or one of the one-time password
-/// fields (see [`Error::InvalidFieldName`]).
-#[derive(Debug, Clone)]
+/// fields, and must not start or end with whitespace (see [`Error::InvalidFieldName`]). `Debug`
+/// prints the name, never the value.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct NewField {
     pub name: String,
@@ -160,6 +231,16 @@ pub struct NewField {
     /// Whether the value is stored protected (like a password: hidden by the read model and
     /// wiped when the vault is locked).
     pub protected: bool,
+}
+
+impl fmt::Debug for NewField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewField")
+            .field("name", &self.name)
+            .field("value", &"***")
+            .field("protected", &self.protected)
+            .finish()
+    }
 }
 
 impl NewField {
@@ -188,20 +269,29 @@ pub enum ExpiryChange {
 pub enum TotpChange {
     /// Use this value, in any shape the reader accepts for the `otp` field: an `otpauth://totp/`
     /// URI, a `steam://` secret, a bare base32 secret and so on (see [`TotpConfig`]). It is
-    /// checked first ([`Error::Totp`] if the reader could not use it), then stored protected in
-    /// the `otp` field, and the legacy `TOTP Seed` and `TOTP Settings` fields are removed so
-    /// that it takes effect, as KeePassXC does.
+    /// checked first ([`Error::Totp`] if the reader could not use it).
+    ///
+    /// What is stored, protected, in the `otp` field: an `otpauth://` URI (or `steam://`, or
+    /// KeeOtp) as given; a bare base32 secret (in any case, with spaces) as the URI KeePassXC
+    /// writes for an entry set up with default settings, `otpauth://totp/<title>:<user
+    /// name>?secret=<BASE32>&period=30&digits=6&algorithm=SHA1&issuer=<title>` (title and user
+    /// name percent-encoded; KeePassXC's own defaults `KeePassXC` and `none` when they are empty),
+    /// because KeePassXC does not read a bare secret as a one-time password. The legacy `TOTP
+    /// Seed` and `TOTP Settings` fields and KeePass 2's `TimeOtp-*` fields are removed so that it
+    /// takes effect, as KeePassXC does.
     Set(Secret),
     /// Remove the one-time password configuration: the `otp`, `TOTP Seed`, `TOTP Settings` and
-    /// `TimeOtp-Secret*` fields.
+    /// all `TimeOtp-*` fields.
     Clear,
 }
 
 /// An entry to add; see [`Vault::add_entry`].
 ///
 /// Build it with [`NewEntry::new`] and the `with_` methods, or set the public fields after
-/// `new`. The password is a [`Secret`], wiped when dropped.
-#[derive(Debug, Clone)]
+/// `new`. The password is a [`Secret`], wiped when dropped. `Debug` says which slots are set and
+/// how many tags and fields there are, never what any of them holds (the database may protect
+/// the title, user name, URL and notes).
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct NewEntry {
     pub title: String,
@@ -220,6 +310,24 @@ pub struct NewEntry {
     pub icon: Option<Icon>,
     /// A one-time password value, as for [`TotpChange::Set`].
     pub totp: Option<Secret>,
+}
+
+impl fmt::Debug for NewEntry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::secret::presence;
+        f.debug_struct("NewEntry")
+            .field("title", &presence(!self.title.is_empty()))
+            .field("user_name", &presence(!self.user_name.is_empty()))
+            .field("password", &presence(!self.password.is_empty()))
+            .field("url", &presence(!self.url.is_empty()))
+            .field("notes", &presence(!self.notes.is_empty()))
+            .field("tags", &self.tags.len())
+            .field("fields", &self.fields.len())
+            .field("expires", &self.expires)
+            .field("icon", &self.icon)
+            .field("totp", &presence(self.totp.is_some()))
+            .finish()
+    }
 }
 
 impl NewEntry {
@@ -295,8 +403,9 @@ impl NewEntry {
 ///
 /// A slot whose value equals the entry's current one is not a change either. The standard fields
 /// keep their protection flag when their value changes; a field that did not exist is stored
-/// with the flag the database's memory-protection settings give it.
-#[derive(Debug, Clone, Default)]
+/// with the flag the database's memory-protection settings give it. `Debug` says which slots are
+/// set, never what they hold.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct EntryChanges {
     pub title: Option<String>,
@@ -319,6 +428,32 @@ pub struct EntryChanges {
     /// or a custom field ([`FieldRef::Custom`], which must exist once `set_fields` is applied).
     /// Applied after `set_fields`; if a field is listed twice the last entry wins.
     pub protection: Vec<(FieldRef, bool)>,
+}
+
+impl fmt::Debug for EntryChanges {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::secret::presence;
+        f.debug_struct("EntryChanges")
+            .field("title", &presence(self.title.is_some()))
+            .field("user_name", &presence(self.user_name.is_some()))
+            .field("password", &presence(self.password.is_some()))
+            .field("url", &presence(self.url.is_some()))
+            .field("notes", &presence(self.notes.is_some()))
+            .field("tags", &self.tags.as_ref().map(Vec::len))
+            .field("expiry", &self.expiry)
+            .field("icon", &self.icon)
+            .field(
+                "totp",
+                &self.totp.as_ref().map(|change| match change {
+                    TotpChange::Set(_) => "set",
+                    TotpChange::Clear => "clear",
+                }),
+            )
+            .field("set_fields", &self.set_fields)
+            .field("remove_fields", &self.remove_fields.len())
+            .field("protection", &self.protection.len())
+            .finish()
+    }
 }
 
 impl EntryChanges {
@@ -518,13 +653,29 @@ impl Vault {
     fn plan_update(&self, entry: &Entry, changes: &EntryChanges) -> Result<Plan> {
         let db = self.db();
 
-        // Names first: nothing below runs on an invalid request.
+        // Text and names first: nothing below runs on an invalid request.
+        for (text, what) in [
+            (changes.title.as_deref(), TextInput::Title),
+            (changes.user_name.as_deref(), TextInput::UserName),
+            (
+                changes.password.as_ref().map(Secret::expose),
+                TextInput::Password,
+            ),
+            (changes.url.as_deref(), TextInput::Url),
+            (changes.notes.as_deref(), TextInput::Notes),
+        ] {
+            if let Some(text) = text {
+                check_text(text, what)?;
+            }
+        }
+        if let Some(tags) = &changes.tags {
+            check_tags(tags)?;
+        }
+        check_new_fields(&changes.set_fields)?;
         check_custom_names(changes.set_fields.iter().map(|f| f.name.as_str()))?;
         let mut removed = HashSet::new();
         for name in &changes.remove_fields {
-            if fields::KNOWN_FIELDS.contains(&name.as_str()) || name.trim().is_empty() {
-                return Err(Error::InvalidFieldName(name.clone()));
-            }
+            check_removable_name(name)?;
             if !removed.insert(name.as_str()) {
                 return Err(Error::InvalidFieldName(name.clone()));
             }
@@ -534,9 +685,6 @@ impl Vault {
             if !entry.fields.contains_key(name.as_str()) {
                 return Err(Error::FieldNotFound);
             }
-        }
-        if let Some(TotpChange::Set(value)) = &changes.totp {
-            check_totp(value)?;
         }
         let icon = changes
             .icon
@@ -579,21 +727,18 @@ impl Vault {
 
         match &changes.totp {
             Some(TotpChange::Set(value)) => {
-                draft.set(fields::OTP, value.expose(), true);
-                draft.remove("TOTP Seed");
-                draft.remove("TOTP Settings");
+                // The label of a bare secret's URI is the title and user name as they will be.
+                let title = draft.text(fields::TITLE).unwrap_or_default();
+                let user_name = draft.text(fields::USERNAME).unwrap_or_default();
+                let otp = stored_otp(value, &title, &user_name)?;
+                draft.set(fields::OTP, &otp, true);
+                for name in other_otp_fields(entry) {
+                    draft.remove(&name);
+                }
             }
             Some(TotpChange::Clear) => {
                 draft.remove(fields::OTP);
-                draft.remove("TOTP Seed");
-                draft.remove("TOTP Settings");
-                let secrets: Vec<String> = entry
-                    .fields
-                    .keys()
-                    .filter(|name| name.starts_with("TimeOtp-Secret"))
-                    .cloned()
-                    .collect();
-                for name in secrets {
+                for name in other_otp_fields(entry) {
                     draft.remove(&name);
                 }
             }
@@ -657,16 +802,26 @@ impl Vault {
     /// KeePassXC does), each protected as the database's memory-protection settings say (by
     /// default only the password), then the custom fields in order, then the one-time password.
     ///
-    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidFieldName`],
+    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidText`] (a
+    /// character a file cannot store in any text), [`Error::InvalidFieldName`],
     /// [`Error::InvalidIcon`], [`Error::InvalidTime`], [`Error::Totp`].
     pub fn add_entry(&mut self, group: GroupId, new: NewEntry) -> Result<EntryId> {
         if self.db().group(group.to_kdbx()).is_none() {
             return Err(Error::GroupNotFound(group));
         }
+        check_text(&new.title, TextInput::Title)?;
+        check_text(&new.user_name, TextInput::UserName)?;
+        check_text(new.password.expose(), TextInput::Password)?;
+        check_text(&new.url, TextInput::Url)?;
+        check_text(&new.notes, TextInput::Notes)?;
+        check_tags(&new.tags)?;
+        check_new_fields(&new.fields)?;
         check_custom_names(new.fields.iter().map(|f| f.name.as_str()))?;
-        if let Some(otp) = &new.totp {
-            check_totp(otp)?;
-        }
+        let otp = new
+            .totp
+            .as_ref()
+            .map(|otp| stored_otp(otp, &new.title, &new.user_name))
+            .transpose()?;
         let icon = new
             .icon
             .map(|icon| resolve_icon(self.db(), icon))
@@ -709,8 +864,8 @@ impl Vault {
                 value_of(field.value.expose(), field.protected),
             );
         }
-        if let Some(otp) = &new.totp {
-            entry.set(fields::OTP, value_of(otp.expose(), true));
+        if let Some(otp) = &otp {
+            entry.set(fields::OTP, value_of(otp, true));
         }
         entry.tags = tags;
         if let Some(time) = expires {
@@ -730,11 +885,13 @@ impl Vault {
     /// A change appends exactly one version to the entry's history (the entry as it was, with its
     /// old modification time), however many fields change, drops the oldest versions if the
     /// database's history limits ([`Vault::history_limits`]) are exceeded, and sets the
-    /// modification time to now.
+    /// modification and access times to now (as KeePassXC does).
     ///
-    /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::InvalidFieldName`] (an
-    /// empty, standard, reserved or repeated custom field name, or a set and a remove of the
-    /// same name), [`Error::FieldNotFound`], [`Error::InvalidIcon`], [`Error::InvalidTime`],
+    /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::InvalidText`] (a
+    /// character a file cannot store in any text that is set), [`Error::InvalidFieldName`] (an
+    /// empty, standard or reserved custom field name, to be set or removed; a name to be set
+    /// with whitespace at its start or end, a repeated one, or a set and a remove of the same
+    /// name), [`Error::FieldNotFound`], [`Error::InvalidIcon`], [`Error::InvalidTime`],
     /// [`Error::Totp`].
     pub fn update_entry(&mut self, id: EntryId, changes: EntryChanges) -> Result<bool> {
         let plan = {
@@ -777,16 +934,20 @@ impl Vault {
             apply_icon(&mut entry, icon);
         }
         entry.times.last_modification = Some(when);
+        entry.times.last_access = Some(when);
         Ok(true)
     }
 
-    /// Move an entry to another group; it goes to the end of that group and its location-changed
-    /// time becomes now. Returns `false` (nothing touched) when the entry is already there.
+    /// Move an entry to another group; it goes to the end of that group. Its location-changed,
+    /// modification and access times become now, and no history version is added (the entry's
+    /// content did not change). Returns `false` (nothing touched) when the entry is already
+    /// there. Taking an entry out of the recycle bin is such a move.
     ///
-    /// This is the fork's tracked move, and it matches `keepassxc-cli mv` (2.7.10, measured):
-    /// the move files one history version (the entry as it was) and leaves the modification time
-    /// alone. (Recycling an entry with [`Vault::delete_entry`] adds no version, as `keepassxc-cli
-    /// rm` does not.)
+    /// The times are what KeePassXC 2.7.10 sets when it moves an entry (measured with
+    /// `keepassxc-cli mv`), which also lets `keepassxc-cli merge` take the move without a
+    /// conflict. (`keepassxc-cli mv` files a history version too; the desktop application's drag
+    /// and drop, and KeePass 2, do not, and a version that equals the entry would push real
+    /// history out at the history limit.)
     ///
     /// Errors: [`Error::EntryNotFound`], [`Error::GroupNotFound`].
     pub fn move_entry(&mut self, id: EntryId, to: GroupId) -> Result<bool> {
@@ -801,13 +962,15 @@ impl Vault {
         if current == to.to_kdbx() {
             return Ok(false);
         }
+        let when = now();
         let db = self.db_mut();
         let Some(mut entry) = db.entry_mut(id.to_kdbx()) else {
             return Err(Error::EntryNotFound(id));
         };
-        if entry.track_changes().move_to(to.to_kdbx()).is_err() {
+        if entry.move_to(to.to_kdbx()).is_err() {
             return Err(Error::GroupNotFound(to));
         }
+        mark_moved(&mut entry.times, when);
         Ok(true)
     }
 
@@ -816,8 +979,13 @@ impl Vault {
     /// As in KeePassXC: a new UUID, the title with " - Clone" appended, creation, modification,
     /// access and location-changed times of now, and no history (the copy starts a history of its
     /// own). Everything else is copied: fields with their protection, tags, custom fields,
-    /// attachments (their data is copied), expiry, icon, colours, Auto-Type settings and custom
-    /// data. As in KeePassXC the usage count is copied too.
+    /// attachments, expiry, icon (a custom icon with the built-in icon number stored next to it),
+    /// colours, Auto-Type settings (with their associations) and custom data. As in KeePassXC the
+    /// usage count is copied too.
+    ///
+    /// The attachments' data is copied into the database's pool: the `keepass` fork has no way to
+    /// make two entries share one pool item, so the saved file holds the data twice until a
+    /// client that stores identical data once (KeePassXC does when it saves) rewrites it.
     ///
     /// Errors: [`Error::EntryNotFound`].
     pub fn duplicate_entry(&mut self, id: EntryId) -> Result<EntryId> {
@@ -827,10 +995,21 @@ impl Vault {
             .ok_or(Error::EntryNotFound(id))?;
         let group = source.parent().id();
         let template = (*source).clone();
+        let fallback = fallback_icon_of(&template);
         let attachments: Vec<(String, Value<Vec<u8>>)> = source
             .attachments_named()
             .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
             .collect();
+        // The new title, in a buffer that is wiped on drop: the title may be protected.
+        let title = template.get(fields::TITLE).unwrap_or_default();
+        let mut cloned_title =
+            Zeroizing::new(String::with_capacity(title.len() + CLONE_SUFFIX.len()));
+        cloned_title.push_str(title);
+        cloned_title.push_str(CLONE_SUFFIX);
+        let title_protected = template
+            .fields
+            .get(fields::TITLE)
+            .is_some_and(|value| value.is_protected());
         let when = now();
 
         let db = self.db_mut();
@@ -840,15 +1019,7 @@ impl Vault {
         let mut copy = parent.add_entry();
         let new_id = copy.id();
         copy.fields = template.fields.clone();
-        let title = template.get(fields::TITLE).unwrap_or_default();
-        let protected = template
-            .fields
-            .get(fields::TITLE)
-            .is_some_and(|value| value.is_protected());
-        copy.set(
-            fields::TITLE,
-            value_of(&format!("{title} - Clone"), protected),
-        );
+        copy.set(fields::TITLE, value_of(&cloned_title, title_protected));
         copy.autotype = template.autotype.clone();
         copy.tags = template.tags.clone();
         copy.custom_data = template.custom_data.clone();
@@ -861,15 +1032,7 @@ impl Vault {
         copy.times.last_modification = Some(when);
         copy.times.last_access = Some(when);
         copy.times.location_changed = Some(when);
-        match template.icon() {
-            Some(db::Icon::BuiltIn(index)) => copy.set_icon_builtin(*index),
-            Some(db::Icon::Custom(icon)) => {
-                // The icon is in the database (the template uses it); a failure here is a
-                // database that refers to an icon it does not hold, which is left out.
-                let _ = copy.set_icon_custom(*icon);
-            }
-            None => {}
-        }
+        copy_icon(&mut copy, template.icon(), fallback);
         for (name, data) in attachments {
             copy.add_attachment(name, data);
         }
@@ -879,12 +1042,13 @@ impl Vault {
     /// Delete an entry the way KeePassXC does.
     ///
     /// With the recycle bin on ([`Vault::recycle_bin_enabled`]) an entry that is not already in
-    /// the bin (or in a group inside it) is moved to the bin and its location-changed time
-    /// becomes now: [`Deletion::Recycled`]. The bin is created on first use ([`Vault::recycle_bin`]
-    /// says where it is afterwards). An entry already in the bin, or any entry when the bin is
-    /// off, is deleted for good ([`Deletion::Permanent`]): it and its history are removed, and
-    /// the deletion is recorded in the database's `DeletedObjects` with the current time, which is
-    /// what makes other clients delete it on their next sync.
+    /// the bin (or in a group inside it) is moved to the bin, with the times and without the
+    /// history version of [`Vault::move_entry`]: [`Deletion::Recycled`]. The bin is created on
+    /// first use ([`Vault::recycle_bin`] says where it is afterwards). An entry already in the
+    /// bin, or any entry when the bin is off, is deleted for good ([`Deletion::Permanent`]): it
+    /// and its history are removed, and the deletion is recorded in the database's
+    /// `DeletedObjects` with the current time, which is what makes other clients delete it on
+    /// their next sync.
     ///
     /// Errors, with nothing changed: [`Error::EntryNotFound`], and [`Error::TooDeeplyNested`]
     /// when a bin would have to be created in a database limited to a single level.
@@ -910,7 +1074,7 @@ impl Vault {
         if entry.move_to(bin).is_err() {
             return Err(Error::EntryNotFound(id));
         }
-        entry.times.location_changed = Some(when);
+        mark_moved(&mut entry.times, when);
         Ok(Deletion::Recycled)
     }
 
@@ -942,6 +1106,67 @@ fn apply_icon(entry: &mut db::EntryMut<'_>, icon: IconTarget) {
         IconTarget::Custom(id) => {
             let result = entry.set_icon_custom(id);
             debug_assert!(result.is_ok(), "the icon was checked to exist");
+        }
+    }
+}
+
+/// What a copy of an entry's title gets appended.
+const CLONE_SUFFIX: &str = " - Clone";
+
+/// The built-in icon number a file stores next to a custom icon, which a client shows when the
+/// custom icon is missing. `None` when the entry has no custom icon or no number.
+///
+/// The `keepass` fork keeps it private. It shows when the custom icon goes away, so this finds
+/// it out on a scratch database that holds nothing but the entry's icon state: a copy of the
+/// entry (stripped of everything that could be secret), its icon replaced by a new custom one
+/// (which keeps the number next to it), and that icon removed again.
+pub(crate) fn fallback_icon_of(entry: &Entry) -> Option<usize> {
+    if !matches!(entry.icon(), Some(db::Icon::Custom(_))) {
+        return None;
+    }
+    let mut probe = entry.clone();
+    probe.fields.clear();
+    probe.custom_data.clear();
+    probe.tags.clear();
+    probe.autotype = None;
+    probe.history = None;
+
+    let mut scratch = kdbx::new_database("");
+    let id = entry.id();
+    let icon = {
+        let mut root = scratch.root_mut();
+        let mut scratch_entry = root.add_entry_with_id(id).ok()?;
+        *scratch_entry = probe;
+        scratch_entry.set_icon_custom_new(Vec::new()).id()
+    };
+    scratch.custom_icon_mut(icon)?.remove();
+    match scratch.entry(id)?.icon() {
+        Some(db::Icon::BuiltIn(index)) => Some(*index),
+        _ => None,
+    }
+}
+
+/// Give `target` the icon `icon` (as found on another version of the entry), with the built-in
+/// number stored next to a custom one. A custom icon the database does not hold leaves the
+/// built-in number as the icon, as a client would show it.
+pub(crate) fn copy_icon(
+    target: &mut db::EntryMut<'_>,
+    icon: Option<&db::Icon>,
+    fallback: Option<usize>,
+) {
+    target.set_icon_none();
+    match icon {
+        None => {}
+        Some(db::Icon::BuiltIn(index)) => target.set_icon_builtin(*index),
+        Some(db::Icon::Custom(custom)) => {
+            if let Some(index) = fallback {
+                target.set_icon_builtin(index);
+            }
+            if target.set_icon_custom(*custom).is_err()
+                && let Some(index) = fallback
+            {
+                target.set_icon_builtin(index);
+            }
         }
     }
 }
@@ -995,12 +1220,30 @@ mod tests {
             "TimeOtp-Length",
             "HmacOtp-Counter",
             "KPEX_PASSKEY_PRIVATE_KEY_PEM",
+            " lead",
+            "trail ",
+            "\ttab\n",
         ] {
             assert!(
                 matches!(check_custom_name(bad), Err(Error::InvalidFieldName(n)) if n == bad),
                 "{bad:?}"
             );
         }
+        // Removing: the same reserved names, but a name with whitespace may be removed (another
+        // client may have written one).
+        for bad in [
+            "",
+            " ",
+            "Title",
+            "otp",
+            "TOTP Seed",
+            "TOTP Settings",
+            "TimeOtp-Length",
+        ] {
+            assert!(check_removable_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_removable_name(" odd name ").is_ok());
+        assert!(check_removable_name("PIN").is_ok());
         assert!(check_custom_names(["a", "b"]).is_ok());
         assert!(check_custom_names(["a", "a"]).is_err());
     }

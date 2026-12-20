@@ -10,12 +10,14 @@ use kdbx::db;
 use uuid::Uuid;
 
 use crate::edit::{
-    Deletion, ExpiryChange, IconTarget, from_unix, normalize_tags, now, resolve_icon,
+    Deletion, ExpiryChange, IconTarget, check_tags, from_unix, mark_moved, normalize_tags, now,
+    resolve_icon,
 };
-use crate::error::{Error, Result};
+use crate::error::{Error, MoveError, Result};
 use crate::ids::{EntryId, GroupId};
 use crate::model::Icon;
 use crate::read::{DEFAULT_GROUP_ICON, clean_tags, icon as read_icon};
+use crate::text::{TextInput, check_text};
 use crate::vault::Vault;
 
 /// The icon KeePass gives its recycle bin (a trash can).
@@ -122,8 +124,9 @@ pub(crate) fn create_recycle_bin(db: &mut kdbx::Database, when: NaiveDateTime) -
 
 // ---- input types ---------------------------------------------------------------------------
 
-/// A group to add; see [`Vault::add_group`].
-#[derive(Debug, Clone)]
+/// A group to add; see [`Vault::add_group`]. `Debug` says which slots are set, not what they
+/// hold.
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct NewGroup {
     pub name: String,
@@ -153,6 +156,16 @@ impl NewGroup {
     }
 }
 
+impl std::fmt::Debug for NewGroup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NewGroup")
+            .field("name", &crate::secret::presence(!self.name.is_empty()))
+            .field("notes", &crate::secret::presence(!self.notes.is_empty()))
+            .field("icon", &self.icon)
+            .finish()
+    }
+}
+
 /// A group's own setting for something that can be inherited from its parent (searching).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -174,8 +187,9 @@ impl GroupSetting {
 }
 
 /// What to change about a group; see [`Vault::update_group`]. A slot left at its default, or
-/// equal to the current value, changes nothing.
-#[derive(Debug, Clone, Default)]
+/// equal to the current value, changes nothing. `Debug` says which slots are set, not what they
+/// hold.
+#[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct GroupChanges {
     pub name: Option<String>,
@@ -189,6 +203,20 @@ pub struct GroupChanges {
     ///
     /// [`GroupView::searchable`]: crate::GroupView::searchable
     pub searching: Option<GroupSetting>,
+}
+
+impl std::fmt::Debug for GroupChanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::secret::presence;
+        f.debug_struct("GroupChanges")
+            .field("name", &presence(self.name.is_some()))
+            .field("notes", &presence(self.notes.is_some()))
+            .field("icon", &self.icon)
+            .field("expiry", &self.expiry)
+            .field("tags", &self.tags.as_ref().map(Vec::len))
+            .field("searching", &self.searching)
+            .finish()
+    }
 }
 
 impl GroupChanges {
@@ -242,13 +270,17 @@ impl Vault {
     }
 
     /// Turn the recycle bin on or off. Off, deleting is permanent; the bin group and what it
-    /// holds stay where they are (and [`Vault::recycle_bin`] returns `None` meanwhile). Returns
-    /// `false`, touching nothing, when the setting already is what was asked for.
+    /// holds stay where they are (and [`Vault::recycle_bin`] returns `None` meanwhile). The
+    /// metadata's recycle-bin-changed time becomes now. Returns `false`, touching nothing, when
+    /// the setting already is what was asked for.
     pub fn set_recycle_bin_enabled(&mut self, enabled: bool) -> bool {
         if self.recycle_bin_enabled() == enabled {
             return false;
         }
-        self.db_mut().meta.recyclebin_enabled = Some(enabled);
+        let when = now();
+        let meta = &mut self.db_mut().meta;
+        meta.recyclebin_enabled = Some(enabled);
+        meta.recyclebin_changed = Some(when);
         true
     }
 
@@ -277,7 +309,11 @@ impl Vault {
     /// Add a group below `parent` (at the end of its subgroups) and return its ID. Its times are
     /// all now; it starts expanded, with searching inherited.
     ///
-    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidIcon`],
+    /// The name may be empty (as in KeePassXC, whose command line also creates a group named
+    /// with a blank).
+    ///
+    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidText`] (a
+    /// character a file cannot store in the name or notes), [`Error::InvalidIcon`],
     /// [`Error::TooDeeplyNested`] when the new group would be deeper than
     /// [`OpenOptions::max_group_depth`](crate::OpenOptions::max_group_depth).
     pub fn add_group(&mut self, parent: GroupId, new: NewGroup) -> Result<GroupId> {
@@ -285,6 +321,8 @@ impl Vault {
         if db.group(parent.to_kdbx()).is_none() {
             return Err(Error::GroupNotFound(parent));
         }
+        check_text(&new.name, TextInput::GroupName)?;
+        check_text(&new.notes, TextInput::GroupNotes)?;
         let limit = self.options.max_group_depth;
         if depth_of(db, parent.to_kdbx()).saturating_add(1) > limit {
             return Err(Error::TooDeeplyNested { limit });
@@ -312,14 +350,24 @@ impl Vault {
     }
 
     /// Change a group. Returns `false`, touching nothing, when every slot already equals the
-    /// current value; otherwise the group's modification time becomes now.
+    /// current value; otherwise the group's modification and access times become now.
     ///
-    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidIcon`],
+    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidText`] (a
+    /// character a file cannot store in the name, notes or a tag), [`Error::InvalidIcon`],
     /// [`Error::InvalidTime`].
     pub fn update_group(&mut self, id: GroupId, changes: GroupChanges) -> Result<bool> {
         let kid = id.to_kdbx();
         let db = self.db();
         let group = db.group(kid).ok_or(Error::GroupNotFound(id))?;
+        if let Some(name) = &changes.name {
+            check_text(name, TextInput::GroupName)?;
+        }
+        if let Some(notes) = &changes.notes {
+            check_text(notes, TextInput::GroupNotes)?;
+        }
+        if let Some(tags) = &changes.tags {
+            check_tags(tags)?;
+        }
         let icon = changes
             .icon
             .map(|icon| resolve_icon(db, icon))
@@ -404,15 +452,18 @@ impl Vault {
             None => {}
         }
         group.times.last_modification = Some(when);
+        group.times.last_access = Some(when);
         Ok(true)
     }
 
     /// Move a group, with everything in it, below another group (at the end of its subgroups);
-    /// its location-changed time becomes now. Returns `false`, touching nothing, when it already
-    /// is a child of `to`.
+    /// its location-changed, modification and access times become now (what KeePassXC 2.7.10
+    /// sets when it recycles a group, measured with `keepassxc-cli rmdir`). Returns `false`,
+    /// touching nothing, when it already is a child of `to`.
     ///
-    /// Errors, with nothing changed: [`Error::GroupNotFound`]; [`Error::InvalidMove`] for the
-    /// root group, and for moving a group into itself or one of its own subgroups;
+    /// Errors, with nothing changed: [`Error::GroupNotFound`]; [`Error::InvalidMove`]
+    /// ([`MoveError::Root`] for the root group, [`MoveError::IntoItself`] for moving a group into
+    /// itself or one of its own subgroups);
     /// [`Error::TooDeeplyNested`] when the tree below `to` would exceed
     /// [`OpenOptions::max_group_depth`](crate::OpenOptions::max_group_depth).
     pub fn move_group(&mut self, id: GroupId, to: GroupId) -> Result<bool> {
@@ -420,15 +471,13 @@ impl Vault {
         let db = self.db();
         let group = db.group(kid).ok_or(Error::GroupNotFound(id))?;
         let Some(parent) = group.parent().map(|parent| parent.id()) else {
-            return Err(Error::InvalidMove("the root group cannot be moved"));
+            return Err(MoveError::Root.into());
         };
         if db.group(kto).is_none() {
             return Err(Error::GroupNotFound(to));
         }
         if is_within(db, kto, kid) {
-            return Err(Error::InvalidMove(
-                "a group cannot be moved into itself or one of its own subgroups",
-            ));
+            return Err(MoveError::IntoItself.into());
         }
         let limit = self.options.max_group_depth;
         if depth_of(db, kto).saturating_add(height_of(db, kid)) > limit {
@@ -437,20 +486,22 @@ impl Vault {
         if parent == kto {
             return Ok(false);
         }
+        let when = now();
         let db = self.db_mut();
         let Some(mut group) = db.group_mut(kid) else {
             return Err(Error::GroupNotFound(id));
         };
-        if group.track_changes().move_to(kto).is_err() {
-            return Err(Error::InvalidMove("the group cannot be moved there"));
+        if group.move_to(kto).is_err() {
+            return Err(MoveError::Refused.into());
         }
+        mark_moved(&mut group.times, when);
         Ok(true)
     }
 
     /// Delete a group with everything in it, the way KeePassXC does (see
     /// [`Vault::delete_entry`]). With the recycle bin on, a group that is not the bin, not inside
-    /// it and does not contain it is moved into the bin ([`Deletion::Recycled`], location-changed
-    /// time now). Any other group is deleted for good ([`Deletion::Permanent`]): the group, its
+    /// it and does not contain it is moved into the bin ([`Deletion::Recycled`]; its times are
+    /// set as by [`Vault::move_group`]). Any other group is deleted for good ([`Deletion::Permanent`]): the group, its
     /// subgroups and all their entries are removed, and every one of them (the group, each
     /// subgroup, each entry) is recorded in `DeletedObjects`. If the bin itself is deleted this
     /// way, the metadata's recycle bin reference is cleared and the next delete creates a new one.
@@ -481,9 +532,10 @@ impl Vault {
         let Some(mut group) = db.group_mut(kid) else {
             return Err(Error::GroupNotFound(id));
         };
-        if group.track_changes().move_to(bin).is_err() {
-            return Err(Error::InvalidMove("the group cannot be moved there"));
+        if group.move_to(bin).is_err() {
+            return Err(MoveError::Refused.into());
         }
+        mark_moved(&mut group.times, when);
         Ok(Deletion::Recycled)
     }
 
@@ -520,9 +572,13 @@ impl Vault {
     }
 
     /// Delete everything in the recycle bin for good (its entries and subgroups; the bin group
-    /// stays), recording each deletion in `DeletedObjects`. Returns how many entries were
-    /// deleted, those in subgroups of the bin included. Returns 0 and touches nothing when
-    /// there is no bin ([`Vault::recycle_bin`]) or it is empty.
+    /// stays), recording each deletion in `DeletedObjects`.
+    ///
+    /// Returns the number of entries that were deleted: the entries directly in the bin plus
+    /// every entry inside the subgroups that were deleted with it, at any depth. The deleted
+    /// groups themselves are not counted (so a bin that holds only an empty group returns 0 and
+    /// still empties). Returns 0 and touches nothing when there is no bin
+    /// ([`Vault::recycle_bin`]) or it is empty.
     pub fn empty_recycle_bin(&mut self) -> u32 {
         let Some(bin) = self.bin_id() else {
             return 0;
@@ -562,13 +618,13 @@ impl Vault {
     /// past the end means last). Returns `false`, touching nothing, when it is there already.
     /// Reordering changes no time and no other state of the group.
     ///
-    /// Errors: [`Error::GroupNotFound`], [`Error::InvalidMove`] for the root group (it has no
-    /// position).
+    /// Errors: [`Error::GroupNotFound`], [`Error::InvalidMove`] ([`MoveError::Root`]) for the root
+    /// group (it has no position).
     pub fn reorder_group(&mut self, id: GroupId, new_index: u32) -> Result<bool> {
         let kid = id.to_kdbx();
         let group = self.db().group(kid).ok_or(Error::GroupNotFound(id))?;
         let Some(parent) = group.parent().map(|parent| parent.id()) else {
-            return Err(Error::InvalidMove("the root group has no position"));
+            return Err(MoveError::Root.into());
         };
         let current: Vec<db::GroupId> = self
             .db()
@@ -588,7 +644,7 @@ impl Vault {
             if let Some(mut group) = db.group_mut(group_id) {
                 let before = (*group).clone();
                 if group.move_to(parent).is_err() {
-                    return Err(Error::InvalidMove("the group cannot be moved there"));
+                    return Err(MoveError::Refused.into());
                 }
                 *group = before;
             }

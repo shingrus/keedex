@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::ids::{EntryId, GroupId};
 use crate::options::{KdfLimit, KdfRequest};
+use crate::text::TextInput;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -141,19 +142,27 @@ pub enum Error {
     #[error("entry {entry} has no history version {index}")]
     HistoryNotFound { entry: EntryId, index: u32 },
 
-    /// A custom field name that cannot be used: empty (or only blank), a standard field's name
-    /// (`Title`, `UserName`, `Password`, `URL`, `Notes`), a name the one-time password code
-    /// treats specially (`otp`, `TOTP Seed`, `TOTP Settings`, `TimeOtp-*`, `HmacOtp-*`, the
-    /// passkey key), a name given twice in one call, or one that is both set and removed in the
-    /// same call. Also returned when asked to remove a standard field. Holds the name, which is
-    /// never a secret.
+    /// A custom field name that cannot be used: empty (or only blank), with whitespace at its
+    /// start or end (when it is to be set), a standard field's name (`Title`, `UserName`,
+    /// `Password`, `URL`, `Notes`), a name the one-time password code treats specially (`otp`,
+    /// `TOTP Seed`, `TOTP Settings`, `TimeOtp-*`, `HmacOtp-*`, the passkey key), a name given
+    /// twice in one call, or one that is both set and removed in the same call. Setting or
+    /// removing a field of one of the reserved names is refused alike: a one-time password is
+    /// changed only through [`TotpChange`](crate::TotpChange). Holds the name, which is never a
+    /// secret.
     #[error("cannot use {0:?} as a custom field name")]
     InvalidFieldName(String),
 
-    /// A move or reorder the tree does not allow: a group into itself or one of its own
-    /// subgroups, the root group anywhere, or the position of the root. The text says which.
+    /// A text that holds a character a KDBX file cannot store: a control character other than
+    /// tab, line feed and carriage return, or U+FFFE or U+FFFF (XML 1.0 forbids them, and
+    /// KeePassXC would refuse to open a file that held one). Nothing was changed. `what` names
+    /// the input; the text itself, which may be a password, is never in the error.
+    #[error("the {what} holds a character a database cannot store (a control character)")]
+    InvalidText { what: TextInput },
+
+    /// A move or reorder the tree does not allow.
     #[error("cannot move: {0}")]
-    InvalidMove(&'static str),
+    InvalidMove(#[from] MoveError),
 
     /// The root group cannot be deleted.
     #[error("the root group cannot be deleted")]
@@ -171,6 +180,21 @@ pub enum Error {
     /// The entry's one-time password configuration cannot be used. Holds no secret text.
     #[error("one-time password: {0}")]
     Totp(#[from] crate::totp::TotpError),
+}
+
+/// Why a group cannot be moved or reordered; see [`Error::InvalidMove`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum MoveError {
+    /// The root group has no parent to move it out of and no position among siblings.
+    #[error("the root group cannot be moved or reordered")]
+    Root,
+    /// A group cannot go into itself or one of its own subgroups.
+    #[error("a group cannot be moved into itself or one of its own subgroups")]
+    IntoItself,
+    /// The database refused the move although the checks passed (the destination went away).
+    #[error("the item cannot be moved there")]
+    Refused,
 }
 
 impl From<kdbx::Error> for Error {

@@ -7,6 +7,7 @@ use kdbx::Credentials;
 
 use crate::error::{Error, Result};
 use crate::options::OpenOptions;
+use crate::text::{TextInput, check_text};
 
 /// An unlocked database held in memory.
 ///
@@ -127,10 +128,13 @@ impl Vault {
     /// As in KeePassXC, an empty password next to a key file counts as no password. A key file of
     /// zero bytes is refused with [`Error::KeyFile`] (it would give the database a publicly known
     /// key); opening an existing database protected by one still works. The vault gets the default [`OpenOptions`], which it keeps for saving.
+    ///
+    /// A `name` with a character a file cannot store is refused with [`Error::InvalidText`].
     pub fn create(credentials: &Credentials, name: &str) -> Result<Self> {
         if credentials.is_empty() {
             return Err(Error::NoCredentials);
         }
+        check_text(name, TextInput::DatabaseName)?;
         let credentials = credentials.without_empty_password();
         // A key file that cannot be used (an empty one, say) is refused now, not at the first save.
         kdbx::validate_for_new_key(&credentials)?;
