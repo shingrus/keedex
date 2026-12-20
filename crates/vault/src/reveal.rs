@@ -76,7 +76,9 @@ impl Vault {
     }
 
     /// The value a field had in an older version of the entry. `index` is the `index` of a
-    /// [`HistoryInfo`](crate::HistoryInfo) from [`Vault::entry`].
+    /// [`HistoryInfo`](crate::HistoryInfo) from [`Vault::entry`]. History is oldest first: index
+    /// 0 is the oldest version, and an edit can remove old versions and shift the indexes, so
+    /// read the index from a fresh [`Vault::entry`] rather than keeping it.
     ///
     /// Errors: [`Error::EntryNotFound`], [`Error::HistoryNotFound`] when the entry has no
     /// version with that index, [`Error::FieldNotFound`] when that version has no custom field of

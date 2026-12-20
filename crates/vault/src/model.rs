@@ -146,7 +146,10 @@ pub struct AttachmentInfo {
 /// An older version of an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryInfo {
-    /// Position in the entry's history as the file holds it (oldest first in most files).
+    /// Position in the entry's history, oldest first: index 0 is the oldest version kept. An edit
+    /// that adds a version appends it at the end, and can also remove the oldest versions when
+    /// the database's history limits are exceeded, which shifts the indexes of the rest. Take
+    /// the index from a fresh [`EntryView`] before using it with `Vault::reveal_history`.
     pub index: u32,
     pub modified: Option<i64>,
     /// Empty when the title is protected in the file.
@@ -164,6 +167,8 @@ pub struct EntryView {
     /// Custom fields in the order of the file.
     pub fields: Vec<FieldView>,
     pub attachments: Vec<AttachmentInfo>,
+    /// Older versions of the entry, oldest first (index 0 = oldest). An edit can remove old
+    /// versions and shift the indexes; see [`HistoryInfo::index`].
     pub history: Vec<HistoryInfo>,
     pub times: Times,
 }

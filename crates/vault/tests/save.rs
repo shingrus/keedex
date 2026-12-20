@@ -38,8 +38,23 @@ impl TempDir {
         self.0.join(name)
     }
 
-    /// Names of everything in the directory, sorted.
+    /// Names of everything in the directory except the lock files, sorted.
     fn names(&self) -> Vec<String> {
+        self.all_names()
+            .into_iter()
+            .filter(|n| !n.ends_with(".lock"))
+            .collect()
+    }
+
+    /// Names of the lock files in the directory, sorted.
+    fn locks(&self) -> Vec<String> {
+        self.all_names()
+            .into_iter()
+            .filter(|n| n.ends_with(".lock"))
+            .collect()
+    }
+
+    fn all_names(&self) -> Vec<String> {
         let mut names: Vec<_> = fs::read_dir(&self.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -80,6 +95,16 @@ fn cheap_copy(dir: &TempDir) -> (PathBuf, Credentials) {
         copy_sample(&sample, dir, "passwords.kdbx"),
         credentials(&sample),
     )
+}
+
+/// A path whose directory has its symbolic links resolved (`/var` is `/private/var` on macOS);
+/// the file itself need not exist.
+fn resolved(path: &Path) -> PathBuf {
+    path.parent()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join(path.file_name().unwrap())
 }
 
 /// Everything the read API shows, to compare a vault with its reopened self.
@@ -182,7 +207,7 @@ fn a_changed_file_is_not_nothing_to_save_even_without_unsaved_changes() {
 // ---- backup --------------------------------------------------------------------------------
 
 #[test]
-fn the_backup_holds_the_previous_bytes_and_is_replaced_on_each_save() {
+fn the_backup_holds_what_somebody_else_wrote_and_our_own_saves_leave_it_alone() {
     let dir = TempDir::new("backup");
     let (path, credentials) = cheap_copy(&dir);
     let bak = dir.join("passwords.kdbx.bak");
@@ -190,18 +215,77 @@ fn the_backup_holds_the_previous_bytes_and_is_replaced_on_each_save() {
 
     let mut vault = Vault::open(&path, &credentials).unwrap();
     assert!(vault.save_options().backup);
+    // Where it would be: next to the real file (the directory with its symlinks resolved).
+    assert_eq!(
+        vault.backup_path(),
+        Some(resolved(&bak)),
+        "where it would be"
+    );
+    assert!(!bak.exists());
     vault.add_entry("one", "u", "p");
-    vault.save().unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     let v1 = fs::read(&path).unwrap();
     assert_ne!(v0, v1);
-    assert_eq!(fs::read(&bak).unwrap(), v0);
+    assert_eq!(
+        fs::read(&bak).unwrap(),
+        v0,
+        "the file from before the session"
+    );
 
-    vault.add_entry("two", "u", "p");
-    vault.save().unwrap();
-    let v2 = fs::read(&path).unwrap();
-    assert_ne!(v1, v2);
-    assert_eq!(fs::read(&bak).unwrap(), v1, "replaced, not appended to");
+    // Our own consecutive saves do not rotate it.
+    for round in 0..3 {
+        vault.add_entry(&format!("more {round}"), "u", "p");
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        assert_ne!(fs::read(&path).unwrap(), v1);
+        assert_eq!(fs::read(&bak).unwrap(), v0, "round {round}");
+    }
     assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
+}
+
+#[test]
+fn a_new_session_backs_up_what_the_previous_session_wrote() {
+    let dir = TempDir::new("backup-sessions");
+    let (path, credentials) = cheap_copy(&dir);
+    let bak = dir.join("passwords.kdbx.bak");
+
+    let mut first = Vault::open(&path, &credentials).unwrap();
+    first.add_entry("session one", "u", "p");
+    first.save().unwrap();
+    first.add_entry("session one again", "u", "p");
+    first.save().unwrap();
+    let end_of_session_one = fs::read(&path).unwrap();
+    drop(first);
+
+    let mut second = Vault::open(&path, &credentials).unwrap();
+    second.add_entry("session two", "u", "p");
+    second.save().unwrap();
+    assert_eq!(fs::read(&bak).unwrap(), end_of_session_one);
+    second.add_entry("session two again", "u", "p");
+    second.save().unwrap();
+    assert_eq!(fs::read(&bak).unwrap(), end_of_session_one);
+}
+
+#[test]
+fn an_overwritten_foreign_version_stays_in_the_backup_through_later_saves() {
+    let dir = TempDir::new("backup-foreign");
+    let (path, credentials) = cheap_copy(&dir);
+    let bak = dir.join("passwords.kdbx.bak");
+
+    let mut ours = Vault::open(&path, &credentials).unwrap();
+    let mut theirs = Vault::open(&path, &credentials).unwrap();
+    theirs.add_entry("theirs", "u", "p");
+    theirs.save().unwrap();
+    let foreign = fs::read(&path).unwrap();
+
+    ours.add_entry("ours", "u", "p");
+    assert_eq!(ours.save_overwriting().unwrap(), SaveOutcome::Saved);
+    assert_eq!(fs::read(&bak).unwrap(), foreign);
+    // The very next ordinary saves must not replace it.
+    for round in 0..2 {
+        ours.add_entry(&format!("later {round}"), "u", "p");
+        assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(fs::read(&bak).unwrap(), foreign, "round {round}");
+    }
 }
 
 #[test]
@@ -212,14 +296,98 @@ fn backup_can_be_switched_off() {
     vault.set_save_options(SaveOptions::default().with_backup(false));
     assert!(!vault.save_options().backup);
     vault.add_entry("one", "u", "p");
-    vault.save().unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
     assert_eq!(dir.names(), ["passwords.kdbx"]);
 
-    // and back on
+    // Switched on again, the file is the vault's own: still no backup of its own writes.
     vault.set_save_options(SaveOptions::default());
     vault.add_entry("two", "u", "p");
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    assert_eq!(dir.names(), ["passwords.kdbx"]);
+
+    // But a foreign version that is replaced is backed up.
+    let mut theirs = Vault::open(&path, &credentials).unwrap();
+    theirs.add_entry("theirs", "u", "p");
+    theirs.save().unwrap();
+    let foreign = fs::read(&path).unwrap();
+    vault.add_entry("three", "u", "p");
+    assert_eq!(vault.save_overwriting().unwrap(), SaveOutcome::Saved);
+    assert_eq!(fs::read(dir.join("passwords.kdbx.bak")).unwrap(), foreign);
+}
+
+#[test]
+fn the_backup_can_be_found_and_removed() {
+    let dir = TempDir::new("remove-backup");
+    let (path, credentials) = cheap_copy(&dir);
+    let bak = dir.join("passwords.kdbx.bak");
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    assert_eq!(vault.backup_path(), Some(resolved(&bak)));
+    assert!(!vault.remove_backup().unwrap(), "there is none yet");
+    vault.add_entry("one", "u", "p");
     vault.save().unwrap();
+    assert!(bak.exists());
+    assert!(vault.remove_backup().unwrap());
+    assert!(!bak.exists());
+    assert!(!vault.remove_backup().unwrap());
+    assert!(!vault.is_dirty(), "removing the backup is not a change");
+    // And it does not come back with the next ordinary save.
+    vault.add_entry("two", "u", "p");
+    vault.save().unwrap();
+    assert!(!bak.exists());
+    assert_eq!(dir.names(), ["passwords.kdbx"]);
+
+    // A vault without a file has neither.
+    let mut created = Vault::create(&Credentials::password("x"), "N").unwrap();
+    assert_eq!(created.backup_path(), None);
+    assert!(matches!(created.remove_backup(), Err(Error::NoPath)));
+}
+
+#[test]
+fn the_backup_of_a_symlinked_file_is_next_to_the_real_file() {
+    #[cfg(unix)]
+    {
+        let dir = TempDir::new("backup-path-link");
+        fs::create_dir(dir.join("real")).unwrap();
+        let sample = sample_path(CHEAP);
+        let credentials = credentials(&sample);
+        copy_sample(&sample, &dir, "real/passwords.kdbx");
+        let link = dir.join("link.kdbx");
+        std::os::unix::fs::symlink("real/passwords.kdbx", &link).unwrap();
+        let vault = Vault::open(&link, &credentials).unwrap();
+        assert_eq!(
+            vault.backup_path().unwrap(),
+            dir.path()
+                .canonicalize()
+                .unwrap()
+                .join("real/passwords.kdbx.bak")
+        );
+    }
+}
+
+#[test]
+fn a_backup_that_cannot_be_made_stops_the_save_before_anything_changes() {
+    // The backup name is taken by a directory that is not empty. That is known before the new
+    // file goes in, so the save stops with the original and the folder intact.
+    let dir = TempDir::new("bak-is-dir-first");
+    let (path, credentials) = cheap_copy(&dir);
+    let original = fs::read(&path).unwrap();
+    let bak = dir.join("passwords.kdbx.bak");
+    fs::create_dir(&bak).unwrap();
+    fs::write(bak.join("keep"), b"x").unwrap();
+
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    vault.add_entry("x", "u", "p");
+    assert!(
+        matches!(vault.save(), Err(Error::Io { path, .. }) if path.ends_with("passwords.kdbx.bak"))
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
     assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
+    assert_eq!(fs::read(bak.join("keep")).unwrap(), b"x");
+    assert!(vault.is_dirty());
+
+    // Without a backup the same save works.
+    vault.set_save_options(SaveOptions::default().with_backup(false));
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
 }
 
 #[test]
@@ -238,7 +406,7 @@ fn the_first_save_of_a_new_file_has_nothing_to_back_up() {
 // ---- no temporary files --------------------------------------------------------------------
 
 #[test]
-fn no_temporary_files_are_left_after_a_failure_and_the_original_is_intact() {
+fn a_directory_that_cannot_be_written_is_an_io_error_and_changes_nothing() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -250,6 +418,12 @@ fn no_temporary_files_are_left_after_a_failure_and_the_original_is_intact() {
         let (path, credentials) = cheap_copy(&dir);
         let original = fs::read(&path).unwrap();
         let mut vault = Vault::open(&path, &credentials).unwrap();
+        // Make the lock file exist, so that the failure is the temporary file's.
+        vault.add_entry("first", "u", "p");
+        vault.save().unwrap();
+        let after_first = fs::read(&path).unwrap();
+        let bak = fs::read(dir.join("passwords.kdbx.bak")).unwrap();
+        assert_eq!(bak, original);
         vault.add_entry("lost?", "u", "p");
 
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
@@ -262,8 +436,9 @@ fn no_temporary_files_are_left_after_a_failure_and_the_original_is_intact() {
             }
             other => panic!("expected Io, got {other:?}"),
         }
-        assert_eq!(fs::read(&path).unwrap(), original);
-        assert_eq!(dir.names(), ["passwords.kdbx"]);
+        assert_eq!(fs::read(&path).unwrap(), after_first);
+        assert_eq!(fs::read(dir.join("passwords.kdbx.bak")).unwrap(), bak);
+        assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
         // The vault still holds the change, and saves once the directory is writable again.
         assert!(vault.is_dirty());
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
@@ -278,25 +453,27 @@ fn no_temporary_files_are_left_after_a_failure_and_the_original_is_intact() {
 }
 
 #[test]
-fn a_failure_after_the_temporary_file_is_written_cleans_up() {
-    // The backup cannot be put in place because `.bak` is a directory that is not empty.
-    let dir = TempDir::new("bak-is-dir");
-    let (path, credentials) = cheap_copy(&dir);
-    let original = fs::read(&path).unwrap();
-    let bak = dir.join("passwords.kdbx.bak");
-    fs::create_dir(&bak).unwrap();
-    fs::write(bak.join("keep"), b"x").unwrap();
-
-    let mut vault = Vault::open(&path, &credentials).unwrap();
-    vault.add_entry("x", "u", "p");
-    assert!(matches!(vault.save(), Err(Error::Io { .. })));
-    assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
-    assert!(vault.is_dirty());
-
-    // Without a backup the same save works.
-    vault.set_save_options(SaveOptions::default().with_backup(false));
-    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+fn a_directory_that_cannot_even_hold_the_lock_file_is_an_io_error() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if is_root() {
+            eprintln!("skipped: running as root");
+            return;
+        }
+        let dir = TempDir::new("readonly-dir-nolock");
+        let (path, credentials) = cheap_copy(&dir);
+        let original = fs::read(&path).unwrap();
+        let mut vault = Vault::open(&path, &credentials).unwrap();
+        vault.add_entry("x", "u", "p");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = vault.save();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(result, Err(Error::Io { .. })), "{result:?}");
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(dir.all_names(), ["passwords.kdbx"]);
+        assert!(vault.is_dirty());
+    }
 }
 
 #[test]
@@ -344,7 +521,12 @@ fn a_database_that_would_not_open_again_is_not_written() {
     vault.add_entry(&"x".repeat(2 * limit as usize), "u", "p");
     assert!(vault.to_bytes().is_ok());
     match vault.save() {
-        Err(Error::SaveVerification(text)) => assert!(text.contains("decompressed"), "{text}"),
+        Err(Error::SaveVerification { reason }) => {
+            assert!(
+                matches!(*reason, Error::TooLarge { limit: l } if l == limit),
+                "{reason:?}"
+            )
+        }
         other => panic!("expected SaveVerification, got {other:?}"),
     }
     assert_eq!(fs::read(&path).unwrap(), original);
@@ -458,10 +640,8 @@ fn save_as_a_new_path_changes_the_path() {
     vault.add_entry("later", "u", "p");
     vault.save().unwrap();
     assert_eq!(fs::read(&path).unwrap(), original);
-    assert_eq!(
-        dir.names(),
-        ["copy.kdbx", "copy.kdbx.bak", "passwords.kdbx"]
-    );
+    // The copy was written by this vault, so its own later saves make no backup.
+    assert_eq!(dir.names(), ["copy.kdbx", "passwords.kdbx"]);
 }
 
 #[test]
@@ -638,18 +818,131 @@ mod unix {
         assert_eq!(dir.names(), ["passwords.kdbx"]);
     }
 
+    fn inode_and_links(path: &Path) -> (u64, u64) {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::metadata(path).unwrap();
+        (meta.ino(), meta.nlink())
+    }
+
     #[test]
-    fn the_backup_survives_a_hard_link_to_the_old_file_being_written_to_later() {
-        // The backup is a hard link to the old file; the new file is a different inode, so
-        // nothing that happens to the new file reaches the backup.
+    fn the_backup_and_the_new_file_are_different_files_with_no_hidden_link() {
+        // A hard link between the backup and the file that is written to later would let one
+        // in-place write ruin both. After a save each has its own inode and a link count of 1,
+        // and nothing else of the old file is left under another name.
         let dir = TempDir::new("inodes");
         let (path, credentials) = cheap_copy(&dir);
         let original = fs::read(&path).unwrap();
+        let bak = dir.join("passwords.kdbx.bak");
         let mut vault = Vault::open(&path, &credentials).unwrap();
         vault.add_entry("one", "u", "p");
         vault.save().unwrap();
+
+        let (file_inode, file_links) = inode_and_links(&path);
+        let (bak_inode, bak_links) = inode_and_links(&bak);
+        assert_ne!(file_inode, bak_inode);
+        assert_eq!((file_links, bak_links), (1, 1));
+        assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
+
+        // An in-place write to the new file does not reach the backup.
         fs::write(&path, b"clobbered in place").unwrap();
-        assert_eq!(fs::read(dir.join("passwords.kdbx.bak")).unwrap(), original);
+        assert_eq!(fs::read(&bak).unwrap(), original);
+    }
+
+    #[test]
+    fn a_backup_that_already_is_a_hard_link_to_the_file_leaves_no_staged_link_behind() {
+        // `rename(a, b)` does nothing when a and b are the same file; the staged name must be
+        // removed all the same.
+        let dir = TempDir::new("same-inode");
+        let (path, credentials) = cheap_copy(&dir);
+        let original = fs::read(&path).unwrap();
+        let bak = dir.join("passwords.kdbx.bak");
+        fs::hard_link(&path, &bak).unwrap();
+
+        let mut vault = Vault::open(&path, &credentials).unwrap();
+        vault.add_entry("one", "u", "p");
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
+        assert_eq!(fs::read(&bak).unwrap(), original);
+        assert_eq!(inode_and_links(&bak).1, 1, "no staged link is left");
+        assert_ne!(inode_and_links(&bak).0, inode_and_links(&path).0);
+    }
+
+    #[test]
+    fn a_very_long_file_name_saves_with_short_temporary_names() {
+        // 240 bytes: `<name>.bak` is 244, fine; temporary and lock names do not grow with it.
+        let dir = TempDir::new("long-name");
+        let sample = sample_path(CHEAP);
+        let credentials = credentials(&sample);
+        let name = format!("{}.kdbx", "n".repeat(240 - ".kdbx".len()));
+        assert_eq!(name.len(), 240);
+        let path = copy_sample(&sample, &dir, &name);
+        let mut vault = Vault::open(&path, &credentials).unwrap();
+        vault.add_entry("one", "u", "p");
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(dir.names(), [name.clone(), format!("{name}.bak")]);
+        // The readable lock name `.<name>.lock` is 246 bytes: fine too.
+        assert_eq!(dir.locks(), [format!(".{name}.lock")]);
+
+        // 252 bytes: the lock name (hashed) and temporary names still fit, `<name>.bak` (256)
+        // does not, so the save is made without a backup and says so.
+        let long = format!("{}.kdbx", "m".repeat(252 - ".kdbx".len()));
+        let path = copy_sample(&sample, &dir, &long);
+        let original = fs::read(&path).unwrap();
+        let mut vault = Vault::open(&path, &credentials).unwrap();
+        assert_eq!(vault.backup_path(), None);
+        vault.add_entry("one", "u", "p");
+        assert_eq!(vault.save().unwrap(), SaveOutcome::SavedWithoutBackup);
+        assert!(!vault.is_dirty(), "the save itself succeeded");
+        assert_ne!(fs::read(&path).unwrap(), original);
+        assert_eq!(
+            dir.names()
+                .into_iter()
+                .filter(|n| n.starts_with(&long))
+                .count(),
+            1
+        );
+        assert!(
+            dir.locks().iter().any(|n| n.starts_with(".keedex-")),
+            "{:?}",
+            dir.locks()
+        );
+        assert!(
+            dir.names().iter().all(|n| !n.starts_with(".keedex-")),
+            "no temporary file is left: {:?}",
+            dir.names()
+        );
+        Vault::open(&path, &credentials).unwrap();
+    }
+
+    #[test]
+    fn the_lock_file_is_a_hidden_empty_owner_only_sibling_and_stays() {
+        let dir = TempDir::new("lock-file");
+        let (path, credentials) = cheap_copy(&dir);
+        assert!(dir.locks().is_empty());
+        let mut vault = Vault::open(&path, &credentials).unwrap();
+        vault.add_entry("one", "u", "p");
+        vault.save().unwrap();
+        assert_eq!(dir.locks(), [".passwords.kdbx.lock"]);
+        let lock = dir.join(".passwords.kdbx.lock");
+        assert_eq!(mode(&lock), 0o600);
+        assert_eq!(fs::metadata(&lock).unwrap().len(), 0);
+        vault.add_entry("two", "u", "p");
+        vault.save().unwrap();
+        assert_eq!(dir.locks(), [".passwords.kdbx.lock"], "never deleted");
+        assert_eq!(fs::metadata(&lock).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn a_symlink_and_the_real_file_share_one_lock() {
+        let dir = TempDir::new("lock-link");
+        let sample = sample_path(CHEAP);
+        let credentials = credentials(&sample);
+        copy_sample(&sample, &dir, "passwords.kdbx");
+        symlink("passwords.kdbx", dir.join("link.kdbx")).unwrap();
+        let mut vault = Vault::open(dir.join("link.kdbx"), &credentials).unwrap();
+        vault.add_entry("one", "u", "p");
+        vault.save().unwrap();
+        assert_eq!(dir.locks(), [".passwords.kdbx.lock"]);
     }
 }
 
@@ -687,6 +980,7 @@ fn credentials_can_be_changed_to_every_combination() {
         ("empty password", Credentials::password("")),
     ];
 
+    let original = old.clone();
     let mut vault = Vault::open(&path, &old).unwrap();
     let mut previous = old;
     for (name, new) in combinations {
@@ -702,8 +996,12 @@ fn credentials_can_be_changed_to_every_combination() {
 
         assert_opens(&path, &new);
         assert_refused(&path, &previous);
-        // The backup is still the file under the previous credentials.
-        assert_opens(&dir.join("passwords.kdbx.bak"), &previous);
+        // The backup is still the file from before the session: it opens with the credentials
+        // the database had then, not with the new ones.
+        assert_opens(&dir.join("passwords.kdbx.bak"), &original);
+        if name != "empty password" {
+            assert_refused(&dir.join("passwords.kdbx.bak"), &new);
+        }
 
         // The vault goes on saving with the new credentials.
         vault.add_entry(name, "u", "p");
@@ -875,9 +1173,664 @@ fn the_new_errors_say_what_happened() {
         "the file has changed on disk since it was read"
     );
     assert_eq!(Error::FileExists.to_string(), "a file already exists there");
+    let error = Error::SaveVerification {
+        reason: Box::new(Error::TooLarge { limit: 1 << 20 }),
+    };
+    let text = error.to_string();
     assert!(
-        Error::SaveVerification("boom".into())
-            .to_string()
-            .contains("boom")
+        text.starts_with("the saved database would not open again"),
+        "{text}"
     );
+    assert!(
+        text.contains("1.0 MiB") || text.contains("decompressed"),
+        "{text}"
+    );
+}
+
+// ---- nothing to save (D) -------------------------------------------------------------------
+
+#[test]
+fn overwriting_with_nothing_to_save_never_replaces_a_newer_file() {
+    let dir = TempDir::new("stale-overwrite");
+    let (path, credentials) = cheap_copy(&dir);
+    let mut stale = Vault::open(&path, &credentials).unwrap();
+    let mut newer = Vault::open(&path, &credentials).unwrap();
+    newer.add_entry("newer", "u", "p");
+    newer.save().unwrap();
+    let theirs = fs::read(&path).unwrap();
+    let names = dir.names();
+
+    assert!(!stale.is_dirty());
+    assert_eq!(
+        stale.save_overwriting().unwrap(),
+        SaveOutcome::NothingToSave
+    );
+    assert_eq!(
+        stale.save_as_overwriting(&path).unwrap(),
+        SaveOutcome::NothingToSave
+    );
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+    assert_eq!(dir.names(), names, "nothing written, nothing backed up");
+    // A plain save of a clean vault over a changed file says so, so that a shell reloads.
+    assert!(matches!(stale.save(), Err(Error::FileChanged)));
+    assert!(matches!(stale.save_as(&path), Err(Error::FileChanged)));
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+
+    // A deleted file is nothing to overwrite either.
+    fs::remove_file(&path).unwrap();
+    assert_eq!(
+        stale.save_overwriting().unwrap(),
+        SaveOutcome::NothingToSave
+    );
+    assert!(!path.exists());
+}
+
+#[test]
+fn save_as_to_another_path_always_writes() {
+    let dir = TempDir::new("saveas-clean");
+    let (path, credentials) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    assert!(!vault.is_dirty());
+    let copy = dir.join("copy.kdbx");
+    assert_eq!(
+        vault.save_as_overwriting(&copy).unwrap(),
+        SaveOutcome::Saved
+    );
+    assert!(copy.is_file());
+    // And over an existing file, which is backed up.
+    fs::write(dir.join("other.kdbx"), b"x").unwrap();
+    assert_eq!(
+        vault.save_as_overwriting(dir.join("other.kdbx")).unwrap(),
+        SaveOutcome::Saved
+    );
+    assert_eq!(fs::read(dir.join("other.kdbx.bak")).unwrap(), b"x");
+}
+
+// ---- relative paths (E) --------------------------------------------------------------------
+
+static CWD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Changes the working directory for its lifetime, serialised against the other tests that do.
+struct Cwd {
+    previous: PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Cwd {
+    fn enter(dir: &Path) -> Self {
+        let guard = CWD.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir).unwrap();
+        Self {
+            previous,
+            _guard: guard,
+        }
+    }
+
+    fn change(&self, dir: &Path) {
+        std::env::set_current_dir(dir).unwrap();
+    }
+}
+
+impl Drop for Cwd {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.previous);
+    }
+}
+
+#[test]
+fn a_relative_path_keeps_pointing_at_the_same_file_when_the_working_directory_changes() {
+    let home = TempDir::new("cwd-home");
+    let elsewhere = TempDir::new("cwd-elsewhere");
+    let sample = sample_path(CHEAP);
+    let credentials = credentials(&sample);
+    copy_sample(&sample, &home, "relative.kdbx");
+    let before = fs::read(home.join("relative.kdbx")).unwrap();
+
+    let cwd = Cwd::enter(home.path());
+    let mut vault = Vault::open("relative.kdbx", &credentials).unwrap();
+    let expected = home.path().canonicalize().unwrap().join("relative.kdbx");
+    let path = vault.path().unwrap().to_path_buf();
+    assert!(path.is_absolute(), "{path:?}");
+    assert_eq!(path.canonicalize().unwrap(), expected);
+
+    cwd.change(elsewhere.path());
+    vault.add_entry("saved where it was opened", "u", "p");
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    assert_ne!(fs::read(home.join("relative.kdbx")).unwrap(), before);
+    assert_eq!(
+        elsewhere.all_names(),
+        Vec::<String>::new(),
+        "nothing next to the new cwd"
+    );
+    assert_eq!(vault.path().unwrap().canonicalize().unwrap(), expected);
+
+    // A relative save_as is made absolute against the directory of that moment.
+    vault.add_entry("copy", "u", "p");
+    assert_eq!(vault.save_as("copy.kdbx").unwrap(), SaveOutcome::Saved);
+    assert!(elsewhere.join("copy.kdbx").is_file());
+    assert!(vault.path().unwrap().is_absolute());
+    cwd.change(home.path());
+    vault.add_entry("again", "u", "p");
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    assert!(!home.join("copy.kdbx").exists());
+    Vault::open(elsewhere.join("copy.kdbx"), &credentials).unwrap();
+}
+
+#[test]
+fn a_path_ending_with_a_separator_is_an_error() {
+    let dir = TempDir::new("trailing-slash");
+    let mut vault = Vault::create(&Credentials::password("x"), "N").unwrap();
+    let with_slash = format!("{}/db.kdbx/", dir.path().display());
+    for result in [
+        vault.save_as(&with_slash),
+        vault.save_as_overwriting(&with_slash),
+    ] {
+        match result {
+            Err(Error::Io { source, .. }) => {
+                assert_eq!(source.kind(), std::io::ErrorKind::InvalidInput)
+            }
+            other => panic!("expected Io, got {other:?}"),
+        }
+    }
+    assert_eq!(dir.all_names(), Vec::<String>::new());
+    assert_eq!(vault.path(), None);
+    assert!(vault.is_dirty());
+}
+
+// ---- an unsavable vault (F) ----------------------------------------------------------------
+
+#[test]
+fn a_database_that_outgrew_its_limit_can_be_saved_after_raising_the_options() {
+    let dir = TempDir::new("outgrown");
+    let sample = sample_path("keepassxc/cli-basic");
+    let credentials = credentials(&sample);
+    let path = copy_sample(&sample, &dir, "db.kdbx");
+    let original = fs::read(&path).unwrap();
+    let limit = 200_000;
+    let options = OpenOptions::default().with_max_decompressed_bytes(limit);
+    let mut vault = Vault::open_with(&path, &credentials, &options).unwrap();
+    assert_eq!(vault.open_options(), &options);
+    vault.add_entry(&"x".repeat(2 * limit as usize), "u", "p");
+
+    // Every save fails the same way, and says why in a form a shell can match on.
+    for _ in 0..2 {
+        match vault.save() {
+            Err(Error::SaveVerification { reason }) => {
+                assert!(matches!(*reason, Error::TooLarge { limit: l } if l == limit))
+            }
+            other => panic!("expected SaveVerification, got {other:?}"),
+        }
+    }
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let raised = options.clone().with_max_decompressed_bytes(64 << 20);
+    vault.set_open_options(raised.clone());
+    assert_eq!(vault.open_options(), &raised);
+    assert!(vault.is_dirty(), "still holding the changes");
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak"]);
+    // It opens again with the raised options, not with the old ones.
+    assert!(matches!(
+        Vault::open_with(&path, &credentials, &options),
+        Err(Error::TooLarge { .. })
+    ));
+    Vault::open_with(&path, &credentials, &raised).unwrap();
+}
+
+#[test]
+fn setting_the_options_is_not_a_change() {
+    let sample = sample_path(CHEAP);
+    let mut vault = Vault::open(&sample, &credentials(&sample)).unwrap();
+    vault.set_open_options(OpenOptions::default().with_max_group_depth(500));
+    assert!(!vault.is_dirty());
+}
+
+// ---- credentials (I) -----------------------------------------------------------------------
+
+fn is_key_file_error<T: std::fmt::Debug>(result: Result<T, Error>) -> bool {
+    matches!(result, Err(Error::KeyFile(_)))
+}
+
+#[test]
+fn an_empty_key_file_is_refused_everywhere() {
+    let sample = sample_path(CHEAP);
+    let good = credentials(&sample);
+    let empty = Credentials::key_file(Vec::new());
+    let empty_with_password = Credentials::password("pw").with_key_file(Vec::new());
+
+    for bad in [&empty, &empty_with_password] {
+        assert!(is_key_file_error(Vault::create(bad, "N")), "{bad:?}");
+        assert!(is_key_file_error(Vault::open(&sample, bad)), "{bad:?}");
+        let bytes = fs::read(&sample).unwrap();
+        assert!(is_key_file_error(Vault::from_bytes(&bytes, bad)), "{bad:?}");
+
+        let mut vault = Vault::open(&sample, &good).unwrap();
+        let before = vault.credentials_summary();
+        assert!(
+            is_key_file_error(vault.set_credentials(bad.clone())),
+            "{bad:?}"
+        );
+        assert!(!vault.is_dirty(), "a refused change changes nothing");
+        assert_eq!(vault.credentials_summary(), before);
+    }
+    // Also next to an empty password, which is dropped when there is a key file.
+    let both = Credentials::password("").with_key_file(Vec::new());
+    assert!(is_key_file_error(Vault::create(&both, "N")));
+    // A key file of one byte is a (poor) key file, not a bug in the shell.
+    Vault::create(&Credentials::key_file(vec![0]), "N").unwrap();
+}
+
+#[test]
+fn set_credentials_checks_the_key_file_at_once_not_at_the_next_save() {
+    let dir = TempDir::new("keyfile-early");
+    let (path, credentials) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    // Everything the key file check refuses is refused here; nothing is left to fail at save.
+    assert!(is_key_file_error(
+        vault.set_credentials(Credentials::key_file(Vec::new()))
+    ));
+    assert_eq!(vault.save().unwrap(), SaveOutcome::NothingToSave);
+    // A key file in the XML format is accepted and works.
+    let xml = br#"<?xml version="1.0" encoding="utf-8"?>
+<KeyFile><Meta><Version>2.0</Version></Meta><Key><Data Hash="2B9F3F8E">8A9B4D1E 7C2F6A30 5B8D9E01 4F3A2C17 6D5E8B90 1A2C3E4F 5B6D7F80 91A2B3C4</Data></Key></KeyFile>"#;
+    let keyed = Credentials::key_file(xml.to_vec());
+    vault.set_credentials(keyed.clone()).unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    assert_opens(&path, &keyed);
+}
+
+#[test]
+fn changing_the_credentials_updates_the_master_key_changed_time() {
+    let dir = TempDir::new("master-key-changed");
+    let (path, credentials) = cheap_copy(&dir);
+    let read_time = |path: &Path, credentials: &Credentials| {
+        kdbx::open(&fs::read(path).unwrap(), credentials)
+            .unwrap()
+            .meta
+            .master_key_changed
+    };
+    let before = read_time(&path, &credentials);
+    let started = kdbx::db::Times::now();
+
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    let new = Credentials::password("a different password");
+    vault.set_credentials(new.clone()).unwrap();
+    vault.save().unwrap();
+    let after = read_time(&path, &new).expect("the time is set");
+    assert!(
+        after >= started,
+        "{after:?} should not be before {started:?}"
+    );
+    assert_ne!(Some(after), before);
+    // An ordinary save leaves it alone.
+    vault.add_entry("x", "u", "p");
+    vault.save().unwrap();
+    assert_eq!(read_time(&path, &new), Some(after));
+}
+
+#[test]
+fn the_backup_opens_with_the_old_credentials_until_it_is_removed() {
+    let dir = TempDir::new("old-credentials");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let new = Credentials::password("brand new");
+    vault.set_credentials(new.clone()).unwrap();
+    vault.save().unwrap();
+    let bak = vault.backup_path().unwrap();
+    assert_opens(&bak, &old);
+    assert_refused(&path, &old);
+    // A shell offers this after the save has succeeded.
+    assert!(vault.remove_backup().unwrap());
+    assert!(!bak.exists());
+    assert_opens(&path, &new);
+}
+
+// ---- two savers (A) ------------------------------------------------------------------------
+
+fn titles_of(path: &Path, credentials: &Credentials) -> Vec<String> {
+    Vault::open(path, credentials)
+        .unwrap()
+        .entries(Filter::All)
+        .into_iter()
+        .map(|e| e.title)
+        .collect()
+}
+
+#[test]
+fn two_savers_never_both_succeed_and_nothing_is_lost() {
+    use std::sync::{Arc, Barrier};
+
+    let dir = TempDir::new("two-savers");
+    let (path, credentials) = cheap_copy(&dir);
+    for round in 0..30 {
+        let a = Vault::open(&path, &credentials).unwrap();
+        let b = Vault::open(&path, &credentials).unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let handles: Vec<_> = [(a, "a"), (b, "b")]
+            .into_iter()
+            .map(|(mut vault, who)| {
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    vault.add_entry(&format!("{who} in round {round}"), "u", "p");
+                    barrier.wait();
+                    (who, vault.save(), vault.is_dirty())
+                })
+            })
+            .collect();
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+
+        let saved: Vec<_> = results
+            .iter()
+            .filter(|(_, r, _)| matches!(r, Ok(SaveOutcome::Saved)))
+            .collect();
+        let changed: Vec<_> = results
+            .iter()
+            .filter(|(_, r, _)| matches!(r, Err(Error::FileChanged)))
+            .collect();
+        assert_eq!(saved.len(), 1, "round {round}: {results:?}");
+        assert_eq!(changed.len(), 1, "round {round}: {results:?}");
+        let winner = saved[0].0;
+        assert!(!saved[0].2, "the winner is clean");
+        assert!(changed[0].2, "the loser still holds its change");
+
+        let titles = titles_of(&path, &credentials);
+        assert!(
+            titles.contains(&format!("{winner} in round {round}")),
+            "round {round}: {titles:?}"
+        );
+        let loser = if winner == "a" { "b" } else { "a" };
+        assert!(
+            !titles.contains(&format!("{loser} in round {round}")),
+            "the loser's entry is not in the file but still in its vault"
+        );
+        assert_eq!(
+            dir.names(),
+            ["passwords.kdbx", "passwords.kdbx.bak"],
+            "round {round}"
+        );
+    }
+}
+
+/// Run by the test below in two child processes (this test binary, filtered to this one test);
+/// on its own it does nothing.
+#[test]
+fn helper_for_the_two_process_test() {
+    let Ok(spec) = std::env::var("KEEDEX_SAVE_HELPER") else {
+        return;
+    };
+    let mut parts = spec.splitn(3, '|');
+    let (path, who, go) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    let credentials = credentials(&sample_path(CHEAP));
+    let mut vault = Vault::open(path, &credentials).unwrap();
+    vault.add_entry(&format!("entry of {who}"), "u", "p");
+    let start = std::time::Instant::now();
+    while !Path::new(go).exists() {
+        assert!(start.elapsed().as_secs() < 60, "never told to go");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let answer = match vault.save() {
+        Ok(outcome) => format!("{outcome:?}"),
+        Err(error) => format!("Err({error:?})"),
+    };
+    println!("KEEDEX-RESULT {who} {answer}");
+}
+
+#[test]
+fn two_processes_never_both_succeed() {
+    use std::process::{Command, Stdio};
+
+    let exe = std::env::current_exe().unwrap();
+    let dir = TempDir::new("two-processes");
+    let (path, credentials) = cheap_copy(&dir);
+    for round in 0..4 {
+        let go = dir.join("go");
+        let children: Vec<_> = ["one", "two"]
+            .iter()
+            .map(|who| {
+                Command::new(&exe)
+                    .args(["--exact", "helper_for_the_two_process_test", "--nocapture"])
+                    .env(
+                        "KEEDEX_SAVE_HELPER",
+                        format!("{}|{who}|{}", path.display(), go.display()),
+                    )
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        // Let both open the file and make their change, then release them together.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        fs::write(&go, b"").unwrap();
+        let mut answers = Vec::new();
+        for child in children {
+            let output = child.wait_with_output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            assert!(
+                output.status.success(),
+                "round {round}: {stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let line = stdout
+                .lines()
+                .find_map(|l| l.strip_prefix("KEEDEX-RESULT "))
+                .unwrap_or_else(|| panic!("no result in {stdout}"))
+                .to_string();
+            answers.push(line);
+        }
+        fs::remove_file(&go).unwrap();
+
+        let saved: Vec<_> = answers.iter().filter(|a| a.ends_with(" Saved")).collect();
+        let changed: Vec<_> = answers
+            .iter()
+            .filter(|a| a.ends_with("Err(FileChanged)"))
+            .collect();
+        assert_eq!(
+            (saved.len(), changed.len()),
+            (1, 1),
+            "round {round}: {answers:?}"
+        );
+        let winner = saved[0].split(' ').next().unwrap();
+        let titles = titles_of(&path, &credentials);
+        assert!(
+            titles.contains(&format!("entry of {winner}")),
+            "round {round}: {titles:?}"
+        );
+        assert_eq!(
+            dir.names(),
+            ["passwords.kdbx", "passwords.kdbx.bak"],
+            "round {round}"
+        );
+    }
+}
+
+#[test]
+fn a_second_saver_waits_for_the_first_to_finish() {
+    // While one save holds the lock, another takes no step on the file: it waits and then sees
+    // what the first one wrote.
+    let dir = TempDir::new("waits");
+    let (path, credentials) = cheap_copy(&dir);
+    let mut first = Vault::open(&path, &credentials).unwrap();
+    let mut second = Vault::open(&path, &credentials).unwrap();
+    first.add_entry("first", "u", "p");
+    second.add_entry("second", "u", "p");
+
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(".passwords.kdbx.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let before = fs::read(&path).unwrap();
+    let handle = std::thread::spawn(move || {
+        let result = first.save();
+        (first, result)
+    });
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    assert!(!handle.is_finished(), "the save waits for the lock");
+    assert_eq!(fs::read(&path).unwrap(), before);
+    drop(lock);
+    let (_first, result) = handle.join().unwrap();
+    assert_eq!(result.unwrap(), SaveOutcome::Saved);
+    assert!(matches!(second.save(), Err(Error::FileChanged)));
+}
+
+// ---- the core without a file (H) -----------------------------------------------------------
+
+#[test]
+fn prepare_and_commit_work_on_bytes_alone() {
+    let credentials = Credentials::password("bytes only");
+    let mut vault = Vault::create(&credentials, "Bytes").unwrap();
+
+    // No file yet: the first save is written.
+    let first = vault
+        .prepare_save(None)
+        .unwrap()
+        .expect("something to store");
+    assert!(
+        vault.is_dirty(),
+        "nothing is committed until the shell says so"
+    );
+    assert!(Vault::from_bytes(first.bytes(), &credentials).is_ok());
+    let shown = format!("{first:?}");
+    assert!(
+        shown.contains("PreparedSave") && shown.contains("len"),
+        "{shown}"
+    );
+    assert!(shown.len() < 80, "no bytes in Debug: {shown}");
+    vault.commit_saved(&first);
+    assert!(!vault.is_dirty());
+    let stored = first.into_bytes();
+
+    // The stored file is the one we know: nothing to do.
+    assert!(vault.prepare_save(Some(&stored)).unwrap().is_none());
+    assert!(vault.prepare_save_overwriting().unwrap().is_none());
+
+    // A change is saved against the stored bytes.
+    vault.add_entry("two", "u", "p");
+    let second = vault.prepare_save(Some(&stored)).unwrap().unwrap();
+    assert_ne!(second.bytes(), stored.as_slice());
+    vault.commit_saved(&second);
+    assert!(!vault.is_dirty());
+
+    // The stored file is no longer `stored`: that is a change.
+    vault.add_entry("three", "u", "p");
+    assert!(matches!(
+        vault.prepare_save(Some(&stored)),
+        Err(Error::FileChanged)
+    ));
+    assert!(vault.is_dirty());
+    // Unless the shell says overwrite.
+    let third = vault.prepare_save_overwriting().unwrap().unwrap();
+    vault.commit_saved(&third);
+    assert!(!vault.is_dirty());
+    let titles: Vec<_> = Vault::from_bytes(third.bytes(), &credentials)
+        .unwrap()
+        .entries(Filter::All)
+        .into_iter()
+        .map(|e| e.title)
+        .collect();
+    assert_eq!(titles.len(), 2);
+
+    // A stored file that is gone is written again, changes or not.
+    assert!(vault.prepare_save(None).unwrap().is_some());
+}
+
+#[test]
+fn a_vault_changed_after_prepare_stays_dirty_after_commit() {
+    let credentials = Credentials::password("race");
+    let mut vault = Vault::create(&credentials, "Race").unwrap();
+    let prepared = vault.prepare_save(None).unwrap().unwrap();
+    vault.add_entry("added while the shell was storing", "u", "p");
+    vault.commit_saved(&prepared);
+    assert!(vault.is_dirty());
+    // It knows the stored file now, and the next save carries the change.
+    let next = vault.prepare_save(Some(prepared.bytes())).unwrap().unwrap();
+    vault.commit_saved(&next);
+    assert!(!vault.is_dirty());
+
+    // set_credentials counts as a change too.
+    let prepared = {
+        vault.add_entry("x", "u", "p");
+        vault.prepare_save(Some(next.bytes())).unwrap().unwrap()
+    };
+    vault
+        .set_credentials(Credentials::password("other"))
+        .unwrap();
+    vault.commit_saved(&prepared);
+    assert!(vault.is_dirty());
+}
+
+#[test]
+fn a_vault_from_bytes_remembers_them_and_detects_a_changed_file() {
+    let credentials = Credentials::password("from bytes");
+    let original = Vault::create(&credentials, "N")
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    let mut vault = Vault::from_bytes(&original, &credentials).unwrap();
+    assert!(!vault.is_dirty());
+    assert!(vault.prepare_save(Some(&original)).unwrap().is_none());
+
+    let mut other = Vault::from_bytes(&original, &credentials).unwrap();
+    other.add_entry("theirs", "u", "p");
+    let theirs = other.to_bytes().unwrap();
+    assert!(matches!(
+        vault.prepare_save(Some(&theirs)),
+        Err(Error::FileChanged)
+    ));
+    // Even without changes of its own, so that a shell reloads.
+    vault.add_entry("ours", "u", "p");
+    assert!(matches!(
+        vault.prepare_save(Some(&theirs)),
+        Err(Error::FileChanged)
+    ));
+    assert!(vault.prepare_save(Some(&original)).unwrap().is_some());
+
+    // A vault that was only created has no file to compare with: any stored file is foreign.
+    let mut created = Vault::create(&credentials, "N").unwrap();
+    assert!(matches!(
+        created.prepare_save(Some(&original)),
+        Err(Error::FileChanged)
+    ));
+}
+
+#[test]
+fn the_bytes_core_does_not_touch_the_vaults_own_path() {
+    let dir = TempDir::new("core-and-driver");
+    let (path, credentials) = cheap_copy(&dir);
+    let stored = fs::read(&path).unwrap();
+    let mut vault = Vault::open(&path, &credentials).unwrap();
+    vault.add_entry("x", "u", "p");
+    let prepared = vault.prepare_save(Some(&stored)).unwrap().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), stored, "the core writes nothing");
+    vault.commit_saved(&prepared);
+    // The driver then judges against what the shell committed.
+    fs::write(&path, prepared.bytes()).unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::NothingToSave);
+}
+
+// ---- cleanup after partial progress, through the public API (J) ---------------------------
+
+#[test]
+fn a_save_that_loses_the_race_leaves_no_temporary_files() {
+    // The loser of the two-saver race got as far as nothing: it waited, saw a changed file and
+    // stopped. A save whose file changes after the temporary file is written (a program that
+    // takes no lock) is covered by the unit tests of `commit` in `save.rs`, which can stop at
+    // exactly that point.
+    let dir = TempDir::new("loser");
+    let (path, credentials) = cheap_copy(&dir);
+    let mut ours = Vault::open(&path, &credentials).unwrap();
+    let mut theirs = Vault::open(&path, &credentials).unwrap();
+    theirs.add_entry("theirs", "u", "p");
+    theirs.save().unwrap();
+    ours.add_entry("ours", "u", "p");
+    assert!(matches!(ours.save(), Err(Error::FileChanged)));
+    assert_eq!(dir.names(), ["passwords.kdbx", "passwords.kdbx.bak"]);
 }

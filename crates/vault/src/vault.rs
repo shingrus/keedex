@@ -23,8 +23,13 @@ pub struct Vault {
     pub(crate) credentials: Credentials,
     /// What the database was opened with; saving uses it again (the depth limit applies there too).
     pub(crate) options: OpenOptions,
+    /// Absolute (not canonicalised) path of the file the vault was opened from or last saved to.
     pub(crate) path: Option<PathBuf>,
-    pub(crate) dirty: bool,
+    /// Unsaved changes. Private: only `db_mut`, `mark_saved` and `create` touch it.
+    dirty: bool,
+    /// Bumped by every change (`db_mut`), so that a save knows whether the vault changed after
+    /// its bytes were made; see `save.rs`.
+    changes: u64,
     /// What is remembered of the file on disk, and how to save; see `save.rs`.
     pub(crate) save: crate::save::SaveState,
     /// Lazily built search index; see `search.rs`.
@@ -60,13 +65,16 @@ impl Vault {
         options: &OpenOptions,
     ) -> Result<Self> {
         let path = path.as_ref();
-        let data = std::fs::read(path).map_err(|source| Error::Io {
+        let io = |source| Error::Io {
             path: path.to_path_buf(),
             source,
-        })?;
+        };
+        // Absolute at once, so that a later change of the working directory cannot move the
+        // file the vault saves to. Symlinks are not resolved here, but at each save.
+        let absolute = std::path::absolute(path).map_err(io)?;
+        let data = std::fs::read(path).map_err(io)?;
         let mut vault = Self::from_bytes_with(&data, credentials, options)?;
-        vault.path = Some(path.to_path_buf());
-        vault.save.fingerprint = Some(crate::save::Fingerprint::of(&data));
+        vault.path = Some(absolute);
         Ok(vault)
     }
 
@@ -75,6 +83,9 @@ impl Vault {
     /// An empty-string password next to a key file is retried without the password when the
     /// first attempt fails (see `kdbx::open`); the vault then keeps the credentials that
     /// worked, so saving does not add an empty password to a key-file-only database.
+    ///
+    /// The vault remembers the bytes it was given (their SHA-256 and length), so that
+    /// [`Vault::prepare_save`] can tell whether the stored file has changed since.
     pub fn from_bytes(data: &[u8], credentials: &Credentials) -> Result<Self> {
         Self::from_bytes_with(data, credentials, &OpenOptions::default())
     }
@@ -93,7 +104,8 @@ impl Vault {
             options: options.clone(),
             path: None,
             dirty: false,
-            save: Default::default(),
+            changes: 0,
+            save: crate::save::SaveState::read_from(data),
             search: Default::default(),
         })
     }
@@ -107,14 +119,17 @@ impl Vault {
         if credentials.is_empty() {
             return Err(Error::NoCredentials);
         }
-        let credentials = &credentials.without_empty_password();
+        let credentials = credentials.without_empty_password();
+        // A key file that cannot be used (an empty one, say) is refused now, not at the first save.
+        credentials.validate()?;
         Ok(Self {
             db: kdbx::new_database(name),
-            credentials: credentials.clone(),
+            credentials,
             options: OpenOptions::default(),
             path: None,
             dirty: true,
-            save: Default::default(),
+            changes: 0,
+            save: crate::save::SaveState::new(),
             search: Default::default(),
         })
     }
@@ -139,7 +154,9 @@ impl Vault {
         )?)
     }
 
-    /// Where the database was opened from, if it was opened from a file.
+    /// Where the database was opened from or last saved to, if it has a file: an absolute path
+    /// (made absolute when the vault was opened or saved, against the working directory of that
+    /// moment), not resolved through symbolic links.
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }
@@ -159,8 +176,36 @@ impl Vault {
     /// side cannot leave either stale. It does both even if the caller then changes nothing.
     pub(crate) fn db_mut(&mut self) -> &mut kdbx::Database {
         self.dirty = true;
+        self.changes += 1;
         self.invalidate_search();
         &mut self.db
+    }
+
+    /// How many times the database was handed out for change.
+    pub(crate) fn change_count(&self) -> u64 {
+        self.changes
+    }
+
+    /// A save of the database as it was after `changes` changes has been stored. The vault is
+    /// clean unless it changed since.
+    pub(crate) fn mark_saved(&mut self, changes: u64) {
+        if self.changes == changes {
+            self.dirty = false;
+        }
+    }
+
+    /// The options the vault opens and saves files with.
+    pub fn open_options(&self) -> &OpenOptions {
+        &self.options
+    }
+
+    /// Change the options the vault saves (and verifies what it saves) with. For a database
+    /// that has grown past a limit it was opened with: [`Vault::save`] then fails with
+    /// [`Error::SaveVerification`] whose `reason` is [`Error::TooLarge`] or
+    /// [`Error::TooDeeplyNested`], and a shell can offer to raise that limit here and save again.
+    /// The vault does not become dirty by this.
+    pub fn set_open_options(&mut self, options: OpenOptions) {
+        self.options = options;
     }
 
     /// Lock the vault: consume it and drop everything it decrypted. Unsaved changes are lost.

@@ -18,7 +18,8 @@ pub enum Error {
     #[error("wrong password or key file")]
     WrongCredentials,
 
-    /// The key file could not be read or is not a key file.
+    /// The key file could not be read or is not a key file. A key file of zero bytes is refused
+    /// too: it would give the database a publicly known key.
     #[error("cannot use the key file: {0}")]
     KeyFile(std::io::Error),
 
@@ -85,10 +86,28 @@ pub enum Error {
     FileExists,
 
     /// The serialised database could not be read back with the vault's credentials and options,
-    /// so it was not written and the file on disk is untouched. The text says why. The vault's
-    /// state is unchanged: still dirty, and still holding the changes.
-    #[error("the saved database would not open again, so it was not written: {0}")]
-    SaveVerification(String),
+    /// so it was not written and the file on disk is untouched. `reason` says why: for example
+    /// [`Error::TooLarge`] or [`Error::TooDeeplyNested`] when the database has grown past a limit
+    /// of its [`OpenOptions`](crate::OpenOptions) (a shell can offer to raise it with
+    /// [`Vault::set_open_options`](crate::Vault::set_open_options) and save again), or
+    /// [`Error::SaveMismatch`] when what was read back is not what was saved. The vault's state
+    /// is unchanged: still dirty, and still holding the changes.
+    #[error("the saved database would not open again, so it was not written: {reason}")]
+    SaveVerification {
+        #[source]
+        reason: Box<Error>,
+    },
+
+    /// Only inside [`Error::SaveVerification`]: the database read back from the bytes about to be
+    /// written does not have the same shape as the one in memory. `what` names what differs
+    /// (`"groups"`, `"entries"`, `"history versions"` or `"attachments"`), with the counts in
+    /// memory and in the bytes.
+    #[error("the saved database holds {found} {what}, but the one in memory has {expected}")]
+    SaveMismatch {
+        what: String,
+        expected: u64,
+        found: u64,
+    },
 
     #[error("no entry {0}")]
     EntryNotFound(EntryId),

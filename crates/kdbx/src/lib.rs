@@ -93,6 +93,14 @@ impl Credentials {
         self.has_key_file() && self.password.as_ref().is_some_and(|p| p.is_empty())
     }
 
+    /// Check that these credentials can be used as they are: not empty, and a key file that is
+    /// there is not empty and can be read as a key file. This is what opening and saving check
+    /// first, so it finds a bad key file now rather than at the next save. Costs no key
+    /// derivation.
+    pub fn validate(&self) -> Result<(), Error> {
+        self.key().map(drop)
+    }
+
     fn key(&self) -> Result<DatabaseKey, Error> {
         if self.is_empty() {
             return Err(Error::NoCredentials);
@@ -102,6 +110,14 @@ impl Credentials {
             key = key.with_password(password);
         }
         if let Some(key_file) = &self.key_file {
+            // A key file of no bytes hashes to a publicly known key: a database protected by
+            // it would be protected by nothing. It is always a bug in whoever read the file.
+            if key_file.is_empty() {
+                return Err(Error::KeyFile(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "the key file is empty",
+                )));
+            }
             key = key
                 .with_keyfile(&mut Cursor::new(key_file.as_slice()))
                 .map_err(Error::KeyFile)?;

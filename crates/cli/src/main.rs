@@ -268,11 +268,24 @@ impl From<Error> for Failure {
             | Error::GroupNotFound(_)
             | Error::FieldNotFound
             | Error::HistoryNotFound { .. } => exit::NOT_FOUND,
+            // Saving: a changed file, an existing file, a failed verification and the like are
+            // "any other failure"; a command that saves can give them codes of their own.
+            Error::FileChanged
+            | Error::FileExists
+            | Error::NoPath
+            | Error::SaveVerification { .. }
+            | Error::SaveMismatch { .. } => exit::OTHER,
             _ => exit::OTHER,
         };
         let mut message = error.to_string();
         if matches!(error, Error::KdfTooExpensive { .. }) {
             message.push_str("; run again with --allow-kdf to open it anyway");
+        }
+        if matches!(error, Error::FileChanged) {
+            message.push_str(
+                "; nothing was written. Someone else saved it in the meantime: open it again \
+                 to see their changes, or overwrite them (the other version is kept as .bak)",
+            );
         }
         Failure::new(code, message)
     }
@@ -1273,6 +1286,28 @@ mod tests {
             exit::NOT_FOUND
         );
         assert_eq!(code(Error::Save("x".into())), exit::OTHER);
+        for error in [
+            Error::FileChanged,
+            Error::FileExists,
+            Error::NoPath,
+            Error::SaveVerification {
+                reason: Box::new(Error::TooLarge { limit: 1 << 30 }),
+            },
+            Error::SaveMismatch {
+                what: "entries".into(),
+                expected: 2,
+                found: 1,
+            },
+        ] {
+            assert_eq!(code(error), exit::OTHER);
+        }
+        let changed = Failure::from(Error::FileChanged);
+        assert!(changed.message.starts_with("the file has changed on disk"));
+        assert!(
+            changed.message.contains("nothing was written"),
+            "{}",
+            changed.message
+        );
         assert_eq!(
             code(Error::UnsupportedKdf {
                 request: unrunnable()

@@ -290,8 +290,8 @@ fn reveal_history_of_a_built_entry() {
                 .to_string()
         })
         .collect();
-    // `keepass` puts the newest old version first; the index is the file position.
-    assert_eq!(history, ["second", "first"]);
+    // History is oldest first: index 0 is the oldest version.
+    assert_eq!(history, ["first", "second"]);
 }
 
 #[test]

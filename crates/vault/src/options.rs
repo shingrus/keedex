@@ -166,8 +166,10 @@ pub struct OpenOptions {
     /// Checked when opening only. A database that grows past it afterwards (or a KDBX 3 file
     /// that is upgraded when saved, which moves its attachments into the counted payload)
     /// serialises without complaint; [`Vault::save`](crate::Vault::save) then refuses to write
-    /// it with [`Error::SaveVerification`](crate::Error), because the file would not open again
-    /// with these options.
+    /// it with [`Error::SaveVerification`](crate::Error) (whose `reason` is
+    /// [`Error::TooLarge`](crate::Error)), because the file would not open again with these
+    /// options. [`Vault::set_open_options`](crate::Vault::set_open_options) raises the limit of
+    /// a vault that is already open, so that its changes can be saved.
     pub max_decompressed_bytes: u64,
     /// How deeply groups may be nested, the root group being level 1. Default 128.
     pub max_group_depth: u32,
@@ -193,31 +195,37 @@ impl From<kdbx::OpenLimits> for OpenOptions {
 }
 
 impl OpenOptions {
+    #[must_use]
     pub fn with_max_kdf_memory_bytes(mut self, bytes: u64) -> Self {
         self.max_kdf_memory_bytes = bytes;
         self
     }
 
+    #[must_use]
     pub fn with_max_kdf_parallelism(mut self, lanes: u32) -> Self {
         self.max_kdf_parallelism = lanes;
         self
     }
 
+    #[must_use]
     pub fn with_max_kdf_work(mut self, kib_times_iterations: u64) -> Self {
         self.max_kdf_work = kib_times_iterations;
         self
     }
 
+    #[must_use]
     pub fn with_max_aes_rounds(mut self, rounds: u64) -> Self {
         self.max_aes_rounds = rounds;
         self
     }
 
+    #[must_use]
     pub fn with_max_decompressed_bytes(mut self, bytes: u64) -> Self {
         self.max_decompressed_bytes = bytes;
         self
     }
 
+    #[must_use]
     pub fn with_max_group_depth(mut self, levels: u32) -> Self {
         self.max_group_depth = levels;
         self
