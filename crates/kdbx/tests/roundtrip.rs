@@ -97,13 +97,14 @@ struct Sample {
 
 impl Sample {
     fn credentials(&self) -> Credentials {
-        Credentials {
-            password: self.password.clone(),
-            key_file: self
-                .key_file
-                .as_ref()
-                .map(|p| std::fs::read(p).expect("read key file")),
+        let mut credentials = Credentials::default();
+        if let Some(password) = &self.password {
+            credentials = credentials.with_password(password.clone());
         }
+        if let Some(path) = &self.key_file {
+            credentials = credentials.with_key_file(std::fs::read(path).expect("read key file"));
+        }
+        credentials
     }
 }
 

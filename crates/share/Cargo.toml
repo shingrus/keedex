@@ -1,0 +1,37 @@
+[package]
+name = "share"
+description = "Client for the 1time.io one-time secret protocol (port of protocol.mjs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["ureq"]
+# Blocking HTTP transport built on ureq. Turn it off to use only the pure protocol and
+# the `Transport` trait with a transport of your own.
+ureq = ["dep:ureq"]
+# Deterministic-IV encryption (`*_with_iv`) for cross-implementation tests. Reusing an IV under
+# one key breaks AES-GCM, so this is off by default and the functions are hidden from the docs.
+test-vectors = []
+
+[dependencies]
+aes-gcm = { version = "0.11", features = ["zeroize"] }
+base64 = "0.23"
+getrandom.workspace = true
+hkdf = "0.13"
+# Not used directly: depending on it here enables its `zeroize` feature for hkdf's HMAC state.
+hmac.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2.workspace = true
+thiserror.workspace = true
+# rustls (aws-lc-rs) and the operating system's trust store (`platform-verifier`); gzip is not
+# needed for small JSON answers.
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
+url = "2"
+zeroize = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+# Turns on `test-vectors` for this crate's own integration tests.
+share = { path = ".", default-features = false, features = ["test-vectors"] }

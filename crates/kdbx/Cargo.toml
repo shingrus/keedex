@@ -10,9 +10,11 @@ publish.workspace = true
 # Our fork of keepass-rs (branch `keedex-fixes`, based on upstream 0.18.9), pinned to a commit: a
 # format library that silently changes what it writes is a data-loss risk. The fork keeps field
 # and attachment order, the icon ID stored next to a custom icon and the expanded state of
-# groups, and can upgrade KDBX 3.x databases. Go back to the crates.io release once upstream has these fixes.
-keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "4a390dbf5e8f569b52e5afeaa08e0ae7caeff1e5", features = ["save_kdbx4"] }
+# groups, can upgrade KDBX 3.x databases, and tells a wrong key from a damaged file on KDBX 3 and KDB.
+# Go back to the crates.io release once upstream has these fixes.
+keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "2579d8b0afe089d118f7851137af508082c858f4", features = ["save_kdbx4"] }
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 roxmltree = "0.20"

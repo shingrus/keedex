@@ -34,10 +34,13 @@ fn main() {
                 .map(Some)
                 .chain(key_data.is_some().then_some(None));
             for password in candidates {
-                let credentials = Credentials {
-                    password: password.cloned(),
-                    key_file: key_data.clone(),
-                };
+                let mut credentials = Credentials::default();
+                if let Some(password) = password {
+                    credentials = credentials.with_password(password.clone());
+                }
+                if let Some(key_data) = &key_data {
+                    credentials = credentials.with_key_file(key_data.clone());
+                }
                 let Ok(db) = kdbx::open(&data, &credentials) else {
                     continue;
                 };

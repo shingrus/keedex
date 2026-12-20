@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/vault", "crates/cli"]
+members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share"]
 
 [workspace.package]
 version = "0.0.1"
@@ -13,6 +13,11 @@ kdbx = { path = "crates/kdbx" }
 vault = { path = "crates/vault" }
 thiserror = "2"
 uuid = "1"
+getrandom = "0.4"
+hmac = { version = "0.13", features = ["zeroize"] }
+sha1 = { version = "0.11", features = ["zeroize"] }
+sha2 = { version = "0.11", features = ["zeroize"] }
+zeroize = "1"
 
 # Key derivation is unusably slow unoptimised; build dependencies optimised in dev and test.
 [profile.dev.package."*"]

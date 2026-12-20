@@ -3,34 +3,94 @@
 //! This crate is the only place that touches `keepass-rs`. Everything above it (`vault`, the
 //! shells) goes through here, so the writer can be patched or replaced without touching them.
 
+use std::fmt;
 use std::io::Cursor;
 
 pub use keepass::config::DatabaseConfig;
+use keepass::config::KdfConfig;
 pub use keepass::db;
+use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
+use zeroize::Zeroizing;
 
 /// What unlocks a database: a password, a key file, or both.
+///
+/// The password and the key file's bytes are held in [`Zeroizing`] buffers, so they are wiped
+/// when the value is dropped, and `Debug` only says whether each one is set. Nothing can read
+/// them back out: the only use is [`open`], [`save`] and [`inner_xml`], which hand a copy to
+/// `keepass` (its `DatabaseKey` wipes itself on drop as well).
+///
+/// An empty password string is a password like any other here; see [`open`] for how it is
+/// treated when it fails.
 #[derive(Clone, Default)]
 pub struct Credentials {
-    pub password: Option<String>,
-    pub key_file: Option<Vec<u8>>,
+    password: Option<Zeroizing<String>>,
+    key_file: Option<Zeroizing<Vec<u8>>>,
 }
 
 impl Credentials {
+    /// A password and nothing else.
     pub fn password(password: impl Into<String>) -> Self {
-        Self {
-            password: Some(password.into()),
-            key_file: None,
-        }
+        Self::default().with_password(password)
     }
 
-    pub fn with_key_file(mut self, key_file: Vec<u8>) -> Self {
-        self.key_file = Some(key_file);
+    /// A key file (its raw bytes) and nothing else.
+    pub fn key_file(key_file: Vec<u8>) -> Self {
+        Self::default().with_key_file(key_file)
+    }
+
+    /// Add a password, replacing the one there was.
+    pub fn with_password(mut self, password: impl Into<String>) -> Self {
+        self.password = Some(Zeroizing::new(password.into()));
         self
     }
 
+    /// Add a key file (its raw bytes), replacing the one there was.
+    pub fn with_key_file(mut self, key_file: Vec<u8>) -> Self {
+        self.key_file = Some(Zeroizing::new(key_file));
+        self
+    }
+
+    /// Whether there is a password (an empty string counts).
+    pub fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
+
+    pub fn has_key_file(&self) -> bool {
+        self.key_file.is_some()
+    }
+
+    /// True when there is neither a password nor a key file, which cannot unlock anything.
+    pub fn is_empty(&self) -> bool {
+        !self.has_password() && !self.has_key_file()
+    }
+
+    /// The credentials as KeePassXC reads them: an empty-string password next to a key file
+    /// counts as no password. Use it when creating a database, so that the result opens in
+    /// KeePassXC; opening needs nothing like it (see [`open`]).
+    pub fn without_empty_password(&self) -> Self {
+        if self.has_empty_password_and_key_file() {
+            self.without_password()
+        } else {
+            self.clone()
+        }
+    }
+
+    /// The same credentials without the password.
+    fn without_password(&self) -> Self {
+        Self {
+            password: None,
+            key_file: self.key_file.clone(),
+        }
+    }
+
+    /// An empty-string password next to a key file: the case [`open`] retries.
+    fn has_empty_password_and_key_file(&self) -> bool {
+        self.has_key_file() && self.password.as_ref().is_some_and(|p| p.is_empty())
+    }
+
     fn key(&self) -> Result<DatabaseKey, Error> {
-        if self.password.is_none() && self.key_file.is_none() {
+        if self.is_empty() {
             return Err(Error::NoCredentials);
         }
         let mut key = DatabaseKey::new();
@@ -39,10 +99,21 @@ impl Credentials {
         }
         if let Some(key_file) = &self.key_file {
             key = key
-                .with_keyfile(&mut Cursor::new(key_file))
+                .with_keyfile(&mut Cursor::new(key_file.as_slice()))
                 .map_err(Error::KeyFile)?;
         }
         Ok(key)
+    }
+}
+
+impl fmt::Debug for Credentials {
+    /// Says which parts are set, never what they are.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = |set: bool| if set { "<set>" } else { "<none>" };
+        f.debug_struct("Credentials")
+            .field("password", &format_args!("{}", state(self.has_password())))
+            .field("key_file", &format_args!("{}", state(self.has_key_file())))
+            .finish()
     }
 }
 
@@ -52,22 +123,123 @@ pub enum Error {
     NoCredentials,
     #[error("cannot read the key file: {0}")]
     KeyFile(std::io::Error),
+    /// The password or key file does not match the database.
+    #[error("wrong password or key file")]
+    WrongCredentials,
+    /// Anything else that stops a file from opening: not a KDBX file, damaged, unsupported.
+    /// Wrong credentials are reported as [`Error::WrongCredentials`] instead.
     #[error(transparent)]
-    Open(#[from] keepass::db::DatabaseOpenError),
+    Open(keepass::db::DatabaseOpenError),
     #[error(transparent)]
     Save(#[from] keepass::db::DatabaseSaveError),
     #[error("{0} files can be read but not written")]
     CannotWrite(DatabaseVersion),
 }
 
+impl Error {
+    /// Sort an open failure into wrong credentials and everything else.
+    ///
+    /// Only `keepass`'s `IncorrectKey` means wrong credentials. Our fork of `keepass` reports it
+    /// for every format: KDBX 4 checks the header HMAC, KDBX 3 checks the stream start bytes
+    /// before it removes the block-cipher padding, and KDB checks the padding and the contents
+    /// hash. A truncated or altered KDBX 3 file opened with the right key is a format error
+    /// (`Kdbx3OpenError::CorruptPayload`), so it stays [`Error::Open`]. Nothing is guessed from
+    /// other errors, such as a padding error.
+    ///
+    /// Damage that hits the data the key check itself reads cannot be told from a wrong key:
+    /// the KDBX 4 header HMAC, the key-derivation fields of a KDBX 3 header, the first 32
+    /// bytes of a KDBX 3 payload, and any damage to a KDB file.
+    fn from_open(error: keepass::db::DatabaseOpenError) -> Self {
+        use keepass::db::DatabaseOpenError as E;
+        match error {
+            E::Key(DatabaseKeyError::IncorrectKey) => Error::WrongCredentials,
+            other => Error::Open(other),
+        }
+    }
+}
+
 /// The format version of a file, read from its first bytes without decrypting it.
 pub fn version(data: &[u8]) -> Result<DatabaseVersion, Error> {
-    Ok(Database::get_version(&mut Cursor::new(data))?)
+    Database::get_version(&mut Cursor::new(data)).map_err(Error::Open)
 }
 
 /// Decrypt and parse a database.
+///
+/// KeePassXC treats an empty password box as "no password", while KeePass 2 can use an empty
+/// string as a real password. So when the credentials hold an empty-string password and a key
+/// file and the first attempt fails with [`Error::WrongCredentials`], the open is retried once
+/// without the password component. Without a key file there is nothing to retry: an empty
+/// password alone is tried as given.
 pub fn open(data: &[u8], credentials: &Credentials) -> Result<Database, Error> {
-    Ok(Database::parse(data, credentials.key()?)?)
+    open_resolved(data, credentials).map(|(db, _)| db)
+}
+
+/// Like [`open`], and also returns the credentials that unlocked the database: the ones given,
+/// or, after the retry described there, without the empty password. Keep these for saving, so
+/// a database that has no password does not get an empty one on its next save.
+pub fn open_resolved(
+    data: &[u8],
+    credentials: &Credentials,
+) -> Result<(Database, Credentials), Error> {
+    match open_once(data, credentials) {
+        Ok(db) => Ok((db, credentials.clone())),
+        Err(Error::WrongCredentials) if credentials.has_empty_password_and_key_file() => {
+            let retry = credentials.without_password();
+            open_once(data, &retry).map(|db| (db, retry))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn open_once(data: &[u8], credentials: &Credentials) -> Result<Database, Error> {
+    Database::parse(data, credentials.key()?).map_err(Error::from_open)
+}
+
+/// A new, empty KDBX 4.1 database whose root group is called `name`.
+///
+/// AES-256 outer cipher, ChaCha20 for protected values, gzip, and Argon2d key derivation at
+/// 64 MiB, 10 passes, 2 lanes; the key derivation costs roughly 0.2 s on a recent laptop.
+/// The recycle bin is switched on; its group is created when the first entry is deleted.
+/// Only the password is marked as protected in memory (title, user name, URL and notes are
+/// not), and every "changed" time in the metadata is set to now.
+pub fn new_database(name: &str) -> Database {
+    let mut config = DatabaseConfig::default();
+    if let KdfConfig::Argon2 {
+        iterations,
+        memory,
+        parallelism,
+        ..
+    } = &mut config.kdf_config
+    {
+        *iterations = 10;
+        *memory = 64 * 1024 * 1024;
+        *parallelism = 2;
+    }
+    let mut db = Database::with_config(config);
+    let now = db::Times::now();
+    let meta = &mut db.meta;
+    meta.generator = Some("Keedex".to_string());
+    meta.database_name = Some(name.to_string());
+    meta.recyclebin_enabled = Some(true);
+    meta.maintenance_history_days = Some(365);
+    meta.history_max_items = Some(10);
+    meta.history_max_size = Some(6 * 1024 * 1024);
+    meta.memory_protection = Some(db::MemoryProtection {
+        protect_title: false,
+        protect_username: false,
+        protect_password: true,
+        protect_url: false,
+        protect_notes: false,
+    });
+    meta.settings_changed = Some(now);
+    meta.database_name_changed = Some(now);
+    meta.database_description_changed = Some(now);
+    meta.default_username_changed = Some(now);
+    meta.master_key_changed = Some(now);
+    meta.recyclebin_changed = Some(now);
+    meta.entry_templates_group_changed = Some(now);
+    db.root_mut().name = name.to_string();
+    db
 }
 
 /// Encrypt a database into the bytes of a `.kdbx` file.
@@ -95,9 +267,16 @@ pub fn save(db: &Database, credentials: &Credentials) -> Result<Vec<u8>, Error> 
 
 /// The decrypted inner XML document, exactly as the file holds it. Values marked
 /// `Protected="True"` are still encrypted with the inner stream cipher.
+///
+/// An empty password next to a key file is retried without the password, as in [`open`].
 pub fn inner_xml(data: &[u8], credentials: &Credentials) -> Result<Vec<u8>, Error> {
-    Ok(Database::get_xml(
-        &mut Cursor::new(data),
-        credentials.key()?,
-    )?)
+    let once = |credentials: &Credentials| {
+        Database::get_xml(&mut Cursor::new(data), credentials.key()?).map_err(Error::from_open)
+    };
+    match once(credentials) {
+        Err(Error::WrongCredentials) if credentials.has_empty_password_and_key_file() => {
+            once(&credentials.without_password())
+        }
+        other => other,
+    }
 }
