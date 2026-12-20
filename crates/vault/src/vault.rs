@@ -27,6 +27,9 @@ pub struct Vault {
     pub(crate) path: Option<PathBuf>,
     /// Unsaved changes. Private: only `db_mut`, `mark_saved` and `create` touch it.
     dirty: bool,
+    /// Random, made when the vault is opened or created; a [`PreparedSave`](crate::PreparedSave)
+    /// carries it, so that a vault cannot commit another vault's preparation.
+    id: u64,
     /// Bumped by every change (`db_mut`), so that a save knows whether the vault changed after
     /// its bytes were made; see `save.rs`.
     changes: u64,
@@ -34,6 +37,14 @@ pub struct Vault {
     pub(crate) save: crate::save::SaveState,
     /// Lazily built search index; see `search.rs`.
     pub(crate) search: crate::search::SearchCache,
+}
+
+/// A random 64-bit number for [`Vault::id`].
+fn new_id() -> Result<u64> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random)
+        .map_err(|e| Error::Save(format!("no random numbers available: {e}")))?;
+    Ok(u64::from_le_bytes(random))
 }
 
 impl fmt::Debug for Vault {
@@ -48,7 +59,8 @@ impl fmt::Debug for Vault {
 }
 
 impl Vault {
-    /// Read and decrypt the file at `path`. The vault remembers the path.
+    /// Read and decrypt the file at `path`. The vault remembers the path. Anything but a regular
+    /// file (a directory, a FIFO, a device) is an [`Error::Io`], also when it would block.
     ///
     /// A file that asks for more than the default [`OpenOptions`] allow is refused with
     /// [`Error::KdfTooExpensive`], [`Error::TooLarge`] or [`Error::TooDeeplyNested`] before any
@@ -72,7 +84,7 @@ impl Vault {
         // Absolute at once, so that a later change of the working directory cannot move the
         // file the vault saves to. Symlinks are not resolved here, but at each save.
         let absolute = std::path::absolute(path).map_err(io)?;
-        let data = std::fs::read(path).map_err(io)?;
+        let data = crate::save::read_regular_file(path)?;
         let mut vault = Self::from_bytes_with(&data, credentials, options)?;
         vault.path = Some(absolute);
         Ok(vault)
@@ -104,6 +116,7 @@ impl Vault {
             options: options.clone(),
             path: None,
             dirty: false,
+            id: new_id()?,
             changes: 0,
             save: crate::save::SaveState::read_from(data),
             search: Default::default(),
@@ -113,21 +126,23 @@ impl Vault {
     /// A new empty KDBX 4.1 database whose root group is called `name`. It has no path and
     /// counts as dirty, because nothing of it exists on disk yet.
     ///
-    /// As in KeePassXC, an empty password next to a key file counts as no password. The vault
-    /// gets the default [`OpenOptions`], which it keeps for saving.
+    /// As in KeePassXC, an empty password next to a key file counts as no password. A key file of
+    /// zero bytes is refused with [`Error::KeyFile`] (it would give the database a publicly known
+    /// key); opening an existing database protected by one still works. The vault gets the default [`OpenOptions`], which it keeps for saving.
     pub fn create(credentials: &Credentials, name: &str) -> Result<Self> {
         if credentials.is_empty() {
             return Err(Error::NoCredentials);
         }
         let credentials = credentials.without_empty_password();
         // A key file that cannot be used (an empty one, say) is refused now, not at the first save.
-        credentials.validate()?;
+        kdbx::validate_for_new_key(&credentials)?;
         Ok(Self {
             db: kdbx::new_database(name),
             credentials,
             options: OpenOptions::default(),
             path: None,
             dirty: true,
+            id: new_id()?,
             changes: 0,
             save: crate::save::SaveState::new(),
             search: Default::default(),
@@ -179,6 +194,11 @@ impl Vault {
         self.changes += 1;
         self.invalidate_search();
         &mut self.db
+    }
+
+    /// The random number that tells this vault from every other one.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     /// How many times the database was handed out for change.

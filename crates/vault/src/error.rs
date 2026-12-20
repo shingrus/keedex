@@ -18,8 +18,9 @@ pub enum Error {
     #[error("wrong password or key file")]
     WrongCredentials,
 
-    /// The key file could not be read or is not a key file. A key file of zero bytes is refused
-    /// too: it would give the database a publicly known key.
+    /// The key file could not be read or is not a key file. When creating a database or changing
+    /// its credentials, a key file of zero bytes is refused too: it would give the database a
+    /// publicly known key. (An existing database that such a key file protects still opens.)
     #[error("cannot use the key file: {0}")]
     KeyFile(std::io::Error),
 
@@ -75,15 +76,32 @@ pub enum Error {
     NoPath,
 
     /// The file on disk is no longer the one the vault read or wrote last, so saving would
-    /// replace someone else's changes. Nothing was written. [`Vault::save_overwriting`](crate::Vault::save_overwriting)
-    /// saves anyway and keeps the other version as `<name>.bak`.
+    /// replace someone else's changes. Nothing was written. A shell can offer
+    /// [`Vault::save_overwriting`](crate::Vault::save_overwriting), which saves anyway: the
+    /// replaced version is then kept as `<name>.bak` only if
+    /// [`SaveOptions::backup`](crate::SaveOptions::backup) is on and `<name>.bak` is not too long
+    /// a file name, and the next replacement of a version written by someone else replaces that
+    /// backup in turn. Without such a backup the other version is lost.
     #[error("the file has changed on disk since it was read")]
     FileChanged,
 
     /// [`Vault::save_as`](crate::Vault::save_as) found a file at the new path. Nothing was
-    /// written; [`Vault::save_as_overwriting`](crate::Vault::save_as_overwriting) replaces it.
+    /// written; [`Vault::save_as_overwriting`](crate::Vault::save_as_overwriting) replaces it
+    /// (keeping it as `<name>.bak` only under the conditions of [`Error::FileChanged`]).
     #[error("a file already exists there")]
     FileExists,
+
+    /// Another program holds the lock on the database for longer than
+    /// [`SaveOptions::lock_timeout`](crate::SaveOptions::lock_timeout) (30 seconds by default).
+    /// Nothing was written and the vault is unchanged: it can be saved again later.
+    #[error("another program is saving this database")]
+    Busy,
+
+    /// [`Vault::commit_saved`](crate::Vault::commit_saved) was given a
+    /// [`PreparedSave`](crate::PreparedSave) that another vault made. Nothing changed: this
+    /// vault's changes are not in the bytes that were stored, so it is not clean.
+    #[error("this save was prepared by another vault")]
+    ForeignPreparedSave,
 
     /// The serialised database could not be read back with the vault's credentials and options,
     /// so it was not written and the file on disk is untouched. `reason` says why: for example

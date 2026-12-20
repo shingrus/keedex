@@ -262,12 +262,8 @@ pub fn kdf_request(data: &[u8]) -> Result<KdfRequest> {
     Ok(kdbx::kdf_request(data)?.into())
 }
 
-/// [`kdf_request`] for the file at `path`: reads the file (a failure is [`Error::Io`](crate::Error)).
+/// [`kdf_request`] for the file at `path`: reads the file (a failure, or a path that is not a
+/// regular file, is [`Error::Io`](crate::Error)).
 pub fn kdf_request_of_file(path: impl AsRef<std::path::Path>) -> Result<KdfRequest> {
-    let path = path.as_ref();
-    let data = std::fs::read(path).map_err(|source| crate::error::Error::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    kdf_request(&data)
+    kdf_request(&crate::save::read_regular_file(path.as_ref())?)
 }

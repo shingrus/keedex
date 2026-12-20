@@ -272,6 +272,8 @@ impl From<Error> for Failure {
             // "any other failure"; a command that saves can give them codes of their own.
             Error::FileChanged
             | Error::FileExists
+            | Error::Busy
+            | Error::ForeignPreparedSave
             | Error::NoPath
             | Error::SaveVerification { .. }
             | Error::SaveMismatch { .. } => exit::OTHER,
@@ -283,9 +285,12 @@ impl From<Error> for Failure {
         }
         if matches!(error, Error::FileChanged) {
             message.push_str(
-                "; nothing was written. Someone else saved it in the meantime: open it again \
-                 to see their changes, or overwrite them (the other version is kept as .bak)",
+                "; nothing was written. The file changed on disk since it was read: open it \
+                 again to see the changes that were made to it",
             );
+        }
+        if matches!(error, Error::Busy) {
+            message.push_str("; nothing was written. Try again in a moment");
         }
         Failure::new(code, message)
     }
@@ -1289,6 +1294,8 @@ mod tests {
         for error in [
             Error::FileChanged,
             Error::FileExists,
+            Error::Busy,
+            Error::ForeignPreparedSave,
             Error::NoPath,
             Error::SaveVerification {
                 reason: Box::new(Error::TooLarge { limit: 1 << 30 }),
@@ -1306,6 +1313,23 @@ mod tests {
         assert!(
             changed.message.contains("nothing was written"),
             "{}",
+            changed.message
+        );
+        let busy = Failure::from(Error::Busy);
+        assert!(
+            busy.message
+                .starts_with("another program is saving this database"),
+            "{}",
+            busy.message
+        );
+        assert!(
+            busy.message.contains("nothing was written"),
+            "{}",
+            busy.message
+        );
+        assert!(
+            !changed.message.contains("overwrite"),
+            "the CLI has no overwrite: {}",
             changed.message
         );
         assert_eq!(

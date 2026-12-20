@@ -93,14 +93,6 @@ impl Credentials {
         self.has_key_file() && self.password.as_ref().is_some_and(|p| p.is_empty())
     }
 
-    /// Check that these credentials can be used as they are: not empty, and a key file that is
-    /// there is not empty and can be read as a key file. This is what opening and saving check
-    /// first, so it finds a bad key file now rather than at the next save. Costs no key
-    /// derivation.
-    pub fn validate(&self) -> Result<(), Error> {
-        self.key().map(drop)
-    }
-
     fn key(&self) -> Result<DatabaseKey, Error> {
         if self.is_empty() {
             return Err(Error::NoCredentials);
@@ -110,20 +102,39 @@ impl Credentials {
             key = key.with_password(password);
         }
         if let Some(key_file) = &self.key_file {
-            // A key file of no bytes hashes to a publicly known key: a database protected by
-            // it would be protected by nothing. It is always a bug in whoever read the file.
-            if key_file.is_empty() {
-                return Err(Error::KeyFile(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "the key file is empty",
-                )));
-            }
+            // A key file of no bytes is accepted here: KeePass 2 and `keepass` can make a
+            // database with one, and opening it must keep working. Making a new one is refused
+            // by [`validate_for_new_key`].
             key = key
                 .with_keyfile(&mut Cursor::new(key_file.as_slice()))
                 .map_err(Error::KeyFile)?;
         }
         Ok(key)
     }
+}
+
+/// Check credentials that are about to protect a database from now on (a new database, or new
+/// credentials for an existing one): not empty, and a key file that is there is not empty and
+/// can be read as a key file. Finds a bad key file now rather than at the first save. Costs no
+/// key derivation.
+///
+/// A key file of no bytes hashes to a publicly known key, so a database protected by it would be
+/// protected by nothing; it is always a bug in whoever read the file. Opening, and saving with
+/// the credentials a database was opened with, do not call this: such a database exists (KeePass
+/// 2 and `keepass` can make one) and must stay openable.
+///
+/// A free function, not a method of [`Credentials`], so that the crates above can keep it out of
+/// their public API, where its error type (which wraps `keepass` types) would show.
+pub fn validate_for_new_key(credentials: &Credentials) -> Result<(), Error> {
+    if let Some(key_file) = &credentials.key_file
+        && key_file.is_empty()
+    {
+        return Err(Error::KeyFile(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "the key file is empty",
+        )));
+    }
+    credentials.key().map(drop)
 }
 
 impl fmt::Debug for Credentials {
@@ -412,5 +423,35 @@ pub fn inner_xml(data: &[u8], credentials: &Credentials) -> Result<Vec<u8>, Erro
             once(&credentials.without_password())
         }
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_zero_byte_key_file_opens_but_is_not_accepted_for_a_new_key() {
+        let empty = Credentials::key_file(Vec::new());
+        assert!(matches!(
+            validate_for_new_key(&empty),
+            Err(Error::KeyFile(_))
+        ));
+        assert!(matches!(
+            validate_for_new_key(&Credentials::password("pw").with_key_file(Vec::new())),
+            Err(Error::KeyFile(_))
+        ));
+        assert!(matches!(
+            validate_for_new_key(&Credentials::default()),
+            Err(Error::NoCredentials)
+        ));
+        validate_for_new_key(&Credentials::key_file(vec![0])).unwrap();
+        validate_for_new_key(&Credentials::password("")).unwrap();
+
+        // A database that such a key file protects (made by other programs) still opens and
+        // saves.
+        let bytes = save(&new_database("Zero"), &empty).unwrap();
+        let db = open(&bytes, &empty).unwrap();
+        save(&db, &empty).unwrap();
     }
 }
