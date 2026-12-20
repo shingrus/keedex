@@ -76,10 +76,10 @@ first build. Clear the old DNS records first (see above).
    - Build command: *(leave empty)*. There is no build step.
    - Deploy command: `npx wrangler deploy` (this is the default).
    - Root directory: *(leave empty)*; `wrangler.jsonc` is at the repo root.
-   - Build watch paths, under **Settings → Build**: include `site/*, wrangler.jsonc`, leave
-     exclude empty. Without this, every push redeploys, including Rust-only changes. Rules are
-     exact paths or use `*` at the start or end.
 3. Save and deploy.
+4. After the first deploy, open the Worker's **Settings → Build** and set the build watch paths:
+   include `site/*, wrangler.jsonc`, leave exclude empty. Without this, every push redeploys,
+   including Rust-only changes. Rules are exact paths or use `*` at the start or end.
 
 A push to `master` that touches the watched paths builds and deploys. Other branches build a
 Preview (with its own URL, under the Worker's **Previews**), not a production deploy. These URLs
