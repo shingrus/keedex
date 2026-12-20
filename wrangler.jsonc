@@ -1,0 +1,16 @@
+{
+  // Assets-only Worker: static files, no Worker script (so no "main").
+  // site/_headers is read by Cloudflare as header rules; it is not served.
+  "name": "keedex",
+  "compatibility_date": "2026-12-16",
+  // Attach keedex.app as a custom domain on deploy (DNS record and certificate are created for it).
+  "routes": [{ "pattern": "keedex.app", "custom_domain": true }],
+  // No public workers.dev address for the live site; keedex.app is the only one.
+  "workers_dev": false,
+  // Keep Version/Preview URLs on, so branch builds still get a preview URL.
+  "preview_urls": true,
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  }
+}
