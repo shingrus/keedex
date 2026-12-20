@@ -2,7 +2,10 @@
 //! decision about the data is the vault's.
 
 mod out;
+mod secrets;
+mod sharing;
 mod text;
+mod writing;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -30,6 +33,8 @@ mod exit {
     pub const FILE: u8 = 4;
     pub const NOT_FOUND: u8 = 5;
     pub const AMBIGUOUS: u8 = 6;
+    pub const FILE_CHANGED: u8 = 7;
+    pub const BUSY: u8 = 8;
 }
 
 const EXIT_CODES_HELP: &str = "\
@@ -37,24 +42,65 @@ Exit codes:
   0  success (also when the reader of the output closes the pipe early, as `| head -1` does,
      provided at least one complete line had been written before it did)
   1  any other failure, including an entry whose one-time password configuration is invalid,
-     the system clock being set before 1970, and the reader of the output closing the pipe
-     before a single line was delivered (as `| true` does; nothing is printed then)
+     the system clock being set before 1970, the reader of the output closing the pipe before a
+     single line was delivered (as `| true` does; nothing is printed then), an entry with that
+     title already in the group (`add`, `edit`, `mv`), a group that already exists (`mkdir`
+     without -p), a declined confirmation, a failure to reach 1time.io (`share`), and output
+     that could not be written after the change was saved or the secret uploaded (the message
+     says so)
   2  usage error (bad arguments or options, --no-password without --key-file, a malformed
-     escape in an entry path, a KEEDEX_PASSWORD that is not valid UTF-8, text with a control
-     character a database cannot store)
+     escape or an empty name in a path, a KEEDEX_PASSWORD or other secret variable that is not
+     valid UTF-8, a secret that is missing, differs between the two times it was typed or is
+     longer than 65536 bytes on standard input, data left on standard input after the last
+     secret, text with a control character a database cannot store, a field name that cannot
+     be used, a one-time password value that cannot be used, an empty new master password, a
+     key file that is not a regular file, is over 16 MiB or would overwrite the database,
+     `rm` or `rmdir` of something that would be deleted for good without --permanent, a
+     change that would put something into the recycle bin, `share` without --yes when
+     standard input is not a terminal)
   3  wrong password or key file (any file is accepted as a key file, so one that is not the
      right one gives this too)
-  4  the database or key file cannot be read, or the database is damaged, or asks for more than
-     the safety limits allow (key derivation memory or time, decompressed size, group nesting),
-     or asks for key derivation settings that cannot be used at all (Argon2 memory of 4 TiB or
-     more, or more than 4294967295 passes)
-  5  entry or field not found, or the entry has no one-time password
-  6  the entry path matches several entries (their IDs are printed)
+  4  the database or key file cannot be read or written, or the database is damaged, or asks
+     for more than the safety limits allow (key derivation memory or time, decompressed size,
+     group nesting), or asks for key derivation settings that cannot be used at all (Argon2
+     memory of 4 TiB or more, or more than 4294967295 passes)
+  5  entry, group or field not found, or the entry has no one-time password
+  6  the entry or group path matches several (their IDs are printed)
+  7  the database file changed on disk since it was read: nothing was written; run the command
+     again (writing commands)
+  8  another program holds the lock on the database for longer than 30 seconds: nothing was
+     written; try again later (writing commands)
 
 The password comes from the KEEDEX_PASSWORD environment variable when it is set (for
 scripts), otherwise from a prompt. An empty KEEDEX_PASSWORD is an empty password, not a
 missing one; a value that is not valid UTF-8 is an error. With --no-password the variable is
-not read at all, so whatever it holds is ignored. There is deliberately no password option.";
+not read at all, so whatever it holds is ignored. There is deliberately no password option.
+
+The writing commands (add, edit, rm, rmdir, mkdir, mv, passwd) save the database when, and
+only when, they changed it: the file is replaced atomically, and the file it replaces is kept
+as `<name>.bak` (the first save after the database was opened; --no-backup turns that off). A
+command that changes nothing says so and does not save.
+
+Secrets of the writing commands are never arguments either. Each has its own environment
+variable; when that is not set it is typed twice on the terminal (nothing is echoed), and when
+standard input is not a terminal it is read as one line of standard input. The secrets are
+asked for in this order, and a secret that has its variable set uses up no line: the lines of
+standard input go, in order, to the secrets whose variable is not set:
+  1. the password of the entry (`add`, `edit --password`): KEEDEX_ENTRY_PASSWORD
+  2. each --protected-field, in the order given: KEEDEX_PROTECTED_FIELD_1, _2, ...
+  3. the one-time password secret or otpauth:// URI (`add --totp`, `edit --totp`):
+     KEEDEX_ENTRY_TOTP
+  `passwd` reads the new master password (KEEDEX_NEW_PASSWORD) and `share --passphrase` the
+  passphrase (KEEDEX_SHARE_PASSPHRASE) the same way. A value on standard input cannot hold a
+  line break (set its variable for that). Nothing secret is printed unless --show is given.
+When any secret was read from standard input, the input must end right after the last line
+that was needed (the end of the file, not a terminal): more data is a usage error (exit code
+2) and nothing is saved or sent. So a variable that is set by mistake cannot silently move the
+lines to other fields: it leaves a line over, and that is refused. For example, with
+KEEDEX_ENTRY_PASSWORD set, `add --protected-field PIN` takes exactly one line, for the PIN.
+
+`share` sends one field of an entry to 1time.io, which is outside this computer; it asks for
+confirmation first (see `share --help`).";
 
 #[derive(Parser)]
 #[command(
@@ -174,6 +220,163 @@ enum Command {
     /// Without options: 20 characters from lower case, upper case, digits and symbols, each
     /// class at least once, look-alike characters (0 O o 1 l I |) left out.
     Generate(GenerateArgs),
+
+    /// Add an entry: `Group/Sub/Title`.
+    ///
+    /// <PATH> is the group path and the title, joined with `/` and written as `list` prints it
+    /// (`\/` for a `/` inside a name). The groups must exist, unless --create-groups makes the
+    /// missing ones. An entry in the top group is just its title. Prints the new entry's ID.
+    ///
+    /// A single `/` at the start of the path is the top group and is dropped (`/Mail` is
+    /// `Mail`); an empty name anywhere else (`a//b`, a `/` at the end) is a usage error.
+    /// Nothing can be added to the recycle bin or inside it (`rm` deletes).
+    ///
+    /// An entry with that title in that group already existing is refused (exit code 1, the
+    /// existing entry's ID is printed) unless --allow-duplicate is given. When the title of
+    /// the existing entry is protected it is shown as ******** and only its ID names it.
+    ///
+    /// The PASSWORD is never an argument. It is read from KEEDEX_ENTRY_PASSWORD when that is set
+    /// (an empty value is an empty password), otherwise typed twice on the terminal, otherwise
+    /// taken as the first line of standard input. --generate makes one with the vault's default
+    /// password policy (20 characters, or the LENGTH given as `--generate=30`) and prints it
+    /// only with --show (on a line of its own after the ID); --empty-password gives the entry
+    /// none. With either, KEEDEX_ENTRY_PASSWORD is not read and no line is used.
+    ///
+    /// --protected-field NAME makes a custom field that the database protects like a password;
+    /// its value is read like the password: KEEDEX_PROTECTED_FIELD_<N> for the Nth
+    /// --protected-field given (1, 2, ...), otherwise typed twice, otherwise the next line of
+    /// standard input. --totp reads the one-time password secret (a base32 secret or an
+    /// otpauth:// URI) the same way from KEEDEX_ENTRY_TOTP. The lines of standard input come
+    /// in this order: the password, the protected fields, the one-time password; a secret
+    /// whose variable is set takes no line, and no line may be left over (see the end of
+    /// `keedex --help`).
+    ///
+    /// --field NAME=VALUE makes a custom field that is not protected, so the value is an
+    /// argument that anybody on the machine can read; use --protected-field for anything
+    /// secret.
+    Add(writing::AddArgs),
+
+    /// Change an entry: its title, user name, URL, notes, tags, custom fields, password,
+    /// one-time password or group.
+    ///
+    /// <ENTRY> is the entry's ID or path, as for `show`. Everything given is applied as one
+    /// edit: one entry in the history of the entry, however many fields change. Prints
+    /// `changed`, or `nothing changed` when every value given was the entry's own already (then
+    /// the database is not saved). With no option at all there is nothing to do, which is a
+    /// usage error.
+    ///
+    /// --tag (repeatable) replaces the whole list of tags; --no-tags empties it. --field
+    /// NAME=VALUE sets a custom field that is not protected (the value is an argument that
+    /// anybody on the machine can read), --protected-field NAME sets one that is protected and
+    /// reads its value as `add --help` describes, --remove-field NAME removes a custom field.
+    /// A field of the same name that exists is replaced and keeps its place. --field does not
+    /// change a field that is protected now (it would unprotect it, with its value in the
+    /// arguments): use --protected-field for that; --protected-field on a field that is not
+    /// protected protects it, and says so.
+    ///
+    /// --password is a FLAG: it changes the password, and the new value is read like the
+    /// password of `add` (KEEDEX_ENTRY_PASSWORD, else typed twice, else a line of standard
+    /// input), never from an argument. --generate[=LENGTH] puts a generated password in its
+    /// place and prints it only with --show. --totp sets the one-time password (read from
+    /// KEEDEX_ENTRY_TOTP...), --no-totp removes it. --move-to GROUP moves the entry to another
+    /// group, by path (`Work/Sub`; `/` is the top group) or ID, after the edit; the recycle
+    /// bin is not a place to move to (`rm` deletes).
+    ///
+    /// Giving the entry a title that another entry of the group already has, or moving it to a
+    /// group that has one with its title, is refused unless --allow-duplicate is given.
+    Edit(writing::EditArgs),
+
+    /// Delete an entry: move it to the recycle bin, or with --permanent delete it for good.
+    ///
+    /// <ENTRY> is named as for `show`; an entry that is in the recycle bin has no path and is
+    /// named by its ID. Prints `moved to the recycle bin` or `deleted permanently`.
+    ///
+    /// Deleting for good is never a surprise: where it would happen without --permanent (the
+    /// entry is in the recycle bin already, or the database has the recycle bin turned off) the
+    /// command refuses (exit code 2) and says why, and --permanent does it. A permanent
+    /// deletion is recorded in the database, so other clients that sync with it delete the
+    /// entry too.
+    Rm(writing::RmArgs),
+
+    /// Delete a group with everything in it: move it to the recycle bin, or with --permanent
+    /// delete it for good.
+    ///
+    /// <GROUP> is a path as `Work/Sub` (a `/` inside a name is written `\/`) or an ID; `/` is
+    /// the top group, which cannot be deleted. Prints `moved to the recycle bin` or `deleted
+    /// permanently`.
+    ///
+    /// Without --permanent the command refuses (exit code 2, and says why) wherever the
+    /// deletion would be for good: the recycle bin is turned off, the group is the recycle bin
+    /// or is inside it, or the recycle bin is inside the group (the bin cannot go into itself,
+    /// so it would be deleted with the group and everything in it). --permanent does it.
+    Rmdir(writing::RmdirArgs),
+
+    /// Make a group: `Work/Sub`. Prints the group's ID.
+    ///
+    /// The group's parent must exist, and so must not the group itself, unless -p is given:
+    /// then missing groups on the way are made too, and a group that exists is no error (and
+    /// nothing is saved). A single `/` at the start of the path is the top group and is
+    /// dropped (`/Work/X` is `Work/X`); an empty name anywhere else is a usage error. Nothing
+    /// is made in the recycle bin.
+    Mkdir(writing::MkdirArgs),
+
+    /// Move an entry to another group. Prints `moved` and the group, or `nothing changed`
+    /// when the entry was there already.
+    ///
+    /// <ENTRY> is named as for `show`, <GROUP> as for `rmdir`. Moving it to a group that has an
+    /// entry with its title is refused unless --allow-duplicate is given (a protected title is
+    /// shown as ********, and only the ID names the other entry). The recycle bin is not a
+    /// place to move to: use `rm`.
+    Mv(writing::MvArgs),
+
+    /// Change the master password and/or the key file of a database.
+    ///
+    /// The current password and key file open the database first (KEEDEX_PASSWORD or a prompt,
+    /// and -k). Then the new password is read: from KEEDEX_NEW_PASSWORD when that is set,
+    /// otherwise typed twice on the terminal, otherwise taken as a line of standard input (the
+    /// current password never comes from standard input). An empty new password is refused
+    /// (exit code 2): --no-new-password is the way to have none, and it needs a key file.
+    /// --keep-password keeps the current password, so that only the key file changes. The key
+    /// file stays as it is unless --new-key-file PATH (an existing regular file of up to 16 MiB,
+    /// whatever its content, and not the database, its backup or its lock file) or
+    /// --remove-key-file (the database has to have been opened with one) says otherwise. What
+    /// was done is told afterwards: the password changed, set or removed, the key file added,
+    /// replaced or removed.
+    ///
+    /// The old password still opens older copies of the database: the backup `<name>.bak` that
+    /// this save makes of the file it replaces, and the version history of any cloud or sync
+    /// service that holds the file. A warning says where the backup is. --delete-backup removes
+    /// it after the save; copies a service holds are out of reach and have to be deleted there.
+    Passwd(writing::PasswdArgs),
+
+    /// Send one field of an entry to 1time.io and print the one-time link.
+    ///
+    /// By default the password; --field NAME picks another: title, username, url or notes
+    /// (the standard fields, in any letter case), or the exact name of a custom field.
+    /// --custom-field NAME is always a custom field, even one that is named `password`.
+    ///
+    /// This sends the value, encrypted on this computer with a key that is only in the link,
+    /// to a service outside it. So it asks "Send the password of 'Work/Mail' to 1time.io?
+    /// [y/N]" first, on the terminal; --yes answers it. Without --yes and with standard input
+    /// not a terminal it refuses (exit code 2) before anything is sent. The link goes to
+    /// standard output (it opens the secret, so treat it like the secret), and what was shared
+    /// (the entry's path and the field's name, never the value) and for how long goes to
+    /// standard error.
+    ///
+    /// The link works for one view and one day unless --views (1 to 10) and --expires (`90s`,
+    /// `30m`, `12h`, `7d`, or seconds; up to 30 days) say otherwise. --passphrase asks for a
+    /// passphrase that the reader needs besides the link; it is read like the other secrets
+    /// (KEEDEX_SHARE_PASSPHRASE, else typed twice, else a line of standard input) and has to
+    /// reach the reader another way.
+    ///
+    /// The link is the only copy of its key. If the secret was uploaded but the link cannot be
+    /// written to standard output (it was closed, as `| head -0` does), the command says so on
+    /// standard error (never printing the link there) and exits with code 1.
+    ///
+    /// For testing only, KEEDEX_TEST_SHARE_URL (for example http://127.0.0.1:PORT) replaces the
+    /// server; only a loopback host is accepted, so no secret can be sent anywhere else
+    /// through it.
+    Share(sharing::ShareArgs),
 }
 
 #[derive(Args, Debug, Default, PartialEq, Eq)]
@@ -269,19 +472,21 @@ impl From<Error> for Failure {
             | Error::GroupNotFound(_)
             | Error::FieldNotFound
             | Error::HistoryNotFound { .. } => exit::NOT_FOUND,
-            // Saving: a changed file, an existing file, a failed verification and the like are
-            // "any other failure"; a command that saves can give them codes of their own.
-            Error::FileChanged
-            | Error::FileExists
-            | Error::Busy
+            // Saving: a file that changed since it was read, or that another program is saving,
+            // have codes of their own; the rest are "any other failure".
+            Error::FileChanged => exit::FILE_CHANGED,
+            Error::Busy => exit::BUSY,
+            Error::FileExists
             | Error::ForeignPreparedSave
             | Error::NoPath
             | Error::SaveVerification { .. }
             | Error::SaveMismatch { .. } => exit::OTHER,
-            // A text the file cannot hold is bad input, like a malformed argument.
-            Error::InvalidText { .. } => exit::USAGE,
-            // Everything else, among it the requests the vault refuses when editing (this CLI
-            // has no editing commands yet).
+            // A text the file cannot hold, a field name that cannot be used and the root group
+            // as the one to delete are bad input, like a malformed argument.
+            Error::InvalidText { .. } | Error::InvalidFieldName(_) | Error::CannotDeleteRoot => {
+                exit::USAGE
+            }
+            // Everything else, among it the requests the vault refuses when editing.
             _ => exit::OTHER,
         };
         let mut message = error.to_string();
@@ -289,13 +494,10 @@ impl From<Error> for Failure {
             message.push_str("; run again with --allow-kdf to open it anyway");
         }
         if matches!(error, Error::FileChanged) {
-            message.push_str(
-                "; nothing was written. The file changed on disk since it was read: open it \
-                 again to see the changes that were made to it",
-            );
+            message.push_str("; nothing was written; run the command again");
         }
         if matches!(error, Error::Busy) {
-            message.push_str("; nothing was written. Try again in a moment");
+            message.push_str("; nothing was written; try again in a moment");
         }
         Failure::new(code, message)
     }
@@ -395,6 +597,14 @@ fn run(cli: Cli) -> Result<(), Failure> {
             Ok(())
         }
         Command::Generate(args) => generate(&args),
+        Command::Add(args) => writing::add(args),
+        Command::Edit(args) => writing::edit(args),
+        Command::Rm(args) => writing::rm(args),
+        Command::Rmdir(args) => writing::rmdir(args),
+        Command::Mkdir(args) => writing::mkdir(args),
+        Command::Mv(args) => writing::mv(args),
+        Command::Passwd(args) => writing::passwd(args),
+        Command::Share(args) => sharing::share(args),
     }
 }
 
@@ -434,8 +644,22 @@ fn out_failure(error: OutError) -> Failure {
 // ---- opening ------------------------------------------------------------------------------
 
 fn open_vault(open: &Open) -> Result<Vault, Failure> {
-    // Everything that can be checked without the password comes first, so that a mistyped path
-    // is reported before the user is asked for a password.
+    let (options, key_file, password) = prepare_open(open)?;
+    let credentials = credentials(key_file, open.no_password, password)?;
+    Ok(Vault::open_with(&open.database, &credentials, &options)?)
+}
+
+/// What opening a database needs besides the password prompt: the options, the bytes of the key
+/// file and the value of `KEEDEX_PASSWORD`.
+type OpenInputs = (
+    OpenOptions,
+    Option<Zeroizing<Vec<u8>>>,
+    Option<Zeroizing<String>>,
+);
+
+/// Everything that can be checked without the password comes first, so that a mistyped path is
+/// reported before the user is asked for a password.
+fn prepare_open(open: &Open) -> Result<OpenInputs, Failure> {
     check_readable(&open.database)?;
     let options = if open.allow_kdf {
         let request = vault::kdf_request_of_file(&open.database)?;
@@ -459,8 +683,7 @@ fn open_vault(open: &Open) -> Result<Vault, Failure> {
     } else {
         password_from_env()?
     };
-    let credentials = credentials(key_file, open.no_password, password)?;
-    Ok(Vault::open_with(&open.database, &credentials, &options)?)
+    Ok((options, key_file, password))
 }
 
 /// The options to open a database with: the defaults, and with `allow_kdf` the key derivation
@@ -485,19 +708,66 @@ fn check_readable(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The bytes of a key file, read straight into a buffer that is wiped when dropped. The buffer
-/// is sized from the file's length first, so reading does not grow it: a grown buffer would
-/// leave the old, unwiped allocation behind. (A file that is not a regular file, or that grows
-/// while it is read, can still make it grow.)
+/// The largest key file that is read, in bytes. A real key file is a few hundred bytes; the
+/// limit keeps a device such as `/dev/zero` or a mistaken huge file from hanging the command or
+/// filling the memory.
+const MAX_KEY_FILE: u64 = 16 * 1024 * 1024;
+
+/// The bytes of a key file, read straight into a buffer that is wiped when dropped. The file has
+/// to be a regular file of at most [`MAX_KEY_FILE`] bytes (anything else is a usage error). The
+/// buffer is sized from the file's length first, so reading does not grow it: a grown buffer
+/// would leave the old, unwiped allocation behind. (A file that grows while it is read can
+/// still make it grow, by at most what the limit allows.)
 fn read_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Failure> {
     use std::io::Read;
     let fail =
         |e: io::Error| Failure::new(exit::FILE, format!("cannot read {}: {e}", path.display()));
+    let not_regular = || {
+        Failure::new(
+            exit::USAGE,
+            format!(
+                "the key file {} is not a regular file; nothing was read",
+                neutralize(&path.display().to_string())
+            ),
+        )
+    };
+    let too_big = || {
+        Failure::new(
+            exit::USAGE,
+            format!(
+                "the key file {} is larger than {} MiB; a key file is a small file",
+                neutralize(&path.display().to_string()),
+                MAX_KEY_FILE >> 20
+            ),
+        )
+    };
+    // Looked at before it is opened: opening a named pipe would wait for a writer.
+    let before = std::fs::metadata(path).map_err(fail)?;
+    if before.is_dir() {
+        return Err(fail(io::Error::other("is a directory")));
+    }
+    if !before.is_file() {
+        return Err(not_regular());
+    }
     let mut file = std::fs::File::open(path).map_err(fail)?;
-    let length = file.metadata().map_err(fail)?.len();
-    let capacity = usize::try_from(length).unwrap_or(0).saturating_add(1);
+    let metadata = file.metadata().map_err(fail)?;
+    if !metadata.is_file() {
+        return Err(not_regular());
+    }
+    if metadata.len() > MAX_KEY_FILE {
+        return Err(too_big());
+    }
+    let capacity = usize::try_from(metadata.len())
+        .unwrap_or(0)
+        .saturating_add(1);
     let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    file.read_to_end(&mut bytes).map_err(fail)?;
+    (&mut file)
+        .take(MAX_KEY_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(fail)?;
+    if bytes.len() as u64 > MAX_KEY_FILE {
+        return Err(too_big());
+    }
     Ok(bytes)
 }
 
@@ -523,20 +793,41 @@ fn credentials(
     no_password: bool,
     env: Option<Zeroizing<String>>,
 ) -> Result<Credentials, Failure> {
+    let password = master_password(no_password, env)?;
+    Ok(build_credentials(password, key_file))
+}
+
+/// The master password the database is opened with: the environment's (`env`), otherwise typed;
+/// none with `no_password`.
+fn master_password(
+    no_password: bool,
+    env: Option<Zeroizing<String>>,
+) -> Result<Option<Zeroizing<String>>, Failure> {
+    if no_password {
+        return Ok(None);
+    }
+    Ok(Some(match env {
+        Some(password) => password,
+        None => Zeroizing::new(
+            rpassword::prompt_password("Password: ")
+                .map_err(|e| Failure::new(exit::OTHER, format!("cannot read the password: {e}")))?,
+        ),
+    }))
+}
+
+/// Credentials from a password and key file bytes, moved in (the originals are left empty).
+fn build_credentials(
+    password: Option<Zeroizing<String>>,
+    key_file: Option<Zeroizing<Vec<u8>>>,
+) -> Credentials {
     let mut credentials = Credentials::default();
-    if !no_password {
-        let mut password = match env {
-            Some(password) => password,
-            None => Zeroizing::new(rpassword::prompt_password("Password: ").map_err(|e| {
-                Failure::new(exit::OTHER, format!("cannot read the password: {e}"))
-            })?),
-        };
+    if let Some(mut password) = password {
         credentials = credentials.with_password(std::mem::take(&mut *password));
     }
     if let Some(mut data) = key_file {
         credentials = credentials.with_key_file(std::mem::take(&mut *data));
     }
-    Ok(credentials)
+    credentials
 }
 
 // ---- entries ------------------------------------------------------------------------------
@@ -568,7 +859,18 @@ fn resolve_entry(vault: &Vault, spec: &str, names: &[String]) -> Result<EntryId,
     }
     let typed = neutralize(spec);
     let entries = vault.entries(Filter::All);
-    let matches = find_by_path(&entries, names);
+    let mut matches = find_by_path(&entries, names);
+    // A path is looked up as `list` prints it, so that every entry has a path that finds it,
+    // whatever other programs named things. Failing that, one `/` at the start is the top group,
+    // as for the commands that make things (`/Mail` is `Mail`).
+    if matches.is_empty()
+        && let Some(("", rest)) = names
+            .split_first()
+            .map(|(first, rest)| (first.as_str(), rest))
+        && !rest.is_empty()
+    {
+        matches = find_by_path(&entries, rest);
+    }
     match matches.as_slice() {
         [] => Err(Failure::new(exit::NOT_FOUND, format!("no entry `{typed}`"))),
         [one] => Ok(one.id),
@@ -667,14 +969,19 @@ fn reveal_target(reveal: Option<&str>, reveal_field: Option<&str>) -> Option<Fie
     }
 }
 
-fn reveal_field_value(vault: &Vault, id: EntryId, field: &FieldRef) -> Result<(), Failure> {
-    let secret = vault.reveal(id, field).map_err(|e| match (e, field) {
+/// The value of a field, or the failure that says the entry has no such field.
+fn field_secret(vault: &Vault, id: EntryId, field: &FieldRef) -> Result<vault::Secret, Failure> {
+    vault.reveal(id, field).map_err(|e| match (e, field) {
         (Error::FieldNotFound, FieldRef::Custom(name)) => Failure::new(
             exit::NOT_FOUND,
             format!("the entry has no field `{}`", neutralize(name)),
         ),
         (other, _) => other.into(),
-    })?;
+    })
+}
+
+fn reveal_field_value(vault: &Vault, id: EntryId, field: &FieldRef) -> Result<(), Failure> {
+    let secret = field_secret(vault, id, field)?;
     let mut out = SecretOut::open().map_err(out_failure)?;
     out.secret_line(secret.expose()).map_err(out_failure)?;
     out.finish().map_err(out_failure)
@@ -802,15 +1109,19 @@ fn policy_from(args: &GenerateArgs) -> PasswordPolicy {
     }
 }
 
+/// A password policy the generator cannot work with is bad input; running out of randomness is
+/// not.
+fn generator_failure(e: vault::GeneratorError) -> Failure {
+    let code = match e {
+        vault::GeneratorError::Random => exit::OTHER,
+        _ => exit::USAGE,
+    };
+    Failure::new(code, e.to_string())
+}
+
 fn generate(args: &GenerateArgs) -> Result<(), Failure> {
     let policy = policy_from(args);
-    let usage = |e: vault::GeneratorError| {
-        let code = match e {
-            vault::GeneratorError::Random => exit::OTHER,
-            _ => exit::USAGE,
-        };
-        Failure::new(code, e.to_string())
-    };
+    let usage = generator_failure;
     let mut out = SecretOut::open().map_err(out_failure)?;
     for _ in 0..args.count {
         let password = vault::generate_password(&policy).map_err(usage)?;
@@ -829,6 +1140,7 @@ fn generate(args: &GenerateArgs) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::parse_path;
     use vault::{GroupId, Icon};
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -1207,9 +1519,16 @@ mod tests {
         for line in [
             "Exit codes:",
             "  3  wrong password",
-            "  5  entry or field not found, or the entry has no one-time password",
+            "  5  entry, group or field not found, or the entry has no one-time password",
+            "  7  the database file changed on disk since it was read: nothing was written",
+            "  8  another program holds the lock",
             "  6  ",
             "KEEDEX_PASSWORD",
+            "KEEDEX_ENTRY_PASSWORD",
+            "KEEDEX_PROTECTED_FIELD_1",
+            "KEEDEX_ENTRY_TOTP",
+            "KEEDEX_NEW_PASSWORD",
+            "KEEDEX_SHARE_PASSPHRASE",
         ] {
             assert!(help.contains(line), "{line}");
         }
@@ -1308,9 +1627,7 @@ mod tests {
             exit::OTHER
         );
         for error in [
-            Error::FileChanged,
             Error::FileExists,
-            Error::Busy,
             Error::ForeignPreparedSave,
             Error::NoPath,
             Error::SaveVerification {
@@ -1324,7 +1641,19 @@ mod tests {
         ] {
             assert_eq!(code(error), exit::OTHER);
         }
+        // A file that changed under the command, and one another program is saving, have codes
+        // of their own, so that a script can run the command again.
+        assert_eq!(code(Error::FileChanged), exit::FILE_CHANGED);
+        assert_eq!(code(Error::Busy), exit::BUSY);
+        assert_eq!((exit::FILE_CHANGED, exit::BUSY), (7, 8));
+        assert_eq!(code(Error::InvalidFieldName("otp".into())), exit::USAGE);
+        assert_eq!(code(Error::CannotDeleteRoot), exit::USAGE);
         let changed = Failure::from(Error::FileChanged);
+        assert_eq!(
+            changed.message,
+            "the file has changed on disk since it was read; nothing was written; run the \
+             command again"
+        );
         assert!(changed.message.starts_with("the file has changed on disk"));
         assert!(
             changed.message.contains("nothing was written"),
@@ -1332,6 +1661,10 @@ mod tests {
             changed.message
         );
         let busy = Failure::from(Error::Busy);
+        assert_eq!(
+            busy.message,
+            "another program is saving this database; nothing was written; try again in a moment"
+        );
         assert!(
             busy.message
                 .starts_with("another program is saving this database"),
@@ -1512,6 +1845,49 @@ mod tests {
     }
 
     #[test]
+    fn a_key_file_is_a_regular_file_of_a_sane_size() {
+        let dir = std::env::temp_dir().join(format!("keedex-keysize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_KEY_FILE + 1)
+            .unwrap();
+        let exact = dir.join("exact");
+        std::fs::File::create(&exact)
+            .unwrap()
+            .set_len(MAX_KEY_FILE)
+            .unwrap();
+        let failure = read_key_file(&big).unwrap_err();
+        assert_eq!(failure.code, exit::USAGE);
+        assert!(failure.message.contains("larger than 16 MiB"));
+        assert_eq!(read_key_file(&exact).unwrap().len() as u64, MAX_KEY_FILE);
+        // A directory cannot be read: a file problem. A device is not a regular file.
+        assert_eq!(read_key_file(&dir).unwrap_err().code, exit::FILE);
+        #[cfg(unix)]
+        for device in ["/dev/zero", "/dev/null"] {
+            let failure = read_key_file(Path::new(device)).unwrap_err();
+            assert_eq!(failure.code, exit::USAGE, "{device}");
+            assert!(failure.message.contains("not a regular file"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_path_is_looked_up_as_printed_and_then_without_a_leading_slash() {
+        let entries = [summary(&["Work"], "Mail", 1), summary(&[""], "Odd", 2)];
+        // As `list` prints it: the group with an empty name gives `/Odd`.
+        assert_eq!(find_by_path(&entries, &names(&["", "Odd"])).len(), 1);
+        assert_eq!(find_by_path(&entries, &names(&["Work", "Mail"])).len(), 1);
+        // The fallback is in `resolve_entry`, which needs a database; its parsing is here.
+        assert_eq!(
+            parse_entry_spec("/Work/Mail").unwrap(),
+            names(&["", "Work", "Mail"])
+        );
+    }
+
+    #[test]
     fn files_over_the_limits_are_unreadable_files() {
         let too_expensive = Error::KdfTooExpensive {
             request: vault::KdfRequest::Argon2id {
@@ -1543,5 +1919,362 @@ mod tests {
             failure.message,
             "groups are nested more than 128 levels deep"
         );
+    }
+
+    // ---- the writing commands ----
+
+    #[test]
+    fn the_writing_commands_have_help_that_says_how_secrets_are_read() {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        let help_of = |cmd: &mut clap::Command, name: &str| {
+            cmd.find_subcommand_mut(name)
+                .unwrap_or_else(|| panic!("{name}"))
+                .render_long_help()
+                .to_string()
+        };
+        for (command, parts) in [
+            (
+                "add",
+                &[
+                    "KEEDEX_ENTRY_PASSWORD",
+                    "KEEDEX_PROTECTED_FIELD_<N>",
+                    "KEEDEX_ENTRY_TOTP",
+                    "--allow-duplicate",
+                    "--create-groups",
+                    "--no-backup",
+                    "--generate",
+                    "--show",
+                    "recycle bin",
+                    "no line may be left over",
+                ][..],
+            ),
+            (
+                "edit",
+                &[
+                    "--password is a FLAG",
+                    "--remove-field",
+                    "--no-tags",
+                    "--no-totp",
+                    "--move-to",
+                    "--no-backup",
+                ][..],
+            ),
+            (
+                "rm",
+                &[
+                    "--permanent",
+                    "recycle bin",
+                    "--no-backup",
+                    "turned off",
+                    "refuses (exit code 2)",
+                ][..],
+            ),
+            (
+                "rmdir",
+                &[
+                    "--permanent",
+                    "--no-backup",
+                    "is inside it",
+                    "refuses (exit code 2",
+                ][..],
+            ),
+            ("mkdir", &["-p", "--no-backup"][..]),
+            ("mv", &["--allow-duplicate", "--no-backup"][..]),
+            (
+                "passwd",
+                &[
+                    "KEEDEX_NEW_PASSWORD",
+                    "An empty new password is refused",
+                    "the current password never comes from standard input",
+                    "--new-key-file",
+                    "--remove-key-file",
+                    "--delete-backup",
+                    "version history",
+                    "--no-backup",
+                ][..],
+            ),
+            (
+                "share",
+                &[
+                    "[y/N]",
+                    "--yes",
+                    "--expires",
+                    "--views",
+                    "KEEDEX_SHARE_PASSPHRASE",
+                    "KEEDEX_TEST_SHARE_URL",
+                    "loopback",
+                ][..],
+            ),
+        ] {
+            let help = help_of(&mut cmd, command);
+            for part in parts {
+                assert!(help.contains(part), "{command}: {part}\n{help}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_is_never_an_argument_of_a_writing_command() {
+        let mut cmd = <Cli as clap::CommandFactory>::command();
+        cmd.build();
+        // The options that stand for a secret are flags: they take no value.
+        let flag = |cmd: &mut clap::Command, command: &str, option: &str| {
+            let sub = cmd.find_subcommand_mut(command).unwrap();
+            let arg = sub
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some(option))
+                .unwrap_or_else(|| panic!("{command} --{option}"));
+            assert_eq!(
+                arg.get_num_args().unwrap().max_values(),
+                0,
+                "{command} --{option}"
+            );
+        };
+        flag(&mut cmd, "edit", "password");
+        flag(&mut cmd, "add", "totp");
+        flag(&mut cmd, "edit", "totp");
+        flag(&mut cmd, "share", "passphrase");
+        // A protected field takes a name, not a value.
+        for command in ["add", "edit"] {
+            let sub = cmd.find_subcommand_mut(command).unwrap();
+            let arg = sub
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some("protected-field"))
+                .unwrap();
+            assert_eq!(arg.get_value_names().unwrap()[0].as_str(), "NAME");
+        }
+        // No writing command has a password, passphrase or one-time password option that takes
+        // a value; `--password VALUE` is a stray argument.
+        for args in [
+            &["add", "db", "A/b", "--password", "x"][..],
+            &["add", "db", "A/b", "--empty-password", "--password"],
+            &["edit", "db", "e", "--password", "x"],
+            &["edit", "db", "e", "--totp", "JBSWY3DP"],
+            &["passwd", "db", "--new-password", "x"],
+            &["passwd", "db", "x"],
+            &["share", "db", "e", "--passphrase", "x"],
+            &["share", "db", "e", "--password", "x"],
+        ] {
+            let error = parse(args).err().unwrap_or_else(|| panic!("{args:?}"));
+            assert_eq!(error.exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn add_arguments() {
+        let cli = parse(&[
+            "add",
+            "db.kdbx",
+            "Work/Mail",
+            "--username",
+            "me",
+            "--url",
+            "https://x",
+            "--notes",
+            "n",
+            "--tag",
+            "a",
+            "--tag",
+            "b",
+            "--field",
+            "Plain=1=2",
+            "--protected-field",
+            "PIN",
+            "--protected-field",
+            "Code",
+            "--generate=30",
+            "--show",
+            "--totp",
+            "--create-groups",
+            "--allow-duplicate",
+            "--no-backup",
+            "-k",
+            "key",
+        ])
+        .unwrap();
+        let Command::Add(args) = cli.command else {
+            panic!("not add")
+        };
+        assert_eq!(args.open.database, PathBuf::from("db.kdbx"));
+        assert_eq!(args.open.key_file, Some(PathBuf::from("key")));
+        assert_eq!(args.path, "Work/Mail");
+        assert_eq!(args.username.as_deref(), Some("me"));
+        assert_eq!(args.tags, ["a", "b"]);
+        assert_eq!(args.fields, [("Plain".to_string(), "1=2".to_string())]);
+        assert_eq!(args.protected_fields, ["PIN", "Code"]);
+        assert_eq!(args.generate, Some(Some(30)));
+        assert!(args.show && args.totp && args.create_groups && args.allow_duplicate);
+        assert!(args.save.no_backup);
+
+        let Command::Add(args) = parse(&["add", "db", "T", "--generate"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!(args.generate, Some(None));
+        // `--generate` takes its length only with an equals sign, so it never swallows a path.
+        let Command::Add(args) = parse(&["add", "db", "--generate", "T"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!((args.generate, args.path.as_str()), (Some(None), "T"));
+        let Command::Add(args) = parse(&["add", "db", "T"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!(args.generate, None);
+        assert!(!args.save.no_backup && !args.allow_duplicate);
+    }
+
+    #[test]
+    fn conflicting_options_of_the_writing_commands_are_usage_errors() {
+        for args in [
+            &["add", "db", "T", "--generate", "--empty-password"][..],
+            &["add", "db", "T", "--show"],
+            &["add", "db", "T", "--generate=x"],
+            &["add", "db", "T", "--field", "noequals"],
+            &["add", "db", "T", "--field", "=value"],
+            &["edit", "db", "e", "--password", "--generate"],
+            &["edit", "db", "e", "--tag", "a", "--no-tags"],
+            &["edit", "db", "e", "--totp", "--no-totp"],
+            &["edit", "db", "e", "--show"],
+            &["passwd", "db", "--new-key-file", "k", "--remove-key-file"],
+            &["passwd", "db", "--keep-password", "--no-new-password"],
+            &["share", "db", "e", "--field", "a", "--custom-field", "b"],
+            &["share", "db", "e", "--views", "0"],
+            &["share", "db", "e", "--views", "11"],
+            &["share", "db", "e", "--expires", "31d"],
+            &["share", "db", "e", "--expires", "soon"],
+            &["rm", "db"],
+            &["mv", "db", "e"],
+            &["mkdir", "db"],
+        ] {
+            let error = parse(args).err().unwrap_or_else(|| panic!("{args:?}"));
+            assert_eq!(error.exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn edit_arguments() {
+        let cli = parse(&[
+            "edit",
+            "db.kdbx",
+            "Work/Mail",
+            "--title",
+            "T",
+            "--username",
+            "u",
+            "--url",
+            "x",
+            "--notes",
+            "n",
+            "--tag",
+            "a",
+            "--field",
+            "A=b",
+            "--protected-field",
+            "PIN",
+            "--remove-field",
+            "Old",
+            "--password",
+            "--totp",
+            "--move-to",
+            "Other/Sub",
+            "--allow-duplicate",
+        ])
+        .unwrap();
+        let Command::Edit(args) = cli.command else {
+            panic!("not edit")
+        };
+        assert_eq!(args.entry, "Work/Mail");
+        assert_eq!(args.title.as_deref(), Some("T"));
+        assert_eq!(args.tags, ["a"]);
+        assert_eq!(args.remove_fields, ["Old"]);
+        assert!(args.password && args.totp && !args.no_totp && args.allow_duplicate);
+        assert_eq!(args.move_to.as_deref(), Some("Other/Sub"));
+        let Command::Edit(args) = parse(&[
+            "edit",
+            "db",
+            "e",
+            "--generate=12",
+            "--show",
+            "--no-tags",
+            "--no-totp",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(args.generate, Some(Some(12)));
+        assert!(args.show && args.no_tags && args.no_totp && !args.password);
+    }
+
+    #[test]
+    fn the_other_writing_commands_parse() {
+        let Command::Rm(args) = parse(&["rm", "db", "e", "--permanent"]).unwrap().command else {
+            panic!()
+        };
+        assert!(args.permanent);
+        let Command::Rmdir(args) = parse(&["rmdir", "db", "G/H"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!((args.group.as_str(), args.permanent), ("G/H", false));
+        let Command::Mkdir(args) = parse(&["mkdir", "db", "-p", "G/H"]).unwrap().command else {
+            panic!()
+        };
+        assert!(args.parents);
+        let Command::Mv(args) = parse(&["mv", "db", "e", "/", "--no-backup"])
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert_eq!((args.entry.as_str(), args.group.as_str()), ("e", "/"));
+        assert!(args.save.no_backup);
+        let Command::Passwd(args) = parse(&[
+            "passwd",
+            "db",
+            "--new-key-file",
+            "k",
+            "--keep-password",
+            "--delete-backup",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(args.new_key_file, Some(PathBuf::from("k")));
+        assert!(args.keep_password && args.delete_backup && !args.remove_key_file);
+        let Command::Share(args) = parse(&[
+            "share",
+            "db",
+            "e",
+            "--field",
+            "notes",
+            "--yes",
+            "--expires",
+            "2h",
+            "--views",
+            "3",
+            "--passphrase",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                args.field.as_str(),
+                args.yes,
+                args.expires,
+                args.views,
+                args.passphrase
+            ),
+            ("notes", true, Some(7_200), Some(3), true)
+        );
+        let Command::Share(args) = parse(&["share", "db", "e"]).unwrap().command else {
+            panic!()
+        };
+        assert_eq!(args.field, "password");
+        assert!(!args.yes && args.expires.is_none() && args.views.is_none());
     }
 }

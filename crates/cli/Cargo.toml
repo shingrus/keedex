@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 vault.workspace = true
+share = { path = "../share" }
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
 zeroize.workspace = true
