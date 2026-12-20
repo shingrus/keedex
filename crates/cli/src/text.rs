@@ -154,6 +154,34 @@ pub fn parse_path(text: &str) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
+/// The names of a path an argument spells, the one rule of every command that makes a group or
+/// an entry, or names a group (`add`, `mkdir`, `rmdir`, `mv`, `edit --move-to`): a single leading
+/// `/` stands for the top group and is dropped; an empty name anywhere else (`a//b`, a `/` at the
+/// end) is an error, and so is `//`. A `/` that belongs to a name is written `\/` as everywhere
+/// (see [`parse_path`], which does the reading of the names).
+///
+/// The commands that look an existing entry up by its path read it as `list` prints it instead
+/// (see `resolve_entry`), so that an entry that another program gave an empty title has a path
+/// that finds it.
+///
+/// With `top_alone`, a lone `/` is the top group and gives no names at all (the commands that
+/// take a group); otherwise at least one name is needed (the commands that take an entry).
+pub fn parse_argument_path(text: &str, top_alone: bool) -> Result<Vec<String>, String> {
+    if top_alone && text == "/" {
+        return Ok(Vec::new());
+    }
+    let rest = text.strip_prefix('/').unwrap_or(text);
+    let names = parse_path(rest)?;
+    if names.iter().any(String::is_empty) {
+        return Err(
+            "it has an empty name (`//` in it, or a `/` at its end); a `/` may start a path, for \
+             the top group, and otherwise only separates names"
+                .into(),
+        );
+    }
+    Ok(names)
+}
+
 /// A Unix time as `YYYY-MM-DD HH:MM:SS UTC`.
 pub fn format_time(unix_seconds: i64) -> String {
     let days = unix_seconds.div_euclid(86_400);
@@ -419,6 +447,36 @@ mod tests {
         ] {
             assert!(parse_path(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn argument_paths_drop_one_leading_slash_and_refuse_empty_names() {
+        assert_eq!(parse_argument_path("/T", false).unwrap(), names(&["T"]));
+        assert_eq!(
+            parse_argument_path("/Work/X", true).unwrap(),
+            names(&["Work", "X"])
+        );
+        assert_eq!(
+            parse_argument_path("Work/X", true).unwrap(),
+            names(&["Work", "X"])
+        );
+        // The top group, only where a group is meant.
+        assert_eq!(
+            parse_argument_path("/", true).unwrap(),
+            Vec::<String>::new()
+        );
+        assert!(parse_argument_path("/", false).is_err());
+        // An escaped slash is a name's own, also at the start.
+        assert_eq!(
+            parse_argument_path("\\/T/x", false).unwrap(),
+            names(&["/T", "x"])
+        );
+        for bad in ["", "//", "///", "a//b", "a/", "/a/", "/a//b", "//a"] {
+            assert!(parse_argument_path(bad, true).is_err(), "{bad:?}");
+            assert!(parse_argument_path(bad, false).is_err(), "{bad:?}");
+        }
+        // Escape errors are still errors.
+        assert!(parse_argument_path("a\\x", true).is_err());
     }
 
     #[test]

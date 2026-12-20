@@ -7,16 +7,24 @@
 //! standard input. The lines are read in the order the command asks for the secrets (its
 //! `--help` says which), and a secret that has its environment variable does not use up a line.
 //!
+//! When at least one secret came from standard input, the input must end right after the last
+//! one ([`expect_end_of_input`]): lines that nobody asked for would otherwise be a sign that
+//! the values were meant for other fields, and are refused before anything is saved or sent.
+//!
 //! Every buffer that held a secret is wiped when dropped. Standard input is read from a
 //! duplicate of its descriptor, one byte at a time and without `std`'s buffer (which is never
 //! wiped), so a line is consumed exactly and no other copy of it exists.
 
 use std::fs::File;
 use std::io::{self, IsTerminal, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use zeroize::Zeroizing;
 
 use crate::{Failure, exit};
+
+/// Whether a secret was asked of standard input in this run (see [`expect_end_of_input`]).
+static STDIN_USED: AtomicBool = AtomicBool::new(false);
 
 /// The longest line of standard input that is taken as a secret, in bytes.
 pub const MAX_LINE: usize = 64 * 1024;
@@ -87,6 +95,7 @@ fn stdin_file() -> io::Result<File> {
 
 /// One line of standard input, for a secret named `what` (used only in the error message).
 pub fn stdin_line(what: &str, var: Option<&str>) -> Result<Zeroizing<String>, Failure> {
+    STDIN_USED.store(true, Ordering::SeqCst);
     let mut stdin = stdin_file()
         .map_err(|e| Failure::new(exit::OTHER, format!("cannot read standard input: {e}")))?;
     read_line(&mut stdin).map_err(|error| {
@@ -121,6 +130,45 @@ pub fn stdin_line(what: &str, var: Option<&str>) -> Result<Zeroizing<String>, Fa
     })
 }
 
+/// Whether `reader` is at its end, asking for one byte into a wiped buffer (what that byte is
+/// is never looked at, kept or printed).
+fn at_end(reader: &mut impl Read) -> io::Result<bool> {
+    let mut one = Zeroizing::new([0u8; 1]);
+    loop {
+        match reader.read(&mut *one) {
+            Ok(n) => return Ok(n == 0),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Call this when every secret of the command has been read: if any of them came from standard
+/// input, nothing may follow the last one, or the command is refused (a usage error, so that
+/// nothing is saved or sent). A run that read nothing from standard input does not look at it
+/// (which also means a terminal is never waited on), and the data that follows is never read
+/// beyond its first byte.
+pub fn expect_end_of_input() -> Result<(), Failure> {
+    if !STDIN_USED.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut stdin = stdin_file()
+        .map_err(|e| Failure::new(exit::OTHER, format!("cannot read standard input: {e}")))?;
+    match at_end(&mut stdin) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Failure::new(exit::USAGE, EXTRA_INPUT)),
+        Err(e) => Err(Failure::new(
+            exit::OTHER,
+            format!("cannot read standard input: {e}"),
+        )),
+    }
+}
+
+/// The message of [`expect_end_of_input`].
+const EXTRA_INPUT: &str = "unexpected extra input after the last secret on standard input (a \
+     secret that has its environment variable uses no line, so check that none is set that \
+     should not be); nothing was changed or sent";
+
 /// The value of an environment variable, if set, in a buffer that is wiped when dropped. A value
 /// that is not UTF-8 is an error and does not quietly turn into a prompt.
 pub fn env_secret(var: &str) -> Result<Option<Zeroizing<String>>, Failure> {
@@ -138,17 +186,35 @@ pub fn env_secret(var: &str) -> Result<Option<Zeroizing<String>>, Failure> {
 /// is set (an empty value is an empty secret, not a missing one), otherwise typed twice on the
 /// terminal when standard input is one, otherwise one line of standard input.
 pub fn read_secret(what: &str, var: &str) -> Result<Zeroizing<String>, Failure> {
+    read_secret_with(what, var, "nothing was changed")
+}
+
+/// [`read_secret`] for a secret that is about to be sent away: a mismatch says that nothing was
+/// sent.
+pub fn read_secret_to_send(what: &str, var: &str) -> Result<Zeroizing<String>, Failure> {
+    read_secret_with(what, var, "nothing was sent")
+}
+
+fn read_secret_with(what: &str, var: &str, outcome: &str) -> Result<Zeroizing<String>, Failure> {
     if let Some(value) = env_secret(var)? {
         return Ok(value);
     }
     if io::stdin().is_terminal() {
-        prompt_twice(what)
+        prompt_twice(what, outcome)
     } else {
         stdin_line(what, Some(var))
     }
 }
 
-fn prompt_twice(what: &str) -> Result<Zeroizing<String>, Failure> {
+/// The failure of two typings that differ.
+fn mismatch(what: &str, outcome: &str) -> Failure {
+    Failure::new(
+        exit::USAGE,
+        format!("the two times {what} was typed differ; {outcome}"),
+    )
+}
+
+fn prompt_twice(what: &str, outcome: &str) -> Result<Zeroizing<String>, Failure> {
     let ask = |text: String| {
         rpassword::prompt_password(text)
             .map(Zeroizing::new)
@@ -157,10 +223,7 @@ fn prompt_twice(what: &str) -> Result<Zeroizing<String>, Failure> {
     let first = ask(format!("Enter {what}: "))?;
     let second = ask(format!("Repeat {what}: "))?;
     if *first != *second {
-        return Err(Failure::new(
-            exit::USAGE,
-            format!("the two times {what} was typed differ; nothing was changed"),
-        ));
+        return Err(mismatch(what, outcome));
     }
     Ok(first)
 }
@@ -212,6 +275,30 @@ mod tests {
         too_long.push(b'\n');
         assert!(matches!(line(&too_long), Err(LineError::TooLong)));
         assert_eq!(line("pässwörd 日本\n".as_bytes()).unwrap(), "pässwörd 日本");
+    }
+
+    #[test]
+    fn the_end_of_the_input_is_told_from_more_data() {
+        assert!(at_end(&mut Cursor::new(Vec::new())).unwrap());
+        assert!(!at_end(&mut Cursor::new(b"\n".to_vec())).unwrap());
+        assert!(!at_end(&mut Cursor::new(b"x".to_vec())).unwrap());
+        // Only one byte is taken, and only when asked.
+        let mut input = Cursor::new(b"ab".to_vec());
+        assert!(!at_end(&mut input).unwrap());
+        assert_eq!(input.position(), 1);
+    }
+
+    #[test]
+    fn two_typings_that_differ_say_what_was_not_done() {
+        let changed = mismatch("the new master password", "nothing was changed");
+        assert_eq!(changed.code, exit::USAGE);
+        assert!(changed.message.ends_with("nothing was changed"));
+        let sent = mismatch("the passphrase of the link", "nothing was sent");
+        assert!(
+            sent.message.ends_with("nothing was sent"),
+            "{}",
+            sent.message
+        );
     }
 
     #[test]

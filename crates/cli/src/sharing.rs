@@ -12,12 +12,12 @@ use clap::Args;
 use share::{Client, CreateOptions, CreatedLink, Transport, UreqTransport};
 use vault::{FieldRef, StandardField};
 
-use crate::out::SecretOut;
-use crate::secrets::{LineError, read_line, read_secret};
+use crate::out::{OutError, SecretOut};
+use crate::secrets::{LineError, expect_end_of_input, read_line, read_secret_to_send};
 use crate::text::neutralize;
 use crate::{
-    Failure, Open, exit, field_secret, hidden, note, open_vault, out_failure, parse_entry_spec,
-    path_text, resolve_entry, reveal_target,
+    Failure, Open, exit, field_secret, hidden, note, open_vault, parse_entry_spec, path_text,
+    resolve_entry, reveal_target,
 };
 
 /// The service, by the host name the confirmation shows.
@@ -167,6 +167,26 @@ fn confirm(question: &str) -> Result<bool, Failure> {
     Ok(is_yes(&answer))
 }
 
+/// The question the confirmation asks (the entry's path as `list` prints it, and the field).
+fn confirmation_question(label: &str, entry_path: &str, host: &str) -> String {
+    format!("Send the {label} of '{entry_path}' to {host}?")
+}
+
+/// The failure for a link that could not be written to standard output after the secret had
+/// been uploaded. The link is the only copy of the key, so it is never put anywhere else (not on
+/// standard error either); what is said instead is what happened and what to do.
+fn undelivered_link(error: &OutError, host: &str) -> Failure {
+    Failure::new(
+        exit::OTHER,
+        format!(
+            "a secret was uploaded to {host}, but the link could not be delivered ({}): the key \
+             that opens it was in the link alone and is gone, so that copy can never be read; \
+             share again, with standard output going somewhere that is read",
+            error.error
+        ),
+    )
+}
+
 /// A failure of the sharing client, in words. These hold no secret.
 fn share_failure(error: share::Error) -> Failure {
     let code = match error {
@@ -242,19 +262,17 @@ pub fn share(args: ShareArgs) -> Result<(), Failure> {
     );
     let label = field_label(&field);
     if !args.yes {
-        let question = format!(
-            "Send the {label} of '{entry_path}' to {}?",
-            host_of(&origin)
-        );
+        let question = confirmation_question(&label, &entry_path, host_of(&origin));
         if !confirm(&question)? {
             return Err(Failure::new(exit::OTHER, "not sent"));
         }
     }
     let passphrase = if args.passphrase {
-        read_secret("the passphrase of the link", "KEEDEX_SHARE_PASSPHRASE")?
+        read_secret_to_send("the passphrase of the link", "KEEDEX_SHARE_PASSPHRASE")?
     } else {
         zeroize::Zeroizing::new(String::new())
     };
+    expect_end_of_input()?;
     let options = CreateOptions {
         duration_secs: args
             .expires
@@ -270,10 +288,13 @@ pub fn share(args: ShareArgs) -> Result<(), Failure> {
         &options,
     )?;
 
-    let mut out = SecretOut::open().map_err(out_failure)?;
-    out.secret_line(created.link.expose())
-        .map_err(out_failure)?;
-    out.finish().map_err(out_failure)?;
+    let host = host_of(&origin);
+    let deliver = |link: &str| -> Result<(), OutError> {
+        let mut out = SecretOut::open()?;
+        out.secret_line(link)?;
+        out.finish()
+    };
+    deliver(created.link.expose()).map_err(|error| undelivered_link(&error, host))?;
     note(&format!(
         "shared the {label} of '{entry_path}' as a one-time link on {} that works {} for {}{}\n",
         host_of(&origin),
@@ -365,13 +386,13 @@ mod tests {
     #[test]
     fn a_server_that_is_not_on_this_computer_is_refused() {
         for url in [
-            "https://1time.io",
-            "https://evil.example",
-            "http://evil.example",
-            "http://localhost.evil.example",
-            "http://127.0.0.1.evil.example",
-            "http://127.0.0.1@evil.example",
-            "https://127.0.0.1@evil.example",
+            "https://example.invalid",
+            "https://sub.example.invalid",
+            "http://sub.example.invalid",
+            "http://localhost.sub.example.invalid",
+            "http://127.0.0.1.sub.example.invalid",
+            "http://127.0.0.1@sub.example.invalid",
+            "https://127.0.0.1@sub.example.invalid",
             "http://127.0.0.2:80",
             "http://10.0.0.1",
             "http://[::2]",
@@ -387,6 +408,36 @@ mod tests {
                 failure.message
             );
         }
+    }
+
+    #[test]
+    fn the_confirmation_names_the_field_and_the_entry_and_the_host() {
+        assert_eq!(
+            confirmation_question("password", "Work/Mail", "1time.io"),
+            "Send the password of 'Work/Mail' to 1time.io?"
+        );
+        assert_eq!(
+            confirmation_question(&field_label(&FieldRef::Custom("PIN".into())), "A/B", "h"),
+            "Send the field 'PIN' of 'A/B' to h?"
+        );
+    }
+
+    #[test]
+    fn a_link_that_cannot_be_delivered_says_so_and_never_holds_the_link() {
+        let error = OutError {
+            error: io::ErrorKind::BrokenPipe.into(),
+            delivered_lines: 0,
+        };
+        let failure = undelivered_link(&error, "1time.io");
+        assert_eq!(failure.code, exit::OTHER);
+        assert!(
+            failure
+                .message
+                .contains("a secret was uploaded to 1time.io")
+                && failure.message.contains("could not be delivered"),
+            "{}",
+            failure.message
+        );
     }
 
     #[test]

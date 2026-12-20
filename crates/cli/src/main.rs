@@ -45,13 +45,19 @@ Exit codes:
      the system clock being set before 1970, the reader of the output closing the pipe before a
      single line was delivered (as `| true` does; nothing is printed then), an entry with that
      title already in the group (`add`, `edit`, `mv`), a group that already exists (`mkdir`
-     without -p), a declined confirmation, and a failure to reach 1time.io (`share`)
+     without -p), a declined confirmation, a failure to reach 1time.io (`share`), and output
+     that could not be written after the change was saved or the secret uploaded (the message
+     says so)
   2  usage error (bad arguments or options, --no-password without --key-file, a malformed
-     escape in an entry path, a KEEDEX_PASSWORD or other secret variable that is not valid
-     UTF-8, a secret that is missing, differs between the two times it was typed or is longer
-     than 65536 bytes on standard input, text with a control character a database cannot
-     store, a field name that cannot be used, a one-time password value that cannot be used,
-     `share` without --yes when standard input is not a terminal)
+     escape or an empty name in a path, a KEEDEX_PASSWORD or other secret variable that is not
+     valid UTF-8, a secret that is missing, differs between the two times it was typed or is
+     longer than 65536 bytes on standard input, data left on standard input after the last
+     secret, text with a control character a database cannot store, a field name that cannot
+     be used, a one-time password value that cannot be used, an empty new master password, a
+     key file that is not a regular file, is over 16 MiB or would overwrite the database,
+     `rm` or `rmdir` of something that would be deleted for good without --permanent, a
+     change that would put something into the recycle bin, `share` without --yes when
+     standard input is not a terminal)
   3  wrong password or key file (any file is accepted as a key file, so one that is not the
      right one gives this too)
   4  the database or key file cannot be read or written, or the database is damaged, or asks
@@ -77,8 +83,9 @@ command that changes nothing says so and does not save.
 
 Secrets of the writing commands are never arguments either. Each has its own environment
 variable; when that is not set it is typed twice on the terminal (nothing is echoed), and when
-standard input is not a terminal it is read as one line of standard input. The lines are read
-in this order, and a secret that has its variable uses up no line:
+standard input is not a terminal it is read as one line of standard input. The secrets are
+asked for in this order, and a secret that has its variable set uses up no line: the lines of
+standard input go, in order, to the secrets whose variable is not set:
   1. the password of the entry (`add`, `edit --password`): KEEDEX_ENTRY_PASSWORD
   2. each --protected-field, in the order given: KEEDEX_PROTECTED_FIELD_1, _2, ...
   3. the one-time password secret or otpauth:// URI (`add --totp`, `edit --totp`):
@@ -86,6 +93,11 @@ in this order, and a secret that has its variable uses up no line:
   `passwd` reads the new master password (KEEDEX_NEW_PASSWORD) and `share --passphrase` the
   passphrase (KEEDEX_SHARE_PASSPHRASE) the same way. A value on standard input cannot hold a
   line break (set its variable for that). Nothing secret is printed unless --show is given.
+When any secret was read from standard input, the input must end right after the last line
+that was needed (the end of the file, not a terminal): more data is a usage error (exit code
+2) and nothing is saved or sent. So a variable that is set by mistake cannot silently move the
+lines to other fields: it leaves a line over, and that is refused. For example, with
+KEEDEX_ENTRY_PASSWORD set, `add --protected-field PIN` takes exactly one line, for the PIN.
 
 `share` sends one field of an entry to 1time.io, which is outside this computer; it asks for
 confirmation first (see `share --help`).";
@@ -215,8 +227,13 @@ enum Command {
     /// (`\/` for a `/` inside a name). The groups must exist, unless --create-groups makes the
     /// missing ones. An entry in the top group is just its title. Prints the new entry's ID.
     ///
+    /// A single `/` at the start of the path is the top group and is dropped (`/Mail` is
+    /// `Mail`); an empty name anywhere else (`a//b`, a `/` at the end) is a usage error.
+    /// Nothing can be added to the recycle bin or inside it (`rm` deletes).
+    ///
     /// An entry with that title in that group already existing is refused (exit code 1, the
-    /// existing entry's ID is printed) unless --allow-duplicate is given.
+    /// existing entry's ID is printed) unless --allow-duplicate is given. When the title of
+    /// the existing entry is protected it is shown as ******** and only its ID names it.
     ///
     /// The PASSWORD is never an argument. It is read from KEEDEX_ENTRY_PASSWORD when that is set
     /// (an empty value is an empty password), otherwise typed twice on the terminal, otherwise
@@ -230,7 +247,9 @@ enum Command {
     /// --protected-field given (1, 2, ...), otherwise typed twice, otherwise the next line of
     /// standard input. --totp reads the one-time password secret (a base32 secret or an
     /// otpauth:// URI) the same way from KEEDEX_ENTRY_TOTP. The lines of standard input come
-    /// in this order: the password, the protected fields, the one-time password.
+    /// in this order: the password, the protected fields, the one-time password; a secret
+    /// whose variable is set takes no line, and no line may be left over (see the end of
+    /// `keedex --help`).
     ///
     /// --field NAME=VALUE makes a custom field that is not protected, so the value is an
     /// argument that anybody on the machine can read; use --protected-field for anything
@@ -250,14 +269,18 @@ enum Command {
     /// NAME=VALUE sets a custom field that is not protected (the value is an argument that
     /// anybody on the machine can read), --protected-field NAME sets one that is protected and
     /// reads its value as `add --help` describes, --remove-field NAME removes a custom field.
-    /// A field of the same name that exists is replaced and keeps its place.
+    /// A field of the same name that exists is replaced and keeps its place. --field does not
+    /// change a field that is protected now (it would unprotect it, with its value in the
+    /// arguments): use --protected-field for that; --protected-field on a field that is not
+    /// protected protects it, and says so.
     ///
     /// --password is a FLAG: it changes the password, and the new value is read like the
     /// password of `add` (KEEDEX_ENTRY_PASSWORD, else typed twice, else a line of standard
     /// input), never from an argument. --generate[=LENGTH] puts a generated password in its
     /// place and prints it only with --show. --totp sets the one-time password (read from
     /// KEEDEX_ENTRY_TOTP...), --no-totp removes it. --move-to GROUP moves the entry to another
-    /// group, by path (`Work/Sub`; `/` is the top group) or ID, after the edit.
+    /// group, by path (`Work/Sub`; `/` is the top group) or ID, after the edit; the recycle
+    /// bin is not a place to move to (`rm` deletes).
     ///
     /// Giving the entry a title that another entry of the group already has, or moving it to a
     /// group that has one with its title, is refused unless --allow-duplicate is given.
@@ -266,10 +289,13 @@ enum Command {
     /// Delete an entry: move it to the recycle bin, or with --permanent delete it for good.
     ///
     /// <ENTRY> is named as for `show`; an entry that is in the recycle bin has no path and is
-    /// named by its ID. Prints `moved to the recycle bin` or `deleted permanently`. An entry
-    /// that is in the recycle bin already is deleted for good, as is any entry when the
-    /// database has no recycle bin. A permanent deletion is recorded in the database, so
-    /// other clients that sync with it delete the entry too.
+    /// named by its ID. Prints `moved to the recycle bin` or `deleted permanently`.
+    ///
+    /// Deleting for good is never a surprise: where it would happen without --permanent (the
+    /// entry is in the recycle bin already, or the database has the recycle bin turned off) the
+    /// command refuses (exit code 2) and says why, and --permanent does it. A permanent
+    /// deletion is recorded in the database, so other clients that sync with it delete the
+    /// entry too.
     Rm(writing::RmArgs),
 
     /// Delete a group with everything in it: move it to the recycle bin, or with --permanent
@@ -277,31 +303,45 @@ enum Command {
     ///
     /// <GROUP> is a path as `Work/Sub` (a `/` inside a name is written `\/`) or an ID; `/` is
     /// the top group, which cannot be deleted. Prints `moved to the recycle bin` or `deleted
-    /// permanently`. See `rm`.
+    /// permanently`.
+    ///
+    /// Without --permanent the command refuses (exit code 2, and says why) wherever the
+    /// deletion would be for good: the recycle bin is turned off, the group is the recycle bin
+    /// or is inside it, or the recycle bin is inside the group (the bin cannot go into itself,
+    /// so it would be deleted with the group and everything in it). --permanent does it.
     Rmdir(writing::RmdirArgs),
 
     /// Make a group: `Work/Sub`. Prints the group's ID.
     ///
     /// The group's parent must exist, and so must not the group itself, unless -p is given:
     /// then missing groups on the way are made too, and a group that exists is no error (and
-    /// nothing is saved).
+    /// nothing is saved). A single `/` at the start of the path is the top group and is
+    /// dropped (`/Work/X` is `Work/X`); an empty name anywhere else is a usage error. Nothing
+    /// is made in the recycle bin.
     Mkdir(writing::MkdirArgs),
 
     /// Move an entry to another group. Prints `moved` and the group, or `nothing changed`
     /// when the entry was there already.
     ///
     /// <ENTRY> is named as for `show`, <GROUP> as for `rmdir`. Moving it to a group that has an
-    /// entry with its title is refused unless --allow-duplicate is given.
+    /// entry with its title is refused unless --allow-duplicate is given (a protected title is
+    /// shown as ********, and only the ID names the other entry). The recycle bin is not a
+    /// place to move to: use `rm`.
     Mv(writing::MvArgs),
 
     /// Change the master password and/or the key file of a database.
     ///
-    /// The new password is read from KEEDEX_NEW_PASSWORD when that is set, otherwise typed
-    /// twice on the terminal, otherwise taken as a line of standard input (after what the
-    /// database was opened with has been read). --keep-password keeps the current password, so
-    /// that only the key file changes; --no-new-password leaves the database with no password
-    /// (a key file is needed then). The key file stays as it is unless --new-key-file PATH
-    /// (an existing file, whatever its content) or --remove-key-file says otherwise.
+    /// The current password and key file open the database first (KEEDEX_PASSWORD or a prompt,
+    /// and -k). Then the new password is read: from KEEDEX_NEW_PASSWORD when that is set,
+    /// otherwise typed twice on the terminal, otherwise taken as a line of standard input (the
+    /// current password never comes from standard input). An empty new password is refused
+    /// (exit code 2): --no-new-password is the way to have none, and it needs a key file.
+    /// --keep-password keeps the current password, so that only the key file changes. The key
+    /// file stays as it is unless --new-key-file PATH (an existing regular file of up to 16 MiB,
+    /// whatever its content, and not the database, its backup or its lock file) or
+    /// --remove-key-file (the database has to have been opened with one) says otherwise. What
+    /// was done is told afterwards: the password changed, set or removed, the key file added,
+    /// replaced or removed.
     ///
     /// The old password still opens older copies of the database: the backup `<name>.bak` that
     /// this save makes of the file it replaces, and the version history of any cloud or sync
@@ -328,6 +368,10 @@ enum Command {
     /// passphrase that the reader needs besides the link; it is read like the other secrets
     /// (KEEDEX_SHARE_PASSPHRASE, else typed twice, else a line of standard input) and has to
     /// reach the reader another way.
+    ///
+    /// The link is the only copy of its key. If the secret was uploaded but the link cannot be
+    /// written to standard output (it was closed, as `| head -0` does), the command says so on
+    /// standard error (never printing the link there) and exits with code 1.
     ///
     /// For testing only, KEEDEX_TEST_SHARE_URL (for example http://127.0.0.1:PORT) replaces the
     /// server; only a loopback host is accepted, so no secret can be sent anywhere else
@@ -664,19 +708,66 @@ fn check_readable(path: &Path) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The bytes of a key file, read straight into a buffer that is wiped when dropped. The buffer
-/// is sized from the file's length first, so reading does not grow it: a grown buffer would
-/// leave the old, unwiped allocation behind. (A file that is not a regular file, or that grows
-/// while it is read, can still make it grow.)
+/// The largest key file that is read, in bytes. A real key file is a few hundred bytes; the
+/// limit keeps a device such as `/dev/zero` or a mistaken huge file from hanging the command or
+/// filling the memory.
+const MAX_KEY_FILE: u64 = 16 * 1024 * 1024;
+
+/// The bytes of a key file, read straight into a buffer that is wiped when dropped. The file has
+/// to be a regular file of at most [`MAX_KEY_FILE`] bytes (anything else is a usage error). The
+/// buffer is sized from the file's length first, so reading does not grow it: a grown buffer
+/// would leave the old, unwiped allocation behind. (A file that grows while it is read can
+/// still make it grow, by at most what the limit allows.)
 fn read_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, Failure> {
     use std::io::Read;
     let fail =
         |e: io::Error| Failure::new(exit::FILE, format!("cannot read {}: {e}", path.display()));
+    let not_regular = || {
+        Failure::new(
+            exit::USAGE,
+            format!(
+                "the key file {} is not a regular file; nothing was read",
+                neutralize(&path.display().to_string())
+            ),
+        )
+    };
+    let too_big = || {
+        Failure::new(
+            exit::USAGE,
+            format!(
+                "the key file {} is larger than {} MiB; a key file is a small file",
+                neutralize(&path.display().to_string()),
+                MAX_KEY_FILE >> 20
+            ),
+        )
+    };
+    // Looked at before it is opened: opening a named pipe would wait for a writer.
+    let before = std::fs::metadata(path).map_err(fail)?;
+    if before.is_dir() {
+        return Err(fail(io::Error::other("is a directory")));
+    }
+    if !before.is_file() {
+        return Err(not_regular());
+    }
     let mut file = std::fs::File::open(path).map_err(fail)?;
-    let length = file.metadata().map_err(fail)?.len();
-    let capacity = usize::try_from(length).unwrap_or(0).saturating_add(1);
+    let metadata = file.metadata().map_err(fail)?;
+    if !metadata.is_file() {
+        return Err(not_regular());
+    }
+    if metadata.len() > MAX_KEY_FILE {
+        return Err(too_big());
+    }
+    let capacity = usize::try_from(metadata.len())
+        .unwrap_or(0)
+        .saturating_add(1);
     let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
-    file.read_to_end(&mut bytes).map_err(fail)?;
+    (&mut file)
+        .take(MAX_KEY_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(fail)?;
+    if bytes.len() as u64 > MAX_KEY_FILE {
+        return Err(too_big());
+    }
     Ok(bytes)
 }
 
@@ -768,7 +859,18 @@ fn resolve_entry(vault: &Vault, spec: &str, names: &[String]) -> Result<EntryId,
     }
     let typed = neutralize(spec);
     let entries = vault.entries(Filter::All);
-    let matches = find_by_path(&entries, names);
+    let mut matches = find_by_path(&entries, names);
+    // A path is looked up as `list` prints it, so that every entry has a path that finds it,
+    // whatever other programs named things. Failing that, one `/` at the start is the top group,
+    // as for the commands that make things (`/Mail` is `Mail`).
+    if matches.is_empty()
+        && let Some(("", rest)) = names
+            .split_first()
+            .map(|(first, rest)| (first.as_str(), rest))
+        && !rest.is_empty()
+    {
+        matches = find_by_path(&entries, rest);
+    }
     match matches.as_slice() {
         [] => Err(Failure::new(exit::NOT_FOUND, format!("no entry `{typed}`"))),
         [one] => Ok(one.id),
@@ -1038,6 +1140,7 @@ fn generate(args: &GenerateArgs) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::parse_path;
     use vault::{GroupId, Icon};
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
@@ -1742,6 +1845,49 @@ mod tests {
     }
 
     #[test]
+    fn a_key_file_is_a_regular_file_of_a_sane_size() {
+        let dir = std::env::temp_dir().join(format!("keedex-keysize-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big");
+        std::fs::File::create(&big)
+            .unwrap()
+            .set_len(MAX_KEY_FILE + 1)
+            .unwrap();
+        let exact = dir.join("exact");
+        std::fs::File::create(&exact)
+            .unwrap()
+            .set_len(MAX_KEY_FILE)
+            .unwrap();
+        let failure = read_key_file(&big).unwrap_err();
+        assert_eq!(failure.code, exit::USAGE);
+        assert!(failure.message.contains("larger than 16 MiB"));
+        assert_eq!(read_key_file(&exact).unwrap().len() as u64, MAX_KEY_FILE);
+        // A directory cannot be read: a file problem. A device is not a regular file.
+        assert_eq!(read_key_file(&dir).unwrap_err().code, exit::FILE);
+        #[cfg(unix)]
+        for device in ["/dev/zero", "/dev/null"] {
+            let failure = read_key_file(Path::new(device)).unwrap_err();
+            assert_eq!(failure.code, exit::USAGE, "{device}");
+            assert!(failure.message.contains("not a regular file"));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_entry_path_is_looked_up_as_printed_and_then_without_a_leading_slash() {
+        let entries = [summary(&["Work"], "Mail", 1), summary(&[""], "Odd", 2)];
+        // As `list` prints it: the group with an empty name gives `/Odd`.
+        assert_eq!(find_by_path(&entries, &names(&["", "Odd"])).len(), 1);
+        assert_eq!(find_by_path(&entries, &names(&["Work", "Mail"])).len(), 1);
+        // The fallback is in `resolve_entry`, which needs a database; its parsing is here.
+        assert_eq!(
+            parse_entry_spec("/Work/Mail").unwrap(),
+            names(&["", "Work", "Mail"])
+        );
+    }
+
+    #[test]
     fn files_over_the_limits_are_unreadable_files() {
         let too_expensive = Error::KdfTooExpensive {
             request: vault::KdfRequest::Argon2id {
@@ -1798,6 +1944,8 @@ mod tests {
                     "--no-backup",
                     "--generate",
                     "--show",
+                    "recycle bin",
+                    "no line may be left over",
                 ][..],
             ),
             (
@@ -1811,14 +1959,33 @@ mod tests {
                     "--no-backup",
                 ][..],
             ),
-            ("rm", &["--permanent", "recycle bin", "--no-backup"][..]),
-            ("rmdir", &["--permanent", "--no-backup"][..]),
+            (
+                "rm",
+                &[
+                    "--permanent",
+                    "recycle bin",
+                    "--no-backup",
+                    "turned off",
+                    "refuses (exit code 2)",
+                ][..],
+            ),
+            (
+                "rmdir",
+                &[
+                    "--permanent",
+                    "--no-backup",
+                    "is inside it",
+                    "refuses (exit code 2",
+                ][..],
+            ),
             ("mkdir", &["-p", "--no-backup"][..]),
             ("mv", &["--allow-duplicate", "--no-backup"][..]),
             (
                 "passwd",
                 &[
                     "KEEDEX_NEW_PASSWORD",
+                    "An empty new password is refused",
+                    "the current password never comes from standard input",
                     "--new-key-file",
                     "--remove-key-file",
                     "--delete-backup",

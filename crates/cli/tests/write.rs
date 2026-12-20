@@ -282,7 +282,7 @@ fn add_reads_the_secrets_from_standard_input_one_line_each_in_order() {
             "--totp",
         ],
         &[],
-        "stdin-pass-Zq2\r\nstdin-pin-Zq2\nstdin-other with spaces\nJBSWY3DPEHPK3PXP\nleft over\n",
+        "stdin-pass-Zq2\r\nstdin-pin-Zq2\nstdin-other with spaces\nJBSWY3DPEHPK3PXP\n",
     );
     let id: EntryId = ok(&output).trim_end().parse().unwrap();
     assert_clean(
@@ -979,15 +979,20 @@ fn rm_recycles_and_a_second_rm_deletes_for_good() {
         vault.entries(Filter::All).is_empty(),
         "it is not listed any more"
     );
-    // In the bin it has no path: it is named by its ID, and then it goes for good.
+    // In the bin it has no path: it is named by its ID, and it goes for good only when that is
+    // asked for.
     failed(&run("rm", &database, &["Work/Mail"], &[]), 5);
-    let output = run("rm", &database, &[&id.to_string()], &[]);
-    assert_eq!(ok(&output), "deleted permanently\n");
+    let before = bytes(&database);
+    let err = failed(&run("rm", &database, &[&id.to_string()], &[]), 2);
     assert!(
-        text(&output.stderr).contains("recycle bin"),
-        "{}",
-        text(&output.stderr)
+        err.contains("recycle bin already") && err.contains("--permanent"),
+        "{err}"
     );
+    assert_eq!(bytes(&database), before, "nothing was deleted");
+    assert!(open(&database).entry(id).is_ok());
+    let output = run("rm", &database, &[&id.to_string(), "--permanent"], &[]);
+    assert_eq!(ok(&output), "deleted permanently\n");
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
     let vault = open(&database);
     assert!(vault.entry(id).is_err());
     assert!(
@@ -1232,7 +1237,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
         ],
         &[],
     );
-    assert_eq!(ok(&output), "the key file was changed\n");
+    assert_eq!(ok(&output), "the key file was added\n");
     Vault::open(&database, &both(&key1, PASSWORD)).unwrap();
     assert!(Vault::open(&database, &Credentials::password(PASSWORD)).is_err());
 
@@ -1249,7 +1254,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
     cmd.env("KEEDEX_NEW_PASSWORD", "second-Zq0");
     assert_eq!(
         ok(&cmd.output().unwrap()),
-        "the master password was changed and the key file was changed\n"
+        "the master password was changed and the key file was replaced\n"
     );
     Vault::open(&database, &both(&key2, "second-Zq0")).unwrap();
 
@@ -1315,7 +1320,8 @@ fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
     );
     assert_eq!(
         ok(&output),
-        "the master password was removed and the key file was changed\n"
+        "the master password was removed and the key file was added; the database is \
+         protected by the key file alone\n"
     );
     let err = text(&output.stderr);
     assert!(err.contains("deleted the backup"), "{err}");
@@ -1666,12 +1672,14 @@ fn share_of_something_that_cannot_be_shared_sends_nothing() {
 fn the_test_server_variable_takes_loopback_hosts_only() {
     let scratch = Scratch::new("share-url");
     let (database, _) = database_with_mail(&scratch);
+    // Only names that are reserved for documentation and never resolve (RFC 2606), so that a
+    // regression in the guard cannot send anything to a real service.
     for url in [
-        "https://1time.io",
-        "https://evil.example",
-        "http://evil.example:80",
-        "http://127.0.0.1.evil.example",
-        "http://127.0.0.1@evil.example",
+        "https://example.invalid",
+        "https://sub.example.invalid",
+        "http://sub.example.invalid:80",
+        "http://127.0.0.1.example.invalid",
+        "http://127.0.0.1@example.invalid",
         "ftp://127.0.0.1",
     ] {
         let mut cmd = keedex(&["share", db(&database), "Work/Mail", "--yes"]);
@@ -1723,93 +1731,1281 @@ fn no_command_prints_a_secret_it_was_not_asked_to() {
     ];
     let entry = id.to_string();
     let mock = Mock::start();
-    let runs: Vec<Output> = vec![
-        run(
-            "add",
-            &database,
-            &[
-                "A/One",
-                "--create-groups",
-                "--protected-field",
-                "F",
-                "--totp",
-            ],
-            &[
-                ("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1"),
-                ("KEEDEX_PROTECTED_FIELD_1", "field-leak-Zq1"),
-                ("KEEDEX_ENTRY_TOTP", "JBSWY3DPEHPK3PXP"),
-            ],
+    // Every run, with the exit code it has to have: a run that fails for another reason than the
+    // one meant checks nothing. The order matters: `share` runs while `A/One` is still there,
+    // and `rm` and `rmdir` come after the commands that need what they delete.
+    let runs: Vec<(&str, i32, Output)> = vec![
+        (
+            "add A/One",
+            0,
+            run(
+                "add",
+                &database,
+                &[
+                    "A/One",
+                    "--create-groups",
+                    "--protected-field",
+                    "F",
+                    "--totp",
+                ],
+                &[
+                    ("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1"),
+                    ("KEEDEX_PROTECTED_FIELD_1", "field-leak-Zq1"),
+                    ("KEEDEX_ENTRY_TOTP", "JBSWY3DPEHPK3PXP"),
+                ],
+            ),
         ),
-        run_piped(
-            "add",
-            &database,
-            &["A/Two", "--protected-field", "F"],
-            &[],
-            "stdin-leak-Zq1\nfield-leak-Zq1\n",
+        (
+            "add A/Two from stdin",
+            0,
+            run_piped(
+                "add",
+                &database,
+                &["A/Two", "--protected-field", "F"],
+                &[],
+                "stdin-leak-Zq1\nfield-leak-Zq1\n",
+            ),
         ),
         // Refused for a duplicate, for a character, and for a missing source.
-        run(
-            "add",
-            &database,
-            &["A/One"],
-            &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1")],
+        (
+            "add duplicate",
+            1,
+            run(
+                "add",
+                &database,
+                &["A/One"],
+                &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1")],
+            ),
         ),
-        run(
-            "add",
-            &database,
-            &["A/Three"],
-            &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1\u{1}")],
+        (
+            "add bad character",
+            2,
+            run(
+                "add",
+                &database,
+                &["A/Three"],
+                &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1\u{1}")],
+            ),
         ),
-        run("add", &database, &["A/Three"], &[]),
-        run(
-            "edit",
-            &database,
-            &[&entry, "--password", "--protected-field", "PIN"],
-            &[
-                ("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1"),
-                ("KEEDEX_PROTECTED_FIELD_1", "field-leak-Zq1"),
-            ],
+        ("add no source", 2, run("add", &database, &["A/Three"], &[])),
+        (
+            "edit password and PIN",
+            0,
+            run(
+                "edit",
+                &database,
+                &[&entry, "--password", "--protected-field", "PIN"],
+                &[
+                    ("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1"),
+                    ("KEEDEX_PROTECTED_FIELD_1", "field-leak-Zq1"),
+                ],
+            ),
         ),
-        run(
-            "edit",
-            &database,
-            &[&entry, "--password"],
-            &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1")],
+        (
+            "edit password",
+            0,
+            run(
+                "edit",
+                &database,
+                &[&entry, "--password"],
+                &[("KEEDEX_ENTRY_PASSWORD", "env-leak-Zq1")],
+            ),
         ),
-        run("edit", &database, &[&entry, "--generate=44"], &[]),
-        run("mv", &database, &[&entry, "A"], &[]),
-        run("rm", &database, &[&entry], &[]),
-        run("rm", &database, &[&entry, "--permanent"], &[]),
-        run("rmdir", &database, &["A"], &[]),
-        run("mkdir", &database, &["-p", "B/C"], &[]),
-        run(
-            "passwd",
-            &database,
-            &[],
-            &[("KEEDEX_NEW_PASSWORD", "new-master-leak-Zq1")],
+        (
+            "edit generate",
+            0,
+            run("edit", &database, &[&entry, "--generate=44"], &[]),
         ),
-        {
+        ("mv", 0, run("mv", &database, &[&entry, "A"], &[])),
+        ("share with a passphrase", 0, {
             let mut cmd = keedex(&["share", db(&database), "A/One", "--yes", "--passphrase"]);
-            cmd.env("KEEDEX_PASSWORD", "new-master-leak-Zq1")
-                .env("KEEDEX_TEST_SHARE_URL", mock.url())
+            cmd.env("KEEDEX_TEST_SHARE_URL", mock.url())
                 .env("KEEDEX_SHARE_PASSPHRASE", "share-phrase-leak-Zq1");
             cmd.output().unwrap()
-        },
+        }),
+        ("rm", 0, run("rm", &database, &[&entry], &[])),
+        (
+            "rm permanent",
+            0,
+            run("rm", &database, &[&entry, "--permanent"], &[]),
+        ),
+        ("rmdir", 0, run("rmdir", &database, &["A"], &[])),
+        ("mkdir", 0, run("mkdir", &database, &["-p", "B/C"], &[])),
+        (
+            "passwd",
+            0,
+            run(
+                "passwd",
+                &database,
+                &[],
+                &[("KEEDEX_NEW_PASSWORD", "new-master-leak-Zq1")],
+            ),
+        ),
     ];
-    for (index, output) in runs.iter().enumerate() {
-        // Only `share` prints a link, and the link is not any of the secrets.
+    for (name, expected, output) in &runs {
+        assert_eq!(code(output), *expected, "{name}: {}", text(&output.stderr));
         assert_clean(output, &secrets);
+        // Only `share` prints a link, and the link is not any of the secrets.
         assert!(
             !text(&output.stdout).contains("-leak-"),
-            "run {index}: {}",
+            "{name}: {}",
             text(&output.stdout)
         );
     }
+    // The share run really sent something, and only once.
+    assert_eq!(mock.requests().len(), 1);
     // The generated password is not printed either (no --show), and the new master password
     // is not in an error message of the opening that follows.
     let output = run("list", &database, &[], &[]);
     failed(&output, 3);
     assert_clean(&output, &secrets);
+}
+
+// ---- the findings of the review -----------------------------------------------------------
+
+/// A database built with `kdbx` directly, so that titles can be protected. Groups `Work` and
+/// `Other`; `Work` has a protected entry titled `TopSecretTitle` and a plain `SharedTitle`;
+/// `Other` has a protected `TopSecretTitle`, a protected `SharedTitle` and a plain `Plain`.
+fn protected_titles_database(scratch: &Scratch) -> PathBuf {
+    let mut db = kdbx::new_database("Built");
+    {
+        let mut root = db.root_mut();
+        {
+            let mut work = root.add_group();
+            work.name = "Work".into();
+            let mut e = work.add_entry();
+            e.set_protected("Title", "TopSecretTitle");
+            e.set_unprotected("UserName", "work-secret");
+            let mut e = work.add_entry();
+            e.set_unprotected("Title", "SharedTitle");
+        }
+        let mut other = root.add_group();
+        other.name = "Other".into();
+        let mut e = other.add_entry();
+        e.set_protected("Title", "TopSecretTitle");
+        e.set_unprotected("UserName", "other-secret");
+        let mut e = other.add_entry();
+        e.set_protected("Title", "SharedTitle");
+        e.set_unprotected("UserName", "other-shared");
+        let mut e = other.add_entry();
+        e.set_unprotected("Title", "Plain");
+    }
+    let path = scratch.path("db.kdbx");
+    std::fs::write(
+        &path,
+        kdbx::save(&db, &kdbx::Credentials::password(PASSWORD)).unwrap(),
+    )
+    .unwrap();
+    path
+}
+
+/// The ID in the last column of the `list` line whose user name is `username`.
+fn id_by_username(database: &Path, username: &str) -> String {
+    let listed = text(&run("list", database, &[], &[]).stdout);
+    listed
+        .lines()
+        .map(|line| line.split('\t').collect::<Vec<_>>())
+        .find(|columns| columns[1] == username)
+        .unwrap_or_else(|| panic!("{listed}"))[3]
+        .to_string()
+}
+
+#[test]
+fn a_protected_title_is_never_printed_by_a_duplicate_error() {
+    let scratch = Scratch::new("protected-title");
+    let database = protected_titles_database(&scratch);
+    let before = bytes(&database);
+    let work_secret = id_by_username(&database, "work-secret");
+    let other_secret = id_by_username(&database, "other-secret");
+    let other_shared = id_by_username(&database, "other-shared");
+
+    // `list` shows such titles as the placeholder, and so do the errors.
+    let listed = text(&run("list", &database, &[], &[]).stdout);
+    assert!(listed.contains("********") && !listed.contains("TopSecretTitle"));
+
+    let mut outputs = vec![
+        // Moving a protected title onto the same protected title.
+        ("mv", run("mv", &database, &[&other_secret, "Work"], &[])),
+        (
+            "edit --move-to",
+            run(
+                "edit",
+                &database,
+                &[&other_secret, "--move-to", "Work"],
+                &[],
+            ),
+        ),
+        // Moving a protected title onto a plain one of the same title.
+        (
+            "mv onto plain",
+            run("mv", &database, &[&other_shared, "Work"], &[]),
+        ),
+        // Adding, and retitling to, the title of a protected entry.
+        (
+            "add",
+            run(
+                "add",
+                &database,
+                &["Work/TopSecretTitle", "--empty-password"],
+                &[],
+            ),
+        ),
+        (
+            "edit --title",
+            run(
+                "edit",
+                &database,
+                &["Other/Plain", "--title", "TopSecretTitle"],
+                &[],
+            ),
+        ),
+        (
+            "edit --title --move-to",
+            run(
+                "edit",
+                &database,
+                &[
+                    "Other/Plain",
+                    "--title",
+                    "TopSecretTitle",
+                    "--move-to",
+                    "Work",
+                ],
+                &[],
+            ),
+        ),
+    ];
+    for (name, output) in outputs.drain(..) {
+        let err = failed(&output, 1);
+        assert!(
+            !err.contains("TopSecretTitle") && !err.contains("SharedTitle"),
+            "{name}: {err}"
+        );
+        assert!(
+            err.contains("an entry titled `********` in"),
+            "{name}: {err}"
+        );
+        assert!(err.contains("--allow-duplicate"), "{name}: {err}");
+        assert!(output.stdout.is_empty());
+    }
+    // The existing entry is named by its ID.
+    let err = failed(&run("mv", &database, &[&other_secret, "Work"], &[]), 1);
+    assert!(err.contains(&work_secret), "{err}");
+    assert_eq!(bytes(&database), before, "a refused command writes nothing");
+
+    // With the option it goes through, and a plain title is still shown as it is.
+    ok(&run(
+        "mv",
+        &database,
+        &[&other_secret, "Work", "--allow-duplicate"],
+        &[],
+    ));
+    let err = failed(
+        &run("add", &database, &["Other/Plain", "--empty-password"], &[]),
+        1,
+    );
+    assert!(err.contains("an entry titled `Plain` in `Other`"), "{err}");
+}
+
+#[test]
+fn an_edit_that_needs_no_comparison_does_not_look_at_a_protected_title() {
+    // Nothing observable is printed either way; what is checked is that such edits work on an
+    // entry whose title is protected, and that a title that is not changed is no duplicate.
+    let scratch = Scratch::new("protected-title-edit");
+    let database = protected_titles_database(&scratch);
+    let work_secret = id_by_username(&database, "work-secret");
+    ok(&run(
+        "edit",
+        &database,
+        &[&work_secret, "--username", "renamed"],
+        &[],
+    ));
+    // Moving it to a group where the protected title is free is fine.
+    ok(&run("mkdir", &database, &["Free"], &[]));
+    ok(&run("mv", &database, &[&work_secret, "Free"], &[]));
+    assert_eq!(
+        id_by_username(&database, "renamed"),
+        work_secret,
+        "the same entry"
+    );
+}
+
+#[cfg(unix)]
+fn mkfifo(path: &Path) {
+    let status = Command::new("mkfifo").arg(path).status().unwrap();
+    assert!(status.success());
+}
+
+/// The binary, killed and failed if it has not finished in `seconds`: a prompt that waits for a
+/// terminal must not hang a test run.
+fn output_within(mut cmd: Command, seconds: u64) -> Output {
+    cmd.stdin(Stdio::null());
+    let mut child = cmd.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            panic!("the command did not finish in {seconds} s");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
+    let scratch = Scratch::new("passwd-key-guard");
+    let database = scratch.empty_database();
+    // One save makes the backup and the lock file.
+    ok(&run("add", &database, &["One", "--empty-password"], &[]));
+    let backup = backup_of(&database);
+    let lock = scratch.path(".db.kdbx.lock");
+    assert!(backup.exists() && lock.exists());
+    let link = scratch.path("link-to-db");
+    std::os::unix::fs::symlink(&database, &link).unwrap();
+    let hard = scratch.path("hard-link-to-db");
+    std::fs::hard_link(&database, &hard).unwrap();
+    let hard_backup = scratch.path("hard-link-to-bak");
+    std::fs::hard_link(&backup, &hard_backup).unwrap();
+    let dotted = scratch.path("dir-detour/../db.kdbx");
+    std::fs::create_dir(scratch.path("dir-detour")).unwrap();
+    let before = bytes(&database);
+    let before_backup = bytes(&backup);
+    for (what, key) in [
+        ("the database", &database),
+        ("a symbolic link to it", &link),
+        ("a hard link to it", &hard),
+        ("a path with a detour", &dotted),
+        ("the backup", &backup),
+        ("a hard link to the backup", &hard_backup),
+        ("the lock file", &lock),
+    ] {
+        let output = run(
+            "passwd",
+            &database,
+            &["--keep-password", "--new-key-file", db(key)],
+            &[],
+        );
+        let err = failed(&output, 2);
+        assert!(err.contains("the new key file"), "{what}: {err}");
+        assert!(err.contains("nothing was changed"), "{what}: {err}");
+        assert_eq!(bytes(&database), before, "{what}");
+        assert_eq!(bytes(&backup), before_backup, "{what}");
+    }
+    // Where the database itself is reached through a symbolic link, the backup and the lock
+    // file that count are next to the real file.
+    let real_dir = scratch.path("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let real = real_dir.join("db.kdbx");
+    std::fs::rename(&database, &real).unwrap();
+    std::fs::rename(&backup, real_dir.join("db.kdbx.bak")).unwrap();
+    let via_link = scratch.path("via-link.kdbx");
+    std::os::unix::fs::symlink(&real, &via_link).unwrap();
+    let err = failed(
+        &run(
+            "passwd",
+            &via_link,
+            &[
+                "--keep-password",
+                "--new-key-file",
+                db(&real_dir.join("db.kdbx.bak")),
+            ],
+            &[],
+        ),
+        2,
+    );
+    assert!(err.contains("the backup of the database"), "{err}");
+    // Another file is fine.
+    let key = scratch.path("fine.key");
+    std::fs::write(&key, b"an ordinary key file").unwrap();
+    ok(&run(
+        "passwd",
+        &real,
+        &["--keep-password", "--new-key-file", db(&key), "--no-backup"],
+        &[],
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_file_is_a_small_regular_file() {
+    let scratch = Scratch::new("key-file-kinds");
+    let database = scratch.empty_database();
+    let before = bytes(&database);
+    // Devices, named pipes and files that are far too big are usage errors and never read whole.
+    let fifo = scratch.path("pipe.key");
+    mkfifo(&fifo);
+    let big = scratch.path("big.key");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len(16 * 1024 * 1024 + 1)
+        .unwrap();
+    let exact = scratch.path("exact.key");
+    std::fs::File::create(&exact)
+        .unwrap()
+        .set_len(16 * 1024 * 1024)
+        .unwrap();
+    let kinds: [(&str, &Path, i32); 4] = [
+        ("/dev/zero", Path::new("/dev/zero"), 2),
+        ("/dev/null", Path::new("/dev/null"), 2),
+        ("a named pipe", &fifo, 2),
+        ("a file over the limit", &big, 2),
+    ];
+    for (what, key, expected) in kinds {
+        // As the key file of an opening, `-k`...
+        let mut cmd = keedex(&["list", db(&database), "-k", db(key)]);
+        cmd.stdout(Stdio::piped());
+        let output = output_within(cmd, 20);
+        let err = failed(&output, expected);
+        assert!(err.contains("key file"), "{what}: {err}");
+        // ... and as the new key file of `passwd`.
+        let cmd = keedex(&[
+            "passwd",
+            db(&database),
+            "--keep-password",
+            "--new-key-file",
+            db(key),
+        ]);
+        failed(&output_within(cmd, 20), expected);
+        assert_eq!(bytes(&database), before, "{what}");
+    }
+    // A directory is a file problem, as before; a file of exactly the limit is read (and a key
+    // file that is all zeros is of course a bad key).
+    let cmd = keedex(&["list", db(&database), "-k", db(&scratch.0)]);
+    failed(&output_within(cmd, 20), 4);
+    let cmd = keedex(&["list", db(&database), "-k", db(&exact)]);
+    let output = output_within(cmd, 60);
+    assert_eq!(code(&output), 3, "{}", text(&output.stderr));
+}
+
+#[test]
+fn an_empty_new_master_password_is_refused() {
+    let scratch = Scratch::new("passwd-empty");
+    let database = scratch.empty_database();
+    let before = bytes(&database);
+    // A line that is empty on standard input, and a variable that is set but empty.
+    let output = run_piped("passwd", &database, &[], &[], "\n");
+    let err = failed(&output, 2);
+    assert!(
+        err.contains("new master password is empty") && err.contains("--no-new-password"),
+        "{err}"
+    );
+    let output = run("passwd", &database, &[], &[("KEEDEX_NEW_PASSWORD", "")]);
+    failed(&output, 2);
+    assert_eq!(bytes(&database), before);
+    assert!(!backup_of(&database).exists());
+    // With a key file, too: the vault would take an empty password next to a key file for none.
+    let key = scratch.path("k.key");
+    std::fs::write(&key, b"key bytes").unwrap();
+    failed(
+        &run(
+            "passwd",
+            &database,
+            &["--new-key-file", db(&key)],
+            &[("KEEDEX_NEW_PASSWORD", "")],
+        ),
+        2,
+    );
+    assert_eq!(bytes(&database), before);
+    // The way to have no password is explicit, and the message says what happened.
+    let output = run(
+        "passwd",
+        &database,
+        &[
+            "--no-new-password",
+            "--new-key-file",
+            db(&key),
+            "--no-backup",
+        ],
+        &[],
+    );
+    assert_eq!(
+        ok(&output),
+        "the master password was removed and the key file was added; the database is \
+         protected by the key file alone\n"
+    );
+    Vault::open(
+        &database,
+        &Credentials::key_file(std::fs::read(&key).unwrap()),
+    )
+    .unwrap();
+}
+
+#[test]
+fn passwd_tells_what_it_did_in_every_combination() {
+    let scratch = Scratch::new("passwd-messages");
+    let database = scratch.empty_database();
+    let key1 = scratch.path("one.key");
+    let key2 = scratch.path("two.key");
+    std::fs::write(&key1, b"key one").unwrap();
+    std::fs::write(&key2, b"key two").unwrap();
+    let step = |args: &[&str], password: &str, new: Option<&str>| -> String {
+        let mut all = vec!["passwd", db(&database), "--no-backup"];
+        all.extend_from_slice(args);
+        let mut cmd = keedex(&all);
+        cmd.env("KEEDEX_PASSWORD", password);
+        if let Some(new) = new {
+            cmd.env("KEEDEX_NEW_PASSWORD", new);
+        }
+        ok(&cmd.output().unwrap())
+    };
+    assert_eq!(
+        step(&[], PASSWORD, Some("p2")),
+        "the master password was changed\n"
+    );
+    assert_eq!(
+        step(
+            &["--keep-password", "--new-key-file", db(&key1)],
+            "p2",
+            None
+        ),
+        "the key file was added\n"
+    );
+    assert_eq!(
+        step(
+            &[
+                "-k",
+                db(&key1),
+                "--keep-password",
+                "--new-key-file",
+                db(&key2)
+            ],
+            "p2",
+            None
+        ),
+        "the key file was replaced\n"
+    );
+    assert_eq!(
+        step(&["-k", db(&key2), "--no-new-password"], "p2", None),
+        "the master password was removed; the database is protected by the key file alone\n"
+    );
+    // Opened by the key file alone: a password is now set, not changed.
+    let mut cmd = keedex(&[
+        "passwd",
+        db(&database),
+        "--no-backup",
+        "-k",
+        db(&key2),
+        "--no-password",
+    ]);
+    cmd.env("KEEDEX_NEW_PASSWORD", "p3");
+    assert_eq!(ok(&cmd.output().unwrap()), "the master password was set\n");
+    assert_eq!(
+        step(
+            &["-k", db(&key2), "--remove-key-file", "--keep-password"],
+            "p3",
+            None
+        ),
+        "the key file was removed\n"
+    );
+    // A key file removed from a database that has none is an error, not a success; so are the
+    // combinations that change nothing or leave nothing. None of them writes.
+    let before = bytes(&database);
+    for (args, password) in [
+        (vec!["--remove-key-file", "--keep-password"], "p3"),
+        (vec!["--remove-key-file"], "p3"),
+        (vec!["--no-new-password"], "p3"),
+        (vec!["--keep-password"], "p3"),
+    ] {
+        let mut all = vec!["passwd", db(&database)];
+        all.extend_from_slice(&args);
+        let mut cmd = keedex(&all);
+        cmd.env("KEEDEX_PASSWORD", password)
+            .env("KEEDEX_NEW_PASSWORD", "never");
+        failed(&output_within(cmd, 20), 2);
+    }
+    // The same key file, kept: nothing would change.
+    let mut cmd = keedex(&[
+        "passwd",
+        db(&database),
+        "--keep-password",
+        "-k",
+        db(&key2),
+        "--new-key-file",
+        db(&key2),
+    ]);
+    cmd.env("KEEDEX_PASSWORD", "p3");
+    failed(&output_within(cmd, 20), 2);
+    assert_eq!(bytes(&database), before);
+}
+
+/// A database with `Work` (and `Work/Mail`), `Other` and a recycle bin that holds `Gone`
+/// (an entry) and `GoneGroup`; the bin sits where `place_bin` puts it.
+fn bin_database(
+    scratch: &Scratch,
+    place_bin: impl FnOnce(&mut Vault, vault::GroupId, vault::GroupId),
+) -> PathBuf {
+    scratch.database(|v| {
+        let root = v.groups().root.id;
+        let work = v.add_group(root, NewGroup::new("Work")).unwrap();
+        v.add_group(root, NewGroup::new("Other")).unwrap();
+        v.add_entry(work, NewEntry::new("Mail")).unwrap();
+        let gone = v.add_entry(root, NewEntry::new("Gone")).unwrap();
+        let gone_group = v.add_group(root, NewGroup::new("GoneGroup")).unwrap();
+        v.delete_entry(gone).unwrap();
+        v.delete_group(gone_group).unwrap();
+        let bin = v.recycle_bin().unwrap();
+        place_bin(v, bin, work);
+    })
+}
+
+#[test]
+fn a_deletion_that_would_be_permanent_needs_permanent() {
+    // The recycle bin lives inside the group that is deleted.
+    let scratch = Scratch::new("permanent-inside");
+    let database = bin_database(&scratch, |v, bin, work| {
+        v.move_group(bin, work).unwrap();
+    });
+    let before = bytes(&database);
+    let err = failed(&run("rmdir", &database, &["Work"], &[]), 2);
+    assert!(
+        err.contains("recycle bin is inside it") && err.contains("--permanent"),
+        "{err}"
+    );
+    assert!(err.contains("for good"), "{err}");
+    assert_eq!(bytes(&database), before, "nothing was deleted");
+    // The same by ID, and what the message says holds: with the option it goes, bin and all.
+    let work_id = open(&database).groups().root.children[0].id;
+    failed(&run("rmdir", &database, &[&work_id.to_string()], &[]), 2);
+    let output = run("rmdir", &database, &["Work", "--permanent"], &[]);
+    assert_eq!(ok(&output), "deleted permanently\n");
+    assert!(output.stderr.is_empty(), "{}", text(&output.stderr));
+    assert!(open(&database).recycle_bin().is_none());
+
+    // A group inside the recycle bin, and the recycle bin itself.
+    let scratch = Scratch::new("permanent-bin");
+    let database = bin_database(&scratch, |_, _, _| {});
+    let before = bytes(&database);
+    let vault = open(&database);
+    let bin = vault.recycle_bin().unwrap();
+    let inside = vault
+        .groups()
+        .root
+        .children
+        .iter()
+        .find(|g| g.is_recycle_bin)
+        .unwrap()
+        .children[0]
+        .id;
+    let gone = vault.entries(Filter::InGroup(bin))[0].id;
+    for (target, why) in [
+        (inside.to_string(), "inside the recycle bin"),
+        (bin.to_string(), "the recycle bin itself"),
+    ] {
+        let err = failed(&run("rmdir", &database, &[&target], &[]), 2);
+        assert!(err.contains(why) && err.contains("--permanent"), "{err}");
+    }
+    let err = failed(&run("rm", &database, &[&gone.to_string()], &[]), 2);
+    assert!(err.contains("in the recycle bin already"), "{err}");
+    assert_eq!(bytes(&database), before);
+    assert_eq!(
+        ok(&run(
+            "rm",
+            &database,
+            &[&gone.to_string(), "--permanent"],
+            &[]
+        )),
+        "deleted permanently\n"
+    );
+    assert_eq!(
+        ok(&run(
+            "rmdir",
+            &database,
+            &[&inside.to_string(), "--permanent"],
+            &[]
+        )),
+        "deleted permanently\n"
+    );
+
+    // The recycle bin is turned off.
+    let scratch = Scratch::new("permanent-off");
+    let database = bin_database(&scratch, |v, _, _| {
+        v.set_recycle_bin_enabled(false);
+    });
+    let before = bytes(&database);
+    let err = failed(&run("rm", &database, &["Work/Mail"], &[]), 2);
+    assert!(
+        err.contains("turned off") && err.contains("--permanent"),
+        "{err}"
+    );
+    let err = failed(&run("rmdir", &database, &["Work"], &[]), 2);
+    assert!(
+        err.contains("turned off") && err.contains("--permanent"),
+        "{err}"
+    );
+    assert_eq!(bytes(&database), before);
+    assert_eq!(
+        ok(&run("rm", &database, &["Work/Mail", "--permanent"], &[])),
+        "deleted permanently\n"
+    );
+    assert_eq!(
+        ok(&run("rmdir", &database, &["Work", "--permanent"], &[])),
+        "deleted permanently\n"
+    );
+    // A deletion that is recycled needs nothing.
+    let scratch = Scratch::new("permanent-normal");
+    let database = bin_database(&scratch, |_, _, _| {});
+    assert_eq!(
+        ok(&run("rm", &database, &["Work/Mail"], &[])),
+        "moved to the recycle bin\n"
+    );
+    assert_eq!(
+        ok(&run("rmdir", &database, &["Other"], &[])),
+        "moved to the recycle bin\n"
+    );
+}
+
+#[test]
+fn secrets_left_on_standard_input_are_refused_and_nothing_is_saved() {
+    let scratch = Scratch::new("stdin-extra");
+    let database = scratch.empty_database();
+    let before = bytes(&database);
+    // The classic: a variable left in the environment shifts the lines.
+    let output = run_piped(
+        "add",
+        &database,
+        &["Mail", "--protected-field", "PIN"],
+        &[("KEEDEX_ENTRY_PASSWORD", "stale-env-Zq1")],
+        "intended-pass-Zq1\nintended-pin-Zq1\n",
+    );
+    let err = failed(&output, 2);
+    assert!(
+        err.contains("unexpected extra input after the last secret"),
+        "{err}"
+    );
+    assert_clean(
+        &output,
+        &["stale-env-Zq1", "intended-pass-Zq1", "intended-pin-Zq1"],
+    );
+    assert_eq!(bytes(&database), before);
+    assert!(open(&database).entries(Filter::All).is_empty());
+    // Anything after the last line, a blank line too, is data.
+    for input in ["pass\nmore\n", "pass\n\n", "pass\n \n", "pass\r\n\r\n"] {
+        let output = run_piped("add", &database, &["Mail"], &[], input);
+        failed(&output, 2);
+        assert_eq!(bytes(&database), before, "{input:?}");
+    }
+    // Exactly the lines that are needed: the end of the input right after, with or without the
+    // line feed of the last one.
+    ok(&run_piped("add", &database, &["One"], &[], "pass\n"));
+    ok(&run_piped("add", &database, &["Two"], &[], "pass"));
+    // A secret that has its variable takes no line, and a run that reads none from standard
+    // input does not look at what is there.
+    ok(&run_piped(
+        "add",
+        &database,
+        &["Three"],
+        &[("KEEDEX_ENTRY_PASSWORD", "x")],
+        "junk that nobody reads\nmore\n",
+    ));
+    ok(&run_piped(
+        "add",
+        &database,
+        &["Four", "--generate"],
+        &[],
+        "junk\n",
+    ));
+    // The other commands that read secrets.
+    let before = bytes(&database);
+    let output = run_piped("passwd", &database, &[], &[], "new-pass-Zq1\nextra\n");
+    failed(&output, 2);
+    assert_clean(&output, &["new-pass-Zq1"]);
+    assert_eq!(bytes(&database), before);
+    let scratch = Scratch::new("stdin-extra-share");
+    let (database, _) = database_with_mail(&scratch);
+    let mock = Mock::start();
+    let mut cmd = keedex(&["share", db(&database), "Work/Mail", "--yes", "--passphrase"]);
+    cmd.env("KEEDEX_TEST_SHARE_URL", mock.url());
+    cmd.stdin(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"phrase\nextra\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    failed(&output, 2);
+    assert!(mock.requests().is_empty(), "nothing was sent");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn paths_have_one_rule_for_the_top_group_and_for_empty_names() {
+    let scratch = Scratch::new("paths");
+    let database = scratch.empty_database();
+    let env = [("KEEDEX_ENTRY_PASSWORD", "x")];
+    let before = bytes(&database);
+    // An empty name anywhere but at the very start is a usage error, for every command that
+    // makes or names a group, and nothing is written.
+    for args in [
+        &["add", "Work//T2", "--create-groups"][..],
+        &["add", "Work/", "--create-groups"],
+        &["add", "//T", "--create-groups"],
+        &["add", "/", "--create-groups"],
+        &["add", "", "--create-groups"],
+        &["mkdir", "-p", "Work//X"],
+        &["mkdir", "-p", "//Work"],
+        &["mkdir", "Work/"],
+        &["mkdir", ""],
+        &["rmdir", "Work//X"],
+        &["rmdir", ""],
+    ] {
+        let mut all = vec![args[0], db(&database)];
+        all.extend_from_slice(&args[1..]);
+        let mut cmd = keedex(&all);
+        cmd.env("KEEDEX_ENTRY_PASSWORD", "x");
+        let err = failed(&output_within(cmd, 20), 2);
+        assert!(err.contains("empty name"), "{args:?}: {err}");
+        assert_eq!(bytes(&database), before, "{args:?}");
+    }
+    // A single leading `/` is the top group.
+    let out = ok(&run("add", &database, &["/T", "--create-groups"], &env));
+    let t: EntryId = out.trim_end().parse().unwrap();
+    assert_eq!(find(&open(&database), &[], "T"), t);
+    ok(&run("mkdir", &database, &["-p", "/Work/X"], &[]));
+    ok(&run(
+        "add",
+        &database,
+        &["/Work/X/Y", "--empty-password"],
+        &[],
+    ));
+    ok(&run("mv", &database, &["/T", "/Work"], &[]));
+    find(&open(&database), &["Work"], "T");
+    failed(&run("mv", &database, &["Work/T", "//Work"], &[]), 2);
+    // No group, and no entry, was made with an empty name.
+    let vault = open(&database);
+    fn names(node: &vault::GroupNode, out: &mut Vec<String>) {
+        out.push(node.name.clone());
+        for child in &node.children {
+            names(child, out);
+        }
+    }
+    let mut all = Vec::new();
+    for child in &vault.groups().root.children {
+        names(child, &mut all);
+    }
+    assert!(all.iter().all(|name| !name.is_empty()), "{all:?}");
+    assert!(
+        vault
+            .entries(Filter::All)
+            .iter()
+            .all(|e| !e.title.is_empty()),
+        "{:?}",
+        vault.entries(Filter::All)
+    );
+    // An entry is found by the path it was added with, with or without the slash.
+    ok(&run("show", &database, &["/Work/T"], &[]));
+    ok(&run("show", &database, &["Work/T"], &[]));
+    // A `/` that belongs to a name is escaped, also at the start.
+    ok(&run(
+        "mkdir",
+        &database,
+        &["-p", "\\/slashed/in\\/side"],
+        &[],
+    ));
+    let vault = open(&database);
+    let slashed = vault
+        .groups()
+        .root
+        .children
+        .iter()
+        .find(|g| g.name == "/slashed")
+        .unwrap()
+        .children[0]
+        .id;
+    assert_eq!(vault.group(slashed).unwrap().path, ["/slashed", "in/side"]);
+    ok(&run(
+        "add",
+        &database,
+        &["\\/slashed/in\\/side/\\/title", "--empty-password"],
+        &[],
+    ));
+    find(&open(&database), &["/slashed", "in/side"], "/title");
+}
+
+#[test]
+fn edit_will_not_unprotect_a_protected_field() {
+    let scratch = Scratch::new("edit-protected-field");
+    let (database, id) = database_with_mail(&scratch);
+    let before = bytes(&database);
+    let output = run(
+        "edit",
+        &database,
+        &[&id.to_string(), "--field", "PIN=new-plain-pin-Zq2"],
+        &[],
+    );
+    let err = failed(&output, 2);
+    assert!(
+        err.contains("--protected-field PIN") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(bytes(&database), before);
+    assert_eq!(secret(&open(&database), id, custom("PIN")), "old-pin-Zq6");
+    // A plain field is still set with --field, and with --protected-field it becomes protected,
+    // which the output says.
+    ok(&run(
+        "edit",
+        &database,
+        &[&id.to_string(), "--field", "Plain=p2"],
+        &[],
+    ));
+    let output = run(
+        "edit",
+        &database,
+        &[&id.to_string(), "--protected-field", "Plain"],
+        &[("KEEDEX_PROTECTED_FIELD_1", "now-secret-Zq2")],
+    );
+    assert_eq!(ok(&output), "changed\n");
+    let err = text(&output.stderr);
+    assert!(
+        err.contains("the field `Plain` was not protected; it is protected now"),
+        "{err}"
+    );
+    assert_clean(&output, &["now-secret-Zq2"]);
+    let vault = open(&database);
+    let view = vault.entry(id).unwrap();
+    let plain = view.fields.iter().find(|f| f.name == "Plain").unwrap();
+    assert!(plain.protected);
+    assert_eq!(secret(&vault, id, custom("Plain")), "now-secret-Zq2");
+    // An already protected field says nothing of the kind.
+    let output = run(
+        "edit",
+        &database,
+        &[&id.to_string(), "--protected-field", "PIN"],
+        &[("KEEDEX_PROTECTED_FIELD_1", "other-Zq2")],
+    );
+    ok(&output);
+    assert!(!text(&output.stderr).contains("not protected"));
+}
+
+#[test]
+fn nothing_is_written_into_the_recycle_bin() {
+    let scratch = Scratch::new("into-the-bin");
+    let database = bin_database(&scratch, |_, _, _| {});
+    let vault = open(&database);
+    let bin = vault.recycle_bin().unwrap();
+    let inside = vault
+        .groups()
+        .root
+        .children
+        .iter()
+        .find(|g| g.is_recycle_bin)
+        .unwrap()
+        .children[0]
+        .id;
+    let mail = find(&vault, &["Work"], "Mail");
+    let mail = mail.to_string();
+    let before = bytes(&database);
+    let env = [("KEEDEX_ENTRY_PASSWORD", "x")];
+    let inside = inside.to_string();
+    let bin = bin.to_string();
+    let runs: Vec<(&str, Output)> = vec![
+        ("add", run("add", &database, &["Recycle Bin/X"], &env)),
+        (
+            "add into a new group of the bin",
+            run(
+                "add",
+                &database,
+                &["Recycle Bin/New/X", "--create-groups"],
+                &env,
+            ),
+        ),
+        (
+            "add inside the bin",
+            run("add", &database, &["Recycle Bin/GoneGroup/X"], &env),
+        ),
+        ("mkdir", run("mkdir", &database, &["Recycle Bin/G"], &[])),
+        (
+            "mkdir -p",
+            run("mkdir", &database, &["-p", "Recycle Bin/G/H"], &[]),
+        ),
+        (
+            "mkdir the bin",
+            run("mkdir", &database, &["Recycle Bin"], &[]),
+        ),
+        ("mv", run("mv", &database, &[&mail, "Recycle Bin"], &[])),
+        ("mv by ID", run("mv", &database, &[&mail, &bin], &[])),
+        (
+            "mv inside the bin",
+            run("mv", &database, &[&mail, &inside], &[]),
+        ),
+        (
+            "edit --move-to",
+            run("edit", &database, &[&mail, "--move-to", "Recycle Bin"], &[]),
+        ),
+    ];
+    for (name, output) in &runs {
+        let err = failed(output, 2);
+        assert!(
+            err.contains("that is the recycle bin") && err.contains("use rm to delete"),
+            "{name}: {err}"
+        );
+        assert!(output.stdout.is_empty(), "{name}");
+    }
+    assert_eq!(
+        bytes(&database),
+        before,
+        "nothing was written by any of them"
+    );
+    // The ordinary ways still work.
+    ok(&run("mv", &database, &[&mail, "Other"], &[]));
+    ok(&run("add", &database, &["Other/Fine"], &env));
+}
+
+/// Run the binary with its standard output already closed at the reader's end.
+fn run_with_closed_output(mut cmd: Command) -> Output {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    // The reader goes away at once; the binary needs far longer than this to open a database.
+    drop(child.stdout.take());
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn output_that_cannot_be_written_after_a_save_says_what_was_saved() {
+    let scratch = Scratch::new("closed-output");
+    let database = scratch.empty_database();
+    let cmd = keedex(&["add", db(&database), "Mail", "--generate", "--show"]);
+    let output = run_with_closed_output(cmd);
+    let err = failed(&output, 1);
+    // The change was made, and the generated password, that only the output could carry, was
+    // not delivered: both are said, and the password is not.
+    assert!(err.contains("the change was saved"), "{err}");
+    assert!(
+        err.contains("generated password was not delivered"),
+        "{err}"
+    );
+    let vault = open(&database);
+    let id = find(&vault, &[], "Mail");
+    let generated = secret(&vault, id, FieldRef::Password);
+    assert!(!err.contains(&generated), "{err}");
+    // The same for a command that has no secret to print.
+    let cmd = keedex(&["mkdir", db(&database), "Group"]);
+    let output = run_with_closed_output(cmd);
+    let err = failed(&output, 1);
+    assert!(err.contains("the change was saved"), "{err}");
+    assert!(!err.contains("password"), "{err}");
+    assert!(
+        open(&database)
+            .groups()
+            .root
+            .children
+            .iter()
+            .any(|g| g.name == "Group")
+    );
+}
+
+#[test]
+fn a_link_that_cannot_be_delivered_is_reported_and_never_printed_elsewhere() {
+    let scratch = Scratch::new("closed-link");
+    let (database, _) = database_with_mail(&scratch);
+    let mock = Mock::start();
+    let mut cmd = keedex(&["share", db(&database), "Work/Mail", "--yes"]);
+    cmd.env("KEEDEX_TEST_SHARE_URL", mock.url());
+    let output = run_with_closed_output(cmd);
+    let err = failed(&output, 1);
+    assert!(
+        err.contains("a secret was uploaded to") && err.contains("could not be delivered"),
+        "{err}"
+    );
+    // The upload did happen, and the link is nowhere in the output.
+    let requests = mock.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !err.contains("http://") && !err.contains(&mock.url()),
+        "{err}"
+    );
+    assert!(output.stdout.is_empty());
+    assert_clean(&output, &["old-pass-Zq6"]);
+}
+
+#[test]
+fn arguments_that_cannot_work_are_refused_before_anything_is_asked_for() {
+    let scratch = Scratch::new("early-checks");
+    let (database, id) = database_with_mail(&scratch);
+    let before = bytes(&database);
+    let entry = id.to_string();
+    // Neither a master password variable nor a terminal: asking for the password would fail
+    // with another message and code (or wait). Each of these is refused first, as a usage error.
+    let cases: Vec<(Vec<&str>, &str)> = vec![
+        (vec!["add", "Mail", "--notes", "bad\u{1}"], "--notes holds"),
+        (
+            vec!["add", "Mail", "--username", "bad\u{2}"],
+            "--username holds",
+        ),
+        (vec!["add", "Mail\u{3}"], "the title holds"),
+        (
+            vec!["add", "Bad\u{4}/Mail"],
+            "a group name in the path holds",
+        ),
+        (vec!["add", "Mail", "--tag", "bad\u{5}"], "a --tag holds"),
+        (vec!["add", "Mail", "--field", "a=b\u{6}"], "a field value"),
+        (vec!["add", "Mail", "--field", "otp=1"], "cannot use `otp`"),
+        (
+            vec!["add", "Mail", "--field", "Title=1"],
+            "cannot use `Title`",
+        ),
+        (
+            vec!["add", "Mail", "--field", "A=1", "--protected-field", "A"],
+            "cannot use `A`",
+        ),
+        (vec!["add", "Mail", "--generate=0"], "length"),
+        (vec!["add", "Mail", "--generate=100000"], "length"),
+        (vec!["edit", &entry, "--notes", "bad\u{1}"], "--notes holds"),
+        (
+            vec!["edit", &entry, "--title", "bad\u{1}"],
+            "the title holds",
+        ),
+        (
+            vec!["edit", &entry, "--field", "Title=x"],
+            "cannot use `Title`",
+        ),
+        (
+            vec!["edit", &entry, "--remove-field", "Title"],
+            "cannot use `Title`",
+        ),
+        (
+            vec!["edit", &entry, "--field", "A=1", "--remove-field", "A"],
+            "cannot use `A`",
+        ),
+        (vec!["edit", &entry, "--generate=0"], "length"),
+        (vec!["edit", &entry, "--move-to", "A//B"], "empty name"),
+        (vec!["mkdir", "-p", "A//B"], "empty name"),
+        (vec!["mv", &entry, "A//B"], "empty name"),
+        (vec!["rmdir", "A//B"], "empty name"),
+    ];
+    for (args, expected) in cases {
+        let mut all = vec![args[0], db(&database)];
+        all.extend_from_slice(&args[1..]);
+        let mut cmd = keedex(&all);
+        cmd.env_remove("KEEDEX_PASSWORD");
+        let output = output_within(cmd, 20);
+        let err = failed(&output, 2);
+        assert!(err.contains(expected), "{args:?}: {err}");
+        assert!(!err.contains("cannot read the password"), "{args:?}: {err}");
+        assert_eq!(bytes(&database), before, "{args:?}");
+    }
+    // The key file of `passwd` and the options of `share` too.
+    let mut cmd = keedex(&["passwd", db(&database), "--remove-key-file"]);
+    cmd.env_remove("KEEDEX_PASSWORD");
+    failed(&output_within(cmd, 20), 2);
+    for args in [
+        [
+            "share",
+            db(&database),
+            "Work/Mail",
+            "--yes",
+            "--views",
+            "11",
+        ],
+        [
+            "share",
+            db(&database),
+            "Work/Mail",
+            "--yes",
+            "--expires",
+            "31d",
+        ],
+    ] {
+        let mut cmd = keedex(&args);
+        cmd.env_remove("KEEDEX_PASSWORD");
+        failed(&output_within(cmd, 20), 2);
+    }
+}
+
+#[test]
+fn an_ambiguous_group_lists_the_ids_with_their_full_paths() {
+    let scratch = Scratch::new("ambiguous-groups");
+    let mut twins = Vec::new();
+    let database = scratch.database(|v| {
+        let root = v.groups().root.id;
+        let outer = v.add_group(root, NewGroup::new("Outer")).unwrap();
+        twins.push(v.add_group(outer, NewGroup::new("Twin")).unwrap());
+        twins.push(v.add_group(outer, NewGroup::new("Twin")).unwrap());
+        v.add_entry(root, NewEntry::new("Mail")).unwrap();
+    });
+    let err = failed(&run("mv", &database, &["Mail", "Outer/Twin"], &[]), 6);
+    for twin in &twins {
+        assert!(
+            err.contains(&format!("{twin}  Outer/Twin")),
+            "an ID and its full path: {err}"
+        );
+    }
+}
+
+/// The binary on a terminal of its own (what `script` provides), to see the confirmation that
+/// `share` asks for. Only where `script` is the BSD or util-linux one; elsewhere it says it
+/// checked nothing.
+#[cfg(unix)]
+fn on_a_terminal(args: &[&str], input: &str, env: &[(&str, &str)]) -> Option<Output> {
+    let mut cmd = Command::new("script");
+    if cfg!(target_os = "macos") {
+        cmd.args(["-q", "/dev/null", env!("CARGO_BIN_EXE_keedex")])
+            .args(args);
+    } else {
+        let mut line = vec![env!("CARGO_BIN_EXE_keedex").to_string()];
+        line.extend(args.iter().map(|a| format!("'{a}'")));
+        cmd.args(["-qec", &line.join(" "), "/dev/null"]);
+    }
+    for variable in VARIABLES {
+        cmd.env_remove(variable);
+    }
+    cmd.env("KEEDEX_PASSWORD", PASSWORD);
+    for (name, value) in env {
+        cmd.env(name, value);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().ok()?;
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).ok()?;
+    // `script` ends when the program does; keep our end open until then.
+    let output = child.wait_with_output().ok();
+    drop(stdin);
+    output
+}
+
+#[cfg(unix)]
+#[test]
+fn the_share_confirmation_names_the_entry_the_field_and_the_server() {
+    let scratch = Scratch::new("share-confirm");
+    let (database, _) = database_with_mail(&scratch);
+    let mock = Mock::start();
+    let env = [("KEEDEX_TEST_SHARE_URL", mock.url())];
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    for (field_args, expected) in [
+        (vec![], "Send the password of 'Work/Mail' to 127.0.0.1:"),
+        (
+            vec!["--field", "PIN"],
+            "Send the field 'PIN' of 'Work/Mail' to 127.0.0.1:",
+        ),
+        (
+            vec!["--field", "notes"],
+            "Send the notes of 'Work/Mail' to 127.0.0.1:",
+        ),
+    ] {
+        let mut args = vec!["share", db(&database), "Work/Mail"];
+        args.extend(field_args);
+        // The answer is no: nothing is sent.
+        let Some(output) = on_a_terminal(&args, "n\n", &env) else {
+            println!("SKIPPED: `script` is not available; the confirmation was not checked");
+            return;
+        };
+        let shown = text(&output.stdout);
+        assert!(
+            shown.contains(expected),
+            "{shown}\n{}",
+            text(&output.stderr)
+        );
+        assert!(shown.contains("[y/N]"), "{shown}");
+        assert!(!shown.contains("old-pass-Zq6") && !shown.contains("old-pin-Zq6"));
+    }
+    assert!(mock.requests().is_empty(), "nothing was sent after a no");
 }
 
 // ---- help and exit codes -------------------------------------------------------------------
