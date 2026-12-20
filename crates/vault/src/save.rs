@@ -518,6 +518,14 @@ impl Vault {
     ///
     /// On any failure before the new file is in place the original file and the previous `.bak`
     /// are intact and no temporary file is left behind.
+    ///
+    /// **Characters a file cannot hold.** XML 1.0 cannot hold most control characters, so the
+    /// written file leaves them out of unprotected text (protected values keep them): a database
+    /// another program wrote can have them, the vault's own operations refuse them. The vault in
+    /// memory keeps them until the file is read again, so after a save it differs from what it
+    /// would read back. [`Vault::text_issues`] lists the texts concerned, for a shell to warn
+    /// ("saving will remove unsupported characters from N texts") before saving. Two names that
+    /// become equal that way are refused instead ([`Error::NameCollision`]).
     pub fn save(&mut self) -> Result<SaveOutcome> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
         self.write_to(&path, false)

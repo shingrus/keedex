@@ -164,7 +164,11 @@ impl Vault {
     /// counted payload), is serialised without complaint. [`Vault::save`] catches that by
     /// parsing the bytes again before it touches the disk ([`Error::SaveVerification`]).
     ///
-    /// The writer leaves out of the file the characters XML 1.0 cannot hold. Two names of one
+    /// The writer leaves out of the file the characters XML 1.0 cannot hold, from unprotected
+    /// text (protected values keep them). The vault's own operations refuse such characters, but a
+    /// database that another program wrote can hold them: they stay in memory until the file is
+    /// read again, while the bytes made here (and the saved file) have none. [`Vault::text_issues`]
+    /// lists the texts concerned, for a shell to warn before saving. Two names of one
     /// entry (field names, attachment names), group or the metadata that differ but would become
     /// equal that way are refused with [`Error::NameCollision`], which says which entry and which
     /// name; the vault's own operations refuse such characters, so it comes from a file another

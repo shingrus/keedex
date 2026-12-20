@@ -111,7 +111,16 @@ pub enum Error {
     /// [`Vault::set_open_options`](crate::Vault::set_open_options) and save again), or
     /// [`Error::SaveMismatch`] when what was read back is not what was saved. The vault's state
     /// is unchanged: still dirty, and still holding the changes.
-    #[error("the saved database would not open again, so it was not written: {reason}")]
+    ///
+    /// For [`Error::TooLarge`]: attachments that were removed from an entry are still held by the
+    /// history versions that were filed before, and count towards the size. Clearing the history
+    /// of the entries with large attachments ([`Vault::clear_history`](crate::Vault::clear_history);
+    /// [`Vault::largest_history`](crate::Vault::largest_history) says which) or raising the limit
+    /// lets the database be saved.
+    #[error(
+        "the saved database would not open again, so it was not written: {reason}{}",
+        verification_hint(reason)
+    )]
     SaveVerification {
         #[source]
         reason: Box<Error>,
@@ -210,13 +219,29 @@ pub enum Error {
     /// same once the characters XML 1.0 cannot hold are left out of them (the file is written
     /// without those characters, as KeePassXC does). The file would hold them as one name and
     /// one would be lost, so nothing was written and the vault is unchanged. `name` is the name
-    /// as it would be written (a name, never a value); rename or remove one of the two.
+    /// as it would be written (a name, never a value).
     ///
     /// The vault's own operations refuse such characters ([`Error::InvalidText`]), so this comes
     /// from a database that another program wrote, or from one that was changed outside the vault.
+    ///
+    /// How to repair it depends on `location`:
+    ///
+    /// - A field name or attachment name of an entry: rename or remove one of the two
+    ///   ([`Vault::update_entry`](crate::Vault::update_entry),
+    ///   [`Vault::rename_attachment`](crate::Vault::rename_attachment),
+    ///   [`Vault::remove_attachment`](crate::Vault::remove_attachment)). Such an edit of an entry
+    ///   with colliding names files no history version, since it would hold both names too. If
+    ///   the history versions hold both, they have to be deleted as well
+    ///   ([`Vault::delete_history`](crate::Vault::delete_history),
+    ///   [`Vault::clear_history`](crate::Vault::clear_history)): the next save names the version.
+    /// - A history version: delete that version (the same two functions).
+    /// - A custom data key of an entry, a group or the database: remove one of the two with
+    ///   [`Vault::remove_custom_data`](crate::Vault::remove_custom_data), which takes the key as
+    ///   it is stored; [`Vault::text_issues`](crate::Vault::text_issues) lists those keys.
     #[error(
         "cannot save: two {kind} names of {location} are the same once the characters XML 1.0 \
-         cannot hold are left out ({name:?}); rename or remove one of them"
+         cannot hold are left out ({name:?}); {}",
+        collision_advice(*kind, *location)
     )]
     NameCollision {
         kind: NameKind,
@@ -272,6 +297,38 @@ pub enum MoveError {
     /// The database refused the move although the checks passed (the destination went away).
     #[error("the item cannot be moved there")]
     Refused,
+}
+
+/// What the message of [`Error::SaveVerification`] adds to its cause.
+fn verification_hint(reason: &Error) -> &'static str {
+    match reason {
+        Error::TooLarge { .. } => {
+            ". Attachments that were removed are still held by the history versions of their entries and count too: \
+             clearing the history of entries with large attachments, or raising the size limit, lets it be saved"
+        }
+        _ => "",
+    }
+}
+
+/// What to do about a [`Error::NameCollision`] at `location`.
+fn collision_advice(kind: NameKind, location: NameLocation) -> &'static str {
+    match (kind, location) {
+        (NameKind::CustomDataKey, NameLocation::Group(_) | NameLocation::Database) => {
+            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored)"
+        }
+        (NameKind::CustomDataKey, NameLocation::Entry(_)) => {
+            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored); \
+             a history version of the entry that holds both has to be deleted as well \
+             (delete_history, clear_history)"
+        }
+        (_, NameLocation::HistoryVersion { .. }) => {
+            "delete that history version (delete_history, clear_history)"
+        }
+        _ => {
+            "rename or remove one of them; a history version of the entry that holds both has to \
+             be deleted as well (delete_history, clear_history)"
+        }
+    }
 }
 
 impl NameKind {

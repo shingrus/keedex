@@ -10,6 +10,7 @@ pub mod generator;
 mod groups;
 mod history;
 mod ids;
+mod issues;
 mod model;
 mod options;
 mod read;
@@ -31,6 +32,7 @@ pub use generator::{
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
+pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,

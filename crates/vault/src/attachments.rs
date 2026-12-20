@@ -26,7 +26,7 @@
 //!   wiped when freed. Data that matches an item the pool holds with the other flag is shared as
 //!   that item has it.
 
-use kdbx::db::{EntryMut, Value};
+use kdbx::db::{AttachmentId, EntryMut, Value};
 
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
@@ -45,23 +45,48 @@ fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// Point the attachment `name` of `target` at the pool item that holds `data`, sharing one the
-/// pool has and storing the data (protected) when it has none. A name the entry has is replaced.
+/// Point the attachment `name` of `target` at a pool item that holds `data`, sharing one the pool
+/// has and storing the data when it has none. A name the entry has is replaced (and keeps its
+/// place in the list); a new name goes to the end.
 ///
-/// Looks the item up now, in the pool as it is at this moment: the tracked edit that came before
-/// can have dropped an item that only an old version of the entry used.
-fn put(target: &mut EntryMut<'_>, name: &str, data: &[u8]) {
+/// `prefer` are the protection flags an existing item may have, in order of preference; new data
+/// is stored with `store_protected`.
+///
+/// The item is looked up by content, in the pool as it is at this moment, and no [`AttachmentId`]
+/// is kept across anything else: ids are handed out again once an item is removed, and the tracked
+/// edit that came before (or a removal before this call) can have dropped an item that only an old
+/// version of the entry used. Looking up and sharing follow each other with nothing in between, so
+/// sharing cannot fail; the fallback is only a guard, and it stores the data.
+pub(crate) fn set_by_content(
+    target: &mut EntryMut<'_>,
+    name: &str,
+    data: &[u8],
+    prefer: &[bool],
+    store_protected: bool,
+) {
     let existing = {
         let pool = target.database_mut();
-        pool.find_attachment(data, true)
-            .or_else(|| pool.find_attachment(data, false))
+        prefer
+            .iter()
+            .find_map(|protected| pool.find_attachment(data, *protected))
     };
     if let Some(id) = existing
         && target.add_attachment_shared(name, id).is_ok()
     {
         return;
     }
-    target.add_attachment(name, Value::protected(data.to_vec()));
+    let stored = if store_protected {
+        Value::protected(data.to_vec())
+    } else {
+        Value::unprotected(data.to_vec())
+    };
+    target.add_attachment(name, stored);
+}
+
+/// [`set_by_content`] for data the caller gave: shared with an item of either protection flag,
+/// stored protected when it is new.
+fn put(target: &mut EntryMut<'_>, name: &str, data: &[u8]) {
+    set_by_content(target, name, data, &[true, false], true);
 }
 
 impl Vault {
@@ -115,7 +140,16 @@ impl Vault {
     /// attachment is fine.
     ///
     /// Data the database already holds (for another entry, or in the history) is shared, not
-    /// stored again. Errors, with nothing changed: [`Error::EntryNotFound`] and the ones above.
+    /// stored again; if the only item it matches is stored unprotected (a file another program wrote), the
+    /// attachment is shared as unprotected, not stored protected. New data is stored protected.
+    ///
+    /// Names are compared exactly: names that differ only by case (`a.txt`, `A.TXT`) or by Unicode
+    /// normalisation (`é` as one character or as `e` and a combining accent) are different names
+    /// and can be side by side, as other clients allow it. A shell that writes the attachments
+    /// out as files has to take care of that itself when the destination is a case-insensitive
+    /// or normalising file system: two of them would end up in one file.
+    ///
+    /// Errors, with nothing changed: [`Error::EntryNotFound`] and the ones above.
     pub fn add_attachment(&mut self, entry: EntryId, name: &str, data: &[u8]) -> Result<()> {
         check_name(name)?;
         let found = self
@@ -126,6 +160,7 @@ impl Vault {
             return Err(Error::AttachmentExists(name.to_owned()));
         }
         self.check_size(data)?;
+        // No `AttachmentId` is held: `put` looks the item up by content when it is set.
         self.edit_attachments(entry, |target| put(target, name, data))
     }
 
@@ -133,6 +168,10 @@ impl Vault {
     /// the list: one tracked edit, whose history version holds the old data. Returns `false`,
     /// touching nothing (no history version, no new modification time, the vault stays clean),
     /// when the attachment already holds exactly these bytes.
+    ///
+    /// Data that matches an item the pool holds already is shared with it, as for
+    /// [`Vault::add_attachment`]: when the only such item is unprotected (a file another program wrote) the
+    /// attachment is unprotected too; otherwise new data is stored protected.
     ///
     /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::AttachmentNotFound`] (use
     /// [`Vault::add_attachment`] for a new one), [`Error::AttachmentTooLarge`].
@@ -148,6 +187,7 @@ impl Vault {
             return Ok(false);
         }
         self.check_size(data)?;
+        // No `AttachmentId` is held: `put` looks the item up by content when it is set.
         self.edit_attachments(entry, |target| put(target, name, data))?;
         Ok(true)
     }
@@ -179,7 +219,7 @@ impl Vault {
         let id = source.id();
         // The names that come after `from`: the new name goes to the end of the list when it is
         // added, so they are put behind it again to keep the order.
-        let later: Vec<(String, kdbx::db::AttachmentId)> = found
+        let later: Vec<(String, AttachmentId)> = found
             .attachments_named()
             .skip_while(|(name, _)| *name != from)
             .skip(1)
@@ -190,8 +230,11 @@ impl Vault {
             .map(|(name, _)| name.to_owned())
             .collect();
         self.edit_attachments(entry, |target| {
-            // Every step keeps at least one name on the item, so that it cannot be dropped from the
-            // pool half way (a history that keeps no versions would not hold it).
+            // The ids stay valid: every item is held by a name of the entry from before the edit
+            // until the last step that uses its id (a pool item is freed, and its id handed out
+            // again, only when nothing refers to it), and nothing else is added to the pool. So
+            // every step keeps at least one name on the item, and a history that keeps no versions
+            // cannot drop it half way.
             let shared = target.add_attachment_shared(to, id);
             debug_assert!(shared.is_ok(), "the item is in the pool");
             target.remove_attachment_by_name(from);
@@ -225,10 +268,15 @@ impl Vault {
         if found.attachment_by_name(name).is_none() {
             return Err(Error::AttachmentNotFound(name.to_owned()));
         }
+        // Removes by name only: no `AttachmentId` is held across the removal.
         self.edit_attachments(entry, |target| target.remove_attachment_by_name(name))
     }
 
-    /// Refuse data that alone is over the size a database may hold.
+    /// Refuse data that alone is over the size a database may hold. This is a guard against the
+    /// obvious, not a guarantee that the database can be saved: data of exactly the limit passes
+    /// (the check is `>`), and the database holds more than this one attachment (its other
+    /// attachments, those kept in history versions, the entries). [`Vault::save`] is what
+    /// finally decides, by reading the bytes back ([`Error::SaveVerification`]).
     fn check_size(&self, data: &[u8]) -> Result<()> {
         let limit = self.open_options().max_decompressed_bytes;
         if u64::try_from(data.len()).unwrap_or(u64::MAX) > limit {
@@ -238,23 +286,14 @@ impl Vault {
     }
 
     /// The tracked edit every write of this module is: files the old version, runs `change` on
-    /// the entry, and sets the modification and access times.
+    /// the entry, and sets the modification and access times (see [`Vault::edit_entry`], which
+    /// leaves out the history version for an entry whose names collide).
     fn edit_attachments(
         &mut self,
         entry: EntryId,
         change: impl FnOnce(&mut EntryMut<'_>),
     ) -> Result<()> {
-        let when = crate::edit::now();
-        let db = self.db_mut();
-        let Some(mut target) = db.entry_mut(entry.to_kdbx()) else {
-            return Err(Error::EntryNotFound(entry));
-        };
-        let mut tracked = target.track_changes();
-        let mut target = tracked.as_mut();
-        change(&mut target);
-        target.times.last_modification = Some(when);
-        target.times.last_access = Some(when);
-        Ok(())
+        self.edit_entry(entry, change)
     }
 }
 
@@ -323,6 +362,7 @@ mod tests {
         expected_kind: NameKind,
         expected_location: NameLocation,
         expected_name: &str,
+        advice: &str,
     ) {
         let on_disk = std::fs::read(path).unwrap();
         for result in [
@@ -344,7 +384,7 @@ mod tests {
                     // The message says which entry and which name, and what to do.
                     assert!(shown.contains(&expected_location.to_string()), "{shown}");
                     assert!(shown.contains(expected_name), "{shown}");
-                    assert!(shown.contains("rename or remove"), "{shown}");
+                    assert!(shown.contains(advice), "{shown}");
                 }
                 other => panic!("not reported as itself: {other}"),
             }
@@ -371,6 +411,7 @@ mod tests {
             NameKind::Attachment,
             NameLocation::Entry(id),
             "ab.txt",
+            "rename or remove one of them",
         );
     }
 
@@ -388,6 +429,7 @@ mod tests {
             NameKind::Field,
             NameLocation::Entry(id),
             "Field",
+            "rename or remove one of them",
         );
     }
 
@@ -412,6 +454,7 @@ mod tests {
                 version: 0,
             },
             "xy",
+            "delete that history version",
         );
     }
 

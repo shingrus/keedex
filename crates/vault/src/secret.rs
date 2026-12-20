@@ -88,6 +88,9 @@ impl From<Vec<u8>> for SecretBytes {
     }
 }
 
+/// Copies the bytes into a buffer of its own that is wiped on drop. The slice stays where it is:
+/// it is not wiped, and wiping it is the caller's business (`From<Vec<u8>>` takes the buffer
+/// itself, which is wiped, instead of leaving a copy behind).
 impl From<&[u8]> for SecretBytes {
     fn from(value: &[u8]) -> Self {
         Self::new(value.to_vec())

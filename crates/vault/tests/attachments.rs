@@ -807,6 +807,236 @@ fn restoring_with_a_history_limit_that_drops_the_version_loses_nothing() {
     }
 }
 
+/// The same trap with three attachments, two of which only the dropped version used, and an
+/// attachment of the current entry that the version lacks. By content, whatever the limit does to
+/// the pool, every name gets its own bytes, in the version's order.
+#[test]
+fn restoring_three_attachments_with_a_limit_that_drops_the_version_keeps_every_name_right() {
+    for (max_items, pool_after) in [(1u32, 4usize), (0, 3)] {
+        let long_ago = chrono::NaiveDate::from_ymd_opt(2020, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let mut db = kdbx::new_database("Trap3");
+        let id = db
+            .root_mut()
+            .add_entry()
+            .edit(|e| {
+                e.set_unprotected("Title", "old title");
+                for (name, bytes) in [("x", "xx"), ("y", "yy"), ("z", "zz")] {
+                    e.add_attachment(name, kdbx::db::Value::protected(bytes.as_bytes().to_vec()));
+                }
+                e.times.last_modification = Some(long_ago);
+            })
+            .id();
+        db.entry_mut(id).unwrap().edit(|e| {
+            let mut tracked = e.track_changes();
+            let mut now = tracked.as_mut();
+            now.remove_attachment_by_name("x");
+            now.remove_attachment_by_name("y");
+            now.add_attachment("w", kdbx::db::Value::protected(b"ww".to_vec()));
+            now.times.last_modification = Some(kdbx::db::Times::now());
+        });
+        let bytes = kdbx::save(&db, &creds()).unwrap();
+        let id = EntryId::from_uuid(id.uuid());
+        let mut vault = Vault::from_bytes(&bytes, &creds()).unwrap();
+        assert_eq!(names(&vault, id), ["z", "w"]);
+        vault.set_history_limits(HistoryLimits::new(Some(max_items), None));
+        let old = vault.entry(id).unwrap().history[0].handle();
+        assert!(vault.restore_history(id, old).unwrap());
+        assert_eq!(names(&vault, id), ["x", "y", "z"], "limit {max_items}");
+        for (name, bytes) in [("x", "xx"), ("y", "yy"), ("z", "zz")] {
+            assert_eq!(bytes_of(&vault, id, name), bytes.as_bytes(), "{name}");
+        }
+        let vault = reopen(&vault);
+        assert_eq!(names(&vault, id), ["x", "y", "z"]);
+        assert_eq!(bytes_of(&vault, id, "y"), b"yy");
+        assert_eq!(pool(&vault), pool_after, "limit {max_items}");
+    }
+}
+
+/// An entry with `a`, `b` and `c` holding "xx", "yy" and "zz", then the edits of the reviewer's
+/// reproduction: `b` and `c` swap data, `a` takes "yy", and `b` and `c` are removed. The version
+/// to restore (the one that held {a: xx, b: zz, c: yy}) is returned with the entry.
+fn swapped_pool(limits: Option<HistoryLimits>) -> (Vault, EntryId, vault::HistoryRef) {
+    let mut vault = fresh();
+    let id = add(&mut vault, "Swap");
+    if let Some(limits) = limits {
+        vault.set_history_limits(limits);
+    }
+    vault.add_attachment(id, "a", b"xx").unwrap();
+    vault.add_attachment(id, "b", b"yy").unwrap();
+    vault.add_attachment(id, "c", b"zz").unwrap();
+    assert!(vault.replace_attachment(id, "b", b"zz").unwrap());
+    assert!(vault.replace_attachment(id, "c", b"yy").unwrap());
+    let before = history_len(&vault, id);
+    assert!(vault.replace_attachment(id, "a", b"yy").unwrap());
+    vault.remove_attachment(id, "b").unwrap();
+    vault.remove_attachment(id, "c").unwrap();
+    // The version the replacement of `a` filed: {a: xx, b: zz, c: yy}.
+    let handle = vault.entry(id).unwrap().history[before].handle();
+    for (name, want) in [("a", "xx"), ("b", "zz"), ("c", "yy")] {
+        assert_eq!(
+            vault.history_attachment(id, handle, name).unwrap().expose(),
+            want.as_bytes()
+        );
+    }
+    (vault, id, handle)
+}
+
+fn assert_swapped_back(vault: &Vault, id: EntryId) {
+    assert_eq!(names(vault, id), ["a", "b", "c"]);
+    assert_eq!(bytes_of(vault, id, "a"), b"xx");
+    assert_eq!(bytes_of(vault, id, "b"), b"zz");
+    assert_eq!(bytes_of(vault, id, "c"), b"yy", "c got the wrong bytes");
+}
+
+/// The history limit that keeps no versions frees an item at each removal and hands its id to the
+/// next item that is added: restoring by the ids of the version swapped two attachments' data.
+#[test]
+fn restoring_after_the_history_was_turned_off_does_not_swap_the_bytes_of_two_attachments() {
+    let (mut vault, id, handle) = swapped_pool(None);
+    vault.set_history_limits(HistoryLimits::new(Some(0), None));
+    assert!(vault.restore_history(id, handle).unwrap());
+    assert_swapped_back(&vault, id);
+    assert_swapped_back(&reopen(&vault), id);
+}
+
+/// A size limit that drops the versions: the item "yy" only the dropped version and the
+/// replaced names used went with it, and was lost.
+#[test]
+fn restoring_with_a_size_limit_that_drops_versions_loses_no_attachment() {
+    let (mut vault, id, handle) = swapped_pool(Some(HistoryLimits::new(None, Some(10_000))));
+    // The entry holds a large attachment now: filing it in a version (which restoring does) is
+    // over the limit, so every older version goes, the one to restore and its items with them.
+    vault.add_attachment(id, "big", &[7u8; 20_000]).unwrap();
+    let handle = vault
+        .entry(id)
+        .unwrap()
+        .history
+        .iter()
+        .map(vault::HistoryInfo::handle)
+        .find(|h| h.index == handle.index && h.modified == handle.modified)
+        .expect("the version is still there before the restore");
+    assert_eq!(
+        vault.history_attachment(id, handle, "c").unwrap().expose(),
+        b"yy"
+    );
+    assert!(vault.restore_history(id, handle).unwrap());
+    assert_eq!(names(&vault, id), ["a", "b", "c"]);
+    assert_eq!(bytes_of(&vault, id, "a"), b"xx");
+    assert_eq!(bytes_of(&vault, id, "b"), b"zz");
+    assert_eq!(bytes_of(&vault, id, "c"), b"yy");
+    assert_swapped_back(&reopen(&vault), id);
+}
+
+#[test]
+fn restore_gives_the_entry_the_attachments_in_the_order_of_the_version() {
+    let mut vault = fresh();
+    let id = add(&mut vault, "Order");
+    // No version is dropped, so the positions of the versions stay as they are.
+    vault.set_history_limits(HistoryLimits::unlimited());
+    for (name, bytes) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        vault.add_attachment(id, name, bytes.as_bytes()).unwrap();
+    }
+    let before = history_len(&vault, id);
+    // The entry now: c, a, b (a and b taken off and added again), then d.
+    vault.remove_attachment(id, "a").unwrap();
+    vault.remove_attachment(id, "b").unwrap();
+    vault.add_attachment(id, "b", b"2").unwrap();
+    vault.add_attachment(id, "a", b"1").unwrap();
+    vault.add_attachment(id, "d", b"4").unwrap();
+    assert_eq!(names(&vault, id), ["c", "b", "a", "d"]);
+    // The version that had a, b, c in that order.
+    let both = vault
+        .entry(id)
+        .unwrap()
+        .history
+        .iter()
+        .skip(before)
+        .find(|h| h.attachments.len() == 3)
+        .unwrap()
+        .handle();
+    let pool_before = pool(&vault);
+    assert!(vault.restore_history(id, both).unwrap());
+    assert_eq!(names(&vault, id), ["a", "b", "c"]);
+    for (name, bytes) in [("a", "1"), ("b", "2"), ("c", "3")] {
+        assert_eq!(bytes_of(&vault, id, name), bytes.as_bytes());
+    }
+    assert_eq!(pool(&vault), pool_before, "shared, not copied");
+    assert_eq!(names(&reopen(&vault), id), ["a", "b", "c"]);
+
+    // A version that differs from the entry only by the order is a restore too.
+    vault.remove_attachment(id, "a").unwrap();
+    vault.add_attachment(id, "a", b"1").unwrap();
+    assert_eq!(names(&vault, id), ["b", "c", "a"]);
+    // The version the removal filed: a, b, c in that order.
+    let ordered = {
+        let history = vault.entry(id).unwrap().history;
+        history[history.len() - 2].handle()
+    };
+    assert!(vault.restore_history(id, ordered).unwrap());
+    assert_eq!(names(&vault, id), ["a", "b", "c"]);
+    // The restored version is in the history still, and now is the entry's content, in the same
+    // order: restoring it again changes nothing.
+    let history = history_len(&vault, id);
+    assert!(!vault.restore_history(id, ordered).unwrap());
+    assert_eq!(history_len(&vault, id), history);
+}
+
+#[test]
+fn the_entries_that_hold_the_most_history_data_are_listed() {
+    let mut vault = fresh();
+    let big = add(&mut vault, "Big");
+    let small = add(&mut vault, "Small");
+    let none = add(&mut vault, "None");
+    vault.add_attachment(big, "f", &vec![1u8; 5000]).unwrap();
+    vault.remove_attachment(big, "f").unwrap();
+    vault.add_attachment(small, "f", &[2u8; 100]).unwrap();
+    vault.remove_attachment(small, "f").unwrap();
+    // Still used by the entry: not what clearing the history would free.
+    vault.add_attachment(none, "f", &vec![3u8; 9000]).unwrap();
+    vault.replace_attachment(none, "g", b"x").unwrap_err();
+    assert_eq!(vault.largest_history(10), [(big, 5000), (small, 100)]);
+    assert_eq!(vault.largest_history(1), [(big, 5000)]);
+    assert!(vault.largest_history(0).is_empty());
+    vault.clear_history(big).unwrap();
+    assert_eq!(vault.largest_history(10), [(small, 100)]);
+}
+
+/// What a shell shows when the database has grown past the size limit through history: the
+/// message says that history counts, and clearing it lets the database be saved.
+#[test]
+fn a_save_over_the_size_limit_says_that_history_attachments_count() {
+    let scratch = Scratch::new("toolarge");
+    let path = scratch.file("db.kdbx");
+    let mut vault = fresh();
+    let id = add(&mut vault, "Large");
+    vault.save_as(&path).unwrap();
+    let mut vault = Vault::open_with(
+        &path,
+        &creds(),
+        &OpenOptions::default().with_max_decompressed_bytes(20_000),
+    )
+    .unwrap();
+    vault.add_attachment(id, "one", &vec![1u8; 9_000]).unwrap();
+    vault.add_attachment(id, "two", &vec![2u8; 9_000]).unwrap();
+    vault.remove_attachment(id, "two").unwrap();
+    // 18 000 bytes of attachments: 9 000 in the entry, 9 000 only in history.
+    let error = vault.save().unwrap_err();
+    let text = error.to_string();
+    assert!(
+        matches!(&error, Error::SaveVerification { reason } if matches!(**reason, Error::TooLarge { .. })),
+        "{text}"
+    );
+    assert!(text.contains("history"), "{text}");
+    assert!(text.contains("clearing the history"), "{text}");
+    assert!(vault.is_dirty());
+    assert_eq!(vault.largest_history(1)[0].0, id);
+    vault.clear_history(id).unwrap();
+    vault.save().unwrap();
+}
+
 #[test]
 fn history_limits_apply_to_attachment_edits_too() {
     let mut vault = fresh();
