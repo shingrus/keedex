@@ -19,6 +19,8 @@ pub struct Vault {
     credentials: Credentials,
     path: Option<PathBuf>,
     dirty: bool,
+    /// Lazily built search index; see `search.rs`.
+    pub(crate) search: crate::search::SearchCache,
 }
 
 impl fmt::Debug for Vault {
@@ -57,6 +59,7 @@ impl Vault {
             credentials,
             path: None,
             dirty: false,
+            search: Default::default(),
         })
     }
 
@@ -74,6 +77,7 @@ impl Vault {
             credentials: credentials.clone(),
             path: None,
             dirty: true,
+            search: Default::default(),
         })
     }
 
@@ -119,6 +123,7 @@ impl Vault {
         entry.set_protected(fields::PASSWORD, password);
         let id = EntryId::from_kdbx(entry.id());
         self.dirty = true;
+        self.invalidate_search();
         id
     }
 }

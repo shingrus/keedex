@@ -64,7 +64,7 @@ impl Vault {
         self.bin_id().map(GroupId::from_kdbx)
     }
 
-    fn bin_id(&self) -> Option<db::GroupId> {
+    pub(crate) fn bin_id(&self) -> Option<db::GroupId> {
         if self.db.meta.recyclebin_enabled == Some(false) {
             return None;
         }
@@ -167,7 +167,7 @@ impl Vault {
     }
 
     /// Names of the groups from below the root down to `group`, which is last.
-    fn path_of(&self, group: &GroupRef<'_>) -> Vec<String> {
+    pub(crate) fn path_of(&self, group: &GroupRef<'_>) -> Vec<String> {
         let mut path = Vec::new();
         let mut current = Some(group.clone());
         while let Some(group) = current {
@@ -256,7 +256,11 @@ fn parent_id(group: &GroupRef<'_>) -> Option<db::GroupId> {
     group.parent().map(|p| p.id())
 }
 
-fn summarize(entry: &EntryRef<'_>, group: GroupId, group_path: Vec<String>) -> EntrySummary {
+pub(crate) fn summarize(
+    entry: &EntryRef<'_>,
+    group: GroupId,
+    group_path: Vec<String>,
+) -> EntrySummary {
     let (title, title_hidden) = standard(entry, fields::TITLE);
     let (username, username_hidden) = standard(entry, fields::USERNAME);
     let (url, url_hidden) = standard(entry, fields::URL);
@@ -318,7 +322,7 @@ fn is_totp_secret(name: &str) -> bool {
 
 /// Whether the vault treats the field as protected whatever the file says; see
 /// [`HIDDEN_EXACT`].
-fn is_always_hidden(name: &str) -> bool {
+pub(crate) fn is_always_hidden(name: &str) -> bool {
     HIDDEN_EXACT.contains(&name) || HIDDEN_PREFIXES.iter().any(|p| name.starts_with(p))
 }
 

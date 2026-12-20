@@ -8,6 +8,7 @@ pub mod generator;
 mod ids;
 mod model;
 mod read;
+mod search;
 pub mod secret;
 pub mod totp;
 mod vault;
