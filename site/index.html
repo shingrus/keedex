@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keedex: a KeePass-compatible password manager</title>
+<meta name="description" content="Keedex is an open source, KeePass-compatible password manager, in early development. Your passwords, in a file you own.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Keedex: your passwords, in a file you own">
+<meta property="og:description" content="An open source, KeePass-compatible password manager, in early development. Nothing is released yet.">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-db" viewBox="0 0 24 24"><path d="M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3-3.6 3-8 3-8-1.3-8-3zM4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 12V4h8l9 9-8 8z"/><circle cx="7.5" cy="8.5" r="1"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
+    <symbol id="i-cloud" viewBox="0 0 24 24"><path d="M7 18a4 4 0 0 1-.5-8A6 6 0 0 1 18 10a4 4 0 0 1-1 8z"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="7.5" cy="15.5" r="4"/><path d="M10.5 12.5L20 3M16 7l3 3M14 9l2 2"/></symbol>
+    <symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h3"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0M12 19.5h.01"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+    <symbol id="i-gh" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></symbol>
+  </defs>
+</svg>
+
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="hero" aria-labelledby="hero-title">
+  <div class="wrap">
+    <span class="badge">In development · nothing released yet</span>
+    <h1 id="hero-title">Your passwords, in a file you own</h1>
+    <p class="lead">Keedex is a KeePass-compatible password manager. It reads and writes ordinary <code>.kdbx</code> files, so your data stays in a format you can take anywhere.</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/shingrus/keedex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-gh"/></svg>View on GitHub</a>
+      <a class="btn" href="#roadmap">See the roadmap</a>
+    </div>
+    <p class="note">Open source, GPL-3.0-only. There is no app to download yet.</p>
+  </div>
+</section>
+
+<section aria-labelledby="why-title">
+  <div class="wrap">
+    <h2 id="why-title">What Keedex aims to be</h2>
+    <p class="sub">Five goals. Today they guide the design; they are not yet features you can try.</p>
+    <ul class="goals" role="list">
+      <li><strong>Polished</strong><span>A calm, search-first interface that is pleasant to use every day, not only to set up once.</span></li>
+      <li><strong>Light and fast</strong><span>Small, native code and an in-memory search index, so opening and finding an entry feels immediate.</span></li>
+      <li><strong>On all five platforms</strong><span>Windows, macOS, Android, iOS and the command line, built on one shared core.</span></li>
+      <li><strong>Sync without conflict files</strong><span>Your database lives in a folder you already sync. When two copies differ, Keedex is meant to merge them entry by entry.</span></li>
+      <li><strong>Share as a one-time link</strong><span>Send one entry, or just one field, as a link that opens once and then is gone. It uses <a href="https://1time.io">1time.io</a>.</span></li>
+    </ul>
+  </div>
+</section>
+
+<section aria-labelledby="preview-title">
+  <div class="wrap wide">
+    <h2 id="preview-title">A first look at the desktop app</h2>
+    <p class="sub">On a wide screen: three panes, no toolbar, search first. This is a design mockup, not a screenshot of working software.</p>
+    <figure>
+      <div class="win kw" role="img" aria-label="Mockup of the Keedex main window. On a wide screen it has three panes: a sidebar with smart lists, groups and tags; a list of entries; and the details of one entry with username, password, one-time code, address, notes and a Share as one-time link button.">
+        <div class="sb">
+          <div class="it db"><svg><use href="#i-db"/></svg>Work.kdbx</div>
+          <div class="cap">Library</div>
+          <div class="it sel"><svg><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+          <div class="it"><svg><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+          <div class="it"><svg><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+          <div class="cap">Groups</div>
+          <div class="it"><svg><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+          <div class="it"><svg><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+          <div class="it"><svg><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+          <div class="cap">Tags</div>
+          <div class="it"><svg><use href="#i-tag"/></svg>prod</div>
+          <div class="it"><svg><use href="#i-tag"/></svg>billing</div>
+          <div class="it sync"><svg><use href="#i-cloud"/></svg>Synced just now</div>
+        </div>
+        <div class="ls">
+          <div class="search">Search</div>
+          <div class="row"><div class="ic"><svg><use href="#i-cloud"/></svg></div><div><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+          <div class="row sel"><div class="ic"><svg><use href="#i-server"/></svg></div><div><div class="t">Production database</div><div class="s">admin</div></div></div>
+          <div class="row"><div class="ic"><svg><use href="#i-mail"/></svg></div><div><div class="t">Mail admin</div><div class="s">postmaster</div></div></div>
+          <div class="row"><div class="ic"><svg><use href="#i-card"/></svg></div><div><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div>
+          <div class="row"><div class="ic"><svg><use href="#i-key"/></svg></div><div><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div>
+          <div class="row"><div class="ic"><svg><use href="#i-wifi"/></svg></div><div><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div>
+        </div>
+        <div class="ent">
+          <div class="head">
+            <div class="ic lg"><svg><use href="#i-server"/></svg></div>
+            <div><div class="name">Production database</div><div class="s">Servers</div></div>
+          </div>
+          <div class="f"><div><div class="l">Username</div><div class="mono">admin</div></div><div class="cp"><svg><use href="#i-copy"/></svg></div></div>
+          <div class="f"><div><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="cp"><svg><use href="#i-eye"/></svg><svg><use href="#i-copy"/></svg></div></div>
+          <div class="f"><div><div class="l">One-time code</div><div class="mono">482 913 <span class="s">· 18 s</span></div></div><div class="cp"><svg><use href="#i-copy"/></svg></div></div>
+          <div class="f"><div><div class="l">Address</div><div class="mono">db.example.com:5432</div></div></div>
+          <div class="f"><div><div class="l">Notes</div><div>Rotate every 90 days.</div></div></div>
+          <div class="tags"><span class="tag">prod</span><span class="tag">postgres</span></div>
+          <div class="share"><svg><use href="#i-send"/></svg>Share as one-time link</div>
+          <div class="s changed">Changed 3 Dec 2026 · 4 earlier versions</div>
+        </div>
+      </div>
+      <figcaption>Sample data only. The desktop app does not exist yet.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section aria-labelledby="principles-title">
+  <div class="wrap">
+    <h2 id="principles-title">Design principles</h2>
+    <p class="sub">What the design is aiming for. Not all of it is built yet.</p>
+    <div class="cards">
+      <div class="card"><strong>Your own .kdbx file</strong><span>The database is meant to be a single file that you keep, copy and back up like any other.</span></div>
+      <div class="card"><strong>Works with KeePass databases</strong><span>The core opens KDBX 3.0, 3.1 and 4.x files. Round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects) check that saving keeps what it does not understand. KeePassDX is not tested yet. Saving writes KDBX 4.1, so older files are upgraded when saved.</span></div>
+      <div class="card"><strong>No account</strong><span>Nothing to sign up for, and Keedex has no server of its own that holds your database. If you share a one-time link, the encrypted secret is stored on 1time.io until it is opened or expires.</span></div>
+      <div class="card"><strong>Secrets stay in Rust memory</strong><span>The design is that decrypted data is held only by the Rust core. The interface is designed to receive only what is on screen, and copying a password is designed to happen in the core. There is no interface or clipboard code yet.</span></div>
+      <div class="card"><strong>Sync through folders you already use</strong><span>Meant to sync through folders you already use, such as Dropbox or iCloud, with no sync service of its own. Today, saving refuses when the file changed on disk; merging is not built yet.</span></div>
+      <div class="card"><strong>Open source</strong><span>Licensed GPL-3.0-only. The code, the tests and the plan are in the open.</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="roadmap" aria-labelledby="roadmap-title">
+  <div class="wrap">
+    <h2 id="roadmap-title">Roadmap</h2>
+    <p class="sub">In the order it will be built. No dates, and nothing here is released.</p>
+    <ul class="road" role="list">
+      <li>
+        <div class="h"><strong>Core and command line</strong><span class="st now">In progress</span></div>
+        <p>Working in the repository today: reading and writing KDBX files, opening KDBX 3.0, 3.1 and 4.x and saving KDBX 4.1 (older files are upgraded on save), with round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects; KeePassDX is not tested yet); the vault model; search; one-time codes (TOTP); a password generator; attachments; one-time-link sharing through 1time.io; safe saving (atomic write, backup, change detection); and a developer command-line tool.</p>
+        <p>Still to do: merging two versions of a database entry by entry, and the polish needed for a public command-line release.</p>
+      </li>
+      <li>
+        <div class="h"><strong>Desktop app for Windows and macOS</strong><span class="st">Next</span></div>
+        <p>The interface shown above, built with Slint. Quick search from a global hotkey, copy with clipboard auto-clear, auto-lock, and unlock with Touch ID or Windows Hello are planned.</p>
+      </li>
+      <li>
+        <div class="h"><strong>Android</strong><span class="st">Later</span></div>
+        <p>A native app on the same core, so that system autofill works.</p>
+      </li>
+      <li>
+        <div class="h"><strong>iOS</strong><span class="st">Later</span></div>
+        <p>A native app on the same core, after Android.</p>
+      </li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+    <p><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></p>
+    <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>
