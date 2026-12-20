@@ -10,6 +10,7 @@ mod model;
 mod options;
 mod read;
 mod reveal;
+mod save;
 mod search;
 pub mod secret;
 pub mod totp;
@@ -28,6 +29,7 @@ pub use model::{
 };
 pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;
+pub use save::{CredentialsSummary, SaveOptions, SaveOutcome};
 pub use secret::Secret;
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,

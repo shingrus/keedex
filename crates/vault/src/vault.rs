@@ -20,11 +20,13 @@ pub struct Vault {
     /// mutation through [`Vault::db_mut`], which also marks the vault dirty and drops the search
     /// index, so an edit cannot forget either.
     db: kdbx::Database,
-    credentials: Credentials,
+    pub(crate) credentials: Credentials,
     /// What the database was opened with; saving uses it again (the depth limit applies there too).
-    options: OpenOptions,
-    path: Option<PathBuf>,
-    dirty: bool,
+    pub(crate) options: OpenOptions,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) dirty: bool,
+    /// What is remembered of the file on disk, and how to save; see `save.rs`.
+    pub(crate) save: crate::save::SaveState,
     /// Lazily built search index; see `search.rs`.
     pub(crate) search: crate::search::SearchCache,
 }
@@ -64,6 +66,7 @@ impl Vault {
         })?;
         let mut vault = Self::from_bytes_with(&data, credentials, options)?;
         vault.path = Some(path.to_path_buf());
+        vault.save.fingerprint = Some(crate::save::Fingerprint::of(&data));
         Ok(vault)
     }
 
@@ -90,6 +93,7 @@ impl Vault {
             options: options.clone(),
             path: None,
             dirty: false,
+            save: Default::default(),
             search: Default::default(),
         })
     }
@@ -110,6 +114,7 @@ impl Vault {
             options: OpenOptions::default(),
             path: None,
             dirty: true,
+            save: Default::default(),
             search: Default::default(),
         })
     }
@@ -124,8 +129,8 @@ impl Vault {
     /// Only the group depth is checked here. The size limit
     /// ([`OpenOptions::max_decompressed_bytes`]) is checked when opening only: a database that
     /// has grown past it, or a KDBX 3 file upgraded by this save (its attachments move into the
-    /// counted payload), is written without complaint and needs the limit raised to open
-    /// again. Safe saving will verify this later.
+    /// counted payload), is serialised without complaint. [`Vault::save`] catches that by
+    /// parsing the bytes again before it touches the disk ([`Error::SaveVerification`]).
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(kdbx::save_with_limits(
             &self.db,

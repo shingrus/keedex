@@ -68,6 +68,28 @@ pub enum Error {
     #[error("cannot save the database: {0}")]
     Save(String),
 
+    /// The vault has no file to save to: it was made by `from_bytes` or `create`. Use
+    /// [`Vault::save_as`](crate::Vault::save_as).
+    #[error("the database has no file to save to")]
+    NoPath,
+
+    /// The file on disk is no longer the one the vault read or wrote last, so saving would
+    /// replace someone else's changes. Nothing was written. [`Vault::save_overwriting`](crate::Vault::save_overwriting)
+    /// saves anyway and keeps the other version as `<name>.bak`.
+    #[error("the file has changed on disk since it was read")]
+    FileChanged,
+
+    /// [`Vault::save_as`](crate::Vault::save_as) found a file at the new path. Nothing was
+    /// written; [`Vault::save_as_overwriting`](crate::Vault::save_as_overwriting) replaces it.
+    #[error("a file already exists there")]
+    FileExists,
+
+    /// The serialised database could not be read back with the vault's credentials and options,
+    /// so it was not written and the file on disk is untouched. The text says why. The vault's
+    /// state is unchanged: still dirty, and still holding the changes.
+    #[error("the saved database would not open again, so it was not written: {0}")]
+    SaveVerification(String),
+
     #[error("no entry {0}")]
     EntryNotFound(EntryId),
 

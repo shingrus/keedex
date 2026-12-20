@@ -165,8 +165,9 @@ pub struct OpenOptions {
     ///
     /// Checked when opening only. A database that grows past it afterwards (or a KDBX 3 file
     /// that is upgraded when saved, which moves its attachments into the counted payload)
-    /// saves without complaint, and then needs this limit raised to open again. Safe saving
-    /// will verify that later.
+    /// serialises without complaint; [`Vault::save`](crate::Vault::save) then refuses to write
+    /// it with [`Error::SaveVerification`](crate::Error), because the file would not open again
+    /// with these options.
     pub max_decompressed_bytes: u64,
     /// How deeply groups may be nested, the root group being level 1. Default 128.
     pub max_group_depth: u32,
