@@ -1,0 +1,152 @@
+import { Button, LineEdit, Palette, Spinner } from "std-widgets.slint";
+
+export component UnlockView inherits Rectangle {
+    in-out property <string> path;
+    in-out property <string> key-file;
+    in property <bool> busy;
+    in property <string> error;
+
+    /// The password goes out as an argument and the field is emptied at once: it is never held in
+    /// a property of ours.
+    callback unlock(path: string, password: string, key-file: string);
+    callback cancel;
+    callback choose-database;
+    callback choose-key-file;
+
+    /// Changed by the owner to ask for the focus back on the password field.
+    in property <int> focus-ticket;
+    changed focus-ticket => {
+        pw.focus();
+    }
+    init => {
+        pw.focus();
+    }
+
+    function submit() {
+        if (!root.busy) {
+            root.unlock(root.path, pw.text, root.key-file);
+            pw.text = "";
+        }
+    }
+
+    background: Palette.background;
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 440px;
+                spacing: 10px;
+
+                Text {
+                    text: "Unlock database";
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Palette.foreground;
+                }
+
+                Text {
+                    text: "Database file";
+                    color: Palette.foreground;
+                    opacity: 0.7;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    LineEdit {
+                        text <=> root.path;
+                        placeholder-text: "/path/to/database.kdbx";
+                        enabled: !root.busy;
+                        accepted => {
+                            root.submit();
+                        }
+                    }
+
+                    Button {
+                        text: "Choose…";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.choose-database();
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Master password";
+                    color: Palette.foreground;
+                    opacity: 0.7;
+                }
+                pw := LineEdit {
+                    input-type: password;
+                    placeholder-text: "Password";
+                    enabled: !root.busy;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+
+                Text {
+                    text: "Key file (optional)";
+                    color: Palette.foreground;
+                    opacity: 0.7;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    LineEdit {
+                        text <=> root.key-file;
+                        placeholder-text: "/path/to/key";
+                        enabled: !root.busy;
+                        accepted => {
+                            root.submit();
+                        }
+                    }
+
+                    Button {
+                        text: "Choose…";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.choose-key-file();
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.error;
+                    color: #d9534f;
+                    wrap: word-wrap;
+                    visible: root.error != "";
+                    accessible-role: text;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    if root.busy: Spinner {
+                        indeterminate: true;
+                        width: 22px;
+                        height: 22px;
+                    }
+                    if root.busy: Text {
+                        text: "Unlocking…";
+                        vertical-alignment: center;
+                        color: Palette.foreground;
+                    }
+                    if root.busy: Button {
+                        text: "Cancel";
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                    Button {
+                        text: "Unlock";
+                        primary: true;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.submit();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

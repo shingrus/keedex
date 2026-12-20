@@ -1,0 +1,282 @@
+import { Button, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { DetailData, EntryRow, GroupRow } from "types.slint";
+
+/// The main screen: group tree | search and entry list | detail.
+export component BrowserView inherits Rectangle {
+    in property <string> file-name;
+    /// Row 0 is "All entries"; the group tree follows.
+    in property <[GroupRow]> groups;
+    in-out property <int> current-group: 0;
+    in property <[EntryRow]> entries;
+    in-out property <int> current-row: -1;
+    in property <string> count-text;
+    in property <bool> has-detail;
+    in property <DetailData> detail;
+
+    callback lock;
+    callback group-selected(index: int);
+    callback query-edited(query: string);
+    callback row-selected(index: int);
+
+    property <length> row-height: 46px;
+    property <length> group-height: 30px;
+
+    init => {
+        search.focus();
+    }
+
+    function select-group(index: int) {
+        if (index >= 0 && index < root.groups.length) {
+            root.current-group = index;
+            search.text = "";
+            root.group-selected(index);
+        }
+    }
+
+    function select-row(index: int) {
+        if (index >= 0 && index < root.entries.length) {
+            root.current-row = index;
+            entry-list.ensure-row-visible(index, ScrollBehavior.instant);
+            root.row-selected(index);
+        }
+    }
+
+    background: Palette.background;
+
+    // Shortcuts for the whole screen. Up and Down are taken here, before a text field sees
+    // them (a single-line field would move its cursor), so that the list can be walked from the
+    // search box; the sidebar keeps them when it has the focus.
+    FocusScope {
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (!sidebar.has-focus && event.text == Key.DownArrow) {
+                root.select-row(root.current-row + 1);
+                return accept;
+            }
+            if (!sidebar.has-focus && event.text == Key.UpArrow) {
+                root.select-row(root.current-row - 1);
+                return accept;
+            }
+            reject
+        }
+        KeyBinding {
+            keys: @keys(Control + F);
+            activated => {
+                search.focus();
+            }
+        }
+
+        KeyBinding {
+            keys: @keys(Control + L);
+            activated => {
+                root.lock();
+            }
+        }
+
+        HorizontalLayout {
+            // ---- sidebar: "All entries" and the group tree --------------------------------
+            sidebar := FocusScope {
+                width: 230px;
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        root.select-group(root.current-group - 1);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.select-group(root.current-group + 1);
+                        return accept;
+                    }
+                    reject
+                }
+
+                Rectangle {
+                    background: Palette.alternate-background;
+                    border-color: sidebar.has-focus ? Palette.accent-background : transparent;
+                    border-width: 1px;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 6px;
+                        Text {
+                            text: root.file-name;
+                            font-weight: 600;
+                            color: Palette.foreground;
+                            overflow: elide;
+                        }
+
+                        ListView {
+                            for group[i] in root.groups: Rectangle {
+                                height: root.group-height;
+                                background: root.current-group == i ? Palette.accent-background : transparent;
+                                border-radius: 5px;
+                                property <color> ink: root.current-group == i ? Palette.accent-foreground : Palette.foreground;
+                                HorizontalLayout {
+                                    padding-left: 8px + group.depth * 14px;
+                                    padding-right: 16px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: group.name;
+                                        vertical-alignment: center;
+                                        color: ink;
+                                        font-italic: group.is-bin;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                    }
+
+                                    Text {
+                                        text: group.count;
+                                        vertical-alignment: center;
+                                        color: ink;
+                                        opacity: 0.6;
+                                        font-size: 11px;
+                                    }
+                                }
+
+                                TouchArea {
+                                    clicked => {
+                                        sidebar.focus();
+                                        root.select-group(i);
+                                    }
+                                }
+                            }
+                        }
+
+                        Button {
+                            text: "Lock";
+                            clicked => {
+                                root.lock();
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- middle: search above the entry list --------------------------------------
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding: 8px;
+                spacing: 6px;
+
+                search := LineEdit {
+                    placeholder-text: "Search";
+                    edited(text) => {
+                        root.query-edited(text);
+                    }
+                }
+
+                Text {
+                    text: root.count-text;
+                    color: Palette.foreground;
+                    opacity: 0.6;
+                    font-size: 12px;
+                }
+
+                entry-list := ListView {
+                    vertical-stretch: 1;
+                    for row[i] in root.entries: Rectangle {
+                        height: root.row-height;
+                        background: root.current-row == i ? Palette.accent-background : transparent;
+                        border-radius: 5px;
+                        property <color> ink: root.current-row == i ? Palette.accent-foreground : Palette.foreground;
+                        VerticalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: center;
+                            Text {
+                                text: row.title;
+                                font-weight: 600;
+                                color: ink;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: row.user == "" ? row.url : (row.url == "" ? row.user : row.user + "  ·  " + row.url);
+                                font-size: 12px;
+                                color: ink;
+                                opacity: 0.7;
+                                overflow: elide;
+                            }
+                        }
+
+                        TouchArea {
+                            clicked => {
+                                root.select-row(i);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- right: detail ------------------------------------------------------------
+            Rectangle {
+                width: 300px;
+                background: Palette.alternate-background;
+                if root.has-detail: VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: root.detail.title;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Palette.foreground;
+                        wrap: word-wrap;
+                    }
+
+                    for field[i] in [
+                        { label: "User name", value: root.detail.user },
+                        { label: "URL", value: root.detail.url },
+                    ]: VerticalLayout {
+                        Text {
+                            text: field.label;
+                            font-size: 11px;
+                            color: Palette.foreground;
+                            opacity: 0.6;
+                        }
+
+                        Text {
+                            text: field.value;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
+                    }
+                    VerticalLayout {
+                        Text {
+                            text: "Password";
+                            font-size: 11px;
+                            color: Palette.foreground;
+                            opacity: 0.6;
+                        }
+
+                        // Dots only: the password never reaches the UI in this build.
+                        Text {
+                            text: "••••••••••";
+                            color: Palette.foreground;
+                        }
+                    }
+
+                    VerticalLayout {
+                        Text {
+                            text: "Notes";
+                            font-size: 11px;
+                            color: Palette.foreground;
+                            opacity: 0.6;
+                        }
+
+                        Text {
+                            text: root.detail.notes;
+                            color: Palette.foreground;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if !root.has-detail: Text {
+                    text: "Select an entry";
+                    color: Palette.foreground;
+                    opacity: 0.5;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

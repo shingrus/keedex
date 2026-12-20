@@ -1,0 +1,24 @@
+// What the Rust side hands to the UI. Nothing here can hold a password or a protected value.
+
+/// One row of the entry list.
+export struct EntryRow {
+    title: string,
+    user: string,
+    url: string,
+}
+
+/// One row of the group tree (flattened; `depth` indents it).
+export struct GroupRow {
+    name: string,
+    depth: int,
+    count: string,
+    is-bin: bool,
+}
+
+/// The selected entry, as the detail pane shows it. The password is not part of it.
+export struct DetailData {
+    title: string,
+    user: string,
+    url: string,
+    notes: string,
+}

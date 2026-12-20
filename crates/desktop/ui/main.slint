@@ -1,0 +1,85 @@
+import { BrowserView } from "browser.slint";
+import { UnlockView } from "unlock.slint";
+import { DetailData, EntryRow, GroupRow } from "types.slint";
+
+export { DetailData, EntryRow, GroupRow }
+
+export component MainWindow inherits Window {
+    title: "Keedex";
+    min-width: 760px;
+    min-height: 460px;
+    preferred-width: 1100px;
+    preferred-height: 680px;
+
+    // ---- state the Rust side sets
+    in property <bool> unlocked;
+    in property <bool> busy;
+    in property <string> error;
+    in property <string> file-name;
+    in property <[GroupRow]> groups;
+    in property <[EntryRow]> entries;
+    in property <string> count-text;
+    in property <bool> has-detail;
+    in property <DetailData> detail;
+    /// Bumped by the Rust side to put the focus back on the password field.
+    in property <int> focus-password-ticket;
+
+    // ---- state shared with the Rust side
+    in-out property <string> path;
+    in-out property <string> key-file;
+    in-out property <int> current-group: 0;
+    in-out property <int> current-row: -1;
+
+    // ---- what the user does
+    callback unlock(path: string, password: string, key-file: string);
+    callback cancel-unlock;
+    callback choose-database;
+    callback choose-key-file;
+    callback lock;
+    callback group-selected(index: int);
+    callback query-edited(query: string);
+    callback row-selected(index: int);
+
+    // The two screens exist only while they are shown: locking drops the whole entry tree.
+    if !root.unlocked: UnlockView {
+        path <=> root.path;
+        key-file <=> root.key-file;
+        busy: root.busy;
+        error: root.error;
+        focus-ticket: root.focus-password-ticket;
+        unlock(path, password, key-file) => {
+            root.unlock(path, password, key-file);
+        }
+        cancel => {
+            root.cancel-unlock();
+        }
+        choose-database => {
+            root.choose-database();
+        }
+        choose-key-file => {
+            root.choose-key-file();
+        }
+    }
+    if root.unlocked: BrowserView {
+        file-name: root.file-name;
+        groups: root.groups;
+        current-group <=> root.current-group;
+        entries: root.entries;
+        current-row <=> root.current-row;
+        count-text: root.count-text;
+        has-detail: root.has-detail;
+        detail: root.detail;
+        lock => {
+            root.lock();
+        }
+        group-selected(index) => {
+            root.group-selected(index);
+        }
+        query-edited(query) => {
+            root.query-edited(query);
+        }
+        row-selected(index) => {
+            root.row-selected(index);
+        }
+    }
+}
