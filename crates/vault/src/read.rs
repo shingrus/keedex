@@ -279,7 +279,7 @@ fn summarize(entry: &EntryRef<'_>, group: GroupId, group_path: Vec<String>) -> E
         hidden,
         tags: clean_tags(&entry.tags),
         icon: icon(entry.icon(), DEFAULT_ENTRY_ICON),
-        has_totp: entry.fields.keys().any(|name| is_totp_secret(name)),
+        has_totp: crate::reveal::has_totp(entry),
         has_attachments: entry.attachments().next().is_some(),
         modified: times(&entry.times).modified,
         expires: times(&entry.times).expires,
@@ -309,11 +309,6 @@ fn standard(entry: &Entry, name: &str) -> (String, bool) {
         Some(value) => (value.get().clone(), false),
         None => (String::new(), false),
     }
-}
-
-/// The fields that hold a TOTP secret, by the names KeePassXC and KeePass 2 plugins use.
-fn is_totp_secret(name: &str) -> bool {
-    name == fields::OTP || name == "TOTP Seed" || name.starts_with("TimeOtp-Secret")
 }
 
 /// Whether the vault treats the field as protected whatever the file says; see

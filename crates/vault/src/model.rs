@@ -112,8 +112,9 @@ pub struct EntrySummary {
     /// duplicates left out (the first spelling stays).
     pub tags: Vec<String>,
     pub icon: Icon,
-    /// The entry has a field named `otp` or `TOTP Seed`, or one starting with
-    /// `TimeOtp-Secret`.
+    /// The entry has a one-time password configuration, valid or not: exactly when
+    /// `Vault::totp` does not return `Ok(None)` (see `TotpConfig::from_fields` for the field
+    /// names and the order they are consulted in). An empty `otp` field is no configuration.
     pub has_totp: bool,
     pub has_attachments: bool,
     pub modified: Option<i64>,

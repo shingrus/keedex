@@ -14,3 +14,7 @@ path = "src/main.rs"
 vault.workspace = true
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
+zeroize.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

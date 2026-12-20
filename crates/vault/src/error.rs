@@ -42,6 +42,18 @@ pub enum Error {
 
     #[error("no group {0}")]
     GroupNotFound(GroupId),
+
+    /// The entry has no field of that name.
+    #[error("the entry has no such field")]
+    FieldNotFound,
+
+    /// The entry has no history version with that index.
+    #[error("entry {entry} has no history version {index}")]
+    HistoryNotFound { entry: EntryId, index: u32 },
+
+    /// The entry's one-time password configuration cannot be used. Holds no secret text.
+    #[error("one-time password: {0}")]
+    Totp(#[from] crate::totp::TotpError),
 }
 
 impl From<kdbx::Error> for Error {

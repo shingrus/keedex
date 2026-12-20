@@ -8,6 +8,7 @@ pub mod generator;
 mod ids;
 mod model;
 mod read;
+mod reveal;
 pub mod secret;
 pub mod totp;
 mod vault;
@@ -23,6 +24,7 @@ pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
     GroupTree, GroupView, HistoryInfo, Icon, StandardField, Times,
 };
+pub use reveal::FieldRef;
 pub use secret::Secret;
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,
