@@ -1,0 +1,12 @@
+[package]
+name = "vault"
+description = "Data model and all logic shared by the CLI, desktop and mobile shells"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kdbx.workspace = true
+thiserror.workspace = true
+uuid.workspace = true

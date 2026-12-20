@@ -1,0 +1,5 @@
+# Sample databases, key files and passwords must stay byte for byte as they are.
+samples/** -text
+*.kdbx binary
+*.key binary
+*.keyx binary

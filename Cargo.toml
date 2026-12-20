@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["crates/kdbx", "crates/vault", "crates/cli"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+kdbx = { path = "crates/kdbx" }
+vault = { path = "crates/vault" }
+thiserror = "2"
+uuid = "1"
+
+# Key derivation is unusably slow unoptimised; build dependencies optimised in dev and test.
+[profile.dev.package."*"]
+opt-level = 3

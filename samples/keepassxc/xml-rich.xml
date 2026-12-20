@@ -1,0 +1,289 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<KeePassFile>
+<Meta>
+<Generator>keedex sample generator</Generator>
+<DatabaseName>Rich sample</DatabaseName><DatabaseNameChanged>iiPb4A4AAAA=</DatabaseNameChanged>
+<DatabaseDescription>Throwaway data for round-trip tests</DatabaseDescription><DatabaseDescriptionChanged>iyPb4A4AAAA=</DatabaseDescriptionChanged>
+<DefaultUserName>default-user</DefaultUserName><DefaultUserNameChanged>jCPb4A4AAAA=</DefaultUserNameChanged>
+<MaintenanceHistoryDays>180</MaintenanceHistoryDays>
+<Color>#3366FF</Color>
+<MasterKeyChanged>jSPb4A4AAAA=</MasterKeyChanged><MasterKeyChangeRec>90</MasterKeyChangeRec><MasterKeyChangeForce>365</MasterKeyChangeForce>
+<MemoryProtection><ProtectTitle>False</ProtectTitle><ProtectUserName>False</ProtectUserName><ProtectPassword>True</ProtectPassword><ProtectURL>False</ProtectURL><ProtectNotes>True</ProtectNotes></MemoryProtection>
+<CustomIcons><Icon><UUID>ordFpm+L/POIb/SfGUUIlw==</UUID><Data>iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==</Data><Name>Tiny icon</Name><LastModificationTime>jiPb4A4AAAA=</LastModificationTime></Icon></CustomIcons>
+<RecycleBinEnabled>True</RecycleBinEnabled><RecycleBinUUID>Jwq6nqBefxVaqL8pl+YpFA==</RecycleBinUUID><RecycleBinChanged>jyPb4A4AAAA=</RecycleBinChanged>
+<EntryTemplatesGroup>kkJCiMlH/WEOzhPROAuVhg==</EntryTemplatesGroup><EntryTemplatesGroupChanged>kCPb4A4AAAA=</EntryTemplatesGroupChanged>
+<LastSelectedGroup>/Am2V/wpXUffNBQ1YpSvWQ==</LastSelectedGroup><LastTopVisibleGroup>/Am2V/wpXUffNBQ1YpSvWQ==</LastTopVisibleGroup>
+<HistoryMaxItems>20</HistoryMaxItems><HistoryMaxSize>1048576</HistoryMaxSize>
+<SettingsChanged>kSPb4A4AAAA=</SettingsChanged>
+<CustomData><Item><Key>Vendor.Meta.Key</Key><Value>meta plugin value</Value><LastModificationTime>PCbb4A4AAAA=</LastModificationTime></Item><Item><Key>KPXC_DECRYPTION_TIME_PREFERENCE</Key><Value>100</Value><LastModificationTime>PSbb4A4AAAA=</LastModificationTime></Item><Item><Key>FDO_SECRETS_EXPOSED_GROUP</Key><Value>{00000000-0000-0000-0000-000000000000}</Value><LastModificationTime>Pibb4A4AAAA=</LastModificationTime></Item></CustomData>
+</Meta>
+<Root>
+<Group><UUID>Ng5V/9nXGqG5n6U+CcgIng==</UUID>
+<Name>Rich sample root</Name>
+<Notes></Notes>
+<Tags></Tags>
+<IconID>48</IconID>
+<Times>
+<LastModificationTime>6SPb4A4AAAA=</LastModificationTime><CreationTime>5CPb4A4AAAA=</CreationTime>
+<LastAccessTime>7SPb4A4AAAA=</LastAccessTime><ExpiryTime>ZHXc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>2</UsageCount><LocationChanged>5SPb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>True</IsExpanded>
+<DefaultAutoTypeSequence></DefaultAutoTypeSequence>
+<EnableAutoType>null</EnableAutoType>
+<EnableSearching>null</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+<CustomData><Item><Key>Vendor.Root.Key</Key><Value>root plugin value</Value><LastModificationTime>PCbb4A4AAAA=</LastModificationTime></Item></CustomData>
+<Entry><UUID>CqRl7A186XvbVwfgEnTnNg==</UUID>
+<IconID>0</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags>2fa</Tags>
+<Times>
+<LastModificationTime>VSvb4A4AAAA=</LastModificationTime><CreationTime>UCvb4A4AAAA=</CreationTime>
+<LastAccessTime>WSvb4A4AAAA=</LastAccessTime><ExpiryTime>0Hzc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>5</UsageCount><LocationChanged>USvb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>Legacy TOTP settings</Value></String>
+<String><Key>UserName</Key><Value>legacy</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">pw</Value></String>
+<String><Key>URL</Key><Value></Value></String>
+<String><Key>Notes</Key><Value></Value></String>
+<String><Key>TOTP Seed</Key><Value ProtectInMemory="True">GEZDGNBVGY3TQOJQ</Value></String>
+<String><Key>TOTP Settings</Key><Value>30;8</Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType>
+<History></History></Entry>
+<Group><UUID>/Am2V/wpXUffNBQ1YpSvWQ==</UUID>
+<Name>Accounts</Name>
+<Notes>Group notes
+line two</Notes>
+<Tags>grouptag;second</Tags>
+<IconID>48</IconID>
+<CustomIconUUID>ordFpm+L/POIb/SfGUUIlw==</CustomIconUUID>
+<Times>
+<LastModificationTime>TSTb4A4AAAA=</LastModificationTime><CreationTime>SCTb4A4AAAA=</CreationTime>
+<LastAccessTime>USTb4A4AAAA=</LastAccessTime><ExpiryTime>yHXc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>4</UsageCount><LocationChanged>SSTb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>True</IsExpanded>
+<DefaultAutoTypeSequence>{USERNAME}{TAB}{PASSWORD}{ENTER}</DefaultAutoTypeSequence>
+<EnableAutoType>False</EnableAutoType>
+<EnableSearching>True</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+<CustomData><Item><Key>Vendor.Group.Key</Key><Value>group plugin value</Value><LastModificationTime>PCbb4A4AAAA=</LastModificationTime></Item></CustomData>
+<Entry><UUID>rsSiwHUvmArL2dr/WkRMHg==</UUID>
+<IconID>12</IconID>
+<CustomIconUUID>ordFpm+L/POIb/SfGUUIlw==</CustomIconUUID>
+<ForegroundColor>#FF0000</ForegroundColor>
+<BackgroundColor>#00FF88</BackgroundColor>
+<OverrideURL>cmd://firefox {URL}</OverrideURL>
+<QualityCheck>False</QualityCheck>
+<Tags>work;2fa;multi word tag</Tags>
+<PreviousParentGroup>kkJCiMlH/WEOzhPROAuVhg==</PreviousParentGroup>
+<Times>
+<LastModificationTime>bSfb4A4AAAA=</LastModificationTime><CreationTime>aCfb4A4AAAA=</CreationTime>
+<LastAccessTime>cSfb4A4AAAA=</LastAccessTime><ExpiryTime>6Hjc4A4AAAA=</ExpiryTime>
+<Expires>True</Expires><UsageCount>6</UsageCount><LocationChanged>aSfb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>TOTP and custom fields</Value></String>
+<String><Key>UserName</Key><Value>tester</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">current-password</Value></String>
+<String><Key>URL</Key><Value>https://login.example.com</Value></String>
+<String><Key>Notes</Key><Value>Notes with &lt;angle&gt; &amp; ampersand
+second line	tabbed</Value></String>
+<String><Key>otp</Key><Value ProtectInMemory="True">otpauth://totp/Keedex:tester?secret=JBSWY3DPEHPK3PXP&amp;period=30&amp;digits=6&amp;issuer=Keedex</Value></String>
+<String><Key>Recovery codes</Key><Value ProtectInMemory="True">1111-2222
+3333-4444</Value></String>
+<String><Key>Account ID</Key><Value>ACC-0042</Value></String>
+<String><Key>Empty custom</Key><Value></Value></String>
+<String><Key>KP2A_URL_1</Key><Value>https://alt.example.com</Value></String>
+<CustomData><Item><Key>KeePassXC-Browser Settings</Key><Value>{"Allow":["example.com"],"Deny":[],"Realm":""}</Value><LastModificationTime>PCbb4A4AAAA=</LastModificationTime></Item><Item><Key>Vendor.Plugin.Key</Key><Value>plugin value</Value><LastModificationTime>PSbb4A4AAAA=</LastModificationTime></Item><Item><Key>_LAST_MODIFIED</Key><Value>Sun Dec 20 09:00:00 2026 GMT</Value><LastModificationTime>Pibb4A4AAAA=</LastModificationTime></Item></CustomData>
+<AutoType><Enabled>False</Enabled><DataTransferObfuscation>1</DataTransferObfuscation>
+<DefaultSequence>{USERNAME}{TAB}{PASSWORD}{ENTER}</DefaultSequence>
+<Association><Window>Example - *</Window><KeystrokeSequence>{PASSWORD}{ENTER}</KeystrokeSequence></Association>
+<Association><Window>Second window</Window><KeystrokeSequence/></Association></AutoType>
+<History><Entry><UUID>rsSiwHUvmArL2dr/WkRMHg==</UUID>
+<IconID>0</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags>work</Tags>
+<Times>
+<LastModificationTime>FSXb4A4AAAA=</LastModificationTime><CreationTime>ECXb4A4AAAA=</CreationTime>
+<LastAccessTime>GSXb4A4AAAA=</LastAccessTime><ExpiryTime>kHbc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>1</UsageCount><LocationChanged>ESXb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>TOTP and custom fields</Value></String>
+<String><Key>UserName</Key><Value>tester</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">oldest-password</Value></String>
+<String><Key>URL</Key><Value>https://login.example.com</Value></String>
+<String><Key>Notes</Key><Value>Notes with &lt;angle&gt; &amp; ampersand
+second line	tabbed</Value></String>
+<String><Key>otp</Key><Value ProtectInMemory="True">otpauth://totp/Keedex:tester?secret=JBSWY3DPEHPK3PXP&amp;period=30&amp;digits=6&amp;issuer=Keedex</Value></String>
+<String><Key>Account ID</Key><Value>ACC-0042</Value></String>
+<String><Key>Empty custom</Key><Value></Value></String>
+<String><Key>KP2A_URL_1</Key><Value>https://alt.example.com</Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType></Entry><Entry><UUID>rsSiwHUvmArL2dr/WkRMHg==</UUID>
+<IconID>12</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags>work;2fa</Tags>
+<Times>
+<LastModificationTime>QSbb4A4AAAA=</LastModificationTime><CreationTime>PCbb4A4AAAA=</CreationTime>
+<LastAccessTime>RSbb4A4AAAA=</LastAccessTime><ExpiryTime>vHfc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>0</UsageCount><LocationChanged>PSbb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>TOTP and custom fields</Value></String>
+<String><Key>UserName</Key><Value>tester-old</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">older-password</Value></String>
+<String><Key>URL</Key><Value>https://login.example.com</Value></String>
+<String><Key>Notes</Key><Value>Notes with &lt;angle&gt; &amp; ampersand
+second line	tabbed</Value></String>
+<String><Key>otp</Key><Value ProtectInMemory="True">otpauth://totp/Keedex:tester?secret=JBSWY3DPEHPK3PXP&amp;period=30&amp;digits=6&amp;issuer=Keedex</Value></String>
+<String><Key>Recovery codes</Key><Value ProtectInMemory="True">1111-2222
+3333-4444</Value></String>
+<String><Key>Account ID</Key><Value>ACC-0042</Value></String>
+<String><Key>Empty custom</Key><Value></Value></String>
+<String><Key>KP2A_URL_1</Key><Value>https://alt.example.com</Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType></Entry></History></Entry>
+<Entry><UUID>N6wp6K7mVeigH2svah1nNA==</UUID>
+<IconID>0</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags>passkey</Tags>
+<Times>
+<LastModificationTime>PS/b4A4AAAA=</LastModificationTime><CreationTime>OC/b4A4AAAA=</CreationTime>
+<LastAccessTime>QS/b4A4AAAA=</LastAccessTime><ExpiryTime>uIDc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>4</UsageCount><LocationChanged>OS/b4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>Passkey-style fields</Value></String>
+<String><Key>UserName</Key><Value>pk</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True"></Value></String>
+<String><Key>URL</Key><Value>https://webauthn.example</Value></String>
+<String><Key>Notes</Key><Value ProtectInMemory="True">secret note</Value></String>
+<String><Key>KPEX_PASSKEY_USERNAME</Key><Value>pk</Value></String>
+<String><Key>KPEX_PASSKEY_RELYING_PARTY</Key><Value>webauthn.example</Value></String>
+<String><Key>KPEX_PASSKEY_CREDENTIAL_ID</Key><Value ProtectInMemory="True">Y3JlZGVudGlhbA</Value></String>
+<String><Key>KPEX_PASSKEY_PRIVATE_KEY_PEM</Key><Value ProtectInMemory="True">-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49
+-----END PRIVATE KEY-----</Value></String>
+<String><Key>KPEX_PASSKEY_USER_HANDLE</Key><Value ProtectInMemory="True">dXNlcg</Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType>
+<History></History></Entry>
+<Group><UUID>LfQ+XkevYl31+I/aKaxsPw==</UUID>
+<Name>Nested</Name>
+<Notes></Notes>
+<Tags></Tags>
+<IconID>48</IconID>
+<Times>
+<LastModificationTime>sSTb4A4AAAA=</LastModificationTime><CreationTime>rCTb4A4AAAA=</CreationTime>
+<LastAccessTime>tSTb4A4AAAA=</LastAccessTime><ExpiryTime>LHbc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>6</UsageCount><LocationChanged>rSTb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>True</IsExpanded>
+<DefaultAutoTypeSequence></DefaultAutoTypeSequence>
+<EnableAutoType>null</EnableAutoType>
+<EnableSearching>null</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+
+<Group><UUID>mgvBfGSJkN1gnvMhrQtAGA==</UUID>
+<Name>Deeper</Name>
+<Notes></Notes>
+<Tags></Tags>
+<IconID>48</IconID>
+<Times>
+<LastModificationTime>uyTb4A4AAAA=</LastModificationTime><CreationTime>tiTb4A4AAAA=</CreationTime>
+<LastAccessTime>vyTb4A4AAAA=</LastAccessTime><ExpiryTime>Nnbc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>2</UsageCount><LocationChanged>tyTb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>False</IsExpanded>
+<DefaultAutoTypeSequence></DefaultAutoTypeSequence>
+<EnableAutoType>null</EnableAutoType>
+<EnableSearching>null</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+
+<Entry><UUID>ZidBXoB+4zxzApFyFufaaA==</UUID>
+<IconID>0</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags></Tags>
+<Times>
+<LastModificationTime>JTPb4A4AAAA=</LastModificationTime><CreationTime>IDPb4A4AAAA=</CreationTime>
+<LastAccessTime>KTPb4A4AAAA=</LastAccessTime><ExpiryTime>oITc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>3</UsageCount><LocationChanged>ITPb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>Deep entry</Value></String>
+<String><Key>UserName</Key><Value>deep</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">deep-pw</Value></String>
+<String><Key>URL</Key><Value></Value></String>
+<String><Key>Notes</Key><Value></Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType>
+<History></History></Entry></Group></Group></Group>
+<Group><UUID>kkJCiMlH/WEOzhPROAuVhg==</UUID>
+<Name>Archive</Name>
+<Notes></Notes>
+<Tags></Tags>
+<IconID>48</IconID>
+<Times>
+<LastModificationTime>YSTb4A4AAAA=</LastModificationTime><CreationTime>XCTb4A4AAAA=</CreationTime>
+<LastAccessTime>ZSTb4A4AAAA=</LastAccessTime><ExpiryTime>3HXc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>3</UsageCount><LocationChanged>XSTb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>True</IsExpanded>
+<DefaultAutoTypeSequence></DefaultAutoTypeSequence>
+<EnableAutoType>null</EnableAutoType>
+<EnableSearching>False</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+<PreviousParentGroup>/Am2V/wpXUffNBQ1YpSvWQ==</PreviousParentGroup>
+</Group>
+<Group><UUID>Jwq6nqBefxVaqL8pl+YpFA==</UUID>
+<Name>Recycle Bin</Name>
+<Notes></Notes>
+<Tags></Tags>
+<IconID>43</IconID>
+<Times>
+<LastModificationTime>dSTb4A4AAAA=</LastModificationTime><CreationTime>cCTb4A4AAAA=</CreationTime>
+<LastAccessTime>eSTb4A4AAAA=</LastAccessTime><ExpiryTime>8HXc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>2</UsageCount><LocationChanged>cSTb4A4AAAA=</LocationChanged>
+</Times>
+<IsExpanded>True</IsExpanded>
+<DefaultAutoTypeSequence></DefaultAutoTypeSequence>
+<EnableAutoType>False</EnableAutoType>
+<EnableSearching>False</EnableSearching>
+<LastTopVisibleEntry>AAAAAAAAAAAAAAAAAAAAAA==</LastTopVisibleEntry>
+
+<Entry><UUID>U6/wmWt+r4SvUcF8tiPr/g==</UUID>
+<IconID>0</IconID>
+<ForegroundColor></ForegroundColor>
+<BackgroundColor></BackgroundColor>
+<OverrideURL></OverrideURL>
+<Tags></Tags>
+<PreviousParentGroup>/Am2V/wpXUffNBQ1YpSvWQ==</PreviousParentGroup>
+<Times>
+<LastModificationTime>DTfb4A4AAAA=</LastModificationTime><CreationTime>CDfb4A4AAAA=</CreationTime>
+<LastAccessTime>ETfb4A4AAAA=</LastAccessTime><ExpiryTime>iIjc4A4AAAA=</ExpiryTime>
+<Expires>False</Expires><UsageCount>2</UsageCount><LocationChanged>CTfb4A4AAAA=</LocationChanged>
+</Times>
+<String><Key>Title</Key><Value>Binned entry</Value></String>
+<String><Key>UserName</Key><Value>bin</Value></String>
+<String><Key>Password</Key><Value ProtectInMemory="True">bin-pw</Value></String>
+<String><Key>URL</Key><Value></Value></String>
+<String><Key>Notes</Key><Value></Value></String>
+
+<AutoType><Enabled>True</Enabled><DataTransferObfuscation>0</DataTransferObfuscation><DefaultSequence/></AutoType>
+<History></History></Entry></Group></Group>
+<DeletedObjects>
+<DeletedObject><UUID>dKAr5kgFWtx9aRTeajEvRw==</UUID><DeletionTime>8Drb4A4AAAA=</DeletionTime></DeletedObject>
+<DeletedObject><UUID>PufTflOdoALZ9gtX877+1A==</UUID><DeletionTime>8Trb4A4AAAA=</DeletionTime></DeletedObject>
+</DeletedObjects>
+</Root>
+</KeePassFile>

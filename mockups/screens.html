@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keedex screen mockups</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css">
+<style>
+:root{--page:#ececea;--s0:#f4f4f2;--s1:#fff;--neutral:#ececea;--tp:#1a1a1a;--ts:#666;--tm:#8a8a8a;--b:rgba(0,0,0,.1);--bs:rgba(0,0,0,.2);--sel:rgba(0,0,0,.08);--accent:#185fa5;--ok:#3b6d11;--okfill:#639922;--primary:#191919;--onprimary:#fff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--page:#0f0f0f;--s0:#161616;--s1:#1f1f1f;--neutral:#2a2a2a;--tp:#eee;--ts:#a0a0a0;--tm:#808080;--b:rgba(255,255,255,.1);--bs:rgba(255,255,255,.2);--sel:rgba(255,255,255,.12);--accent:#85b7eb;--ok:#97c459;--primary:#efefef;--onprimary:#191919}}
+*{box-sizing:border-box}
+body{margin:0;padding:32px 16px 64px;background:var(--page);color:var(--tp);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+main{max-width:720px;margin:0 auto}
+h1{font-size:22px;font-weight:500;margin:0 0 4px}
+h2{font-size:16px;font-weight:500;margin:40px 0 4px}
+p.note{color:var(--ts);margin:0 0 12px}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--s1);border:1px solid var(--bs);border-radius:8px;height:36px;padding:0 10px}
+textarea{height:auto;padding:8px 10px;resize:vertical}
+button{cursor:pointer}
+button.primary{background:var(--primary);color:var(--onprimary);border-color:transparent}
+.win{background:var(--s1);border:1px solid var(--bs);border-radius:12px;overflow:hidden}
+.center{display:flex;justify-content:center;padding:40px 16px}
+.mono{font-family:var(--mono)}
+.muted{color:var(--ts)}
+.small{font-size:12px}
+.t{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.s{color:var(--ts);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ic{width:28px;height:28px;border-radius:6px;background:var(--neutral);display:flex;align-items:center;justify-content:center;flex:none;color:var(--ts);font-size:16px}
+.sel{background:var(--sel)}
+.tag{font-size:12px;padding:2px 8px;border-radius:8px;background:var(--neutral);color:var(--ts)}
+.g{display:flex;gap:8px;align-items:center}
+
+.kw{display:grid;grid-template-columns:156px 210px minmax(0,1fr)}
+.kw .sb{background:var(--s0);border-right:1px solid var(--b);padding:10px 8px}
+.kw .ls{border-right:1px solid var(--b)}
+.kw .it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px}
+.kw .it i{font-size:16px;color:var(--ts)}
+.kw .it .n{margin-left:auto;color:var(--tm);font-size:12px}
+.kw .cap{font-size:12px;color:var(--tm);padding:12px 8px 4px}
+.kw .row{display:flex;gap:10px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--b)}
+.kw .f{padding:9px 0;border-bottom:1px solid var(--b);display:flex;align-items:center;gap:8px}
+.kw .f .l{font-size:12px;color:var(--ts)}
+.ib{margin-left:auto;display:flex;gap:10px;color:var(--ts);font-size:16px}
+
+.qs{width:480px;max-width:100%}
+.qs .r{display:flex;align-items:center;gap:10px;padding:8px 12px}
+.qs kbd{font:11px -apple-system,"Segoe UI",sans-serif;padding:1px 6px;border-radius:4px;border:1px solid var(--bs);color:var(--ts);background:var(--s0)}
+.qs .k{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--ts);font-size:12px;white-space:nowrap}
+.qs .ft{display:flex;flex-wrap:wrap;gap:6px 14px;padding:8px 12px;border-top:1px solid var(--b);color:var(--ts);font-size:12px;background:var(--s0)}
+
+.ef{max-width:440px;margin:0 auto;padding:16px 18px}
+.ef label{display:block;font-size:12px;color:var(--ts);margin:12px 0 4px}
+.ef input,.ef select,.ef textarea{width:100%}
+.ef .sq{width:36px;padding:0;flex:none}
+
+.sd{width:360px;max-width:100%;padding:16px 18px}
+.sd .o{display:flex;align-items:center;gap:10px;padding:7px 0;border-bottom:1px solid var(--b)}
+.sd .o input{height:auto}
+.sd .o .v{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--ts);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
+.dim{background:rgba(0,0,0,.45);border-radius:12px;display:flex;align-items:center;justify-content:center;padding:40px 16px}
+.card{border:1px solid var(--bs);border-radius:12px;padding:12px 14px}
+</style>
+</head>
+<body>
+<main>
+<h1>Keedex screen mockups</h1>
+<p class="note">Six approved screens. Layout and wording are the reference; exact colours and spacing are not.</p>
+
+<h2 id="first-run">1. First run</h2>
+<p class="note">Dropping a file is the biggest target. No account, sign-up or tour. Import is a quiet link.</p>
+<div class="win center">
+  <div style="width:400px;max-width:100%">
+    <div style="font-size:18px;font-weight:500;text-align:center">Your passwords, in a file you own</div>
+    <div class="muted" style="text-align:center;margin:4px 0 20px">Works with any KeePass database.</div>
+    <div class="muted" style="border:1px dashed var(--bs);border-radius:12px;padding:22px 12px;text-align:center;margin-bottom:12px">
+      <i class="ti ti-file-download" style="font-size:24px"></i>
+      <div style="margin-top:4px">Drop a .kdbx file here</div>
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
+      <div class="card"><i class="ti ti-folder-open muted" style="font-size:20px"></i><div style="font-weight:500;margin-top:6px">Open a database</div><div class="muted small">From this computer, Dropbox, iCloud, or Google Drive.</div></div>
+      <div class="card"><i class="ti ti-plus muted" style="font-size:20px"></i><div style="font-weight:500;margin-top:6px">Create a database</div><div class="muted small">Pick a place and a master password.</div></div>
+    </div>
+    <div class="muted small" style="text-align:center;margin-top:18px"><i class="ti ti-arrow-bar-to-down" style="font-size:14px;vertical-align:-2px;margin-right:4px"></i>Import from 1Password, Bitwarden, or a browser</div>
+  </div>
+</div>
+
+<h2 id="unlock">2. Unlock</h2>
+<p class="note">Cursor starts in the password field, Enter unlocks. After the first unlock, biometrics become the default. A wrong password keeps the typed text.</p>
+<div class="win center">
+  <div style="width:280px;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><i class="ti ti-lock" style="font-size:24px"></i></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
+    <input type="password" placeholder="Master password" aria-label="Master password" style="width:100%;margin-bottom:8px">
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><i class="ti ti-fingerprint" style="margin-right:6px"></i>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><i class="ti ti-file-certificate" style="font-size:14px;vertical-align:-2px;margin-right:4px"></i>Add key file</span>
+      <span>Open another database<i class="ti ti-chevron-down" style="font-size:14px;vertical-align:-2px;margin-left:4px"></i></span>
+    </div>
+  </div>
+</div>
+
+<h2 id="main">3. Main window</h2>
+<p class="note">Three panes, no toolbar. Search on top of the list has focus on open. The entry view is read-first; "Share as one-time link" is its only button. Attachments, custom fields and history appear as extra rows only when present.</p>
+<div class="win kw">
+  <div class="sb">
+    <div class="it" style="font-weight:500"><i class="ti ti-database"></i>Work.kdbx<i class="ti ti-chevron-down" style="margin-left:auto;font-size:14px"></i></div>
+    <div class="cap">Library</div>
+    <div class="it sel"><i class="ti ti-list"></i>All entries<span class="n">214</span></div>
+    <div class="it"><i class="ti ti-star"></i>Favourites<span class="n">12</span></div>
+    <div class="it"><i class="ti ti-clock"></i>Codes<span class="n">31</span></div>
+    <div class="it"><i class="ti ti-alert-triangle"></i>Weak or reused<span class="n">7</span></div>
+    <div class="cap">Groups</div>
+    <div class="it"><i class="ti ti-folder"></i>Servers<span class="n">48</span></div>
+    <div class="it"><i class="ti ti-folder"></i>Clients<span class="n">96</span></div>
+    <div class="it"><i class="ti ti-folder"></i>Personal<span class="n">70</span></div>
+    <div class="cap">Tags</div>
+    <div class="it"><i class="ti ti-tag"></i>prod</div>
+    <div class="it"><i class="ti ti-tag"></i>billing</div>
+    <div class="it muted" style="margin-top:28px"><i class="ti ti-cloud-check"></i>Synced just now</div>
+  </div>
+  <div class="ls">
+    <div style="padding:10px;display:flex;gap:8px;border-bottom:1px solid var(--b)">
+      <input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px">
+      <button aria-label="New entry" style="height:30px;width:30px;padding:0"><i class="ti ti-plus"></i></button>
+    </div>
+    <div class="row"><div class="ic"><i class="ti ti-brand-github"></i></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div>
+    <div class="row sel"><div class="ic"><i class="ti ti-server"></i></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div>
+    <div class="row"><div class="ic"><i class="ti ti-cloud"></i></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+    <div class="row"><div class="ic"><i class="ti ti-mail"></i></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div>
+    <div class="row"><div class="ic"><i class="ti ti-credit-card"></i></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div>
+    <div class="row"><div class="ic"><i class="ti ti-key"></i></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div>
+    <div class="row" style="border-bottom:none"><div class="ic"><i class="ti ti-wifi"></i></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div>
+  </div>
+  <div style="padding:14px 16px">
+    <div class="g" style="gap:10px;margin-bottom:6px">
+      <div class="ic" style="width:36px;height:36px;font-size:20px"><i class="ti ti-server"></i></div>
+      <div style="min-width:0"><div style="font-size:16px;font-weight:500">Production database</div><div class="s">Servers</div></div>
+      <div class="ib"><i class="ti ti-star"></i><i class="ti ti-edit"></i></div>
+    </div>
+    <div class="f"><div><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><i class="ti ti-copy"></i></div></div>
+    <div class="f"><div><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><i class="ti ti-eye"></i><i class="ti ti-copy"></i></div></div>
+    <div class="f"><div><div class="l">One-time code</div><div class="mono">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· 18 s</span></div></div><div class="ib"><i class="ti ti-copy"></i></div></div>
+    <div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><i class="ti ti-external-link"></i></div></div>
+    <div class="f"><div><div class="l">Notes</div><div>Rotate every 90 days.</div></div></div>
+    <div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div>
+    <button style="width:100%;height:32px"><i class="ti ti-send" style="margin-right:6px"></i>Share as one-time link</button>
+    <div class="s" style="margin-top:10px">Changed 3 Dec 2026 · 4 earlier versions</div>
+  </div>
+</div>
+
+<h2 id="edit">4. Edit form</h2>
+<p class="note">Replaces the entry pane in place, no separate dialog. A new entry arrives with a generated password. Saving writes the old version to the entry's history.</p>
+<div class="win">
+<div class="ef">
+  <div class="g">
+    <div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><i class="ti ti-server"></i></div>
+    <input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500">
+    <select aria-label="Group" style="width:120px;flex:none"><option>Servers</option><option>Clients</option><option>Personal</option></select>
+  </div>
+  <label for="ef-u">Username</label>
+  <input id="ef-u" type="text" value="admin" class="mono">
+  <label for="ef-p">Password</label>
+  <div class="g">
+    <input id="ef-p" type="text" value="v7#Kq2-mTz9!rLw4@Yc" class="mono">
+    <button class="sq" aria-label="Generate a new password"><i class="ti ti-refresh"></i></button>
+    <button class="sq" aria-label="Generator settings"><i class="ti ti-adjustments"></i></button>
+  </div>
+  <div class="g" style="margin-top:6px">
+    <div style="flex:1;height:4px;border-radius:2px;background:var(--okfill)"></div>
+    <span class="small" style="color:var(--ok)">Strong · 20 characters</span>
+  </div>
+  <label for="ef-a">Address</label>
+  <input id="ef-a" type="text" value="db.example.com:5432" class="mono">
+  <label>One-time code</label>
+  <div class="g">
+    <span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span>
+    <span class="muted"><i class="ti ti-qrcode" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Replace</span>
+  </div>
+  <label for="ef-n">Notes</label>
+  <textarea id="ef-n" rows="2">Rotate every 90 days.</textarea>
+  <label>Tags</label>
+  <div class="g" style="flex-wrap:wrap">
+    <span class="tag">prod <i class="ti ti-x" style="font-size:12px"></i></span>
+    <span class="tag">postgres <i class="ti ti-x" style="font-size:12px"></i></span>
+    <span class="muted small"><i class="ti ti-plus" style="font-size:14px;vertical-align:-2px"></i> Add tag</span>
+  </div>
+  <div class="g muted" style="gap:18px;margin-top:16px;padding-top:12px;border-top:1px solid var(--b)">
+    <span><i class="ti ti-plus" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Add field</span>
+    <span><i class="ti ti-paperclip" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Attach file</span>
+  </div>
+  <div class="g" style="justify-content:flex-end;margin-top:16px">
+    <button>Cancel</button>
+    <button class="primary">Save</button>
+  </div>
+</div>
+</div>
+
+<h2 id="quick-search">5. Quick search</h2>
+<p class="note">Opens on a global hotkey over any app. Enter copies the top result's password and closes the window. If the database is locked, it asks for biometrics first. On macOS the chords use Cmd.</p>
+<div class="dim">
+<div class="win qs">
+  <div class="g" style="gap:10px;padding:12px;border-bottom:1px solid var(--b)">
+    <i class="ti ti-search muted" style="font-size:18px"></i>
+    <span style="font-size:16px">prod<span style="border-left:1.5px solid var(--accent);margin-left:1px">&nbsp;</span></span>
+    <span class="k"><i class="ti ti-lock-open" style="font-size:14px"></i>Work.kdbx</span>
+  </div>
+  <div class="r sel"><div class="ic"><i class="ti ti-server"></i></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin · db.example.com</div></div><span class="k">Copy password <kbd>Enter</kbd></span></div>
+  <div class="r"><div class="ic"><i class="ti ti-cloud"></i></div><div style="min-width:0"><div class="t">Cloud console, prod</div><div class="s">ops@example.com</div></div><span class="k"><i class="ti ti-clock" style="font-size:14px"></i>code</span></div>
+  <div class="r"><div class="ic"><i class="ti ti-key"></i></div><div style="min-width:0"><div class="t">SSH key, production</div><div class="s">ed25519</div></div></div>
+  <div class="r"><div class="ic"><i class="ti ti-credit-card"></i></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com · tag prod</div></div></div>
+  <div class="ft">
+    <span><kbd>Enter</kbd> password</span>
+    <span><kbd>Shift</kbd> <kbd>Enter</kbd> username</span>
+    <span><kbd>Ctrl</kbd> <kbd>T</kbd> code</span>
+    <span><kbd>Ctrl</kbd> <kbd>L</kbd> one-time link</span>
+    <span><kbd>Ctrl</kbd> <kbd>O</kbd> open</span>
+    <span><kbd>Esc</kbd> close</span>
+  </div>
+</div>
+</div>
+
+<h2 id="share">6. Share dialog</h2>
+<p class="note">Password and username are ticked by default. Several fields travel as labelled lines in one 1time link. One button creates and copies the link, then the dialog closes with a "Link copied" notice. Expiry choices are placeholders and must mirror what 1time.io offers.</p>
+<div class="dim">
+<div class="win sd">
+  <div style="font-size:16px;font-weight:500">Share as one-time link</div>
+  <div class="muted small">Production database</div>
+  <div class="muted small" style="margin:14px 0 2px">Include</div>
+  <label class="o"><input type="checkbox" checked>Password<span class="v">••••••••••••</span></label>
+  <label class="o"><input type="checkbox" checked>Username<span class="v">admin</span></label>
+  <label class="o"><input type="checkbox">Address<span class="v">db.example.com:5432</span></label>
+  <label class="o"><input type="checkbox">Notes<span class="v">Rotate every 90 days.</span></label>
+  <div class="g" style="gap:10px;margin-top:14px">
+    <span class="muted">Expires in</span>
+    <select aria-label="Expires in" style="width:110px;height:30px"><option>1 day</option><option selected>5 days</option></select>
+  </div>
+  <div class="g muted small" style="align-items:flex-start;margin-top:14px">
+    <i class="ti ti-shield-lock" style="font-size:16px;flex:none"></i>
+    <span>Encrypted on this device. The link opens once, then the contents are gone.</span>
+  </div>
+  <div class="g" style="justify-content:flex-end;margin-top:16px">
+    <button>Cancel</button>
+    <button class="primary">Create and copy link</button>
+  </div>
+</div>
+</div>
+</main>
+</body>
+</html>
