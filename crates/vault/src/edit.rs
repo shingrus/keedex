@@ -983,9 +983,8 @@ impl Vault {
     /// colours, Auto-Type settings (with their associations) and custom data. As in KeePassXC the
     /// usage count is copied too.
     ///
-    /// The attachments' data is copied into the database's pool: the `keepass` fork has no way to
-    /// make two entries share one pool item, so the saved file holds the data twice until a
-    /// client that stores identical data once (KeePassXC does when it saves) rewrites it.
+    /// The attachments are shared, not copied: the copy points at the same items of the database's
+    /// attachment pool as the original, so the pool does not grow and the file does not get bigger.
     ///
     /// Errors: [`Error::EntryNotFound`].
     pub fn duplicate_entry(&mut self, id: EntryId) -> Result<EntryId> {
@@ -995,10 +994,11 @@ impl Vault {
             .ok_or(Error::EntryNotFound(id))?;
         let group = source.parent().id();
         let template = (*source).clone();
-        let fallback = fallback_icon_of(&template);
-        let attachments: Vec<(String, Value<Vec<u8>>)> = source
+        let fallback = source.builtin_icon();
+        // Nothing is removed from the pool below, so these ids stay valid until they are used.
+        let attachments: Vec<(String, db::AttachmentId)> = source
             .attachments_named()
-            .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
+            .map(|(name, attachment)| (name.to_owned(), attachment.id()))
             .collect();
         // The new title, in a buffer that is wiped on drop: the title may be protected.
         let title = template.get(fields::TITLE).unwrap_or_default();
@@ -1033,8 +1033,9 @@ impl Vault {
         copy.times.last_access = Some(when);
         copy.times.location_changed = Some(when);
         copy_icon(&mut copy, template.icon(), fallback);
-        for (name, data) in attachments {
-            copy.add_attachment(name, data);
+        for (name, attachment) in attachments {
+            let shared = copy.add_attachment_shared(name, attachment);
+            debug_assert!(shared.is_ok(), "the item is in the pool");
         }
         Ok(EntryId::from_kdbx(new_id))
     }
@@ -1112,39 +1113,6 @@ fn apply_icon(entry: &mut db::EntryMut<'_>, icon: IconTarget) {
 
 /// What a copy of an entry's title gets appended.
 const CLONE_SUFFIX: &str = " - Clone";
-
-/// The built-in icon number a file stores next to a custom icon, which a client shows when the
-/// custom icon is missing. `None` when the entry has no custom icon or no number.
-///
-/// The `keepass` fork keeps it private. It shows when the custom icon goes away, so this finds
-/// it out on a scratch database that holds nothing but the entry's icon state: a copy of the
-/// entry (stripped of everything that could be secret), its icon replaced by a new custom one
-/// (which keeps the number next to it), and that icon removed again.
-pub(crate) fn fallback_icon_of(entry: &Entry) -> Option<usize> {
-    if !matches!(entry.icon(), Some(db::Icon::Custom(_))) {
-        return None;
-    }
-    let mut probe = entry.clone();
-    probe.fields.clear();
-    probe.custom_data.clear();
-    probe.tags.clear();
-    probe.autotype = None;
-    probe.history = None;
-
-    let mut scratch = kdbx::new_database("");
-    let id = entry.id();
-    let icon = {
-        let mut root = scratch.root_mut();
-        let mut scratch_entry = root.add_entry_with_id(id).ok()?;
-        *scratch_entry = probe;
-        scratch_entry.set_icon_custom_new(Vec::new()).id()
-    };
-    scratch.custom_icon_mut(icon)?.remove();
-    match scratch.entry(id)?.icon() {
-        Some(db::Icon::BuiltIn(index)) => Some(*index),
-        _ => None,
-    }
-}
 
 /// Give `target` the icon `icon` (as found on another version of the entry), with the built-in
 /// number stored next to a custom one. A custom icon the database does not hold leaves the

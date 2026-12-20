@@ -163,6 +163,14 @@ impl Vault {
     /// has grown past it, or a KDBX 3 file upgraded by this save (its attachments move into the
     /// counted payload), is serialised without complaint. [`Vault::save`] catches that by
     /// parsing the bytes again before it touches the disk ([`Error::SaveVerification`]).
+    ///
+    /// The writer leaves out of the file the characters XML 1.0 cannot hold. Two names of one
+    /// entry (field names, attachment names), group or the metadata that differ but would become
+    /// equal that way are refused with [`Error::NameCollision`], which says which entry and which
+    /// name; the vault's own operations refuse such characters, so it comes from a file another
+    /// program wrote. Identical attachment data that a file holds more than once is written as it
+    /// is read: the vault never merges pool items on save (it only shares, when it adds data), so
+    /// saving needs no change of the database.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(kdbx::save_with_limits(
             &self.db,

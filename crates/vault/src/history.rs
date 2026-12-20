@@ -6,9 +6,9 @@
 //! Because an edit can shift positions, the operations here name a version by a
 //! [`HistoryRef`](crate::HistoryRef): its position plus its modification time as a guard.
 
-use kdbx::db::{self, Entry, EntryRef, History, Value};
+use kdbx::db::{self, AttachmentId, Entry, EntryRef, History, Value};
 
-use crate::edit::{clone_data, copy_icon, fallback_icon_of, now};
+use crate::edit::{clone_data, copy_icon, now};
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
 use crate::model::HistoryRef;
@@ -57,6 +57,15 @@ fn limit_from_file(value: Option<isize>) -> Option<u64> {
 /// A limit as the file's number: no limit is -1.
 fn limit_to_file(limit: Option<u64>) -> isize {
     limit.map_or(-1, |n| isize::try_from(n).unwrap_or(isize::MAX))
+}
+
+/// An attachment of the restored version that the entry has to be pointed at.
+struct Wanted {
+    name: String,
+    /// The pool item of the restored version.
+    id: AttachmentId,
+    /// A copy of the data, taken only when the tracked edit could drop the item.
+    data: Option<Value<Vec<u8>>>,
 }
 
 /// Whether two versions have the same attachments (names and data), without copying any data.
@@ -110,7 +119,7 @@ impl Vault {
 
     /// The history version `version` names, or [`Error::HistoryNotFound`] when the position does
     /// not exist or the version there was modified at another time.
-    fn history_version<'a>(
+    pub(crate) fn history_version<'a>(
         &'a self,
         entry: &'a EntryRef<'a>,
         id: EntryId,
@@ -139,15 +148,16 @@ impl Vault {
     /// The entry as it is now becomes a new history version (one new version, through the same
     /// tracked edit as [`Vault::update_entry`], which may drop the oldest versions if the limits
     /// are exceeded), and the content of `version` becomes current: all fields with their
-    /// protection, tags, expiry, icon, attachments (their data is copied), colours, Auto-Type
-    /// settings and custom data. The modification and access times become now; the creation time,
-    /// location and the history itself are kept. The restored version stays in the history.
+    /// protection, tags, expiry, icon, attachments, colours, Auto-Type settings and custom data.
+    /// The modification and access times become now; the creation time, location and the history
+    /// itself are kept. The restored version stays in the history.
     ///
-    /// An attachment that is not on the entry now is added to the database's pool as a new copy of
-    /// the version's data: the `keepass` fork has no way to point an entry at a pool item that
-    /// another version of it uses, so the file holds that data once more until a client that
-    /// stores identical data once (KeePassXC does when it saves) rewrites it. An attachment the
-    /// entry has already, with the same name and data, is left as it is.
+    /// The attachments are shared, not copied: the entry points at the same items of the
+    /// database's attachment pool as the restored version does, so the pool does not grow and the
+    /// file does not get bigger. An attachment the entry has already, with the same name and
+    /// data, is left as it is. (If the tracked edit drops the restored version because of the
+    /// history limits, and with it an item only that version used, the item is stored again from
+    /// the data the vault took first; nothing is lost.)
     ///
     /// Returns `false`, touching nothing, when `version` has exactly the current content.
     ///
@@ -160,17 +170,36 @@ impl Vault {
         if same_content(&found, &old) {
             return Ok(false);
         }
-        // Copy everything out before the edit: the edit adds a version, which can drop the very
-        // version being restored (and the attachments only it used) when a limit is reached.
+        // Take everything out of the restored version before the edit: the edit adds a version,
+        // which can drop the very version being restored (and the pool items only it used) when
+        // a limit is reached. Replacing an attachment of the entry later can free an item as
+        // well. An item that only this entry's versions use is therefore at risk, so its data is
+        // copied now; an item another entry uses cannot go.
         let content: Entry = (*old).clone();
-        let fallback = fallback_icon_of(&content);
-        let wanted: Vec<(String, Value<Vec<u8>>)> = old
+        let fallback = old.builtin_icon();
+        let mut wanted: Vec<Wanted> = Vec::new();
+        for (name, attachment) in old.attachments_named() {
+            let same_as_current = found.attachment_by_name(name).is_some_and(|current| {
+                current.id() == attachment.id() || current.data.get() == attachment.data.get()
+            });
+            if same_as_current {
+                continue;
+            }
+            let id = attachment.id();
+            let at_risk = attachment.entries(true).all(|user| user.id() == found.id());
+            wanted.push(Wanted {
+                name: name.to_owned(),
+                id,
+                data: at_risk.then(|| clone_data(&attachment.data)),
+            });
+        }
+        // Names the restored version does not have at all. The others are replaced by adding
+        // theirs, which comes first: removing a name could free an item that a name still to be
+        // added points at.
+        let drop_names: Vec<String> = found
             .attachments_named()
-            .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
-            .collect();
-        let current: Vec<(String, Value<Vec<u8>>)> = found
-            .attachments_named()
-            .map(|(name, attachment)| (name.to_owned(), clone_data(&attachment.data)))
+            .map(|(name, _)| name.to_owned())
+            .filter(|name| old.attachment_by_name(name).is_none())
             .collect();
 
         let when = now();
@@ -179,6 +208,16 @@ impl Vault {
             return Err(Error::EntryNotFound(entry));
         };
         let mut tracked = target.track_changes();
+        // Which of the items still exist now that the limits were enforced. Looked at once, before
+        // anything is added: the ids of removed items are handed out again to new ones.
+        let live: Vec<bool> = {
+            let mut handle = tracked.as_mut();
+            let pool = handle.database_mut();
+            wanted
+                .iter()
+                .map(|item| pool.attachment(item.id).is_some())
+                .collect()
+        };
         let mut target = tracked.as_mut();
         target.fields = content.fields.clone();
         target.autotype = content.autotype.clone();
@@ -193,19 +232,31 @@ impl Vault {
         // (A custom icon the database no longer holds leaves the built-in number stored next to
         // it, or no icon if there is none.)
         copy_icon(&mut target, content.icon(), fallback);
-        for (name, data) in &current {
-            if !wanted.iter().any(|(wanted_name, wanted_data)| {
-                wanted_name == name && wanted_data.get() == data.get()
-            }) {
-                target.remove_attachment_by_name(name);
+        for (item, live) in wanted.into_iter().zip(live) {
+            if live
+                && target
+                    .add_attachment_shared(item.name.clone(), item.id)
+                    .is_ok()
+            {
+                continue;
+            }
+            // The item went with the version the tracked edit dropped: store the data again (or
+            // share the copy a name before it just stored).
+            let Some(data) = item.data else {
+                debug_assert!(false, "an item that can go has its data taken first");
+                continue;
+            };
+            let protected = data.is_protected();
+            let existing = target.database_mut().find_attachment(data.get(), protected);
+            match existing {
+                Some(id) if target.add_attachment_shared(item.name.clone(), id).is_ok() => {}
+                _ => {
+                    target.add_attachment(item.name, data);
+                }
             }
         }
-        for (name, data) in wanted {
-            if !current.iter().any(|(current_name, current_data)| {
-                *current_name == name && current_data.get() == data.get()
-            }) {
-                target.add_attachment(name, data);
-            }
+        for name in &drop_names {
+            target.remove_attachment_by_name(name);
         }
         target.times.last_modification = Some(when);
         target.times.last_access = Some(when);

@@ -39,6 +39,8 @@ pub enum TextInput {
     DatabaseName,
     #[error("default user name")]
     DefaultUserName,
+    #[error("attachment name")]
+    AttachmentName,
 }
 
 /// Whether XML 1.0 allows the character in a document: tab, line feed, carriage return and

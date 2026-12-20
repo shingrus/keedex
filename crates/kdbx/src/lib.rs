@@ -184,6 +184,18 @@ pub enum Error {
     /// The file asks for a key derivation function this crate does not know about.
     #[error("the key derivation function of this database is not supported")]
     UnknownKdf,
+    /// Two names of the same kind in one place that differ, but are the same once the characters
+    /// XML 1.0 cannot hold are left out of them (the writer leaves those out, as KeePassXC does).
+    /// The file would hold them as one name and one would be lost, so nothing was written.
+    #[error(
+        "two {kind} names of {location} are the same once the characters XML 1.0 cannot hold are left out: {name:?}"
+    )]
+    NameCollision {
+        kind: NameKind,
+        location: NameLocation,
+        /// The name as it would be written, without those characters.
+        name: String,
+    },
     /// Any other failure to encrypt or write.
     #[error(transparent)]
     Save(keepass::db::DatabaseSaveError),
@@ -246,7 +258,101 @@ impl Error {
                 Some(request) => Error::UnsupportedKdf { request },
                 None => Error::UnknownKdf,
             },
+            E::NameCollision {
+                kind,
+                location,
+                name,
+            } => match (NameKind::from_fork(kind), NameLocation::from_fork(location)) {
+                (Some(kind), Some(location)) => Error::NameCollision {
+                    kind,
+                    location,
+                    name,
+                },
+                // A kind or place that `keepass` has added and this crate does not know yet.
+                _ => Error::Save(E::NameCollision {
+                    kind,
+                    location,
+                    name,
+                }),
+            },
             other => Error::Save(other),
+        }
+    }
+}
+
+/// What the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NameKind {
+    /// The names of the fields of an entry.
+    Field,
+    /// The names of the attachments of an entry.
+    Attachment,
+    /// The keys of custom data.
+    CustomDataKey,
+}
+
+impl NameKind {
+    fn from_fork(kind: keepass::db::NameKind) -> Option<Self> {
+        match kind {
+            keepass::db::NameKind::Field => Some(Self::Field),
+            keepass::db::NameKind::Attachment => Some(Self::Attachment),
+            keepass::db::NameKind::CustomDataKey => Some(Self::CustomDataKey),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for NameKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            NameKind::Field => "field",
+            NameKind::Attachment => "attachment",
+            NameKind::CustomDataKey => "custom data key",
+        })
+    }
+}
+
+/// Where the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum NameLocation {
+    /// The current version of an entry.
+    Entry(db::EntryId),
+    /// A version in the history of an entry; `version` is its position there, 0 being the oldest.
+    EntryHistory { entry: db::EntryId, version: u32 },
+    /// A group.
+    Group(db::GroupId),
+    /// The metadata of the database.
+    Meta,
+}
+
+impl NameLocation {
+    fn from_fork(location: keepass::db::NameLocation) -> Option<Self> {
+        match location {
+            keepass::db::NameLocation::Entry(id) => Some(Self::Entry(id)),
+            keepass::db::NameLocation::EntryHistory { entry, version } => {
+                Some(Self::EntryHistory {
+                    entry,
+                    version: u32::try_from(version).unwrap_or(u32::MAX),
+                })
+            }
+            keepass::db::NameLocation::Group(id) => Some(Self::Group(id)),
+            keepass::db::NameLocation::Meta => Some(Self::Meta),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for NameLocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NameLocation::Entry(id) => write!(f, "entry {id}"),
+            NameLocation::EntryHistory { entry, version } => {
+                write!(f, "version {version} in the history of entry {entry}")
+            }
+            NameLocation::Group(id) => write!(f, "group {id}"),
+            NameLocation::Meta => f.write_str("the database metadata"),
         }
     }
 }

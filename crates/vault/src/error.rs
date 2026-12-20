@@ -180,6 +180,83 @@ pub enum Error {
     /// The entry's one-time password configuration cannot be used. Holds no secret text.
     #[error("one-time password: {0}")]
     Totp(#[from] crate::totp::TotpError),
+
+    /// The entry (or the history version asked for) has no attachment of that exact,
+    /// case-sensitive name. Holds the name, which is never a secret.
+    #[error("the entry has no attachment named {0:?}")]
+    AttachmentNotFound(String),
+
+    /// The entry already has an attachment of that name; [`Vault::replace_attachment`] is the
+    /// way to overwrite it. Holds the name.
+    ///
+    /// [`Vault::replace_attachment`]: crate::Vault::replace_attachment
+    #[error("the entry already has an attachment named {0:?}")]
+    AttachmentExists(String),
+
+    /// A name that cannot be used for an attachment: empty or blank, `.` or `..`, or one that
+    /// holds a `/` or a `\\` (the name is written out as a file name by the shells). A name with
+    /// a character a file cannot store is [`Error::InvalidText`] instead. Holds the name.
+    #[error("{0:?} cannot be used as an attachment name")]
+    InvalidAttachmentName(String),
+
+    /// One attachment alone is larger than the database may hold at all: more than `limit`
+    /// bytes, which is [`OpenOptions::max_decompressed_bytes`](crate::OpenOptions), the size over
+    /// which the database would not open again. Refused when it is added, instead of when the
+    /// database is saved.
+    #[error("the attachment is larger than the {} a database may hold", kdbx::format_bytes(*limit))]
+    AttachmentTooLarge { limit: u64 },
+
+    /// Saving was refused because two names of the same kind in one place differ, but are the
+    /// same once the characters XML 1.0 cannot hold are left out of them (the file is written
+    /// without those characters, as KeePassXC does). The file would hold them as one name and
+    /// one would be lost, so nothing was written and the vault is unchanged. `name` is the name
+    /// as it would be written (a name, never a value); rename or remove one of the two.
+    ///
+    /// The vault's own operations refuse such characters ([`Error::InvalidText`]), so this comes
+    /// from a database that another program wrote, or from one that was changed outside the vault.
+    #[error(
+        "cannot save: two {kind} names of {location} are the same once the characters XML 1.0 \
+         cannot hold are left out ({name:?}); rename or remove one of them"
+    )]
+    NameCollision {
+        kind: NameKind,
+        location: NameLocation,
+        name: String,
+    },
+}
+
+/// What the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameKind {
+    /// The names of the fields of an entry.
+    #[error("field")]
+    Field,
+    /// The names of the attachments of an entry.
+    #[error("attachment")]
+    Attachment,
+    /// The keys of custom data.
+    #[error("custom data key")]
+    CustomDataKey,
+}
+
+/// Where the names are that [`Error::NameCollision`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[non_exhaustive]
+pub enum NameLocation {
+    /// The current version of an entry.
+    #[error("entry {0}")]
+    Entry(EntryId),
+    /// A version in the history of an entry, at that position (0 is the oldest, as in
+    /// [`HistoryInfo::index`](crate::HistoryInfo::index)).
+    #[error("version {version} in the history of entry {entry}")]
+    HistoryVersion { entry: EntryId, version: u32 },
+    /// A group.
+    #[error("group {0}")]
+    Group(GroupId),
+    /// The metadata of the database.
+    #[error("the database metadata")]
+    Database,
 }
 
 /// Why a group cannot be moved or reordered; see [`Error::InvalidMove`].
@@ -195,6 +272,32 @@ pub enum MoveError {
     /// The database refused the move although the checks passed (the destination went away).
     #[error("the item cannot be moved there")]
     Refused,
+}
+
+impl NameKind {
+    fn from_kdbx(kind: kdbx::NameKind) -> Option<Self> {
+        match kind {
+            kdbx::NameKind::Field => Some(Self::Field),
+            kdbx::NameKind::Attachment => Some(Self::Attachment),
+            kdbx::NameKind::CustomDataKey => Some(Self::CustomDataKey),
+            _ => None,
+        }
+    }
+}
+
+impl NameLocation {
+    fn from_kdbx(location: kdbx::NameLocation) -> Option<Self> {
+        match location {
+            kdbx::NameLocation::Entry(id) => Some(Self::Entry(EntryId::from_kdbx(id))),
+            kdbx::NameLocation::EntryHistory { entry, version } => Some(Self::HistoryVersion {
+                entry: EntryId::from_kdbx(entry),
+                version,
+            }),
+            kdbx::NameLocation::Group(id) => Some(Self::Group(GroupId::from_kdbx(id))),
+            kdbx::NameLocation::Meta => Some(Self::Database),
+            _ => None,
+        }
+    }
 }
 
 impl From<kdbx::Error> for Error {
@@ -214,6 +317,20 @@ impl From<kdbx::Error> for Error {
             other @ kdbx::Error::UnknownKdf => Error::InvalidFile(other.to_string()),
             kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
             kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },
+            kdbx::Error::NameCollision {
+                kind,
+                location,
+                name,
+            } => match (NameKind::from_kdbx(kind), NameLocation::from_kdbx(location)) {
+                (Some(kind), Some(location)) => Error::NameCollision {
+                    kind,
+                    location,
+                    name,
+                },
+                _ => Error::Save(format!(
+                    "two names are the same once characters XML cannot hold are left out: {name:?}"
+                )),
+            },
             other @ (kdbx::Error::Save(_) | kdbx::Error::CannotWrite(_)) => {
                 Error::Save(other.to_string())
             }

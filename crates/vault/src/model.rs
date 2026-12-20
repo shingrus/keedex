@@ -154,6 +154,9 @@ pub struct HistoryInfo {
     pub modified: Option<i64>,
     /// Empty when the title is protected in the file.
     pub title: String,
+    /// The attachments this version had, in file order, with their sizes; the bytes come from
+    /// [`Vault::history_attachment`](crate::Vault::history_attachment).
+    pub attachments: Vec<AttachmentInfo>,
 }
 
 impl HistoryInfo {
