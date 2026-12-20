@@ -16,7 +16,10 @@ use crate::options::OpenOptions;
 /// the database are kept so it can be saved again without asking; they are held in wiped-on-drop
 /// buffers (see [`Vault::lock`]).
 pub struct Vault {
-    pub(crate) db: kdbx::Database,
+    /// The decrypted database. Private on purpose: reads go through [`Vault::db`] and every
+    /// mutation through [`Vault::db_mut`], which also marks the vault dirty and drops the search
+    /// index, so an edit cannot forget either.
+    db: kdbx::Database,
     credentials: Credentials,
     /// What the database was opened with; saving uses it again (the depth limit applies there too).
     options: OpenOptions,
@@ -42,7 +45,8 @@ impl Vault {
     ///
     /// A file that asks for more than the default [`OpenOptions`] allow is refused with
     /// [`Error::KdfTooExpensive`], [`Error::TooLarge`] or [`Error::TooDeeplyNested`] before any
-    /// key derivation; [`Vault::open_with`] takes other options.
+    /// key derivation; [`Vault::open_with`] takes other options. One whose key derivation cannot
+    /// be run at all is [`Error::UnsupportedKdf`], whatever the options.
     pub fn open(path: impl AsRef<Path>, credentials: &Credentials) -> Result<Self> {
         Self::open_with(path, credentials, &OpenOptions::default())
     }
@@ -93,7 +97,8 @@ impl Vault {
     /// A new empty KDBX 4.1 database whose root group is called `name`. It has no path and
     /// counts as dirty, because nothing of it exists on disk yet.
     ///
-    /// As in KeePassXC, an empty password next to a key file counts as no password.
+    /// As in KeePassXC, an empty password next to a key file counts as no password. The vault
+    /// gets the default [`OpenOptions`], which it keeps for saving.
     pub fn create(credentials: &Credentials, name: &str) -> Result<Self> {
         if credentials.is_empty() {
             return Err(Error::NoCredentials);
@@ -113,7 +118,14 @@ impl Vault {
     ///
     /// Uses the [`OpenOptions`] the vault was opened with: a database opened with a raised group
     /// depth saves with it, and one whose groups are deeper than that is refused with
-    /// [`Error::TooDeeplyNested`].
+    /// [`Error::TooDeeplyNested`]. Key derivation settings that cannot be run at all are refused
+    /// with [`Error::UnsupportedKdf`].
+    ///
+    /// Only the group depth is checked here. The size limit
+    /// ([`OpenOptions::max_decompressed_bytes`]) is checked when opening only: a database that
+    /// has grown past it, or a KDBX 3 file upgraded by this save (its attachments move into the
+    /// counted payload), is written without complaint and needs the limit raised to open
+    /// again. Safe saving will verify this later.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
         Ok(kdbx::save_with_limits(
             &self.db,
@@ -132,6 +144,20 @@ impl Vault {
         self.dirty
     }
 
+    /// Read access to the database.
+    pub(crate) fn db(&self) -> &kdbx::Database {
+        &self.db
+    }
+
+    /// The one way to get mutable access to the database. Every mutation goes through here: it
+    /// marks the vault dirty and invalidates the search index (see `search.rs`), so the write
+    /// side cannot leave either stale. It does both even if the caller then changes nothing.
+    pub(crate) fn db_mut(&mut self) -> &mut kdbx::Database {
+        self.dirty = true;
+        self.invalidate_search();
+        &mut self.db
+    }
+
     /// Lock the vault: consume it and drop everything it decrypted. Unsaved changes are lost.
     ///
     /// What is wiped: the master password and the key file bytes the vault kept, and the values
@@ -141,7 +167,10 @@ impl Vault {
     /// What is not: everything else in the decrypted database is ordinary memory that is freed
     /// but not overwritten, so it can stay readable in the process until the allocator reuses
     /// it: titles, user names, URLs, notes, tags, group names, unprotected custom fields, and
-    /// attachment data that the file does not mark as protected. Copies the shell made of what
+    /// attachment data that the file does not mark as protected. The search index (see
+    /// `search.rs`) holds further unwiped, lowercased copies of the user names, URLs, notes, tags
+    /// and unprotected custom field values; it is dropped with the vault, like the database it
+    /// was built from. Copies the shell made of what
     /// it was given (the `Credentials` it passed in, strings it displayed) are the shell's to
     /// wipe, as are intermediate buffers of the decryption itself and anything the operating
     /// system swapped out. Locking narrows what a memory dump of a running process can show;
@@ -152,14 +181,11 @@ impl Vault {
 
     /// Add an entry to the root group and return its ID. Temporary: the write side replaces it.
     pub fn add_entry(&mut self, title: &str, username: &str, password: &str) -> EntryId {
-        let mut root = self.db.root_mut();
+        let mut root = self.db_mut().root_mut();
         let mut entry = root.add_entry();
         entry.set_unprotected(fields::TITLE, title);
         entry.set_unprotected(fields::USERNAME, username);
         entry.set_protected(fields::PASSWORD, password);
-        let id = EntryId::from_kdbx(entry.id());
-        self.dirty = true;
-        self.invalidate_search();
-        id
+        EntryId::from_kdbx(entry.id())
     }
 }

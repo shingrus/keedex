@@ -80,6 +80,40 @@ fn sizes_are_shown_in_the_unit_that_fits() {
     assert_eq!(kdbx::format_bytes(2 << 30), "2 GiB");
     assert_eq!(kdbx::format_bytes(64 << 20), "64 MiB");
     assert_eq!(kdbx::format_bytes(100 << 10), "100 KiB");
-    assert_eq!(kdbx::format_bytes((1 << 20) + 1), "1048577 bytes");
+    assert_eq!(kdbx::format_bytes((1 << 20) + 1), "1 MiB");
+    assert_eq!(kdbx::format_bytes(3 << 29), "1.5 GiB");
+    assert_eq!(kdbx::format_bytes(8 << 40), "8 TiB");
+    assert_eq!(kdbx::format_bytes(1), "1 byte");
     assert_eq!(kdbx::format_bytes(0), "0 bytes");
+}
+
+/// A database whose key derivation asks for `memory` bytes and `iterations` passes.
+fn database_asking_for(memory: u64, iterations: u64) -> kdbx::Database {
+    use keepass::config::KdfConfig;
+    let mut db = kdbx::new_database("Unrunnable");
+    let KdfConfig::Argon2 {
+        memory: m,
+        iterations: i,
+        ..
+    } = &mut db.config.kdf_config
+    else {
+        panic!("new databases use Argon2d");
+    };
+    (*m, *i) = (memory, iterations);
+    db
+}
+
+#[test]
+fn saving_what_cannot_be_run_is_unsupported_kdf() {
+    for (memory, iterations) in [(8u64 << 40, 2), (1 << 20, 1 << 33)] {
+        let db = database_asking_for(memory, iterations);
+        match kdbx::save(&db, &credentials()) {
+            Err(Error::UnsupportedKdf { request }) => {
+                assert!(!request.is_runnable());
+                let message = Error::UnsupportedKdf { request }.to_string();
+                assert!(!message.contains("KdfConfig"), "{message}");
+            }
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
 }

@@ -852,7 +852,9 @@ name = "keedex-cli"
 version = "0.0.1"
 dependencies = [
  "clap",
+ "kdbx",
  "rpassword",
+ "sha2",
  "uuid",
  "vault",
  "zeroize",

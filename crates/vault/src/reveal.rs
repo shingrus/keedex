@@ -12,43 +12,49 @@
 //!   ordinary memory inside the database, as `Vault::lock` documents.
 //! - TOTP: the field values are handed to [`TotpConfig::from_fields`] as `&str` borrowed from
 //!   the database, so the seed text is not copied here. Inside `TotpConfig` the decoded key is
-//!   a wiped buffer and so are the intermediate decoding buffers. What is not wiped: the
-//!   returned `TotpCode` (a short-lived 6 to 10 digit code, not the seed) and the transient
-//!   non-secret pieces of an `otpauth://` URI that the parser handles.
+//!   a wiped buffer and so are the intermediate decoding buffers, and the returned `TotpCode`
+//!   holds its digits in a wiped buffer too (and prints none of them). What is not wiped: the
+//!   transient non-secret pieces of an `otpauth://` URI that the parser handles, and any copy
+//!   that formatting the digits into a `String` leaves behind before it moves into the wiped buffer.
 
 use kdbx::db::{Entry, fields};
 
 use crate::Result;
 use crate::error::Error;
 use crate::ids::EntryId;
-use crate::model::StandardField;
 use crate::secret::Secret;
 use crate::totp::{TotpCode, TotpConfig, TotpError};
 use crate::vault::Vault;
 
 /// Which field of an entry to reveal.
+///
+/// There is one spelling per field: the five standard fields have their own variants and
+/// [`FieldRef::Custom`] names only fields that are not standard, so `Custom("Password")` (or
+/// `"Title"`, `"UserName"`, `"URL"`, `"Notes"`) is [`Error::FieldNotFound`], never the password.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum FieldRef {
-    /// Title, user name, URL or notes.
-    Standard(StandardField),
-    /// The password. It is not a [`StandardField`] because that enum lists the fields the
-    /// read API can show, and the password is never one of them.
+    Title,
+    UserName,
+    /// The password. It is never part of the read API.
     Password,
-    /// Any field by its exact name: a custom field, or one of the always-hidden one-time
-    /// password fields such as `otp`. The standard names work too (`"Notes"`).
+    Url,
+    Notes,
+    /// A field that is none of the five standard ones, by its exact, case-sensitive name: a
+    /// custom field, or one of the always-hidden one-time password fields such as `otp`.
     Custom(String),
 }
 
 impl FieldRef {
-    fn name(&self) -> &str {
+    /// The name of the field in the file, and whether it is one of the five standard fields.
+    fn name(&self) -> (&str, bool) {
         match self {
-            FieldRef::Standard(StandardField::Title) => fields::TITLE,
-            FieldRef::Standard(StandardField::UserName) => fields::USERNAME,
-            FieldRef::Standard(StandardField::Url) => fields::URL,
-            FieldRef::Standard(StandardField::Notes) => fields::NOTES,
-            FieldRef::Password => fields::PASSWORD,
-            FieldRef::Custom(name) => name,
+            FieldRef::Title => (fields::TITLE, true),
+            FieldRef::UserName => (fields::USERNAME, true),
+            FieldRef::Password => (fields::PASSWORD, true),
+            FieldRef::Url => (fields::URL, true),
+            FieldRef::Notes => (fields::NOTES, true),
+            FieldRef::Custom(name) => (name, false),
         }
     }
 }
@@ -59,10 +65,11 @@ impl Vault {
     /// the recycle bin.
     ///
     /// Errors: [`Error::EntryNotFound`], and [`Error::FieldNotFound`] when the entry has no
-    /// field of that name (a field that exists and is empty gives an empty secret).
+    /// custom field of that name. A standard field the entry does not have (the read model shows
+    /// it as empty) and a field that exists and is empty both give an empty secret.
     pub fn reveal(&self, entry: EntryId, field: &FieldRef) -> Result<Secret> {
         let found = self
-            .db
+            .db()
             .entry(entry.to_kdbx())
             .ok_or(Error::EntryNotFound(entry))?;
         secret_of(&found, field)
@@ -72,10 +79,11 @@ impl Vault {
     /// [`HistoryInfo`](crate::HistoryInfo) from [`Vault::entry`].
     ///
     /// Errors: [`Error::EntryNotFound`], [`Error::HistoryNotFound`] when the entry has no
-    /// version with that index, [`Error::FieldNotFound`] when that version has no such field.
+    /// version with that index, [`Error::FieldNotFound`] when that version has no custom field of
+    /// that name (a missing standard field gives an empty secret, as in [`Vault::reveal`]).
     pub fn reveal_history(&self, entry: EntryId, index: u32, field: &FieldRef) -> Result<Secret> {
         let found = self
-            .db
+            .db()
             .entry(entry.to_kdbx())
             .ok_or(Error::EntryNotFound(entry))?;
         let old = usize::try_from(index)
@@ -89,7 +97,8 @@ impl Vault {
     /// password configuration; an error when it has one that cannot be used (see
     /// [`TotpError`]), or when the system clock reads before 1970.
     ///
-    /// Returns `Some` exactly when `EntrySummary::has_totp` is true.
+    /// `Ok(Some)` or an error exactly when `EntrySummary::has_totp` is true; `Ok(None)` exactly
+    /// when it is false.
     pub fn totp(&self, entry: EntryId) -> Result<Option<TotpCode>> {
         match self.totp_config(entry)? {
             Some(config) => Ok(Some(config.code_now()?)),
@@ -107,7 +116,7 @@ impl Vault {
 
     fn totp_config(&self, entry: EntryId) -> Result<Option<TotpConfig>> {
         let found = self
-            .db
+            .db()
             .entry(entry.to_kdbx())
             .ok_or(Error::EntryNotFound(entry))?;
         Ok(totp_config_of(&found)?)
@@ -121,13 +130,22 @@ pub(crate) fn totp_config_of(entry: &Entry) -> std::result::Result<Option<TotpCo
     TotpConfig::from_fields(|name| entry.fields.get(name).map(|value| value.get().as_str()))
 }
 
-/// Whether the entry has a one-time password configuration, valid or not.
+/// Whether the entry has a one-time password configuration, valid or not. A presence check
+/// only: no secret is decoded or copied (see [`TotpConfig::is_configured`]).
 pub(crate) fn has_totp(entry: &Entry) -> bool {
-    !matches!(totp_config_of(entry), Ok(None))
+    TotpConfig::is_configured(|name| entry.fields.get(name).map(|value| value.get().as_str()))
 }
 
 fn secret_of(entry: &Entry, field: &FieldRef) -> Result<Secret> {
-    let value = entry.fields.get(field.name()).ok_or(Error::FieldNotFound)?;
-    // The single copy: straight into the `Secret`'s wiped buffer (a clone has exact capacity).
-    Ok(Secret::new(value.get().clone()))
+    let (name, standard) = field.name();
+    if !standard && fields::KNOWN_FIELDS.contains(&name) {
+        // One spelling per field: a standard name is reached only through its own variant.
+        return Err(Error::FieldNotFound);
+    }
+    match entry.fields.get(name) {
+        // The single copy: straight into the `Secret`'s wiped buffer (a clone has exact capacity).
+        Some(value) => Ok(Secret::new(value.get().clone())),
+        None if standard => Ok(Secret::default()),
+        None => Err(Error::FieldNotFound),
+    }
 }

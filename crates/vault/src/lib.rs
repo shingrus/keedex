@@ -26,7 +26,7 @@ pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
     GroupTree, GroupView, HistoryInfo, Icon, StandardField, Times,
 };
-pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request};
+pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;
 pub use secret::Secret;
 pub use totp::{

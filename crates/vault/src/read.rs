@@ -31,13 +31,13 @@ impl Vault {
     pub fn groups(&self) -> GroupTree {
         let bin = self.bin_id();
         GroupTree {
-            root: node(&self.db.root(), bin),
+            root: node(&self.db().root(), bin),
         }
     }
 
     pub fn group(&self, id: GroupId) -> Result<GroupView> {
         let group = self
-            .db
+            .db()
             .group(id.to_kdbx())
             .ok_or(Error::GroupNotFound(id))?;
         Ok(GroupView {
@@ -65,12 +65,12 @@ impl Vault {
     }
 
     pub(crate) fn bin_id(&self) -> Option<db::GroupId> {
-        if self.db.meta.recyclebin_enabled == Some(false) {
+        if self.db().meta.recyclebin_enabled == Some(false) {
             return None;
         }
-        let id = self.db.meta.recyclebin_uuid.filter(|u| !u.is_nil())?;
-        let bin = self.db.recycle_bin()?;
-        (bin.id().uuid() == id && bin.id() != self.db.root().id()).then(|| bin.id())
+        let id = self.db().meta.recyclebin_uuid.filter(|u| !u.is_nil())?;
+        let bin = self.db().recycle_bin()?;
+        (bin.id().uuid() == id && bin.id() != self.db().root().id()).then(|| bin.id())
     }
 
     /// Entries matching the filter, in the order of the file: each group's own entries first,
@@ -80,17 +80,17 @@ impl Vault {
         let mut out = Vec::new();
         match filter {
             Filter::All => {
-                self.collect(&self.db.root(), bin, &|_| true, &mut out);
+                self.collect(&self.db().root(), bin, &|_| true, &mut out);
             }
             Filter::Tag(tag) => {
                 let tag = tag.trim().to_lowercase();
                 if !tag.is_empty() {
                     let has_tag = |e: &Entry| e.tags.iter().any(|t| t.trim().to_lowercase() == tag);
-                    self.collect(&self.db.root(), bin, &has_tag, &mut out);
+                    self.collect(&self.db().root(), bin, &has_tag, &mut out);
                 }
             }
             Filter::InGroup(id) => {
-                if let Some(group) = self.db.group(id.to_kdbx()) {
+                if let Some(group) = self.db().group(id.to_kdbx()) {
                     let path = self.path_of(&group);
                     for entry in group.entries() {
                         out.push(summarize(&entry, id, path.clone()));
@@ -98,7 +98,7 @@ impl Vault {
                 }
             }
             Filter::InGroupDeep(id) => {
-                if let Some(group) = self.db.group(id.to_kdbx()) {
+                if let Some(group) = self.db().group(id.to_kdbx()) {
                     // Whatever is inside the chosen group counts, the recycle bin included.
                     self.collect(&group, None, &|_| true, &mut out);
                 }
@@ -109,7 +109,7 @@ impl Vault {
 
     pub fn entry(&self, id: EntryId) -> Result<EntryView> {
         let entry = self
-            .db
+            .db()
             .entry(id.to_kdbx())
             .ok_or(Error::EntryNotFound(id))?;
         let group = entry.parent();
@@ -175,7 +175,7 @@ impl Vault {
             if parent.is_some() {
                 path.push(group.name.clone());
             }
-            current = parent.and_then(|id| self.db.group(id));
+            current = parent.and_then(|id| self.db().group(id));
         }
         path.reverse();
         path
@@ -307,9 +307,11 @@ fn clean_tags(tags: &[String]) -> Vec<String> {
 }
 
 /// A standard field as plain text, and whether it was blanked because the file protects it.
+/// A protected field is hidden whether or not it is empty, the same rule as for custom fields
+/// and the password, so the read model never tells an empty protected value from a full one.
 fn standard(entry: &Entry, name: &str) -> (String, bool) {
     match entry.fields.get(name) {
-        Some(value) if value.is_protected() => (String::new(), !value.get().is_empty()),
+        Some(value) if value.is_protected() => (String::new(), true),
         Some(value) => (value.get().clone(), false),
         None => (String::new(), false),
     }

@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use common::*;
 use kdbx::db::{Value, fields};
-use vault::{Credentials, EntryId, Filter, Vault};
+use vault::{Credentials, EntryId, Filter, StandardField, Vault};
 
 const PASSWORD: &str = "search-test";
 
@@ -576,20 +576,130 @@ fn no_secret_of_any_sample_is_found() {
             })
             .map(|t| t.to_lowercase())
             .collect();
+        // A search splits on whitespace, so a multi-word secret is checked word by word. Words
+        // shorter than 4 characters are skipped: they would match real field text by accident
+        // ("the", "and", a short number), which says nothing about a leak.
         for secret in secrets_of(&path) {
-            let single_line = !secret.contains(char::is_whitespace);
-            if !single_line
-                || searchable
-                    .iter()
-                    .any(|t| t.contains(&secret.to_lowercase()))
-            {
-                continue;
+            let words: Vec<&str> = if secret.contains(char::is_whitespace) {
+                secret
+                    .split_whitespace()
+                    .filter(|w| w.chars().count() >= 4)
+                    .collect()
+            } else {
+                vec![secret.as_str()]
+            };
+            for word in words {
+                if searchable.iter().any(|t| t.contains(&word.to_lowercase())) {
+                    continue;
+                }
+                assert!(
+                    vault.search(word).is_empty(),
+                    "{name}: a secret ({} chars) is searchable",
+                    word.chars().count()
+                );
             }
-            assert!(
-                vault.search(&secret).is_empty(),
-                "{name}: a secret ({} chars) is searchable",
-                secret.chars().count()
-            );
         }
     }
+}
+
+#[test]
+fn an_empty_protected_standard_field_is_not_searched_either() {
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        let mut e = root.add_entry();
+        e.set_unprotected(fields::TITLE, "Subject");
+        e.set_protected(fields::USERNAME, "");
+        e.set_protected(fields::NOTES, "");
+        e.set_protected(fields::URL, "");
+    });
+    assert_eq!(found(&vault, "subject"), 1);
+    // Hidden whether or not they are empty, and nothing of them is in the index.
+    assert_eq!(
+        vault.search("subject")[0].hidden,
+        [StandardField::UserName, StandardField::Url]
+    );
+}
+
+#[test]
+fn a_turkish_dotted_capital_i_is_found_with_a_plain_i() {
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        for title in [
+            "İstanbul trip",
+            "İSTANBUL two",
+            "i\u{307}stanbul three",
+            "Istanbul four",
+        ] {
+            let mut e = root.add_entry();
+            e.set_unprotected(fields::TITLE, title);
+        }
+    });
+    // All four, in every spelling of the query (the plain `Istanbul` matches `istanbul` too).
+    for query in [
+        "istanbul",
+        "ISTANBUL",
+        "İstanbul",
+        "İSTANBUL",
+        "i\u{307}stanbul",
+    ] {
+        assert_eq!(found(&vault, query), 4, "{query}");
+    }
+    // The title rank still holds: the term is in each title.
+    assert_eq!(found(&vault, "trip"), 1);
+    let hits = vault.search("stanbul trip");
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].title, "İstanbul trip");
+}
+
+#[test]
+fn a_dot_above_is_dropped_only_after_an_i() {
+    let vault = one(|e| {
+        e.set_unprotected(fields::NOTES, "e\u{307}x");
+    });
+    assert_eq!(found(&vault, "e\u{307}x"), 1);
+    assert_eq!(found(&vault, "ex"), 0, "the dot after `e` stays");
+}
+
+#[test]
+fn repeated_terms_count_once_and_the_query_is_capped() {
+    let words: Vec<String> = (0..32).map(|i| format!("t{i}")).collect();
+    let vault = one(|e| {
+        e.set_unprotected(fields::NOTES, words.join(" "));
+    });
+    assert_eq!(found(&vault, "t1 T1 t1 t2"), 1, "repeats are one term");
+
+    // The first 32 distinct terms are used...
+    let first_31 = words[..31].join(" ");
+    assert_eq!(found(&vault, &format!("{first_31} nomatch")), 0);
+    // ...and the ones after them are ignored.
+    assert_eq!(found(&vault, &format!("{} nomatch", words.join(" "))), 1);
+    // Repeats do not use up the 32.
+    let repeats = "t0 T0 ".repeat(40);
+    assert_eq!(
+        found(
+            &vault,
+            &format!("{repeats}{} nomatch", words[1..].join(" "))
+        ),
+        1
+    );
+    assert_eq!(
+        found(&vault, &format!("{repeats}{first_31} nomatch")),
+        0,
+        "31 distinct terms plus `nomatch` is 32"
+    );
+}
+
+#[test]
+fn a_long_term_is_cut_at_256_characters() {
+    let long = "é".repeat(300);
+    let vault = one(|e| {
+        e.set_unprotected(fields::NOTES, "é".repeat(256));
+    });
+    // The term is cut to its first 256 characters, which the notes hold; no panic on the
+    // multi-byte boundary.
+    assert_eq!(found(&vault, &long), 1);
+    let vault = one(|e| {
+        e.set_unprotected(fields::NOTES, "é".repeat(255));
+    });
+    assert_eq!(found(&vault, &long), 0);
 }

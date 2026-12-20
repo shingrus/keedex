@@ -104,9 +104,9 @@ pub struct EntrySummary {
     pub title: String,
     pub username: String,
     pub url: String,
-    /// Among Title, UserName and URL, the ones the file marks as protected and that hold a
-    /// value. They are returned as empty strings: the vault does not show protected values
-    /// outside the controlled paths that come later.
+    /// Among Title, UserName and URL, the ones the file marks as protected, empty or not.
+    /// They are returned as empty strings: the vault does not show protected values outside
+    /// the controlled paths that come later.
     pub hidden: Vec<StandardField>,
     /// The entry's tags in file order, trimmed, with empty ones and case-insensitive
     /// duplicates left out (the first spelling stays).
@@ -115,6 +115,7 @@ pub struct EntrySummary {
     /// The entry has a one-time password configuration, valid or not: exactly when
     /// `Vault::totp` does not return `Ok(None)` (see `TotpConfig::from_fields` for the field
     /// names and the order they are consulted in). An empty `otp` field is no configuration.
+    /// Only the presence of the fields is checked; no secret is decoded to compute this.
     pub has_totp: bool,
     pub has_attachments: bool,
     pub modified: Option<i64>,
@@ -158,7 +159,7 @@ pub struct EntryView {
     pub summary: EntrySummary,
     /// Empty when `notes_hidden`.
     pub notes: String,
-    /// The notes are protected in the file and were returned empty.
+    /// The notes are protected in the file (empty or not) and were returned empty.
     pub notes_hidden: bool,
     /// Custom fields in the order of the file.
     pub fields: Vec<FieldView>,

@@ -46,6 +46,18 @@ pub enum KdfLimit {
     AesRounds { max: u64 },
 }
 
+impl KdfRequest {
+    /// Whether the key derivation can be run at all, whatever the limits are. False for Argon2
+    /// with 4 TiB of memory or more, or more than `u32::MAX` passes: such a database can never
+    /// be opened, and [`Vault::open`](crate::Vault::open) says so with
+    /// [`Error::UnsupportedKdf`](crate::Error) rather than with a limit that could be raised.
+    /// Every AES-KDF request, and every Argon2 request below those numbers, is runnable (it may
+    /// still be [too expensive](crate::Error) for the default options).
+    pub fn is_runnable(&self) -> bool {
+        kdbx::KdfRequest::from(*self).is_runnable()
+    }
+}
+
 impl From<kdbx::KdfRequest> for KdfRequest {
     fn from(request: kdbx::KdfRequest) -> Self {
         match request {
@@ -150,6 +162,11 @@ pub struct OpenOptions {
     /// The most rounds an AES-KDF key derivation may do. Default 500 million.
     pub max_aes_rounds: u64,
     /// The most data, in bytes, that decompressing the database may produce. Default 1 GiB.
+    ///
+    /// Checked when opening only. A database that grows past it afterwards (or a KDBX 3 file
+    /// that is upgraded when saved, which moves its attachments into the counted payload)
+    /// saves without complaint, and then needs this limit raised to open again. Safe saving
+    /// will verify that later.
     pub max_decompressed_bytes: u64,
     /// How deeply groups may be nested, the root group being level 1. Default 128.
     pub max_group_depth: u32,
@@ -229,6 +246,19 @@ impl From<&OpenOptions> for kdbx::OpenLimits {
 /// What the database in `data` asks for in key derivation, read from its header. No credentials
 /// are needed and nothing is derived, so it is instant whatever the file asks for. Nothing is
 /// verified: a damaged header gives [`Error::InvalidFile`](crate::Error) or whatever it says.
+///
+/// A request that cannot be run at all is returned like any other (see
+/// [`KdfRequest::is_runnable`]), so that a shell can show it.
 pub fn kdf_request(data: &[u8]) -> Result<KdfRequest> {
     Ok(kdbx::kdf_request(data)?.into())
+}
+
+/// [`kdf_request`] for the file at `path`: reads the file (a failure is [`Error::Io`](crate::Error)).
+pub fn kdf_request_of_file(path: impl AsRef<std::path::Path>) -> Result<KdfRequest> {
+    let path = path.as_ref();
+    let data = std::fs::read(path).map_err(|source| crate::error::Error::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    kdf_request(&data)
 }

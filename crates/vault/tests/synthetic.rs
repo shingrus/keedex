@@ -57,11 +57,13 @@ fn protected_standard_fields_are_blanked_and_flagged() {
         e.set_protected(fields::NOTES, "hidden notes");
         e.set_protected(fields::PASSWORD, "hidden-password");
 
-        // Protected but empty: nothing is hidden, so nothing is flagged.
+        // Protected but empty: hidden all the same, so an empty protected field cannot be told
+        // from a full one.
         let mut root = db.root_mut();
         let mut empty = root.add_entry();
         empty.set_unprotected(fields::TITLE, "Empty protected");
         empty.set_protected(fields::USERNAME, "");
+        empty.set_protected(fields::NOTES, "");
     });
     let list = vault.entries(Filter::All);
     let hidden = &list[0];
@@ -83,8 +85,9 @@ fn protected_standard_fields_are_blanked_and_flagged() {
         assert!(!printed.contains(secret), "{secret}");
     }
 
-    assert!(list[1].hidden.is_empty());
-    assert!(!vault.entry(list[1].id).unwrap().notes_hidden);
+    assert_eq!(list[1].hidden, [StandardField::UserName]);
+    assert_eq!(list[1].username, "");
+    assert!(vault.entry(list[1].id).unwrap().notes_hidden);
 }
 
 #[test]

@@ -149,6 +149,30 @@ pub enum KdfRequest {
 }
 
 impl KdfRequest {
+    /// Whether the key derivation can be run at all, whatever the limits are.
+    ///
+    /// Argon2 takes its memory as a count of KiB and its passes as a count, both 32 bits wide:
+    /// a request for 4 TiB of memory or more, or for more than `u32::MAX` passes, can never be
+    /// opened (nor written). AES-KDF and every other request can be run, however expensive.
+    /// This is the same rule `keepass` applies (it reports it as
+    /// `KdfLimit::Argon2UnsupportedMemory` or `Argon2UnsupportedIterations`, after the limits
+    /// that can be raised); checking the request itself puts it before them.
+    pub fn is_runnable(&self) -> bool {
+        match *self {
+            Self::Aes { .. } => true,
+            Self::Argon2d {
+                memory_bytes,
+                iterations,
+                ..
+            }
+            | Self::Argon2id {
+                memory_bytes,
+                iterations,
+                ..
+            } => u32::try_from(memory_bytes / 1024).is_ok() && u32::try_from(iterations).is_ok(),
+        }
+    }
+
     /// `None` for a key derivation this crate does not know about.
     pub(crate) fn from_config(config: &KdfConfig) -> Option<Self> {
         match config {
@@ -181,15 +205,23 @@ impl KdfRequest {
 impl fmt::Display for KdfRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Aes { rounds } => write!(f, "AES-KDF with {rounds} rounds"),
+            Self::Aes { rounds } => {
+                write!(
+                    f,
+                    "AES-KDF with {rounds} {}",
+                    plural(*rounds, "round", "rounds")
+                )
+            }
             Self::Argon2d {
                 memory_bytes,
                 iterations,
                 parallelism,
             } => write!(
                 f,
-                "Argon2d with {} of memory, {iterations} passes and {parallelism} lanes",
-                format_bytes(*memory_bytes)
+                "Argon2d with {} of memory, {iterations} {} and {parallelism} {}",
+                format_bytes(*memory_bytes),
+                plural(*iterations, "pass", "passes"),
+                plural(u64::from(*parallelism), "lane", "lanes"),
             ),
             Self::Argon2id {
                 memory_bytes,
@@ -197,22 +229,52 @@ impl fmt::Display for KdfRequest {
                 parallelism,
             } => write!(
                 f,
-                "Argon2id with {} of memory, {iterations} passes and {parallelism} lanes",
-                format_bytes(*memory_bytes)
+                "Argon2id with {} of memory, {iterations} {} and {parallelism} {}",
+                format_bytes(*memory_bytes),
+                plural(*iterations, "pass", "passes"),
+                plural(u64::from(*parallelism), "lane", "lanes"),
             ),
         }
     }
 }
 
-/// `2 GiB`, `64 MiB`, `100 KiB` when exact, otherwise `n bytes`.
+/// The singular for exactly one, the plural otherwise.
+fn plural(count: u64, one: &'static str, many: &'static str) -> &'static str {
+    if count == 1 { one } else { many }
+}
+
+/// A size for people: `1 byte`, `512 bytes`, `100 KiB`, `64 MiB`, `1.5 GiB`, `8 TiB`.
+///
+/// The largest unit (KiB to TiB) that the size reaches is used. A whole number of the unit is
+/// written as it is; anything else is rounded to one decimal (`1.5 GiB`, `1.4 GiB` for 1.37 GiB,
+/// and a size a few bytes over a whole unit reads as that unit), so a size is never spelled as
+/// a huge count of a smaller unit. Below 1 KiB it is a count of bytes.
 pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: [(&str, u64); 3] = [("GiB", 1 << 30), ("MiB", 1 << 20), ("KiB", 1 << 10)];
-    for (name, size) in UNITS {
-        if bytes >= size && bytes.is_multiple_of(size) {
-            return format!("{} {name}", bytes / size);
-        }
+    const UNITS: [(&str, u64); 4] = [
+        ("KiB", 1 << 10),
+        ("MiB", 1 << 20),
+        ("GiB", 1 << 30),
+        ("TiB", 1 << 40),
+    ];
+    if bytes < UNITS[0].1 {
+        return format!("{bytes} {}", plural(bytes, "byte", "bytes"));
     }
-    format!("{bytes} bytes")
+    // The largest unit the size reaches; rounding 1023.96 MiB to 1024.0 moves it up one unit.
+    let mut index = UNITS
+        .iter()
+        .rposition(|&(_, size)| bytes >= size)
+        .unwrap_or(0);
+    let tenths = |size: u64| (u128::from(bytes) * 10 + u128::from(size) / 2) / u128::from(size);
+    while index + 1 < UNITS.len() && tenths(UNITS[index].1) >= 10 * 1024 {
+        index += 1;
+    }
+    let (name, size) = UNITS[index];
+    let tenths = tenths(size);
+    if tenths % 10 == 0 {
+        format!("{} {name}", tenths / 10)
+    } else {
+        format!("{}.{} {name}", tenths / 10, tenths % 10)
+    }
 }
 
 /// Which key-derivation limit a file exceeds, with the value of the limit.
@@ -248,11 +310,169 @@ impl fmt::Display for KdfLimit {
             Self::Argon2Memory { max_bytes } => {
                 write!(f, "memory limit of {}", format_bytes(*max_bytes))
             }
-            Self::Argon2Parallelism { max } => write!(f, "limit of {max} lanes"),
+            Self::Argon2Parallelism { max } => {
+                write!(
+                    f,
+                    "limit of {max} {}",
+                    plural(u64::from(*max), "lane", "lanes")
+                )
+            }
             Self::Argon2Work { max } => {
                 write!(f, "work limit of {max} (memory in KiB times passes)")
             }
-            Self::AesRounds { max } => write!(f, "limit of {max} rounds"),
+            Self::AesRounds { max } => {
+                write!(f, "limit of {max} {}", plural(*max, "round", "rounds"))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use keepass::config::DatabaseConfig;
+    use keepass::limits::KdfLimits;
+
+    const KIB: u64 = 1 << 10;
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    const TIB: u64 = 1 << 40;
+
+    #[test]
+    fn sizes_use_the_largest_unit_and_at_most_one_decimal() {
+        for (bytes, shown) in [
+            (0, "0 bytes"),
+            (1, "1 byte"),
+            (2, "2 bytes"),
+            (1023, "1023 bytes"),
+            (KIB, "1 KiB"),
+            (100 * KIB, "100 KiB"),
+            (KIB + KIB / 2, "1.5 KiB"),
+            (MIB, "1 MiB"),
+            (64 * MIB, "64 MiB"),
+            (1536 * MIB, "1.5 GiB"),
+            (GIB, "1 GiB"),
+            (2 * GIB, "2 GiB"),
+            (GIB + GIB / 4, "1.3 GiB"),
+            (1000 * MIB, "1000 MiB"),
+            (TIB, "1 TiB"),
+            (8 * TIB, "8 TiB"),
+            (TIB + TIB / 2, "1.5 TiB"),
+            (1024 * TIB, "1024 TiB"),
+            (u64::MAX, "16777216 TiB"),
+        ] {
+            assert_eq!(format_bytes(bytes), shown, "{bytes}");
+        }
+        // Not a huge count of a smaller unit, and never a rounded-up "1024.0" of the unit below.
+        assert_eq!(format_bytes(MIB + 1), "1 MiB");
+        assert_eq!(format_bytes(GIB - 1), "1 GiB");
+        assert_eq!(format_bytes(GIB - 10 * KIB), "1 GiB");
+        assert_eq!(format_bytes(GIB - 100 * KIB), "1023.9 MiB");
+        assert_eq!(format_bytes(903 * MIB + 819 * KIB), "903.8 MiB");
+    }
+
+    #[test]
+    fn counts_are_singular_for_one() {
+        let argon = |iterations, parallelism| KdfRequest::Argon2id {
+            memory_bytes: MIB,
+            iterations,
+            parallelism,
+        };
+        assert_eq!(
+            argon(1, 1).to_string(),
+            "Argon2id with 1 MiB of memory, 1 pass and 1 lane"
+        );
+        assert_eq!(
+            argon(2, 3).to_string(),
+            "Argon2id with 1 MiB of memory, 2 passes and 3 lanes"
+        );
+        assert_eq!(
+            KdfRequest::Aes { rounds: 1 }.to_string(),
+            "AES-KDF with 1 round"
+        );
+        assert_eq!(
+            KdfRequest::Aes { rounds: 6000 }.to_string(),
+            "AES-KDF with 6000 rounds"
+        );
+        assert_eq!(
+            KdfLimit::Argon2Parallelism { max: 1 }.to_string(),
+            "limit of 1 lane"
+        );
+        assert_eq!(
+            KdfLimit::Argon2Parallelism { max: 64 }.to_string(),
+            "limit of 64 lanes"
+        );
+        assert_eq!(
+            KdfLimit::AesRounds { max: 1 }.to_string(),
+            "limit of 1 round"
+        );
+    }
+
+    fn argon2(memory: u64, iterations: u64) -> KdfRequest {
+        KdfRequest::Argon2d {
+            memory_bytes: memory,
+            iterations,
+            parallelism: 1,
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_run_is_told_by_the_request() {
+        let limit = (u64::from(u32::MAX) + 1) * 1024; // 4 TiB
+        assert!(KdfRequest::Aes { rounds: u64::MAX }.is_runnable());
+        assert!(argon2(GIB, 3).is_runnable());
+        assert!(argon2(limit - 1, 3).is_runnable());
+        assert!(!argon2(limit, 3).is_runnable());
+        assert!(!argon2(8 * TIB, 3).is_runnable());
+        assert!(argon2(MIB, u64::from(u32::MAX)).is_runnable());
+        assert!(!argon2(MIB, u64::from(u32::MAX) + 1).is_runnable());
+        assert!(!argon2(MIB, 1 << 33).is_runnable());
+        let id = KdfRequest::Argon2id {
+            memory_bytes: 8 * TIB,
+            iterations: 1,
+            parallelism: 1,
+        };
+        assert!(!id.is_runnable());
+    }
+
+    #[test]
+    fn is_runnable_agrees_with_what_keepass_cannot_run() {
+        let limit = (u64::from(u32::MAX) + 1) * 1024;
+        for memory in [
+            0,
+            KIB,
+            GIB,
+            limit - 1024,
+            limit - 1,
+            limit,
+            limit + 1023,
+            8 * TIB,
+        ] {
+            for iterations in [0, 1, u64::from(u32::MAX), u64::from(u32::MAX) + 1, 1 << 33] {
+                let mut config = DatabaseConfig::default().kdf_config;
+                if let KdfConfig::Argon2 {
+                    iterations: i,
+                    memory: m,
+                    ..
+                }
+                | KdfConfig::Argon2id {
+                    iterations: i,
+                    memory: m,
+                    ..
+                } = &mut config
+                {
+                    *i = iterations;
+                    *m = memory;
+                } else {
+                    panic!("the default is an Argon2 variant");
+                }
+                let request = KdfRequest::from_config(&config).unwrap();
+                assert_eq!(
+                    request.is_runnable(),
+                    KdfLimits::unlimited().check(&config).is_ok(),
+                    "{memory} bytes, {iterations} passes"
+                );
+            }
         }
     }
 }

@@ -13,8 +13,17 @@
 //! versions. Searching for a secret therefore finds nothing, which also means a search cannot be
 //! used to find out which entry holds it.
 //!
+//! # Memory
+//!
+//! The index holds lowercased copies of the user names, URLs, notes, tags, custom field names
+//! and unprotected custom field values. These copies are not wiped. The database holds the same
+//! values, also unwiped (see [`Vault::lock`]), so the index adds no kind of data to what is
+//! already in memory, only a second copy of it. The index is dropped with the vault, and
+//! whenever the database changes.
+//!
 //! Text is compared after Unicode lowercasing (and with the Greek final sigma folded into the
-//! plain one, because lowercasing a half-typed word would otherwise pick the wrong form). Text
+//! plain one, because lowercasing a half-typed word would otherwise pick the wrong form, and a
+//! combining dot above after `i` dropped, so that `İ` matches `i`). Text
 //! is not normalised to NFC: that needs a normalisation crate, which `vault` does not depend on,
 //! so a precomposed `é` and `e` plus a combining accent do not match each other.
 
@@ -93,14 +102,50 @@ impl Index {
     }
 }
 
-/// Lowercase for comparison: Unicode lowercasing, and the final sigma `ς` as `σ`.
+/// Lowercase for comparison: Unicode lowercasing, the final sigma `ς` as `σ`, and a combining
+/// dot above (U+0307) dropped when it directly follows an `i`. The last one is what lowercasing
+/// `İ` (Turkish capital dotted I) leaves behind (`i` plus U+0307), so `istanbul` finds
+/// "İstanbul", "İSTANBUL" and the decomposed "i̇stanbul" alike.
 fn fold(text: &str) -> String {
-    let lower = text.to_lowercase();
-    if lower.contains('ς') {
-        lower.replace('ς', "σ")
-    } else {
-        lower
+    let mut out = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        match c {
+            'ς' => out.push('σ'),
+            '\u{307}' if out.ends_with('i') => {}
+            c => out.push(c),
+        }
     }
+    out
+}
+
+/// The most distinct terms a query may have; later ones are ignored.
+const MAX_QUERY_TERMS: usize = 32;
+/// The most characters a term may have; a longer one is cut at a character boundary.
+const MAX_TERM_CHARS: usize = 256;
+
+/// The folded, distinct terms of a query, capped at [`MAX_QUERY_TERMS`] terms of at most
+/// [`MAX_TERM_CHARS`] characters each.
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for word in query.split_whitespace() {
+        if terms.len() == MAX_QUERY_TERMS {
+            break;
+        }
+        // Cut the raw word first so that an enormous term is never folded whole, then the
+        // folded one (lowercasing can make a character into two).
+        let raw = word
+            .char_indices()
+            .nth(MAX_TERM_CHARS)
+            .map_or(word, |(end, _)| &word[..end]);
+        let mut term = fold(raw);
+        if let Some((end, _)) = term.char_indices().nth(MAX_TERM_CHARS) {
+            term.truncate(end);
+        }
+        if !term.is_empty() && !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    terms
 }
 
 /// The value of a field that the file does not protect.
@@ -149,10 +194,13 @@ impl Vault {
     /// off are left out. A group's setting is its own `EnableSearching` if it has one, else its
     /// parent's; the root defaults to on (the same rule as `GroupView::searchable`).
     ///
+    /// A query is limited to 32 distinct terms (repeated terms count once, later ones are
+    /// ignored) of at most 256 characters each (a longer term is cut at a character boundary).
+    ///
     /// Entries whose title contains a term come first; within that, results are ordered by
     /// title (ignoring case) and then by id, so the order is the same on every call.
     pub fn search(&self, query: &str) -> Vec<EntrySummary> {
-        let terms: Vec<String> = query.split_whitespace().map(fold).collect();
+        let terms = query_terms(query);
         if terms.is_empty() {
             return Vec::new();
         }
@@ -161,7 +209,7 @@ impl Vault {
             .find(&terms)
             .into_iter()
             .filter_map(|id| {
-                let entry = self.db.entry(id.to_kdbx())?;
+                let entry = self.db().entry(id.to_kdbx())?;
                 let group = entry.parent();
                 Some(summarize(
                     &entry,
@@ -183,9 +231,9 @@ impl Vault {
         let bin = self.bin_id();
         let mut entries = Vec::new();
         // Each group with the search setting it inherits; the root inherits "on".
-        let mut stack = vec![(self.db.root().id(), true)];
+        let mut stack = vec![(self.db().root().id(), true)];
         while let Some((group_id, inherited)) = stack.pop() {
-            let Some(group) = self.db.group(group_id) else {
+            let Some(group) = self.db().group(group_id) else {
                 continue;
             };
             let enabled = group.enable_searching.unwrap_or(inherited);
@@ -212,7 +260,7 @@ mod tests {
     }
 
     fn terms(query: &str) -> Vec<String> {
-        query.split_whitespace().map(fold).collect()
+        query_terms(query)
     }
 
     fn index(entries: &[(u128, &str, &[&str])]) -> Index {
@@ -234,6 +282,45 @@ mod tests {
         assert_eq!(fold("οδος"), "οδοσ");
         assert_eq!(fold("ΟΔΟΣΕ"), "οδοσε");
         assert_eq!(fold(""), "");
+    }
+
+    #[test]
+    fn fold_drops_a_dot_above_after_i_only() {
+        assert_eq!(fold("İstanbul"), "istanbul");
+        assert_eq!(fold("İSTANBUL"), "istanbul");
+        assert_eq!(fold("i\u{307}stanbul"), "istanbul");
+        assert_eq!(fold("I\u{307}"), "i");
+        // Only directly after an `i`; a dot after another letter stays.
+        assert_eq!(fold("e\u{307}"), "e\u{307}");
+        assert_eq!(fold("\u{307}"), "\u{307}");
+        assert_eq!(fold("i\u{301}\u{307}"), "i\u{301}\u{307}");
+    }
+
+    #[test]
+    fn title_len_is_measured_after_folding() {
+        let entry = Indexed::new(id(1), "İstanbul", ["x".to_string()]);
+        assert_eq!(entry.title(), "istanbul");
+        assert_eq!(entry.text, "istanbul\nx");
+    }
+
+    #[test]
+    fn query_terms_are_distinct_capped_and_cut_on_char_boundaries() {
+        assert_eq!(query_terms("a A b  a\tB"), ["a", "b"]);
+        assert!(query_terms("  \n").is_empty());
+
+        let many: Vec<String> = (0..40).map(|i| format!("w{i}")).collect();
+        let terms = query_terms(&many.join(" "));
+        assert_eq!(terms.len(), 32);
+        assert_eq!(terms[31], "w31");
+
+        let long = "ü".repeat(300);
+        let terms = query_terms(&long);
+        assert_eq!(terms.len(), 1);
+        assert_eq!(terms[0].chars().count(), 256);
+        // Two long terms that differ only after the cut are the same term.
+        let a = format!("{}a", "x".repeat(256));
+        let b = format!("{}b", "x".repeat(256));
+        assert_eq!(query_terms(&format!("{a} {b}")).len(), 1);
     }
 
     #[test]
@@ -285,6 +372,22 @@ mod tests {
         assert!(vault.search.0.get().is_none(), "add_entry invalidates");
         assert_eq!(vault.search("one").len(), 2);
         vault.invalidate_search();
+        assert!(vault.search.0.get().is_none());
+    }
+
+    #[test]
+    fn db_mut_marks_dirty_and_drops_the_index() {
+        let credentials = kdbx::Credentials::password("x");
+        let bytes = Vault::create(&credentials, "Db")
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        let mut vault = Vault::from_bytes(&bytes, &credentials).unwrap();
+        assert!(!vault.is_dirty());
+        assert!(vault.search("x").is_empty());
+        assert!(vault.search.0.get().is_some());
+        let _ = vault.db_mut();
+        assert!(vault.is_dirty());
         assert!(vault.search.0.get().is_none());
     }
 

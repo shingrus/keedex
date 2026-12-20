@@ -45,6 +45,7 @@ const HOTP_DESCRIPTION: &str = "HOTP (counter-based)";
 /// Why a one-time password could not be set up or computed. No variant holds text from a field:
 /// a secret pasted into the wrong place never ends up in an error message or a log.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum TotpError {
     #[error("the secret is not valid base32")]
     InvalidBase32,
@@ -54,7 +55,7 @@ pub enum TotpError {
     InvalidBase64,
     #[error("the secret is empty")]
     EmptySecret,
-    #[error("the one-time password URI has no secret")]
+    #[error("the one-time password configuration has no secret")]
     MissingSecret,
     #[error("digits must be between 1 and 10")]
     InvalidDigits,
@@ -73,6 +74,7 @@ pub enum TotpError {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Algorithm {
     Sha1,
     Sha256,
@@ -80,6 +82,7 @@ pub enum Algorithm {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Encoding {
     /// Decimal digits, zero-padded.
     Standard,
@@ -113,13 +116,24 @@ impl fmt::Debug for TotpConfig {
     }
 }
 
-/// A code and how long it stays valid.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A code and how long it stays valid. The code is held in a buffer that is wiped on drop, and
+/// `Debug` never prints it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct TotpCode {
-    code: String,
+    code: Zeroizing<String>,
     digits: u32,
     period: u64,
     seconds_remaining: u64,
+}
+
+impl fmt::Debug for TotpCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpCode")
+            .field("code", &"***")
+            .field("period", &self.period)
+            .field("seconds_remaining", &self.seconds_remaining)
+            .finish()
+    }
 }
 
 impl TotpCode {
@@ -193,8 +207,25 @@ impl TotpConfig {
         self.encoding
     }
 
+    /// Whether [`TotpConfig::from_fields`] would return `Ok(Some(_))` or `Err(_)` for these
+    /// fields, that is, whether the entry has a one-time password configuration, valid or not.
+    /// It follows the same field precedence but only looks at which fields are present: nothing
+    /// is decoded, validated or copied, so it is cheap enough to run for every entry of a list.
+    pub fn is_configured<'a>(lookup: impl Fn(&str) -> Option<&'a str>) -> bool {
+        let present = |name: &str| lookup(name).is_some_and(|v| !v.trim().is_empty());
+        // `TOTP Settings` counts even when blank, as in `from_fields`.
+        lookup("TOTP Settings").is_some()
+            || present("otp")
+            || present("TimeOtp-Secret-Base32")
+            || present("TimeOtp-Secret-Hex")
+            || present("TimeOtp-Secret-Base64")
+            || present("TimeOtp-Secret")
+            || present("TOTP Seed")
+    }
+
     /// Read the configuration from an entry's fields. `lookup` returns a field's value by its
-    /// exact name. `Ok(None)` when the entry has no one-time password fields.
+    /// exact name. `Ok(None)` when the entry has no one-time password fields; see
+    /// [`TotpConfig::is_configured`] for the cheap check of the same thing.
     pub fn from_fields<'a>(
         lookup: impl Fn(&str) -> Option<&'a str>,
     ) -> Result<Option<Self>, TotpError> {
@@ -272,7 +303,7 @@ impl TotpConfig {
             }
         };
         TotpCode {
-            code,
+            code: Zeroizing::new(code),
             digits: self.digits,
             period: self.period,
             seconds_remaining: self.period - unix_seconds % self.period,
@@ -702,7 +733,7 @@ mod tests {
         for (seed, algorithm, expected) in table {
             let c = cfg(seed, algorithm, 8);
             for (t, want) in times.iter().zip(expected) {
-                assert_eq!(c.code_at(*t).code, want, "{algorithm:?} at {t}");
+                assert_eq!(c.code_at(*t).code(), want, "{algorithm:?} at {t}");
             }
         }
     }
@@ -746,9 +777,9 @@ mod tests {
         assert_eq!(c.period, 30);
         assert_eq!(c.algorithm, Algorithm::Sha1);
         // RFC 6238 SHA-1 seed at t=59: the 8-digit code 94287082 ends in the 6-digit 287082.
-        assert_eq!(c.code_at(59).code, "287082");
+        assert_eq!(c.code_at(59).code(), "287082");
         // A leading zero is kept: t=1111111109 gives 07081804 in 8 digits, 081804 in 6.
-        assert_eq!(c.code_at(1_111_111_109).code, "081804");
+        assert_eq!(c.code_at(1_111_111_109).code(), "081804");
     }
 
     fn fields(pairs: &[(&str, &str)]) -> HashMap<String, String> {
@@ -820,7 +851,7 @@ mod tests {
         assert_eq!(c.digits, 5);
         // Independent derivation (python): counter 1, SHA-1, RFC seed.
         let code = c.code_at(59);
-        assert_eq!(code.code, "PV9M4");
+        assert_eq!(code.code(), "PV9M4");
         assert_eq!(code.digits, 5);
     }
 
@@ -835,7 +866,8 @@ mod tests {
         )
         .unwrap();
         for t in (0..3000).step_by(30) {
-            let code = c.code_at(t).code;
+            let code = c.code_at(t);
+            let code = code.code();
             assert_eq!(code.len(), 5);
             assert!(code.bytes().all(|b| STEAM_ALPHABET.contains(&b)), "{code}");
         }
@@ -1634,7 +1666,13 @@ mod tests {
                     .position(|n| *n == name)
                     .and_then(|i| values[i].as_deref())
             };
-            if let Ok(Some(config)) = TotpConfig::from_fields(lookup) {
+            let parsed = TotpConfig::from_fields(lookup);
+            assert_eq!(
+                TotpConfig::is_configured(lookup),
+                !matches!(parsed, Ok(None)),
+                "{values:?}"
+            );
+            if let Ok(Some(config)) = parsed {
                 produced += 1;
                 let code = config.code_at(rng.next());
                 assert!(code.seconds_remaining() >= 1);
@@ -1644,5 +1682,58 @@ mod tests {
         }
         // The loop reaches the success paths too, not only the errors.
         assert!(produced > 100, "only {produced} configurations were valid");
+    }
+
+    #[test]
+    fn is_configured_follows_from_fields_on_crafted_cases() {
+        let cases: &[(&[(&str, &str)], bool)] = &[
+            (&[], false),
+            (&[("otp", "")], false),
+            (&[("otp", "  \n")], false),
+            (&[("TOTP Settings", "")], true),
+            (&[("TOTP Settings", "30;6")], true),
+            (
+                &[("otp", "otpauth://hotp/a?secret=JBSWY3DPEHPK3PXP&counter=1")],
+                true,
+            ),
+            (&[("otp", "!!!!")], true),
+            (&[("otp", "otpauth://totp/a")], true),
+            (
+                &[("HmacOtp-Secret", "abc"), ("HmacOtp-Counter", "0")],
+                false,
+            ),
+            (&[("HmacOtp-Secret-Base32", "JBSWY3DPEHPK3PXP")], false),
+            (&[("TimeOtp-Secret-Base32", "")], false),
+            (&[("TimeOtp-Secret-Base32", "!!")], true),
+            (&[("TimeOtp-Secret-Hex", "0102")], true),
+            (&[("TimeOtp-Secret-Base64", "AQI=")], true),
+            (&[("TimeOtp-Secret", "abc")], true),
+            (&[("TimeOtp-Secret", "  ")], false),
+            (&[("TOTP Seed", "MFRGG")], true),
+            (&[("TOTP Seed", "")], false),
+            (&[("TimeOtp-Length", "8"), ("TimeOtp-Period", "30")], false),
+        ];
+        for (fields, expected) in cases {
+            let map: HashMap<String, String> = fields
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            let lookup = |k: &str| map.get(k).map(String::as_str);
+            assert_eq!(TotpConfig::is_configured(lookup), *expected, "{fields:?}");
+            assert_eq!(
+                !matches!(TotpConfig::from_fields(lookup), Ok(None)),
+                *expected,
+                "{fields:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn totp_code_debug_never_prints_the_digits() {
+        let c = cfg(SEED_SHA1, Algorithm::Sha1, 8).code_at(59);
+        assert_eq!(c.code(), "94287082");
+        let printed = format!("{c:?} {c:#?}");
+        assert!(!printed.contains("94287082"), "{printed}");
+        assert!(printed.contains("period") && printed.contains("seconds_remaining"));
     }
 }

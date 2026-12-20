@@ -6,18 +6,65 @@ use std::io::Write;
 /// Make a value from a database safe to print, and unambiguous.
 ///
 /// The one escaping scheme of the command's output: a backslash becomes `\\`; a tab, line feed
-/// and carriage return become `\t`, `\n` and `\r`; every other control character
-/// ([`char::is_control`]: C0, DEL and C1, so also the escape character that starts terminal
-/// escape sequences) and every Unicode bidirectional override or isolate (U+202A to U+202E,
-/// U+2066 to U+2069) becomes `\u{XXXX}` with the code point in upper-case hex. Everything else
-/// is kept as it is. As backslashes are escaped too, the output can be read back without
+/// and carriage return become `\t`, `\n` and `\r`; every other character for which
+/// [`is_special`] holds becomes `\u{XXXX}` with the code point in upper-case hex. Those are the
+/// control characters ([`char::is_control`]: C0, DEL and C1, so also the escape character that
+/// starts terminal escape sequences) and the characters that change how text is laid out or
+/// that cannot be seen: the bidirectional marks, embeddings, overrides and isolates (U+061C,
+/// U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069), the zero-width characters (U+200B to
+/// U+200D, U+2060, U+FEFF), the line and paragraph separators (U+2028, U+2029), the soft
+/// hyphen (U+00AD), the combining grapheme joiner (U+034F), the Mongolian vowel separator
+/// (U+180E), the invisible operators (U+2061 to U+2064), the deprecated format characters
+/// (U+206A to U+206F), the interlinear annotation marks (U+FFF9 to U+FFFB) and the tag
+/// characters (U+E0001, U+E0020 to U+E007F). Everything else is kept as it is. As backslashes are escaped too, the output can be read back without
 /// guessing, and it holds no tab or line break, so it cannot break the tab-separated columns or
 /// the lines. [`join_path`] adds `\/` for a `/` inside a name on top of this.
 pub fn escape_text(value: &str) -> String {
+    escaped(value, true)
+}
+
+/// Like [`escape_text`] but a backslash is kept as it is: for echoing back text the user typed
+/// (an entry argument in an error message), where doubling the backslashes would show something
+/// other than what was typed. Control and invisible characters are still written as escapes.
+pub fn neutralize(value: &str) -> String {
+    escaped(value, false)
+}
+
+fn escaped(value: &str, backslash: bool) -> String {
     let mut out = Vec::with_capacity(value.len());
-    escape_into(value, &mut out);
+    escape_impl(value, &mut out, backslash);
     // Only whole UTF-8 sequences and ASCII were pushed.
     String::from_utf8(out).expect("escaped text is UTF-8")
+}
+
+/// Whether [`escape_text`] writes `c` as an escape (other than the backslash, which is escaped
+/// too): control characters and invisible or text-direction characters.
+pub fn is_special(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{034F}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'
+                | '\u{2029}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
+}
+
+/// Whether `value` holds a character [`escape_text`] would escape other than the backslash
+/// itself.
+pub fn needs_escape(value: &str) -> bool {
+    value.chars().any(is_special)
 }
 
 /// The longest escape of one byte of input: `\u{9B}` for the two bytes of U+009B is 3 bytes
@@ -28,16 +75,18 @@ pub const ESCAPE_EXPANSION: usize = 6;
 /// [`escape_text`], appended to a byte buffer. Writes into the buffer without temporary
 /// strings, so a secret goes through no copy that the caller does not own.
 pub fn escape_into(value: &str, out: &mut Vec<u8>) {
+    escape_impl(value, out, true);
+}
+
+fn escape_impl(value: &str, out: &mut Vec<u8>, backslash: bool) {
     let mut utf8 = [0u8; 4];
     for c in value.chars() {
         match c {
-            '\\' => out.extend_from_slice(b"\\\\"),
+            '\\' if backslash => out.extend_from_slice(b"\\\\"),
             '\n' => out.extend_from_slice(b"\\n"),
             '\t' => out.extend_from_slice(b"\\t"),
             '\r' => out.extend_from_slice(b"\\r"),
-            c if c.is_control()
-                || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}') =>
-            {
+            c if is_special(c) => {
                 // Writing to a Vec cannot fail.
                 let _ = write!(out, "\\u{{{:X}}}", u32::from(c));
             }
@@ -61,7 +110,8 @@ pub fn join_path(names: &[String]) -> String {
 /// least one name (the empty string is the path of an entry with an empty title in the root).
 ///
 /// Accepts the escapes `\\`, `\/`, `\t`, `\n`, `\r` and `\u{HEX}` (any case, 1 to 6 digits,
-/// a valid character); anything else after a backslash is an error, as is a trailing backslash.
+/// a valid character, so every escape [`escape_text`] writes, whatever the character); anything
+/// else after a backslash is an error, as is a trailing backslash.
 pub fn parse_path(text: &str) -> Result<Vec<String>, String> {
     let mut names = vec![String::new()];
     let mut chars = text.chars();
@@ -182,9 +232,88 @@ mod tests {
         }
         // The neighbours of those ranges are not touched.
         assert_eq!(
-            escape_text("\u{2029}\u{202F}\u{2065}\u{206A}"),
-            "\u{2029}\u{202F}\u{2065}\u{206A}"
+            escape_text("\u{202F}\u{2065}\u{2070}"),
+            "\u{202F}\u{2065}\u{2070}"
         );
+    }
+
+    #[test]
+    fn escape_neutralizes_invisible_and_direction_characters() {
+        for c in [
+            '\u{200E}', '\u{200F}', '\u{061C}', '\u{2028}', '\u{2029}', '\u{200B}', '\u{200C}',
+            '\u{200D}', '\u{2060}', '\u{FEFF}',
+        ] {
+            let safe = escape_text(&format!("a{c}b"));
+            assert_eq!(safe, format!("a\\u{{{:X}}}b", u32::from(c)));
+            assert!(is_special(c) && needs_escape(&format!("a{c}b")));
+        }
+        // Their neighbours stay (hair space, word joiner's neighbours, the Arabic comma, ...).
+        let kept = "\u{200A}\u{2010}\u{2027}\u{202F}\u{205F}\u{2065}\u{2070}\u{061B}\u{061D}\u{FEFE}\u{FF00}";
+        assert_eq!(escape_text(kept), kept);
+        assert!(!needs_escape(kept));
+    }
+
+    /// Every character `is_special` adds to the controls and the older invisible ones.
+    fn more_invisible() -> Vec<char> {
+        ['\u{00AD}', '\u{034F}', '\u{180E}']
+            .into_iter()
+            .chain('\u{2061}'..='\u{2064}')
+            .chain('\u{206A}'..='\u{206F}')
+            .chain('\u{FFF9}'..='\u{FFFB}')
+            .chain(['\u{E0001}'])
+            .chain('\u{E0020}'..='\u{E007F}')
+            .collect()
+    }
+
+    #[test]
+    fn escape_neutralizes_format_and_tag_characters() {
+        let all = more_invisible();
+        assert_eq!(all.len(), 3 + 4 + 6 + 3 + 1 + 96);
+        for c in all {
+            let safe = escape_text(&format!("a{c}b"));
+            assert_eq!(safe, format!("a\\u{{{:X}}}b", u32::from(c)), "{c:?}");
+            assert!(is_special(c) && needs_escape(&format!("a{c}b")));
+            // Written back it is the same character, and the escape holds nothing special.
+            assert_eq!(parse_path(&safe).unwrap(), names(&[&format!("a{c}b")]));
+            assert!(!needs_escape(&safe));
+        }
+        // A tag-character spelling of text cannot hide in a value.
+        let hidden: String = "secret"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        assert!(
+            !escape_text(&format!("visible{hidden}"))
+                .chars()
+                .any(|c| c >= '\u{E0000}')
+        );
+        // The neighbours of the ranges stay.
+        let kept = "\u{00AC}\u{00AE}\u{034E}\u{0350}\u{180D}\u{180F}\u{2065}\u{2070}\u{FFF8}\u{FFFC}\u{E0000}\u{E0002}\u{E001F}\u{E0080}";
+        assert_eq!(escape_text(kept), kept);
+        assert!(!needs_escape(kept));
+    }
+
+    #[test]
+    fn needs_escape_ignores_the_backslash_alone() {
+        assert!(!needs_escape("a\\b"));
+        assert!(!needs_escape(""));
+        assert!(needs_escape("a\tb"));
+        assert!(needs_escape("\u{1B}"));
+        assert!(needs_escape("x\u{7F}"));
+    }
+
+    #[test]
+    fn neutralize_escapes_everything_but_the_backslash() {
+        assert_eq!(neutralize("a\\b\\n"), "a\\b\\n");
+        assert_eq!(neutralize("a\tb\nc\rd"), "a\\tb\\nc\\rd");
+        assert_eq!(
+            neutralize("\u{1B}[31m\u{202E}\u{200B}"),
+            "\\u{1B}[31m\\u{202E}\\u{200B}"
+        );
+        assert_eq!(neutralize("Mail / ünï"), "Mail / ünï");
+        // Same as `escape_text` when there is no backslash.
+        let sample = "x\u{7}y\u{FEFF}z\u{85}";
+        assert_eq!(neutralize(sample), escape_text(sample));
     }
 
     #[test]
@@ -201,11 +330,13 @@ mod tests {
                 .chars()
                 .any(char::is_control)
         );
+        assert!(!needs_escape(&join_path(&names(&["a\u{200B}b\u{FEFF}"]))));
     }
 
     #[test]
     fn escape_never_outgrows_the_reserved_expansion() {
-        let worst = "\u{7F}\u{9B}\u{202E}\u{2069}\0😀\\";
+        let worst =
+            "\u{7F}\u{9B}\u{202E}\u{2069}\u{061C}\u{FEFF}\u{200B}\u{AD}\u{E0001}\u{E007F}\0😀\\";
         let mut out = Vec::with_capacity(worst.len() * ESCAPE_EXPANSION);
         let capacity = out.capacity();
         escape_into(worst, &mut out);
@@ -234,6 +365,20 @@ mod tests {
                 "nul\0",
             ],
             &["bidi\u{202E}x", "iso\u{2066}y\u{2069}"],
+            &[
+                "marks\u{200E}\u{200F}\u{061C}",
+                "sep\u{2028}\u{2029}",
+                "zw\u{200B}\u{200C}\u{200D}\u{2060}\u{FEFF}",
+            ],
+            &[
+                "soft\u{AD}hyphen",
+                "cgj\u{34F}",
+                "mvs\u{180E}",
+                "ops\u{2061}\u{2062}\u{2063}\u{2064}",
+                "dep\u{206A}\u{206F}",
+                "annot\u{FFF9}\u{FFFA}\u{FFFB}",
+                "tag\u{E0001}\u{E0020}\u{E007F}",
+            ],
             &["日本/語", "😀 emoji", "Mail / Work"],
             &["literal \\n and \\t and \\u{41}", "x"],
         ];

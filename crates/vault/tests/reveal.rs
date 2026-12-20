@@ -4,7 +4,7 @@ mod common;
 
 use common::*;
 use kdbx::db::fields;
-use vault::{Credentials, EntryId, Error, FieldRef, Filter, StandardField, TotpError, Vault};
+use vault::{Credentials, EntryId, Error, FieldRef, Filter, TotpError, Vault};
 
 const RICH: &str = "keepassxc/xml-rich";
 const RICH_ENTRY: &str = "TOTP and custom fields";
@@ -31,17 +31,16 @@ fn text(vault: &Vault, id: EntryId, field: &FieldRef) -> String {
 fn reveals_every_standard_field_of_a_sample_entry() {
     let vault = open_sample(RICH);
     let id = entry_id(&vault, RICH_ENTRY);
-    let std = |f| FieldRef::Standard(f);
-    assert_eq!(text(&vault, id, &std(StandardField::Title)), RICH_ENTRY);
-    assert_eq!(text(&vault, id, &std(StandardField::UserName)), "tester");
+    assert_eq!(text(&vault, id, &FieldRef::Title), RICH_ENTRY);
+    assert_eq!(text(&vault, id, &FieldRef::UserName), "tester");
     assert_eq!(
-        text(&vault, id, &std(StandardField::Url)),
+        text(&vault, id, &FieldRef::Url),
         "https://login.example.com"
     );
     // Protected in the file, so the read API blanks it.
     assert!(vault.entry(id).unwrap().notes_hidden);
     assert_eq!(
-        text(&vault, id, &std(StandardField::Notes)),
+        text(&vault, id, &FieldRef::Notes),
         "Notes with <angle> & ampersand\nsecond line\ttabbed"
     );
     assert_eq!(text(&vault, id, &FieldRef::Password), "current-password");
@@ -69,8 +68,81 @@ fn reveals_protected_unprotected_and_hidden_custom_fields() {
             .unwrap()
             .is_empty()
     );
-    // Standard names work as custom names too.
-    assert_eq!(text(&vault, id, &custom("Password")), "current-password");
+}
+
+#[test]
+fn standard_names_are_not_custom_names() {
+    let vault = open_sample(RICH);
+    let id = entry_id(&vault, RICH_ENTRY);
+    // One spelling per field: `Custom` never reaches a standard field, in any case.
+    for name in [
+        "Title", "UserName", "Password", "URL", "Notes", "password", "url", "title",
+    ] {
+        assert!(
+            matches!(vault.reveal(id, &custom(name)), Err(Error::FieldNotFound)),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                vault.reveal_history(id, 0, &custom(name)),
+                Err(Error::FieldNotFound)
+            ),
+            "{name} in history"
+        );
+    }
+}
+
+#[test]
+fn a_standard_field_the_entry_does_not_have_reveals_as_empty() {
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        let mut e = root.add_entry();
+        e.set_unprotected(fields::TITLE, "bare");
+        e.set_unprotected("Custom", "x");
+    });
+    let id = vault.entries(Filter::All)[0].id;
+    for field in [
+        FieldRef::Title,
+        FieldRef::UserName,
+        FieldRef::Password,
+        FieldRef::Url,
+        FieldRef::Notes,
+    ] {
+        if field != FieldRef::Title {
+            assert!(vault.reveal(id, &field).unwrap().is_empty(), "{field:?}");
+        }
+    }
+    assert_eq!(text(&vault, id, &FieldRef::Title), "bare");
+    // A custom name that is missing is still an error.
+    assert!(matches!(
+        vault.reveal(id, &custom("Missing")),
+        Err(Error::FieldNotFound)
+    ));
+}
+
+#[test]
+fn a_standard_field_missing_from_an_old_version_reveals_as_empty() {
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        let mut e = root.add_entry();
+        e.set_unprotected(fields::TITLE, "Grown");
+        e.edit_tracking(|e| e.set_unprotected(fields::URL, "https://now.example"));
+    });
+    let id = vault.entries(Filter::All)[0].id;
+    assert_eq!(text(&vault, id, &FieldRef::Url), "https://now.example");
+    assert_eq!(vault.entry(id).unwrap().history.len(), 1);
+    let old = vault.reveal_history(id, 0, &FieldRef::Url).unwrap();
+    assert!(old.is_empty());
+    assert!(
+        vault
+            .reveal_history(id, 0, &FieldRef::Password)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        vault.reveal_history(id, 0, &custom("Missing")),
+        Err(Error::FieldNotFound)
+    ));
 }
 
 #[test]
@@ -129,7 +201,7 @@ fn errors_for_unknown_entry_field_and_history() {
     ));
     assert!(
         matches!(
-            vault.reveal(id, &custom("password")),
+            vault.reveal(id, &custom("account id")),
             Err(Error::FieldNotFound)
         ),
         "names are exact"
@@ -465,4 +537,61 @@ fn legacy_sample_entry_uses_its_settings() {
     let code = vault.totp_at(id, 59).unwrap().unwrap();
     assert_eq!((code.digits(), code.period()), (8, 30));
     assert_eq!(code.code().len(), 8);
+}
+
+#[test]
+fn has_totp_matches_totp_on_crafted_entries() {
+    let vault = build(|db| {
+        let mut add = |title: &str, pairs: &[(&str, &str)]| {
+            let mut root = db.root_mut();
+            let mut e = root.add_entry();
+            e.set_unprotected(fields::TITLE, title);
+            for (name, value) in pairs {
+                e.set_unprotected(*name, *value);
+            }
+        };
+        add("blank otp", &[("otp", " \t")]);
+        add("lone settings", &[("TOTP Settings", "30;6")]);
+        add(
+            "hotp uri",
+            &[("otp", "otpauth://hotp/x?secret=JBSWY3DPEHPK3PXP&counter=1")],
+        );
+        add("malformed secret", &[("otp", "!!!!")]);
+        add(
+            "only hmac",
+            &[
+                ("HmacOtp-Secret-Base32", "JBSWY3DPEHPK3PXP"),
+                ("HmacOtp-Counter", "0"),
+            ],
+        );
+        add("good", &[("otp", "JBSWY3DPEHPK3PXP")]);
+    });
+    let summaries = vault.entries(Filter::All);
+    for (title, expected) in [
+        ("blank otp", false),
+        ("lone settings", true),
+        ("hotp uri", true),
+        ("malformed secret", true),
+        ("only hmac", false),
+        ("good", true),
+    ] {
+        let s = summaries.iter().find(|e| e.title == title).unwrap();
+        assert_eq!(s.has_totp, expected, "{title}");
+        let result = vault.totp_at(s.id, 59);
+        assert_eq!(!matches!(result, Ok(None)), expected, "{title}");
+    }
+}
+
+#[test]
+fn the_totp_code_is_not_printed_by_debug() {
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        let mut e = root.add_entry();
+        e.set_unprotected(fields::TITLE, "d");
+        e.set_unprotected("otp", base32(RFC_SHA1));
+    });
+    let id = vault.entries(Filter::All)[0].id;
+    let code = vault.totp_at(id, 59).unwrap().unwrap();
+    let printed = format!("{code:?}");
+    assert!(!printed.contains(code.code()), "{printed}");
 }

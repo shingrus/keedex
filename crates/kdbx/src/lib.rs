@@ -148,10 +148,15 @@ pub enum Error {
     /// Groups are nested more deeply than the limit, when opening or when saving.
     #[error("groups are nested more than {limit} levels deep")]
     GroupNestingTooDeep { limit: u32 },
-    /// The key derivation settings of the database cannot be run at all (not merely expensive),
-    /// so the database was not written.
+    /// The key derivation settings of the database cannot be run at all, whatever the limits
+    /// (see [`KdfRequest::is_runnable`]): Argon2 memory of 4 TiB or more, or more than
+    /// `u32::MAX` passes. When opening, this is reported before [`Error::KdfTooExpensive`], as
+    /// raising a limit would not help; when saving, the database was not written.
     #[error("the key derivation settings cannot be used ({request})")]
     UnsupportedKdf { request: KdfRequest },
+    /// The file asks for a key derivation function this crate does not know about.
+    #[error("the key derivation function of this database is not supported")]
+    UnknownKdf,
     /// Any other failure to encrypt or write.
     #[error(transparent)]
     Save(keepass::db::DatabaseSaveError),
@@ -174,21 +179,27 @@ impl Error {
     /// bytes of a KDBX 3 payload, and any damage to a KDB file.
     ///
     /// The limits of `keepass` are checked before any key is tried, so they are never confused
-    /// with a wrong key. A key derivation that cannot be run at all (not one of the limits that
-    /// can be raised) stays [`Error::Open`], as does one of a kind this crate does not know.
+    /// with a wrong key. A key derivation that cannot be run at all is [`Error::UnsupportedKdf`]
+    /// and one of a kind this crate does not know is [`Error::UnknownKdf`].
+    ///
+    /// `keepass` checks the limits that can be raised (memory, lanes) before it checks that the
+    /// parameters fit Argon2's 32-bit counts, so an 8 TiB request would come back as a memory
+    /// limit. The request itself is checked here instead ([`KdfRequest::is_runnable`]), which
+    /// puts "cannot be used" before every "too expensive": raising a limit never helps it, and
+    /// the answer does not depend on which limits were set.
     fn from_open(error: keepass::db::DatabaseOpenError) -> Self {
         use keepass::db::DatabaseOpenError as E;
         match error {
             E::Key(DatabaseKeyError::IncorrectKey) => Error::WrongCredentials,
-            E::KdfTooExpensive { config, limit } => {
-                match (
-                    KdfRequest::from_config(&config),
-                    KdfLimit::from_fork(&limit),
-                ) {
-                    (Some(request), Some(limit)) => Error::KdfTooExpensive { request, limit },
-                    _ => Error::Open(E::KdfTooExpensive { config, limit }),
-                }
-            }
+            E::KdfTooExpensive { config, limit } => match KdfRequest::from_config(&config) {
+                None => Error::UnknownKdf,
+                Some(request) if !request.is_runnable() => Error::UnsupportedKdf { request },
+                Some(request) => match KdfLimit::from_fork(&limit) {
+                    Some(limit) => Error::KdfTooExpensive { request, limit },
+                    // A limit `keepass` has added that this crate does not know yet.
+                    None => Error::Open(E::KdfTooExpensive { config, limit }),
+                },
+            },
             E::DecompressedTooLarge { limit } => Error::DecompressedTooLarge { limit },
             E::GroupNestingTooDeep { limit } => Error::GroupNestingTooDeep {
                 limit: limits::depth_to_u32(limit),
@@ -204,9 +215,9 @@ impl Error {
             E::GroupNestingTooDeep { limit } => Error::GroupNestingTooDeep {
                 limit: limits::depth_to_u32(limit),
             },
-            E::UnsupportedKdfConfig { config, limit } => match KdfRequest::from_config(&config) {
+            E::UnsupportedKdfConfig { config, .. } => match KdfRequest::from_config(&config) {
                 Some(request) => Error::UnsupportedKdf { request },
-                None => Error::Save(E::UnsupportedKdfConfig { config, limit }),
+                None => Error::UnknownKdf,
             },
             other => Error::Save(other),
         }
@@ -218,10 +229,10 @@ impl Error {
 /// whatever it says.
 pub fn kdf_request(data: &[u8]) -> Result<KdfRequest, Error> {
     let config = Database::get_kdf_config(data).map_err(Error::Open)?;
-    // `KdfConfig` is non-exhaustive; every kind it has today is known to `KdfRequest`.
-    KdfRequest::from_config(&config).ok_or(Error::Open(
-        keepass::db::DatabaseOpenError::UnsupportedVersion,
-    ))
+    // `KdfConfig` is non-exhaustive; every kind it has today is known to `KdfRequest`. The
+    // request is returned even when it cannot be run (see `KdfRequest::is_runnable`), so that
+    // a shell can show what the file asks for.
+    KdfRequest::from_config(&config).ok_or(Error::UnknownKdf)
 }
 
 /// The format version of a file, read from its first bytes without decrypting it.

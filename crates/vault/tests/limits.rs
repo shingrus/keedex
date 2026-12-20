@@ -268,6 +268,125 @@ fn aes_rounds_over_the_limit_are_refused() {
     }
 }
 
+/// Open `data` with `options`, with the right and the wrong credentials: the answer is
+/// `UnsupportedKdf` with this request, at once, and its text is clean.
+fn assert_unsupported(what: &str, data: &[u8], options: &OpenOptions, request: KdfRequest) {
+    for credentials in [right(ARGON2), wrong(ARGON2)] {
+        let started = Instant::now();
+        let result = Vault::from_bytes_with(data, &credentials, options);
+        assert!(started.elapsed() < REFUSED_WITHIN, "{what}");
+        let Err(error) = result else {
+            panic!("{what}: opened")
+        };
+        match &error {
+            Error::UnsupportedKdf { request: r } => assert_eq!(*r, request, "{what}"),
+            other => panic!("{what}: expected UnsupportedKdf, got {other:?}"),
+        }
+        let message = error.to_string();
+        assert!(
+            message.starts_with("the key derivation settings of this database cannot be used: "),
+            "{message}"
+        );
+        assert!(
+            !message.contains("KdfConfig") && !message.contains("too expensive"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn what_argon2_cannot_run_is_unsupported_whatever_the_options() {
+    const TIB: u64 = 1024 * GIB;
+    for (what, changes, uuid, request) in [
+        ("8 TiB", vec![("M", 8 * TIB)], None, argon2d(8 * TIB, 2, 2)),
+        (
+            "4 TiB, the first size that does not fit",
+            vec![("M", 4 * TIB)],
+            None,
+            argon2d(4 * TIB, 2, 2),
+        ),
+        (
+            "2^33 passes",
+            vec![("I", 1 << 33)],
+            None,
+            argon2d(MIB, 1 << 33, 2),
+        ),
+        (
+            "both, with too many lanes as well",
+            vec![("M", 8 * TIB), ("I", 1 << 33), ("P", 1000)],
+            None,
+            argon2d(8 * TIB, 1 << 33, 1000),
+        ),
+        (
+            "Argon2id",
+            vec![("M", 8 * TIB)],
+            Some(ARGON2ID_UUID),
+            KdfRequest::Argon2id {
+                memory_bytes: 8 * TIB,
+                iterations: 2,
+                parallelism: 2,
+            },
+        ),
+    ] {
+        let data = kdbx4_with_kdf(ARGON2, &changes, uuid);
+        // The request is still readable, and says it cannot be run.
+        let read = kdf_request(&data).unwrap();
+        assert_eq!(read, request, "{what}");
+        assert!(!read.is_runnable(), "{what}");
+        // By default, and after allowing exactly what the file asks for: the same answer, not a
+        // limit that could be raised.
+        assert_unsupported(what, &data, &OpenOptions::default(), request);
+        assert_unsupported(
+            what,
+            &data,
+            &OpenOptions::default().allowing_kdf(&request),
+            request,
+        );
+        let unlimited = OpenOptions::default()
+            .with_max_kdf_memory_bytes(u64::MAX)
+            .with_max_kdf_parallelism(u32::MAX)
+            .with_max_kdf_work(u64::MAX);
+        assert_unsupported(what, &data, &unlimited, request);
+    }
+}
+
+#[test]
+fn the_largest_runnable_requests_are_still_runnable_requests() {
+    // 4 TiB less one KiB fits Argon2's count of KiB: not unsupported, just over the limits.
+    let memory = 4096 * GIB - 1024;
+    let data = kdbx4_with_kdf(ARGON2, &[("M", memory), ("I", u64::from(u32::MAX))], None);
+    assert_eq!(
+        kdf_request(&data).unwrap(),
+        argon2d(memory, u64::from(u32::MAX), 2)
+    );
+    assert!(kdf_request(&data).unwrap().is_runnable());
+    assert!(matches!(
+        Vault::from_bytes(&data, &right(ARGON2)),
+        Err(Error::KdfTooExpensive {
+            limit: KdfLimit::Argon2Memory { .. },
+            ..
+        })
+    ));
+}
+
+#[test]
+fn kdf_request_of_a_file_reads_the_file() {
+    assert_eq!(
+        vault::kdf_request_of_file(path(ARGON2)).unwrap(),
+        kdf_request(&read(ARGON2)).unwrap()
+    );
+    let error = vault::kdf_request_of_file(path("no/such/file")).unwrap_err();
+    assert!(matches!(error, Error::Io { .. }), "{error:?}");
+}
+
+#[test]
+fn is_runnable_is_true_for_every_sample() {
+    for name in [ARGON2, AES4, AES3] {
+        assert!(kdf_request(&read(name)).unwrap().is_runnable(), "{name}");
+    }
+    assert!(KdfRequest::Aes { rounds: u64::MAX }.is_runnable());
+}
+
 #[test]
 fn the_limits_are_inclusive() {
     // a limit is inclusive: a file that asks for exactly the limit is not refused (a file with a

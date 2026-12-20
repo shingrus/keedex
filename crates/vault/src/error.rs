@@ -44,6 +44,15 @@ pub enum Error {
         limit: KdfLimit,
     },
 
+    /// The key derivation settings of the database cannot be used at all, whatever
+    /// [`OpenOptions`](crate::OpenOptions) are given (see [`KdfRequest::is_runnable`]): raising a
+    /// limit does not help. When opening a file this is reported before
+    /// [`Error::KdfTooExpensive`] and before the credentials are looked at; when saving, nothing
+    /// was written. A shell can show `request`; [`kdf_request`](crate::kdf_request) still
+    /// returns it for such a file.
+    #[error("the key derivation settings of this database cannot be used: {request}")]
+    UnsupportedKdf { request: KdfRequest },
+
     /// The database holds more than `limit` bytes once decompressed, which is over
     /// [`OpenOptions::max_decompressed_bytes`](crate::OpenOptions).
     #[error("the database holds more than {} of data once decompressed", kdbx::format_bytes(*limit))]
@@ -89,11 +98,54 @@ impl From<kdbx::Error> for Error {
                 request: request.into(),
                 limit: limit.into(),
             },
+            kdbx::Error::UnsupportedKdf { request } => Error::UnsupportedKdf {
+                request: request.into(),
+            },
+            other @ kdbx::Error::UnknownKdf => Error::InvalidFile(other.to_string()),
             kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
             kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },
-            other @ (kdbx::Error::UnsupportedKdf { .. }
-            | kdbx::Error::Save(_)
-            | kdbx::Error::CannotWrite(_)) => Error::Save(other.to_string()),
+            other @ (kdbx::Error::Save(_) | kdbx::Error::CannotWrite(_)) => {
+                Error::Save(other.to_string())
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIB: u64 = 1 << 40;
+
+    #[test]
+    fn an_unrunnable_key_derivation_is_its_own_error_for_opening_and_saving() {
+        let request = kdbx::KdfRequest::Argon2id {
+            memory_bytes: 8 * TIB,
+            iterations: 2,
+            parallelism: 4,
+        };
+        // The same variant whichever way kdbx reports it; it never becomes `Save` text.
+        let error = Error::from(kdbx::Error::UnsupportedKdf { request });
+        assert!(matches!(
+            error,
+            Error::UnsupportedKdf {
+                request: KdfRequest::Argon2id {
+                    memory_bytes: 0x0800_0000_0000,
+                    iterations: 2,
+                    parallelism: 4
+                }
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "the key derivation settings of this database cannot be used: Argon2id with 8 TiB \
+             of memory, 2 passes and 4 lanes"
+        );
+    }
+
+    #[test]
+    fn an_unknown_key_derivation_is_an_invalid_file() {
+        let error = Error::from(kdbx::Error::UnknownKdf);
+        assert!(matches!(&error, Error::InvalidFile(text) if text.contains("key derivation")));
     }
 }

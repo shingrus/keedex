@@ -17,4 +17,6 @@ rpassword = "7"
 zeroize.workspace = true
 
 [dev-dependencies]
+kdbx.workspace = true
+sha2.workspace = true
 uuid.workspace = true
