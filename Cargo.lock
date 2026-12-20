@@ -861,7 +861,7 @@ dependencies = [
 [[package]]
 name = "keepass"
 version = "0.0.0-placeholder-version"
-source = "git+https://github.com/shingrus/keepass-rs?rev=2579d8b0afe089d118f7851137af508082c858f4#2579d8b0afe089d118f7851137af508082c858f4"
+source = "git+https://github.com/shingrus/keepass-rs?rev=5be7d84074ecc8a50d697ca22dc617cf96dd7642#5be7d84074ecc8a50d697ca22dc617cf96dd7642"
 dependencies = [
  "aes",
  "base64 0.23.1",

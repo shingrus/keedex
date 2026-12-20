@@ -37,7 +37,8 @@ Exit codes:
   1  any other failure
   2  usage error (bad arguments or options)
   3  wrong password or key file
-  4  the database or key file cannot be read, or is damaged
+  4  the database or key file cannot be read, is damaged, or asks for more than the safety
+     limits allow (key derivation memory or time, decompressed size, group nesting)
   5  entry, field or one-time password not found
   6  the entry path matches several entries (their IDs are printed)
 
@@ -198,7 +199,13 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let code = match &error {
             Error::NoCredentials | Error::WrongCredentials | Error::KeyFile(_) => exit::CREDENTIALS,
-            Error::Io { .. } | Error::InvalidFile(_) => exit::FILE,
+            // Refused before the password was looked at: a file that is not safe to open as it is
+            // (a crafted file, or one with settings above the limits), not a wrong password.
+            Error::Io { .. }
+            | Error::InvalidFile(_)
+            | Error::KdfTooExpensive { .. }
+            | Error::TooLarge { .. }
+            | Error::TooDeeplyNested { .. } => exit::FILE,
             Error::EntryNotFound(_)
             | Error::GroupNotFound(_)
             | Error::FieldNotFound
@@ -846,5 +853,38 @@ mod tests {
             exit::NOT_FOUND
         );
         assert_eq!(code(Error::Save("x".into())), exit::OTHER);
+    }
+
+    #[test]
+    fn files_over_the_limits_are_unreadable_files() {
+        let too_expensive = Error::KdfTooExpensive {
+            request: vault::KdfRequest::Argon2id {
+                memory_bytes: 2 << 30,
+                iterations: 3,
+                parallelism: 4,
+            },
+            limit: vault::KdfLimit::Argon2Memory { max_bytes: 1 << 30 },
+        };
+        let failure = Failure::from(too_expensive);
+        assert_eq!(failure.code, exit::FILE);
+        assert_eq!(
+            failure.message,
+            "the key derivation of this database (Argon2id with 2 GiB of memory, 3 passes and \
+             4 lanes) is over the memory limit of 1 GiB"
+        );
+
+        let failure = Failure::from(Error::TooLarge { limit: 1 << 30 });
+        assert_eq!(failure.code, exit::FILE);
+        assert_eq!(
+            failure.message,
+            "the database holds more than 1 GiB of data once decompressed"
+        );
+
+        let failure = Failure::from(Error::TooDeeplyNested { limit: 128 });
+        assert_eq!(failure.code, exit::FILE);
+        assert_eq!(
+            failure.message,
+            "groups are nested more than 128 levels deep"
+        );
     }
 }

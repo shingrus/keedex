@@ -7,6 +7,7 @@ mod error;
 pub mod generator;
 mod ids;
 mod model;
+mod options;
 mod read;
 mod reveal;
 mod search;
@@ -25,6 +26,7 @@ pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
     GroupTree, GroupView, HistoryInfo, Icon, StandardField, Times,
 };
+pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request};
 pub use reveal::FieldRef;
 pub use secret::Secret;
 pub use totp::{

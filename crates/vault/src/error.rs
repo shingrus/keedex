@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::ids::{EntryId, GroupId};
+use crate::options::{KdfLimit, KdfRequest};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -32,6 +33,27 @@ pub enum Error {
     /// that is not supported. The text says which.
     #[error("not a readable KDBX database: {0}")]
     InvalidFile(String),
+
+    /// The file asks for a key derivation that costs more than [`OpenOptions`](crate::OpenOptions)
+    /// allow. Nothing was derived, and the credentials were not looked at: this is not a wrong
+    /// password and not a damaged file. A shell can show `request`, and open the file again with
+    /// [`OpenOptions::allowing_kdf`](crate::OpenOptions::allowing_kdf) if the user agrees.
+    #[error("the key derivation of this database ({request}) is over the {limit}")]
+    KdfTooExpensive {
+        request: KdfRequest,
+        limit: KdfLimit,
+    },
+
+    /// The database holds more than `limit` bytes once decompressed, which is over
+    /// [`OpenOptions::max_decompressed_bytes`](crate::OpenOptions).
+    #[error("the database holds more than {} of data once decompressed", kdbx::format_bytes(*limit))]
+    TooLarge { limit: u64 },
+
+    /// Groups are nested more than `limit` levels deep, which is over
+    /// [`OpenOptions::max_group_depth`](crate::OpenOptions). Also returned by saving a database
+    /// whose groups are deeper than the options it was opened with allow.
+    #[error("groups are nested more than {limit} levels deep")]
+    TooDeeplyNested { limit: u32 },
 
     /// The database could not be encrypted or written.
     #[error("cannot save the database: {0}")]
@@ -63,9 +85,15 @@ impl From<kdbx::Error> for Error {
             kdbx::Error::WrongCredentials => Error::WrongCredentials,
             kdbx::Error::KeyFile(source) => Error::KeyFile(source),
             kdbx::Error::Open(error) => Error::InvalidFile(error.to_string()),
-            other @ (kdbx::Error::Save(_) | kdbx::Error::CannotWrite(_)) => {
-                Error::Save(other.to_string())
-            }
+            kdbx::Error::KdfTooExpensive { request, limit } => Error::KdfTooExpensive {
+                request: request.into(),
+                limit: limit.into(),
+            },
+            kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
+            kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },
+            other @ (kdbx::Error::UnsupportedKdf { .. }
+            | kdbx::Error::Save(_)
+            | kdbx::Error::CannotWrite(_)) => Error::Save(other.to_string()),
         }
     }
 }

@@ -6,12 +6,16 @@
 use std::fmt;
 use std::io::Cursor;
 
+mod limits;
+
 pub use keepass::config::DatabaseConfig;
 use keepass::config::KdfConfig;
 pub use keepass::db;
 use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
 use zeroize::Zeroizing;
+
+pub use limits::{KdfLimit, KdfRequest, OpenLimits, format_bytes};
 
 /// What unlocks a database: a password, a key file, or both.
 ///
@@ -130,8 +134,27 @@ pub enum Error {
     /// Wrong credentials are reported as [`Error::WrongCredentials`] instead.
     #[error(transparent)]
     Open(keepass::db::DatabaseOpenError),
+    /// The file asks for a key derivation that costs more than the limits allow. Nothing was
+    /// derived: this is reported before the key is looked at, so it says nothing about whether
+    /// the credentials are right. Open again with higher limits to go on.
+    #[error("the key derivation of this file ({request}) is over the {limit}")]
+    KdfTooExpensive {
+        request: KdfRequest,
+        limit: KdfLimit,
+    },
+    /// The data in the file is larger than the limit once decompressed.
+    #[error("the file holds more than {} of data once decompressed", format_bytes(*limit))]
+    DecompressedTooLarge { limit: u64 },
+    /// Groups are nested more deeply than the limit, when opening or when saving.
+    #[error("groups are nested more than {limit} levels deep")]
+    GroupNestingTooDeep { limit: u32 },
+    /// The key derivation settings of the database cannot be run at all (not merely expensive),
+    /// so the database was not written.
+    #[error("the key derivation settings cannot be used ({request})")]
+    UnsupportedKdf { request: KdfRequest },
+    /// Any other failure to encrypt or write.
     #[error(transparent)]
-    Save(#[from] keepass::db::DatabaseSaveError),
+    Save(keepass::db::DatabaseSaveError),
     #[error("{0} files can be read but not written")]
     CannotWrite(DatabaseVersion),
 }
@@ -149,13 +172,56 @@ impl Error {
     /// Damage that hits the data the key check itself reads cannot be told from a wrong key:
     /// the KDBX 4 header HMAC, the key-derivation fields of a KDBX 3 header, the first 32
     /// bytes of a KDBX 3 payload, and any damage to a KDB file.
+    ///
+    /// The limits of `keepass` are checked before any key is tried, so they are never confused
+    /// with a wrong key. A key derivation that cannot be run at all (not one of the limits that
+    /// can be raised) stays [`Error::Open`], as does one of a kind this crate does not know.
     fn from_open(error: keepass::db::DatabaseOpenError) -> Self {
         use keepass::db::DatabaseOpenError as E;
         match error {
             E::Key(DatabaseKeyError::IncorrectKey) => Error::WrongCredentials,
+            E::KdfTooExpensive { config, limit } => {
+                match (
+                    KdfRequest::from_config(&config),
+                    KdfLimit::from_fork(&limit),
+                ) {
+                    (Some(request), Some(limit)) => Error::KdfTooExpensive { request, limit },
+                    _ => Error::Open(E::KdfTooExpensive { config, limit }),
+                }
+            }
+            E::DecompressedTooLarge { limit } => Error::DecompressedTooLarge { limit },
+            E::GroupNestingTooDeep { limit } => Error::GroupNestingTooDeep {
+                limit: limits::depth_to_u32(limit),
+            },
             other => Error::Open(other),
         }
     }
+
+    /// Sort a save failure: the limits and settings that have their own variants, the rest.
+    fn from_save(error: keepass::db::DatabaseSaveError) -> Self {
+        use keepass::db::DatabaseSaveError as E;
+        match error {
+            E::GroupNestingTooDeep { limit } => Error::GroupNestingTooDeep {
+                limit: limits::depth_to_u32(limit),
+            },
+            E::UnsupportedKdfConfig { config, limit } => match KdfRequest::from_config(&config) {
+                Some(request) => Error::UnsupportedKdf { request },
+                None => Error::Save(E::UnsupportedKdfConfig { config, limit }),
+            },
+            other => Error::Save(other),
+        }
+    }
+}
+
+/// What the file asks for in key derivation, read from its header without a key and without
+/// deriving anything. Nothing is verified: a damaged or altered header gives an error or
+/// whatever it says.
+pub fn kdf_request(data: &[u8]) -> Result<KdfRequest, Error> {
+    let config = Database::get_kdf_config(data).map_err(Error::Open)?;
+    // `KdfConfig` is non-exhaustive; every kind it has today is known to `KdfRequest`.
+    KdfRequest::from_config(&config).ok_or(Error::Open(
+        keepass::db::DatabaseOpenError::UnsupportedVersion,
+    ))
 }
 
 /// The format version of a file, read from its first bytes without decrypting it.
@@ -170,8 +236,21 @@ pub fn version(data: &[u8]) -> Result<DatabaseVersion, Error> {
 /// file and the first attempt fails with [`Error::WrongCredentials`], the open is retried once
 /// without the password component. Without a key file there is nothing to retry: an empty
 /// password alone is tried as given.
+///
+/// A file that asks for more than the default [`OpenLimits`] allow is refused with
+/// [`Error::KdfTooExpensive`], [`Error::DecompressedTooLarge`] or [`Error::GroupNestingTooDeep`],
+/// before any key derivation; [`open_with_limits`] takes other limits.
 pub fn open(data: &[u8], credentials: &Credentials) -> Result<Database, Error> {
-    open_resolved(data, credentials).map(|(db, _)| db)
+    open_with_limits(data, credentials, &OpenLimits::default())
+}
+
+/// Like [`open`], within the given limits.
+pub fn open_with_limits(
+    data: &[u8],
+    credentials: &Credentials,
+    limits: &OpenLimits,
+) -> Result<Database, Error> {
+    open_resolved_with_limits(data, credentials, limits).map(|(db, _)| db)
 }
 
 /// Like [`open`], and also returns the credentials that unlocked the database: the ones given,
@@ -181,18 +260,32 @@ pub fn open_resolved(
     data: &[u8],
     credentials: &Credentials,
 ) -> Result<(Database, Credentials), Error> {
-    match open_once(data, credentials) {
+    open_resolved_with_limits(data, credentials, &OpenLimits::default())
+}
+
+/// Like [`open_resolved`], within the given limits.
+pub fn open_resolved_with_limits(
+    data: &[u8],
+    credentials: &Credentials,
+    limits: &OpenLimits,
+) -> Result<(Database, Credentials), Error> {
+    match open_once(data, credentials, limits) {
         Ok(db) => Ok((db, credentials.clone())),
         Err(Error::WrongCredentials) if credentials.has_empty_password_and_key_file() => {
             let retry = credentials.without_password();
-            open_once(data, &retry).map(|db| (db, retry))
+            open_once(data, &retry, limits).map(|db| (db, retry))
         }
         Err(e) => Err(e),
     }
 }
 
-fn open_once(data: &[u8], credentials: &Credentials) -> Result<Database, Error> {
-    Database::parse(data, credentials.key()?).map_err(Error::from_open)
+fn open_once(
+    data: &[u8],
+    credentials: &Credentials,
+    limits: &OpenLimits,
+) -> Result<Database, Error> {
+    Database::parse_with_limits(data, credentials.key()?, &limits.to_fork())
+        .map_err(Error::from_open)
 }
 
 /// A new, empty KDBX 4.1 database whose root group is called `name`.
@@ -246,7 +339,20 @@ pub fn new_database(name: &str) -> Database {
 ///
 /// The writer produces KDBX 4.1 only, so KDBX 4.0 and KDBX 3.x databases are upgraded to it.
 /// The upgrade is one-way; older formats (KDB) are refused.
+///
+/// Groups nested deeper than the default [`OpenLimits::max_group_depth`] are refused with
+/// [`Error::GroupNestingTooDeep`]; a database opened with a higher depth limit must be saved
+/// with [`save_with_limits`] and the same limits.
 pub fn save(db: &Database, credentials: &Credentials) -> Result<Vec<u8>, Error> {
+    save_with_limits(db, credentials, &OpenLimits::default())
+}
+
+/// Like [`save`]. Only [`OpenLimits::max_group_depth`] applies when saving.
+pub fn save_with_limits(
+    db: &Database,
+    credentials: &Credentials,
+    limits: &OpenLimits,
+) -> Result<Vec<u8>, Error> {
     let key = credentials.key()?;
 
     let upgraded;
@@ -261,7 +367,8 @@ pub fn save(db: &Database, credentials: &Credentials) -> Result<Vec<u8>, Error> 
     };
 
     let mut out = Vec::new();
-    db.save(&mut out, key)?;
+    db.save_with_limits(&mut out, key, &limits.to_fork())
+        .map_err(Error::from_save)?;
     Ok(out)
 }
 

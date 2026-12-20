@@ -8,6 +8,7 @@ use kdbx::db::fields;
 
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
+use crate::options::OpenOptions;
 
 /// An unlocked database held in memory.
 ///
@@ -17,6 +18,8 @@ use crate::ids::EntryId;
 pub struct Vault {
     pub(crate) db: kdbx::Database,
     credentials: Credentials,
+    /// What the database was opened with; saving uses it again (the depth limit applies there too).
+    options: OpenOptions,
     path: Option<PathBuf>,
     dirty: bool,
     /// Lazily built search index; see `search.rs`.
@@ -36,13 +39,26 @@ impl fmt::Debug for Vault {
 
 impl Vault {
     /// Read and decrypt the file at `path`. The vault remembers the path.
+    ///
+    /// A file that asks for more than the default [`OpenOptions`] allow is refused with
+    /// [`Error::KdfTooExpensive`], [`Error::TooLarge`] or [`Error::TooDeeplyNested`] before any
+    /// key derivation; [`Vault::open_with`] takes other options.
     pub fn open(path: impl AsRef<Path>, credentials: &Credentials) -> Result<Self> {
+        Self::open_with(path, credentials, &OpenOptions::default())
+    }
+
+    /// Like [`Vault::open`], within the given options. The vault keeps them for saving.
+    pub fn open_with(
+        path: impl AsRef<Path>,
+        credentials: &Credentials,
+        options: &OpenOptions,
+    ) -> Result<Self> {
         let path = path.as_ref();
         let data = std::fs::read(path).map_err(|source| Error::Io {
             path: path.to_path_buf(),
             source,
         })?;
-        let mut vault = Self::from_bytes(&data, credentials)?;
+        let mut vault = Self::from_bytes_with(&data, credentials, options)?;
         vault.path = Some(path.to_path_buf());
         Ok(vault)
     }
@@ -53,10 +69,21 @@ impl Vault {
     /// first attempt fails (see `kdbx::open`); the vault then keeps the credentials that
     /// worked, so saving does not add an empty password to a key-file-only database.
     pub fn from_bytes(data: &[u8], credentials: &Credentials) -> Result<Self> {
-        let (db, credentials) = kdbx::open_resolved(data, credentials)?;
+        Self::from_bytes_with(data, credentials, &OpenOptions::default())
+    }
+
+    /// Like [`Vault::from_bytes`], within the given options. The vault keeps them for saving.
+    pub fn from_bytes_with(
+        data: &[u8],
+        credentials: &Credentials,
+        options: &OpenOptions,
+    ) -> Result<Self> {
+        let (db, credentials) =
+            kdbx::open_resolved_with_limits(data, credentials, &options.into())?;
         Ok(Self {
             db,
             credentials,
+            options: options.clone(),
             path: None,
             dirty: false,
             search: Default::default(),
@@ -75,6 +102,7 @@ impl Vault {
         Ok(Self {
             db: kdbx::new_database(name),
             credentials: credentials.clone(),
+            options: OpenOptions::default(),
             path: None,
             dirty: true,
             search: Default::default(),
@@ -82,8 +110,16 @@ impl Vault {
     }
 
     /// Encrypt the database into the bytes of a `.kdbx` file. Does not touch the dirty flag.
+    ///
+    /// Uses the [`OpenOptions`] the vault was opened with: a database opened with a raised group
+    /// depth saves with it, and one whose groups are deeper than that is refused with
+    /// [`Error::TooDeeplyNested`].
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        Ok(kdbx::save(&self.db, &self.credentials)?)
+        Ok(kdbx::save_with_limits(
+            &self.db,
+            &self.credentials,
+            &(&self.options).into(),
+        )?)
     }
 
     /// Where the database was opened from, if it was opened from a file.

@@ -11,8 +11,11 @@ publish.workspace = true
 # format library that silently changes what it writes is a data-loss risk. The fork keeps field
 # and attachment order, the icon ID stored next to a custom icon and the expanded state of
 # groups, can upgrade KDBX 3.x databases, and tells a wrong key from a damaged file on KDBX 3 and KDB.
+# It also limits what a file may ask for before the key is checked (Argon2 memory, lanes and work,
+# AES-KDF rounds, decompressed size, group nesting) and returns errors that say which limit it
+# hit, instead of hanging or running out of memory on a crafted file.
 # Go back to the crates.io release once upstream has these fixes.
-keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "2579d8b0afe089d118f7851137af508082c858f4", features = ["save_kdbx4"] }
+keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "5be7d84074ecc8a50d697ca22dc617cf96dd7642", features = ["save_kdbx4"] }
 thiserror.workspace = true
 zeroize.workspace = true
 
