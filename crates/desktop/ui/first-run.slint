@@ -9,10 +9,6 @@ component ActionRow inherits Rectangle {
     in property <image> icon;
     callback clicked;
     forward-focus: key-focus;
-    // Two cards of the same width, whatever their texts.
-    horizontal-stretch: 1;
-    preferred-width: 0px;
-    min-width: 0px;
     border-width: key-focus.has-focus ? 2px : 1px;
     border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     border-radius: Theme.radius-large;
@@ -167,9 +163,13 @@ export component FirstRunView inherits Rectangle {
             height: 14px;
         }
 
-        HorizontalLayout {
-            spacing: 12px;
+        // Two cards of the same width side by side, whatever their texts.
+        Rectangle {
+            height: 128px;
             open-row := ActionRow {
+                x: 0px;
+                width: (parent.width - 12px) / 2;
+                height: parent.height;
                 title: "Open a database";
                 note: "From this computer, Dropbox, iCloud, or Google Drive.";
                 icon: @image-url("icons/folder-open.svg");
@@ -179,6 +179,9 @@ export component FirstRunView inherits Rectangle {
             }
 
             ActionRow {
+                x: (parent.width + 12px) / 2;
+                width: (parent.width - 12px) / 2;
+                height: parent.height;
                 title: "Create a database";
                 note: "Pick a place and a master password.";
                 icon: @image-url("icons/plus.svg");

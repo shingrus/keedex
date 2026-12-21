@@ -472,6 +472,14 @@ impl Runner {
             let opened = self.unlock_now().await;
             self.check("unlocks", opened);
             self.settle().await;
+            // The whole list with the fifth entry open (the demo database's Production database).
+            for _ in 0..5 {
+                self.press(Key::DownArrow);
+                sleep(Duration::from_millis(80)).await;
+            }
+            self.settle().await;
+            sleep(Duration::from_millis(300)).await;
+            self.snap("24-main-entry-selected").await;
             self.type_text("production");
             // The search answers from the worker: wait for the list before moving in it.
             sleep(Duration::from_millis(600)).await;
