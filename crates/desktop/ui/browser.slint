@@ -1,8 +1,10 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, Glyph, Icon, IconBtn, LinkText } from "components.slint";
+import { Btn, Field, Glyph, Icon, IconBtn, LinkText, SquareBtn } from "components.slint";
 import { EntryView } from "detail.slint";
-import { DetailData, EntryRow, SideRow } from "types.slint";
+import { FormView } from "form.slint";
+import { Banner } from "overlays.slint";
+import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
 
 /// Screen 3: sidebar | search and list | entry. No toolbar.
 export component BrowserView inherits Rectangle {
@@ -22,6 +24,51 @@ export component BrowserView inherits Rectangle {
     in property <int> clear-search-ticket;
     /// Changed by the owner to focus the search field.
     in property <int> focus-search-ticket;
+
+    /// The entry form is open: it takes the place of the list and the entry.
+    in property <bool> editing;
+    in-out property <FormData> form;
+    in property <bool> form-busy;
+    in property <int> form-focus-ticket;
+    /// Changed by the owner to put the focus back (after a question, or when the form closes).
+    in property <int> refocus-ticket;
+    /// A question is up: the focus is the question's, and is not taken from it.
+    in property <bool> has-confirm;
+    in property <BannerData> banner;
+    /// What the sidebar's footer says about saving.
+    in property <string> save-text;
+    in property <bool> save-problem;
+    /// The recycle bin is shown: offer to empty it.
+    in property <bool> in-bin-list;
+    /// There is something in the list that "empty" would delete.
+    in property <bool> bin-has-entries;
+
+    callback new-entry;
+    callback edit-entry;
+    callback delete-entry;
+    callback restore-entry;
+    callback delete-forever;
+    callback empty-bin;
+    callback banner-action(which: int);
+    callback form-save;
+    callback form-cancel;
+    callback form-password-edited(text: string);
+    callback form-toggle-reveal(what: int);
+    callback form-generate;
+    callback form-toggle-generator;
+    callback form-generator-changed(what: int);
+    callback form-use-generated;
+    callback form-otp-action(what: int);
+    callback form-otp-edited(text: string);
+    callback form-field-edited(index: int, text: string);
+    callback form-field-protect(index: int);
+    callback form-add-field;
+    callback form-remove-field(index: int);
+    callback form-add-tag(text: string);
+    callback form-remove-tag(index: int);
+    callback form-attach;
+    callback form-attachment-action(index: int);
+    callback form-typed(what: int);
 
     callback lock;
     callback side-clicked(index: int);
@@ -49,7 +96,13 @@ export component BrowserView inherits Rectangle {
         search.select-all();
     }
 
+    changed refocus-ticket => {
+        root.refocus-tries = 0;
+        root.refocus-pending = true;
+    }
+
     function select-row(index: int) {
+        root.refocus-pending = false;
         if (index >= 0 && index < root.entries.length) {
             root.current-row = index;
             list.ensure-row-visible(index, ScrollBehavior.instant);
@@ -58,6 +111,32 @@ export component BrowserView inherits Rectangle {
     }
 
     background: Theme.surface;
+    // The focus is given back from a timer, not from the `changed` handler (a focus set while a
+    // change is being handled does not stay): every 50 ms, for at most 2 s, because the elements
+    // that come and go while the form closes (the form, the entry view) can take it away again,
+    // late. It stops as soon as it has done its work or a person has taken over: the search
+    // field has the focus once, a key arrives, a row, a sidebar entry or a button was pressed,
+    // or something else (the sidebar) has the focus. It does not run while the form or a question
+    // is up.
+    property <bool> refocus-pending: false;
+    property <int> refocus-tries: 0;
+    Timer {
+        interval: 50ms;
+        running: root.refocus-pending && !root.editing && !root.has-confirm;
+        triggered => {
+            if (search.has-focus || sidebar.has-focus) {
+                root.refocus-pending = false;
+                root.refocus-tries = 0;
+                return;
+            }
+            search.focus();
+            root.refocus-tries += 1;
+            if (search.has-focus || root.refocus-tries >= 40) {
+                root.refocus-pending = false;
+                root.refocus-tries = 0;
+            }
+        }
+    }
 
     // Shortcuts of the whole screen. They are taken before the focused element sees the key, so
     // that Up and Down walk the list from the search box (a one-line field would move its cursor)
@@ -65,7 +144,51 @@ export component BrowserView inherits Rectangle {
     FocusScope {
         focus-on-tab-navigation: false;
         capture-key-pressed(event) => {
+            // A key got here: something has the focus.
+            root.refocus-pending = false;
+            if (root.editing) {
+                // The form has the keys, except these: Cmd+S saves, Esc closes it, Cmd+L locks.
+                if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                    if (event.text == "s") {
+                        if (!event.repeat && !root.form-busy) {
+                            root.form-save();
+                        }
+                        return accept;
+                    }
+                    if (event.text == "l") {
+                        root.lock();
+                        return accept;
+                    }
+                }
+                if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                    root.form-cancel();
+                    return accept;
+                }
+                return reject;
+            }
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                if (event.text == "n") {
+                    if (!event.repeat) {
+                        root.new-entry();
+                    }
+                    return accept;
+                }
+                if (event.text == "e" && root.has-detail && !root.detail.in-bin) {
+                    if (!event.repeat) {
+                        root.edit-entry();
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Backspace && root.has-detail && (!search.has-focus || search.text == "")) {
+                    if (!event.repeat) {
+                        if (root.detail.in-bin) {
+                            root.delete-forever();
+                        } else {
+                            root.delete-entry();
+                        }
+                    }
+                    return accept;
+                }
                 if (event.text == "f") {
                     search.focus();
                     search.select-all();
@@ -127,6 +250,14 @@ export component BrowserView inherits Rectangle {
             reject
         }
 
+        VerticalLayout {
+            Banner {
+                data: root.banner;
+                action(which) => {
+                    root.banner-action(which);
+                }
+            }
+
         HorizontalLayout {
             // ---- sidebar ---------------------------------------------------------------
             sidebar := FocusScope {
@@ -173,6 +304,7 @@ export component BrowserView inherits Rectangle {
                                 source: @image-url("icons/lock.svg");
                                 label: "Lock";
                                 clicked => {
+                                    root.refocus-pending = false;
                                     root.lock();
                                 }
                             }
@@ -238,6 +370,7 @@ export component BrowserView inherits Rectangle {
                                         z: -1;
                                         mouse-cursor: MouseCursor.pointer;
                                         clicked => {
+                                            root.refocus-pending = false;
                                             sidebar.focus();
                                             root.side-clicked(i);
                                         }
@@ -248,11 +381,15 @@ export component BrowserView inherits Rectangle {
 
                         HorizontalLayout {
                             padding-left: 8px;
+                            spacing: 6px;
+                            height: 18px;
+                            // Whether the changes are on disk, and whether the file changed.
                             Text {
-                                text: root.status-text;
+                                text: root.save-text != "" ? root.save-text : root.status-text;
                                 font-size: Theme.text-small;
-                                color: Theme.text-3;
+                                color: root.save-problem ? Theme.danger : Theme.text-3;
                                 overflow: elide;
+                                accessible-role: text;
                             }
                         }
                     }
@@ -264,18 +401,99 @@ export component BrowserView inherits Rectangle {
                 background: Theme.line;
             }
 
+            if root.editing: FormView {
+                horizontal-stretch: 1;
+                data <=> root.form;
+                busy: root.form-busy;
+                focus-ticket: root.form-focus-ticket + root.refocus-ticket;
+                save => {
+                    root.form-save();
+                }
+                cancel => {
+                    root.form-cancel();
+                }
+                password-edited(t) => {
+                    root.form-password-edited(t);
+                }
+                toggle-reveal(w) => {
+                    root.form-toggle-reveal(w);
+                }
+                generate => {
+                    root.form-generate();
+                }
+                toggle-generator => {
+                    root.form-toggle-generator();
+                }
+                generator-changed(w) => {
+                    root.form-generator-changed(w);
+                }
+                use-generated => {
+                    root.form-use-generated();
+                }
+                otp-action(w) => {
+                    root.form-otp-action(w);
+                }
+                otp-edited(t) => {
+                    root.form-otp-edited(t);
+                }
+                field-edited(i, t) => {
+                    root.form-field-edited(i, t);
+                }
+                field-protect(i) => {
+                    root.form-field-protect(i);
+                }
+                add-field => {
+                    root.form-add-field();
+                }
+                remove-field(i) => {
+                    root.form-remove-field(i);
+                }
+                add-tag(t) => {
+                    root.form-add-tag(t);
+                }
+                remove-tag(i) => {
+                    root.form-remove-tag(i);
+                }
+                attach => {
+                    root.form-attach();
+                }
+                attachment-action(i) => {
+                    root.form-attachment-action(i);
+                }
+                typed(w) => {
+                    root.form-typed(w);
+                }
+            }
+
             // ---- middle: search and the list -------------------------------------------
+            // (Hidden while the form is open, not removed: the shortcuts of this screen name the
+            // search box and the list.)
             VerticalLayout {
-                width: root.list-width;
+                visible: !root.editing;
+                width: root.editing ? 0px : root.list-width;
                 VerticalLayout {
                     padding: 10px;
                     spacing: 6px;
                     vertical-stretch: 0;
-                    search := Field {
-                        placeholder: "Search";
-                        label: "Search entries";
-                        edited(text) => {
-                            root.query-edited(text);
+                    HorizontalLayout {
+                        spacing: 6px;
+                        search := Field {
+                            enabled: !root.editing;
+                            placeholder: "Search";
+                            label: "Search entries";
+                            edited(text) => {
+                                root.query-edited(text);
+                            }
+                        }
+
+                        SquareBtn {
+                            enabled: !root.editing;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/plus.svg");
+                            label: "New entry";
+                            clicked => {
+                                root.new-entry();
+                            }
                         }
                     }
 
@@ -296,6 +514,13 @@ export component BrowserView inherits Rectangle {
                             tint: Theme.accent;
                             clicked => {
                                 root.widen();
+                            }
+                        }
+                        if root.in-bin-list && root.bin-has-entries && root.widen-text == "": LinkText {
+                            text: "Empty the bin";
+                            tint: Theme.danger;
+                            clicked => {
+                                root.empty-bin();
                             }
                         }
                     }
@@ -371,16 +596,28 @@ export component BrowserView inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if !root.editing: Rectangle {
                 width: 1px;
                 background: Theme.line;
             }
 
             // ---- right: the entry ------------------------------------------------------
-            Rectangle {
+            if !root.editing: Rectangle {
                 horizontal-stretch: 1;
                 if root.has-detail: EntryView {
                     data: root.detail;
+                    edit => {
+                        root.edit-entry();
+                    }
+                    delete => {
+                        root.delete-entry();
+                    }
+                    restore => {
+                        root.restore-entry();
+                    }
+                    delete-forever => {
+                        root.delete-forever();
+                    }
                     copy(what) => {
                         root.copy(what);
                     }
@@ -398,6 +635,7 @@ export component BrowserView inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
+        }
         }
     }
 }

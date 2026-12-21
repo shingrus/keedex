@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -29,6 +29,15 @@ use zeroize::Zeroizing;
 
 use crate::clipboard::{self, Cleared, Clip, SystemBoard};
 use crate::present;
+
+mod edit;
+mod recovery;
+pub use edit::{
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
+    Intent, Rejection, Resolution, SaveEvent, SaveFailure, Submit, SubmitField, TotpEdit,
+    capitalised,
+};
+pub use recovery::Recovered;
 
 // The whole design rests on this: the vault is moved to the worker thread and stays there.
 const _: fn() = || {
@@ -152,6 +161,42 @@ pub enum Command {
     FileChecked {
         path: PathBuf,
         state: FileState,
+        /// How the file looked to the check. If that is how it looks to this vault now (a save of
+        /// ours came in between), it is not a change by another program.
+        seen: Option<Stamp>,
+    },
+    /// Lock or quit: save what is unsaved first. Answered by [`Event::Closed`], or by
+    /// [`Event::CloseBlocked`] when the save did not work and the vault stays open.
+    Close(Intent),
+    // ---- editing (`Lock` above also serves "discard and lock": it saves nothing)
+    /// What the entry form starts from.
+    OpenForm {
+        request: u64,
+        target: FormTarget,
+    },
+    /// The form's Save.
+    SaveEntry {
+        request: u64,
+        target: FormTarget,
+        submit: Box<Submit>,
+    },
+    /// A value the form held back (a protected custom field, the password) because the person
+    /// asked to see it. `entry` is `None` for a new entry, which has nothing stored.
+    ReadFormField {
+        /// The form it is for (the shell's serial number of it): the answer carries it back.
+        serial: u64,
+        entry: Option<EntryId>,
+        field: Field,
+    },
+    Action(EntryAction),
+    /// Try the save again after it failed.
+    Retry,
+    /// What to do about a file that was changed by another program. `confirmed` says that the
+    /// person was asked (and said yes); a reload that was not asked about is not done while the
+    /// vault holds unsaved changes (the answer is [`Event::ReloadNeedsConfirm`]).
+    Resolve {
+        how: Resolution,
+        confirmed: bool,
     },
     /// Stop the thread (after clearing the clipboard if it is ours).
     Shutdown,
@@ -183,6 +228,69 @@ pub enum Event {
     FileState(FileState),
     /// The vault was dropped.
     Locked,
+    // ---- editing and saving
+    /// What the entry form starts from.
+    FormOpened {
+        request: u64,
+        seed: Box<FormSeed>,
+    },
+    /// A value the form asked for; `None` when there is none (a new entry, a field that went).
+    FormValue {
+        /// The form it was asked for (see [`Command::ReadFormField`]): a form that was closed
+        /// meanwhile, and another opened, does not take it.
+        serial: u64,
+        field: Field,
+        secret: Option<Secret>,
+    },
+    /// The form's Save was taken; the entry is listed under `sidebar`'s counts now.
+    EntrySaved {
+        request: u64,
+        entry: EntryId,
+        sidebar: Sidebar,
+    },
+    /// The form's Save was refused (or only partly taken: see [`Rejection::created`]).
+    EntryRejected {
+        request: u64,
+        rejection: Rejection,
+    },
+    /// An entry action was done: the lists are out of date.
+    Mutated {
+        sidebar: Sidebar,
+        notice: Option<String>,
+    },
+    /// The file was read again: everything on screen is out of date.
+    Reloaded {
+        sidebar: Sidebar,
+    },
+    /// Something the user asked for did not work (not a save: see [`Event::Save`]).
+    EditFailed(String),
+    /// An entry action found nothing to do (the answer to a [`Command::Action`] that changed
+    /// nothing: every action is answered, by this, by [`Event::Mutated`], by
+    /// [`Event::NoRecycleBin`] or by [`Event::EditFailed`]).
+    ActionDone,
+    /// A form could not be opened (the answer to [`Command::OpenForm`]).
+    FormFailed {
+        request: u64,
+        message: String,
+    },
+    /// "Move to the Recycle Bin" would have deleted for good (the database has no bin, or has it
+    /// switched off): nothing was deleted; the shell is to ask.
+    NoRecycleBin {
+        entry: EntryId,
+    },
+    /// A reload that was not confirmed was refused because the vault holds unsaved changes.
+    ReloadNeedsConfirm,
+    /// A save started, worked, or did not.
+    Save(SaveEvent),
+    /// The vault was saved if it had to be, and dropped.
+    Closed(Intent),
+    /// The vault could not be saved, so it was not dropped.
+    CloseBlocked {
+        intent: Intent,
+        failure: SaveFailure,
+    },
+    /// The file was changed by another program while nothing in the vault was unsaved.
+    FileChangedClean,
 }
 
 /// Why an unlock did not work.
@@ -200,6 +308,8 @@ pub struct Failure {
 #[derive(Debug)]
 pub struct Unlocked {
     pub id: u64,
+    /// Copies of this database that an earlier session kept (see the `recovery` module).
+    pub recovered: Vec<Recovered>,
     pub path: PathBuf,
     pub file_name: String,
     pub sidebar: Sidebar,
@@ -270,6 +380,8 @@ pub struct Detail {
     /// How many older versions the entry has.
     pub versions: usize,
     pub modified: Option<i64>,
+    /// The entry is in the recycle bin (or in a group inside it).
+    pub in_bin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,6 +416,10 @@ impl Default for Session {
 struct Open {
     id: u64,
     vault: Vault,
+    /// Why the last save did not work, until one does (or the file is read again).
+    failure: Option<SaveFailure>,
+    /// A command changed the vault and the batch it was in has not saved yet.
+    wants_save: bool,
     /// The file as it was when it was read (or written, for a new database).
     stamp: Option<Stamp>,
     /// For a database written by this very attempt: how its file looked right after. The file is
@@ -321,18 +437,26 @@ pub struct FileProbe {
 
 impl FileProbe {
     /// Look at the file now. This can block for as long as the file system does.
+    #[cfg(test)]
     pub fn state(&self) -> FileState {
-        match (stamp_of(&self.path), self.opened_as) {
+        self.look().0
+    }
+
+    /// The state, and the file as it looked.
+    fn look(&self) -> (FileState, Option<Stamp>) {
+        let seen = stamp_of(&self.path);
+        let state = match (seen, self.opened_as) {
             (None, _) => FileState::Missing,
             (Some(now), Some(then)) if now != then => FileState::Changed,
             _ => FileState::Same,
-        }
+        };
+        (state, seen)
     }
 }
 
 /// What identifies a file's content cheaply: when it was written and how long it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Stamp {
+pub struct Stamp {
     modified: SystemTime,
     len: u64,
 }
@@ -419,7 +543,7 @@ impl Session {
             }
             // Looked at by the thread loop, which does not wait for the file (see `spawn_with`).
             Command::CheckFile => {}
-            Command::FileChecked { path, state } => {
+            Command::FileChecked { path, state, seen } => {
                 // Only for the database that is open now: a check that outlived a lock says nothing.
                 let is_open_file = self
                     .open
@@ -427,10 +551,40 @@ impl Session {
                     .and_then(|open| open.vault.path())
                     .is_some_and(|open_path| open_path == path);
                 if is_open_file {
+                    // A save of ours since the check began made the file look like this.
+                    let ours = seen.is_some() && seen == self.open.as_ref().and_then(|o| o.stamp);
+                    let state = if state == FileState::Changed && ours {
+                        FileState::Same
+                    } else {
+                        state
+                    };
                     emit(Event::FileState(state));
+                    // Nothing unsaved: the person can simply be offered to read the file again.
+                    // With unsaved changes the question comes at the next save instead.
+                    if state == FileState::Changed
+                        && self.open.as_ref().is_some_and(|o| !o.vault.is_dirty())
+                    {
+                        emit(Event::FileChangedClean);
+                    }
                 }
             }
+            Command::Close(intent) => self.close(intent, emit),
+            Command::OpenForm { request, target } => self.open_form(request, target, emit),
+            Command::SaveEntry {
+                request,
+                target,
+                submit,
+            } => self.save_entry(request, target, *submit, emit),
+            Command::ReadFormField {
+                serial,
+                entry,
+                field,
+            } => self.read_form_field(serial, entry, field, emit),
+            Command::Action(action) => self.entry_action(action, emit),
+            Command::Retry => self.retry_save(emit),
+            Command::Resolve { how, confirmed } => self.resolve(how, confirmed, emit),
             Command::Shutdown => {
+                self.save_on_the_way_out();
                 self.open = None;
                 self.clear_clipboard_now(emit);
             }
@@ -565,6 +719,8 @@ impl Session {
         let stamp = if created { stamp_of(&path) } else { stamp };
         let open = Open {
             id,
+            failure: None,
+            wants_save: false,
             stamp,
             created_stamp: created.then_some(stamp).flatten(),
             vault,
@@ -575,8 +731,10 @@ impl Session {
             query: String::new(),
             everywhere: false,
         });
+        let recovered = recovery::find(&path, recovery::app_folder().as_deref());
         emit(Event::Unlocked(Unlocked {
             id,
+            recovered,
             path,
             file_name,
             sidebar,
@@ -642,6 +800,7 @@ impl Open {
     fn detail(&self, id: EntryId) -> Option<Detail> {
         let view = self.vault.entry(id).ok()?;
         let summary = view.summary;
+        let in_bin = self.vault.is_in_recycle_bin(id).unwrap_or(false);
         let mut fields = Vec::new();
         for hidden in &summary.hidden {
             let (name, field) = match hidden {
@@ -708,6 +867,7 @@ impl Open {
             },
             versions: view.history.len(),
             modified: view.times.modified,
+            in_bin,
         })
     }
 
@@ -839,23 +999,52 @@ fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, Failure> 
     Ok(bytes)
 }
 
+/// The longest the way out waits for the worker when something is unsaved: a save queued behind
+/// another can take its time, and what is not saved is lost.
+pub const SAVE_WAIT: Duration = Duration::from_secs(15);
+
 /// The handle the UI keeps: send commands, never wait for them.
 #[derive(Clone)]
 pub struct Worker {
     tx: Sender<Command>,
     done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    /// Commands that change the vault, sent and not yet finished (their batch is saved and over).
+    queued: Arc<AtomicUsize>,
+    /// The vault held unsaved changes at the end of the thread's last batch.
+    dirty: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn send(&self, command: Command) {
+        // A command that will change the vault is counted from here until the thread has run it
+        // and saved after it, so that something queued is never missed by `has_unsaved`.
+        let changes = changes_vault(&command);
+        if changes {
+            self.queued.fetch_add(1, Ordering::SeqCst);
+        }
         // The thread only ends when every sender is gone, so a failed send means the process is
         // shutting down.
-        let _ = self.tx.send(command);
+        if self.tx.send(command).is_err() && changes {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
-    /// Ask the thread to finish (clearing the clipboard if it is still ours) and wait for it, but
-    /// not longer than `wait`. Returns whether it finished.
+    /// Whether something is waiting to be saved: a command that changes the vault is queued or
+    /// running, or the vault holds changes that are not saved. On the way out the worker is given
+    /// time for it.
+    pub fn has_unsaved(&self) -> bool {
+        self.queued.load(Ordering::SeqCst) > 0 || self.dirty.load(Ordering::SeqCst)
+    }
+
+    /// Ask the thread to finish (clearing the clipboard if it is still ours, and saving what is
+    /// unsaved) and wait for it: `wait`, or [`SAVE_WAIT`] when something is unsaved. Returns
+    /// whether it finished.
     pub fn shutdown(&self, wait: Duration) -> bool {
+        let wait = if self.has_unsaved() {
+            wait.max(SAVE_WAIT)
+        } else {
+            wait
+        };
         self.send(Command::Shutdown);
         let (lock, condvar) = &*self.done;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -884,6 +1073,10 @@ pub fn spawn_with(
     let answer = tx.clone();
     let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let signal = done.clone();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let queued_count = queued.clone();
+    let dirty = Arc::new(AtomicBool::new(false));
+    let dirty_flag = dirty.clone();
     thread::Builder::new()
         .name("vault-worker".into())
         .spawn(move || {
@@ -911,6 +1104,7 @@ pub fn spawn_with(
                 };
                 let mut batch = vec![first];
                 batch.extend(rx.try_iter());
+                let changing = batch.iter().filter(|c| changes_vault(c)).count();
                 for command in coalesce(batch) {
                     if matches!(command, Command::CheckFile) {
                         start_file_check(&session, &checking, &answer);
@@ -922,6 +1116,11 @@ pub fn spawn_with(
                         break 'run;
                     }
                 }
+                // What this batch changed is saved once, after all of it.
+                session.flush(&mut emit);
+                // The flag first, then the count: there is no moment when neither says so.
+                dirty_flag.store(session.has_unsaved(), Ordering::SeqCst);
+                queued_count.fetch_sub(changing, Ordering::SeqCst);
                 session.tick(Instant::now(), &mut emit);
             }
             // Whatever the way out, a secret of ours does not outlive the thread.
@@ -931,7 +1130,12 @@ pub fn spawn_with(
             condvar.notify_all();
         })
         .expect("the worker thread starts");
-    Worker { tx, done }
+    Worker {
+        tx,
+        done,
+        queued,
+        dirty,
+    }
 }
 
 /// Look at the open database's file on a thread of its own and send the answer back to the
@@ -948,10 +1152,11 @@ fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Send
     let started = thread::Builder::new().name("file-check".into()).spawn({
         let checking = checking.clone();
         move || {
-            let state = probe.state();
+            let (state, seen) = probe.look();
             let _ = answer.send(Command::FileChecked {
                 path: probe.path,
                 state,
+                seen,
             });
             checking.store(false, Ordering::SeqCst);
         }
@@ -962,6 +1167,14 @@ fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Send
 }
 
 /// Drop the commands that a later one in the batch makes pointless.
+/// Whether a command can change the vault (and so leave something to save).
+fn changes_vault(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SaveEntry { .. } | Command::Action(_) | Command::Resolve { .. }
+    )
+}
+
 fn coalesce(batch: Vec<Command>) -> Vec<Command> {
     #[derive(PartialEq)]
     enum Kind {
@@ -1720,10 +1933,14 @@ mod tests {
         let answer = |path: &Path, state| Command::FileChecked {
             path: path.to_path_buf(),
             state,
+            seen: None,
         };
         assert!(matches!(
             &run(&mut session, answer(&f.path, FileState::Changed))[..],
-            [Event::FileState(FileState::Changed)]
+            [
+                Event::FileState(FileState::Changed),
+                Event::FileChangedClean
+            ]
         ));
         // Another file's answer, or one that arrives after a lock, says nothing.
         assert!(
@@ -2101,5 +2318,1565 @@ mod tests {
                 .any(|e| matches!(e, Event::ClipboardCleared(Cleared::Yes))),
             "{rest:?}"
         );
+    }
+
+    // ---- editing and saving ------------------------------------------------------------------
+
+    fn creds() -> Credentials {
+        Credentials::password(PASSWORD)
+    }
+
+    fn reopened(path: &Path) -> Vault {
+        Vault::open(path, &creds()).unwrap()
+    }
+
+    fn secret(text: &str) -> Secret {
+        Secret::new(text.to_owned())
+    }
+
+    /// A submit that leaves everything of `entry` as it is, to change one thing in.
+    fn same_as(session: &Session, entry: EntryId) -> Submit {
+        let seed = session
+            .open
+            .as_ref()
+            .unwrap()
+            .form_seed(FormTarget::Edit(entry))
+            .unwrap();
+        Submit {
+            title: seed.title,
+            username: seed.username,
+            url: seed.url,
+            notes: seed.notes,
+            tags: seed.tags,
+            group: seed.group,
+            password: None,
+            totp: TotpEdit::Keep,
+            fields: seed
+                .fields
+                .iter()
+                .map(|f| SubmitField {
+                    original: Some(f.name.clone()),
+                    name: f.name.clone(),
+                    value: f.value.as_deref().map(secret),
+                    protected: f.protected,
+                    was_protected: f.protected,
+                })
+                .collect(),
+            removed_fields: Vec::new(),
+            removed_attachments: Vec::new(),
+            added_attachments: Vec::new(),
+        }
+    }
+
+    fn save_entry(session: &mut Session, target: FormTarget, submit: Submit) -> Vec<Event> {
+        run(
+            session,
+            Command::SaveEntry {
+                request: 7,
+                target,
+                submit: Box::new(submit),
+            },
+        )
+    }
+
+    /// What the batch loop does after a batch.
+    fn flushed(session: &mut Session) -> Vec<Event> {
+        let mut events = Vec::new();
+        session.flush(&mut |event| events.push(event));
+        events
+    }
+
+    fn saves(events: &[Event]) -> Vec<SaveEvent> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                Event::Save(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn seed_of(events: Vec<Event>) -> FormSeed {
+        match events.into_iter().next() {
+            Some(Event::FormOpened { seed, .. }) => *seed,
+            other => panic!("not a form: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_form_for_a_new_entry_is_empty_in_the_group_asked_for_and_has_no_password() {
+        let dir = temp_dir("form-new");
+        let (mut session, _, f) = unlocked(&dir);
+        let seed = seed_of(run(
+            &mut session,
+            Command::OpenForm {
+                request: 1,
+                target: FormTarget::New {
+                    group: Some(f.deep),
+                },
+            },
+        ));
+        assert_eq!(seed.group, f.deep);
+        assert!(seed.title.is_empty() && seed.fields.is_empty() && seed.tags.is_empty());
+        assert!(!seed.has_password && !seed.has_totp);
+        // The recycle bin is not a place to put an entry; the others are, with their depth.
+        let names: Vec<_> = seed
+            .groups
+            .iter()
+            .map(|g| (g.name.as_str(), g.depth))
+            .collect();
+        assert!(
+            names.contains(&("Work", 1)) && names.contains(&("Deep", 2)),
+            "{names:?}"
+        );
+        assert!(seed.groups.iter().all(|g| g.id != f.bin));
+        // A group that is gone is replaced by the root.
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([9; 16]));
+        let seed = seed_of(run(
+            &mut session,
+            Command::OpenForm {
+                request: 2,
+                target: FormTarget::New { group: Some(gone) },
+            },
+        ));
+        assert_eq!(seed.group, f.root);
+    }
+
+    #[test]
+    fn a_form_for_an_entry_has_its_text_but_none_of_its_secrets() {
+        let dir = temp_dir("form-edit");
+        let (mut session, _, f) = unlocked(&dir);
+        let seed = seed_of(run(
+            &mut session,
+            Command::OpenForm {
+                request: 1,
+                target: FormTarget::Edit(f.wiki),
+            },
+        ));
+        assert_eq!(seed.title, "Wiki");
+        assert_eq!(seed.notes, "line one\nline two");
+        assert_eq!(seed.group, f.work);
+        assert!(seed.has_password);
+        let pin = seed.fields.iter().find(|x| x.name == "Pin").unwrap();
+        assert_eq!(pin.value.as_deref(), Some("1234"));
+        let recovery = seed.fields.iter().find(|x| x.name == "Recovery").unwrap();
+        assert!(recovery.protected && recovery.value.is_none());
+        let shown = format!("{seed:?}");
+        assert!(
+            !shown.contains("hunter2") && !shown.contains("r-e-c-o-v"),
+            "{shown}"
+        );
+        // The one value that is asked for comes alone.
+        let events = run(
+            &mut session,
+            Command::ReadFormField {
+                serial: 7,
+                entry: Some(f.wiki),
+                field: Field::Custom("Recovery".into()),
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FormValue { secret: Some(s), .. }] if s.expose() == "r-e-c-o-v")
+        );
+        // A new entry has nothing to read.
+        let events = run(
+            &mut session,
+            Command::ReadFormField {
+                serial: 7,
+                entry: None,
+                field: Field::Password,
+            },
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::FormValue { secret: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn saving_a_new_entry_adds_it_and_the_flush_writes_the_file() {
+        let dir = temp_dir("save-new");
+        let (mut session, _, f) = unlocked(&dir);
+        let attach = dir.join("note.txt");
+        std::fs::write(&attach, b"attached bytes").unwrap();
+        let submit = Submit {
+            title: "Router".into(),
+            username: "admin".into(),
+            url: "https://router.local".into(),
+            notes: "second\nline".into(),
+            tags: vec!["home".into()],
+            group: f.deep,
+            password: Some(secret("n3w-passw0rd")),
+            totp: TotpEdit::Set(secret(OTP)),
+            fields: vec![SubmitField {
+                original: None,
+                name: "Serial".into(),
+                value: Some(secret("SN-1")),
+                protected: true,
+                was_protected: false,
+            }],
+            removed_fields: vec![],
+            removed_attachments: vec![],
+            added_attachments: vec![attach],
+        };
+        let events = save_entry(
+            &mut session,
+            FormTarget::New {
+                group: Some(f.deep),
+            },
+            submit,
+        );
+        let Some(Event::EntrySaved { entry, sidebar, .. }) = events.into_iter().next() else {
+            panic!("not saved");
+        };
+        assert_eq!(sidebar.all, 6);
+        // Nothing is on disk until the batch's flush.
+        assert_eq!(reopened(&f.path).count(&vault::Filter::All), 5);
+        let events = flushed(&mut session);
+        assert_eq!(
+            saves(&events),
+            [
+                SaveEvent::Saving,
+                SaveEvent::Saved {
+                    without_backup: false
+                }
+            ]
+        );
+        assert!(flushed(&mut session).is_empty(), "nothing more to save");
+        let saved = reopened(&f.path);
+        let view = saved.entry(entry).unwrap();
+        assert_eq!(view.summary.title, "Router");
+        assert_eq!(view.summary.group, f.deep);
+        assert!(view.summary.has_totp);
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Password).unwrap().expose(),
+            "n3w-passw0rd"
+        );
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
+            "second\nline"
+        );
+        assert_eq!(
+            saved
+                .reveal(entry, &FieldRef::Custom("Serial".into()))
+                .unwrap()
+                .expose(),
+            "SN-1"
+        );
+        assert_eq!(
+            saved.attachment(entry, "note.txt").unwrap().expose(),
+            b"attached bytes"
+        );
+    }
+
+    #[test]
+    fn saving_an_edit_changes_each_kind_of_field_and_leaves_what_was_not_touched() {
+        let dir = temp_dir("save-edit");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Wiki (new)".into();
+        submit.group = f.deep;
+        submit.tags = vec!["tagged".into(), "extra".into()];
+        // The protected value was never in the form: renamed, it is moved by the worker.
+        let recovery = submit
+            .fields
+            .iter_mut()
+            .find(|x| x.name == "Recovery")
+            .unwrap();
+        recovery.name = "Recovery key".into();
+        assert!(recovery.value.is_none());
+        // A removed field, a new one.
+        submit.removed_fields = vec!["Pin".into()];
+        submit.fields.retain(|x| x.name != "Pin");
+        submit.fields.push(SubmitField {
+            original: None,
+            name: "Added".into(),
+            value: Some(secret("v")),
+            protected: false,
+            was_protected: false,
+        });
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(events[0], Event::EntrySaved { .. }), "{events:?}");
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(f.wiki).unwrap().summary.title, "Wiki (new)");
+        assert_eq!(saved.entry(f.wiki).unwrap().summary.group, f.deep);
+        // Untouched: the password.
+        assert_eq!(
+            saved.reveal(f.wiki, &FieldRef::Password).unwrap().expose(),
+            "hunter2-very-secret"
+        );
+        assert_eq!(
+            saved
+                .reveal(f.wiki, &FieldRef::Custom("Recovery key".into()))
+                .unwrap()
+                .expose(),
+            "r-e-c-o-v"
+        );
+        assert!(
+            saved
+                .reveal(f.wiki, &FieldRef::Custom("Recovery".into()))
+                .is_err()
+        );
+        assert!(
+            saved
+                .reveal(f.wiki, &FieldRef::Custom("Pin".into()))
+                .is_err()
+        );
+        assert_eq!(
+            saved
+                .reveal(f.wiki, &FieldRef::Custom("Added".into()))
+                .unwrap()
+                .expose(),
+            "v"
+        );
+        // The one-time code: replaced, then removed.
+        let mut submit = same_as(&session, f.mail);
+        submit.totp = TotpEdit::Clear;
+        save_entry(&mut session, FormTarget::Edit(f.mail), submit);
+        flushed(&mut session);
+        assert!(!reopened(&f.path).entry(f.mail).unwrap().summary.has_totp);
+        // A protected field made plain without its value being loaded keeps its value.
+        let mut submit = same_as(&session, f.wiki);
+        for field in &mut submit.fields {
+            if field.name == "Recovery key" {
+                field.protected = false;
+                field.value = None;
+            }
+        }
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        let view = saved.entry(f.wiki).unwrap();
+        let field = view
+            .fields
+            .iter()
+            .find(|x| x.name == "Recovery key")
+            .unwrap();
+        assert!(!field.protected);
+        assert_eq!(field.value.as_deref(), Some("r-e-c-o-v"));
+    }
+
+    #[test]
+    fn attachments_are_added_and_removed_with_the_save() {
+        let dir = temp_dir("save-attach");
+        let (mut session, _, f) = unlocked(&dir);
+        {
+            let open = session.open.as_mut().unwrap();
+            open.vault
+                .add_attachment(f.wiki, "old.txt", b"old bytes")
+                .unwrap();
+            open.wants_save = true;
+        }
+        flushed(&mut session);
+        let seed = session
+            .open
+            .as_ref()
+            .unwrap()
+            .form_seed(FormTarget::Edit(f.wiki))
+            .unwrap();
+        let (existing, _) = seed.attachments.first().cloned().expect("the Wiki has one");
+        assert_eq!(existing, "old.txt");
+        let new = dir.join("fresh.bin");
+        std::fs::write(&new, [1u8, 2, 3]).unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.removed_attachments = vec![existing.clone()];
+        submit.added_attachments = vec![new];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(events[0], Event::EntrySaved { .. }), "{events:?}");
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert!(saved.attachment(f.wiki, &existing).is_err());
+        assert_eq!(
+            saved.attachment(f.wiki, "fresh.bin").unwrap().expose(),
+            &[1u8, 2, 3]
+        );
+    }
+
+    #[test]
+    fn what_the_vault_refuses_comes_back_at_its_field_and_changes_nothing() {
+        let dir = temp_dir("save-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        // A one-time code that is not one.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Changed".into();
+        submit.totp = TotpEdit::Set(secret("not an otp at all !!"));
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let Some(Event::EntryRejected { rejection, .. }) = events.into_iter().next() else {
+            panic!("not refused");
+        };
+        assert_eq!(rejection.errors.len(), 1);
+        assert_eq!(rejection.errors[0].spot, FormSpot::Totp);
+        assert!(!rejection.errors[0].message.is_empty());
+        // Nothing changed, not even the title that was fine; nothing to save.
+        let open = session.open.as_ref().unwrap();
+        assert_eq!(open.vault.entry(f.wiki).unwrap().summary.title, "Wiki");
+        assert!(!open.vault.is_dirty());
+        assert!(flushed(&mut session).is_empty());
+        // A field name the vault refuses is blamed on that field.
+        let mut submit = same_as(&session, f.wiki);
+        submit.fields.push(SubmitField {
+            original: None,
+            name: "Title".into(),
+            value: Some(secret("x")),
+            protected: false,
+            was_protected: false,
+        });
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let Some(Event::EntryRejected { rejection, .. }) = events.into_iter().next() else {
+            panic!("not refused");
+        };
+        assert_eq!(rejection.errors[0].spot, FormSpot::Field("Title".into()));
+        // A file that cannot be read refuses the whole save before anything is changed.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Changed".into();
+        submit.added_attachments = vec![dir.join("not-there.txt")];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let Some(Event::EntryRejected { rejection, .. }) = events.into_iter().next() else {
+            panic!("not refused");
+        };
+        assert_eq!(rejection.errors[0].spot, FormSpot::Attachments);
+        let open = session.open.as_ref().unwrap();
+        assert_eq!(open.vault.entry(f.wiki).unwrap().summary.title, "Wiki");
+        assert!(!open.vault.is_dirty());
+    }
+
+    #[test]
+    fn entry_actions_move_to_the_bin_restore_and_delete_for_good() {
+        let dir = temp_dir("actions");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("Recycle Bin") && sidebar.bin.unwrap().1 == 2)
+        );
+        flushed(&mut session);
+        let events = run(&mut session, Command::Select(Some(f.wiki)));
+        let Some(Event::Detail(Some(detail))) = events.into_iter().next() else {
+            panic!("no detail");
+        };
+        assert!(detail.in_bin, "an entry in the bin says so");
+        // Back to where it was.
+        let events = run(&mut session, Command::Action(EntryAction::Restore(f.wiki)));
+        assert!(
+            matches!(&events[0], Event::Mutated { notice: Some(n), .. } if n.contains("Work")),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.group,
+            f.work
+        );
+        // Deleted again, then for good; and the bin is emptied.
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        flushed(&mut session);
+        assert!(reopened(&f.path).entry(f.wiki).is_err());
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("deleted for good") && sidebar.bin.unwrap().1 == 0),
+            "{events:?}"
+        );
+        // An entry that is not in the bin is not restored.
+        let events = run(&mut session, Command::Action(EntryAction::Restore(f.mail)));
+        assert!(
+            matches!(&events[0], Event::EditFailed(m) if m.contains("recycle bin")),
+            "{events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    fn read_only(dir: &Path, on: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if on { 0o555 } else { 0o755 };
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_that_fails_stays_failed_until_retry_and_is_not_tried_by_every_batch() {
+        let dir = temp_dir("save-fail");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Renamed".into();
+        read_only(&dir, true);
+        // Running as root makes a read-only folder writable: nothing to prove then.
+        if std::fs::File::create(dir.join("probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = flushed(&mut session);
+        let [SaveEvent::Saving, SaveEvent::Failed(failure)] = &saves(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(failure.kind, FailureKind::Other);
+        assert!(!failure.message.is_empty());
+        // The vault is still dirty and usable; later batches do not try again by themselves.
+        assert!(session.open.as_ref().unwrap().vault.is_dirty());
+        assert!(flushed(&mut session).is_empty());
+        let events = run(&mut session, Command::Select(Some(f.wiki)));
+        assert!(matches!(events[0], Event::Detail(Some(_))));
+        // Retry while it still fails: the same failure again.
+        let events = run(&mut session, Command::Retry);
+        assert!(matches!(
+            &saves(&events)[..],
+            [SaveEvent::Saving, SaveEvent::Failed(_)]
+        ));
+        // The folder works again: Retry saves.
+        read_only(&dir, false);
+        let events = run(&mut session, Command::Retry);
+        assert_eq!(
+            saves(&events),
+            [
+                SaveEvent::Saving,
+                SaveEvent::Saved {
+                    without_backup: false
+                }
+            ]
+        );
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Renamed"
+        );
+        // A retry with nothing left to save says it is saved.
+        let events = run(&mut session, Command::Retry);
+        assert!(matches!(&saves(&events)[..], [SaveEvent::Saved { .. }]));
+    }
+
+    /// The file is changed by another program: a second vault saves it.
+    fn other_program_adds(path: &Path, title: &str) {
+        let mut other = reopened(path);
+        let root = other.groups().root.id;
+        other.add_entry(root, NewEntry::new(title)).unwrap();
+        other.save().unwrap();
+    }
+
+    #[test]
+    fn a_file_changed_by_another_program_waits_for_the_persons_decision_overwrite() {
+        let dir = temp_dir("changed-overwrite");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_adds(&f.path, "From elsewhere");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = flushed(&mut session);
+        let [SaveEvent::Saving, SaveEvent::Failed(failure)] = &saves(&events)[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(failure.kind, FailureKind::FileChanged);
+        // Nothing was written: the other program's file is as it was.
+        assert_eq!(reopened(&f.path).count(&vault::Filter::All), 6);
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Wiki"
+        );
+        // It is not tried again by the next change either, until the person decides.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine, again".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(flushed(&mut session).is_empty());
+        let events = run(
+            &mut session,
+            Command::Resolve {
+                how: Resolution::Overwrite,
+                confirmed: true,
+            },
+        );
+        assert_eq!(
+            saves(&events),
+            [
+                SaveEvent::Saving,
+                SaveEvent::Saved {
+                    without_backup: false
+                }
+            ]
+        );
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(f.wiki).unwrap().summary.title, "Mine, again");
+        assert_eq!(
+            saved.count(&vault::Filter::All),
+            5,
+            "the other program's entry is gone"
+        );
+    }
+
+    #[test]
+    fn a_file_changed_by_another_program_waits_for_the_persons_decision_reload() {
+        let dir = temp_dir("changed-reload");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_adds(&f.path, "From elsewhere");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        let events = run(
+            &mut session,
+            Command::Resolve {
+                how: Resolution::Reload,
+                confirmed: true,
+            },
+        );
+        let Some(Event::Reloaded { sidebar }) = events.into_iter().next() else {
+            panic!("not reloaded");
+        };
+        assert_eq!(sidebar.all, 6, "the other program's entry is here");
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty());
+        assert_eq!(
+            open.vault.entry(f.wiki).unwrap().summary.title,
+            "Wiki",
+            "mine is dropped"
+        );
+        // And saving works again.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "After".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = flushed(&mut session);
+        assert!(
+            matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_changed_while_nothing_is_unsaved_offers_a_reload_only_then() {
+        let dir = temp_dir("changed-clean");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_adds(&f.path, "From elsewhere");
+        let probe = session.file_probe().unwrap();
+        let events = run(
+            &mut session,
+            Command::FileChecked {
+                path: f.path.clone(),
+                state: probe.state(),
+                seen: None,
+            },
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, Event::FileChangedClean)),
+            "{events:?}"
+        );
+        // With something unsaved the question comes at the next save instead.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = run(
+            &mut session,
+            Command::FileChecked {
+                path: f.path.clone(),
+                state: probe.state(),
+                seen: None,
+            },
+        );
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::FileChangedClean)),
+            "{events:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_and_quit_save_first_and_when_that_fails_the_vault_stays_open() {
+        let dir = temp_dir("close");
+        let dir2 = temp_dir("close-2");
+        let dir3 = temp_dir("close-3");
+        let dir4 = temp_dir("close-4");
+        let (mut session, _, _f) = unlocked(&dir);
+        // Nothing unsaved: it closes at once.
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(
+            matches!(
+                &events[..],
+                [Event::Locked, Event::Closed(Intent::Lock), ..]
+            ),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
+        // Unsaved and the save works: saved, then closed.
+        let (mut session, _, f2) = unlocked(&dir2);
+        let mut submit = same_as(&session, f2.wiki);
+        submit.title = "Saved on lock".into();
+        save_entry(&mut session, FormTarget::Edit(f2.wiki), submit);
+        let events = run(&mut session, Command::Close(Intent::Quit));
+        assert!(matches!(
+            saves(&events).last(),
+            Some(SaveEvent::Saved { .. })
+        ));
+        assert!(matches!(events.last(), Some(Event::Closed(Intent::Quit))));
+        assert!(!session.is_open());
+        assert_eq!(
+            reopened(&f2.path).entry(f2.wiki).unwrap().summary.title,
+            "Saved on lock"
+        );
+        // Unsaved and the save fails: not closed, the person is told.
+        let (mut session, _, f3) = unlocked(&dir3);
+        let mut submit = same_as(&session, f3.wiki);
+        submit.title = "Not saved".into();
+        save_entry(&mut session, FormTarget::Edit(f3.wiki), submit);
+        read_only(&dir3, true);
+        if std::fs::File::create(dir3.join("probe")).is_ok() {
+            read_only(&dir3, false);
+            return;
+        }
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(
+            matches!(events.last(), Some(Event::CloseBlocked { intent: Intent::Lock, failure }) if failure.kind == FailureKind::Other),
+            "{events:?}"
+        );
+        assert!(
+            session.is_open(),
+            "the vault is still there, with its changes"
+        );
+        assert!(session.open.as_ref().unwrap().vault.is_dirty());
+        // Fixed: closing now saves and closes.
+        read_only(&dir3, false);
+        let events = run(&mut session, Command::Retry);
+        assert!(matches!(
+            saves(&events).last(),
+            Some(SaveEvent::Saved { .. })
+        ));
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(matches!(events.last(), Some(Event::Closed(Intent::Lock))));
+        // A file changed by another program blocks it too, as a changed file.
+        let (mut session, _, f4) = unlocked(&dir4);
+        other_program_adds(&f4.path, "Elsewhere");
+        let mut submit = same_as(&session, f4.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f4.wiki), submit);
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(
+            matches!(events.last(), Some(Event::CloseBlocked { failure, .. }) if failure.kind == FailureKind::FileChanged),
+            "{events:?}"
+        );
+        // "Discard and lock": the plain lock drops what is unsaved.
+        run(&mut session, Command::Lock);
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn a_quit_saves_what_is_unsaved_when_it_can_but_never_overwrites_a_changed_file() {
+        let dir = temp_dir("shutdown-save");
+        let dir_b = temp_dir("shutdown-save-b");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Saved at quit".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        run(&mut session, Command::Shutdown);
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Saved at quit"
+        );
+        // A file that was changed meanwhile is left as the other program made it.
+        let (mut session, _, f) = unlocked(&dir_b);
+        other_program_adds(&f.path, "Elsewhere");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Lost".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        run(&mut session, Command::Shutdown);
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(f.wiki).unwrap().summary.title, "Wiki");
+        assert!(saved.count(&vault::Filter::All) > 5);
+    }
+
+    #[test]
+    fn edits_are_never_dropped_or_reordered_by_the_batching() {
+        let browse = |q: &str| view(Scope::All, q, false);
+        let id = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        let batch = vec![
+            browse("a"),
+            Command::Action(EntryAction::Delete(id)),
+            browse("b"),
+            Command::Action(EntryAction::Restore(id)),
+            Command::Select(Some(id)),
+            Command::Retry,
+            Command::Select(None),
+            browse("c"),
+        ];
+        let kept: Vec<String> = coalesce(batch)
+            .into_iter()
+            .map(|c| match c {
+                Command::Browse(v) => format!("browse {}", v.query),
+                Command::Select(_) => "select".into(),
+                Command::Action(EntryAction::Delete(_)) => "delete".into(),
+                Command::Action(EntryAction::Restore(_)) => "restore".into(),
+                Command::Retry => "retry".into(),
+                _ => "other".into(),
+            })
+            .collect();
+        // Only a list or an entry that a later one of the same kind replaces, with nothing that
+        // changes the vault between them, is dropped.
+        assert_eq!(
+            kept,
+            [
+                "browse a", "delete", "browse b", "restore", "select", "retry", "select",
+                "browse c"
+            ]
+        );
+    }
+
+    /// Several changes that wait behind a slow command (the unlock) form one batch: one save
+    /// after all of it, not one for each.
+    #[test]
+    fn the_thread_saves_once_after_a_batch_of_changes() {
+        let dir = temp_dir("thread-save");
+        let fixture = database(&dir);
+        let (tx, rx) = channel();
+        let worker = spawn_with(
+            move |event| {
+                let _ = tx.send(event);
+            },
+            || Session::with_board(Box::new(FakeBoard::default())),
+        );
+        worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
+        // These are sent while the unlock still runs: they come as one batch.
+        worker.send(Command::Action(EntryAction::Delete(fixture.wiki)));
+        worker.send(Command::Action(EntryAction::Delete(fixture.mail)));
+        assert!(worker.has_unsaved(), "the way out is told to wait");
+        let mut seen = Vec::new();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
+            let done = matches!(
+                event,
+                Event::Save(SaveEvent::Saved { .. } | SaveEvent::Failed(_))
+            );
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+        // Whatever else the thread says in the next second is looked at too: a second save would
+        // show up here.
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(1)) {
+            seen.push(event);
+        }
+        let started = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Save(SaveEvent::Saving)))
+            .count();
+        let saved = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Save(SaveEvent::Saved { .. })))
+            .count();
+        let mutated = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Mutated { .. }))
+            .count();
+        let failed = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Save(SaveEvent::Failed(_))))
+            .count();
+        assert_eq!(
+            (mutated, started, saved, failed),
+            (2, 1, 1, 0),
+            "two changes, one save: {seen:?}"
+        );
+        assert!(!worker.has_unsaved());
+        assert!(worker.shutdown(Duration::from_secs(10)));
+        let file = reopened(&fixture.path);
+        assert_ne!(
+            file.entry(fixture.wiki).unwrap().summary.group,
+            fixture.work
+        );
+        assert!(file.is_in_recycle_bin(fixture.wiki).unwrap());
+        assert!(file.is_in_recycle_bin(fixture.mail).unwrap());
+    }
+
+    #[test]
+    fn delete_only_ever_moves_to_the_bin_and_a_second_one_does_nothing() {
+        let dir = temp_dir("double-delete");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }] if n.contains("Recycle Bin")),
+            "{events:?}"
+        );
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(
+            matches!(&events[..], [Event::ActionDone]),
+            "the second changes nothing and is answered: {events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(open.vault.entry(f.wiki).is_ok(), "still there");
+        assert!(open.vault.is_in_recycle_bin(f.wiki).unwrap());
+        // An entry that was in the bin from the start is the same.
+        let old = open
+            .vault
+            .entries(vault::Filter::InGroupDeep(f.bin))
+            .into_iter()
+            .find(|e| e.title == "Old")
+            .unwrap()
+            .id;
+        let events = run(&mut session, Command::Action(EntryAction::Delete(old)));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        assert!(session.open.as_ref().unwrap().vault.entry(old).is_ok());
+        // Only the question for good deletes it.
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: old,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
+        assert!(session.open.as_ref().unwrap().vault.entry(old).is_err());
+    }
+
+    #[test]
+    fn delete_with_no_recycle_bin_deletes_nothing_and_asks() {
+        let dir = temp_dir("no-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_recycle_bin_enabled(false);
+        // The switch itself is a change of the vault; saved, so that what follows starts clean.
+        session.open.as_mut().unwrap().wants_save = true;
+        flushed(&mut session);
+        assert!(!session.has_unsaved());
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(
+            matches!(&events[..], [Event::NoRecycleBin { entry }] if *entry == f.wiki),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(open.vault.entry(f.wiki).is_ok(), "nothing was deleted");
+        assert!(!open.vault.is_dirty(), "nothing was changed");
+        assert!(!open.wants_save, "no save is asked for");
+        assert!(flushed(&mut session).is_empty(), "no save was started");
+        // The person said yes.
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::NoBin,
+            }),
+        );
+        assert!(matches!(&events[..], [Event::Mutated { .. }]));
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_err());
+    }
+
+    #[test]
+    fn an_entry_in_the_bin_is_not_opened_for_editing() {
+        let dir = temp_dir("bin-edit");
+        let (mut session, _, f) = unlocked(&dir);
+        let old = session
+            .open
+            .as_ref()
+            .unwrap()
+            .vault
+            .entries(vault::Filter::InGroupDeep(f.bin))[0]
+            .id;
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 41,
+                target: FormTarget::Edit(old),
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FormFailed { request: 41, message }] if message.contains("Recycle Bin")),
+            "{events:?}"
+        );
+        // And the entry that is not there at all.
+        run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: old,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 42,
+                target: FormTarget::Edit(old),
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FormFailed { request: 42, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn saving_with_no_vault_is_answered_not_ignored() {
+        let (mut session, _) = session();
+        let submit = Submit {
+            title: "x".into(),
+            username: String::new(),
+            url: String::new(),
+            notes: String::new(),
+            tags: Vec::new(),
+            group: GroupId::from_uuid(uuid::Uuid::from_bytes([9; 16])),
+            password: None,
+            totp: TotpEdit::Keep,
+            fields: Vec::new(),
+            removed_fields: Vec::new(),
+            removed_attachments: Vec::new(),
+            added_attachments: Vec::new(),
+        };
+        let events = save_entry(&mut session, FormTarget::New { group: None }, submit);
+        assert!(
+            matches!(&events[..], [Event::EntryRejected { request: 7, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_reload_that_the_person_was_not_asked_about_waits_when_something_is_unsaved() {
+        let dir = temp_dir("reload-asked");
+        let (mut session, _, f) = unlocked(&dir);
+        // Nothing unsaved: a reload goes ahead.
+        let events = run(
+            &mut session,
+            Command::Resolve {
+                how: Resolution::Reload,
+                confirmed: false,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::Reloaded { .. }]),
+            "{events:?}"
+        );
+        // With unsaved changes it asks first, and drops nothing.
+        other_program_adds(&f.path, "From elsewhere");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = run(
+            &mut session,
+            Command::Resolve {
+                how: Resolution::Reload,
+                confirmed: false,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::ReloadNeedsConfirm]),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(open.vault.is_dirty());
+        assert_eq!(open.vault.entry(f.wiki).unwrap().summary.title, "Mine");
+        // Asked and answered: it goes ahead.
+        let events = run(
+            &mut session,
+            Command::Resolve {
+                how: Resolution::Reload,
+                confirmed: true,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::Reloaded { .. }]),
+            "{events:?}"
+        );
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+    }
+
+    #[cfg(unix)]
+    fn recovered_copies(dir: &Path) -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name().is_some_and(|n| {
+                    let n = n.to_string_lossy();
+                    n.contains(".recovered-") && !n.ends_with(".lock")
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_way_out_saves_after_an_earlier_failure_of_another_kind() {
+        let dir = temp_dir("way-out-other");
+        let (mut session, _, f) = unlocked(&dir);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return; // not a place where a folder can be made unwritable (root)
+        }
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = flushed(&mut session);
+        let [SaveEvent::Saving, SaveEvent::Failed(failure)] = &saves(&events)[..] else {
+            read_only(&dir, false);
+            panic!("{events:?}");
+        };
+        assert_eq!(failure.kind, FailureKind::Other);
+        let message = failure.message.clone();
+        assert!(
+            message.starts_with("Cannot write to the folder") && !message.contains(".keedex-"),
+            "{message}"
+        );
+        // The folder works again; nobody pressed Retry: leaving saves.
+        read_only(&dir, false);
+        assert!(session.has_unsaved());
+        run(&mut session, Command::Shutdown);
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Mine"
+        );
+        assert!(recovered_copies(&dir).is_empty(), "no copy was needed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_way_out_never_overwrites_a_changed_file_and_keeps_a_copy_next_to_it() {
+        let dir = temp_dir("way-out-changed");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_adds(&f.path, "From elsewhere");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        run(&mut session, Command::Shutdown);
+        // The other program's file is as it was.
+        let theirs = reopened(&f.path);
+        assert_eq!(theirs.entry(f.wiki).unwrap().summary.title, "Wiki");
+        assert_eq!(theirs.count(&vault::Filter::All), 6);
+        // And what was ours is in a file of its own.
+        let copies = recovered_copies(&dir);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        let mine = reopened(&copies[0]);
+        assert_eq!(mine.entry(f.wiki).unwrap().summary.title, "Mine");
+        assert_eq!(mine.count(&vault::Filter::All), 5);
+    }
+
+    #[test]
+    fn a_check_that_saw_our_own_save_is_not_a_change_by_another_program() {
+        let dir = temp_dir("own-save-check");
+        let (mut session, _, f) = unlocked(&dir);
+        let probe = session.file_probe().unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "A longer title than before".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        // The check began before the save and looked after it.
+        let (state, seen) = probe.look();
+        assert_eq!(state, FileState::Changed);
+        let events = run(
+            &mut session,
+            Command::FileChecked {
+                path: f.path.clone(),
+                state,
+                seen,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FileState(FileState::Same)]),
+            "{events:?}"
+        );
+        // A change by another program after the save is still one.
+        other_program_adds(&f.path, "From elsewhere");
+        let (state, seen) = session.file_probe().unwrap().look();
+        let (_, stale) = (state, seen);
+        let events = run(
+            &mut session,
+            Command::FileChecked {
+                path: f.path.clone(),
+                state: FileState::Changed,
+                seen: stale,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FileState(FileState::Changed), ..]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn emptying_a_bin_that_holds_groups_says_so() {
+        let dir = temp_dir("empty-bin-groups");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }] if n == "1 entry deleted for good"),
+            "{events:?}"
+        );
+        let group = {
+            let open = session.open.as_mut().unwrap();
+            let group = open
+                .vault
+                .add_group(f.root, NewGroup::new("Old things"))
+                .unwrap();
+            open.vault.delete_group(group).unwrap();
+            group
+        };
+        let _ = group;
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }] if n == "The Recycle Bin was emptied"),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_save_names_the_folder_and_not_the_temporary_file() {
+        let error = Error::Io {
+            path: PathBuf::from("/data/vaults/.keedex-0123456789abcdef.tmp"),
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        };
+        assert_eq!(
+            super::edit::plain_message(&error),
+            "Cannot write to the folder /data/vaults: permission denied"
+        );
+        let error = Error::Io {
+            path: PathBuf::from("/data/vaults/main.kdbx"),
+            source: std::io::Error::from_raw_os_error(2),
+        };
+        let text = super::edit::plain_message(&error);
+        assert!(text.starts_with("Cannot write /data/vaults/main.kdbx: "));
+        assert!(!text.contains("os error"), "{text}");
+    }
+
+    // ---- the form's custom fields: names that move ----------------------------------------
+
+    /// The custom fields of the entry as they are in the open vault: name, value, protected.
+    fn custom_fields(session: &Session, entry: EntryId) -> Vec<(String, String, bool)> {
+        let open = session.open.as_ref().unwrap();
+        let mut out: Vec<_> = open
+            .vault
+            .entry(entry)
+            .unwrap()
+            .fields
+            .iter()
+            .map(|f| {
+                let value = open
+                    .vault
+                    .reveal(entry, &vault::FieldRef::Custom(f.name.clone()))
+                    .unwrap()
+                    .expose()
+                    .to_owned();
+                (f.name.clone(), value, f.protected)
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn field(
+        original: Option<&str>,
+        name: &str,
+        value: Option<&str>,
+        protected: bool,
+    ) -> SubmitField {
+        SubmitField {
+            original: original.map(str::to_owned),
+            name: name.into(),
+            value: value.map(secret),
+            protected,
+            was_protected: original == Some("Recovery"),
+        }
+    }
+
+    #[test]
+    fn two_fields_can_swap_their_names() {
+        let dir = temp_dir("swap-names");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        // Pin (plain, 1234) takes the name Recovery; Recovery (protected, not loaded) takes Pin.
+        submit.fields = vec![
+            field(Some("Pin"), "Recovery", Some("1234"), false),
+            field(Some("Recovery"), "Pin", None, true),
+        ];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(&events[0], Event::EntrySaved { .. }), "{events:?}");
+        assert_eq!(
+            custom_fields(&session, f.wiki),
+            [
+                ("Pin".to_owned(), "r-e-c-o-v".to_owned(), true),
+                ("Recovery".to_owned(), "1234".to_owned(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_deleted_and_a_new_one_of_that_name_added() {
+        let dir = temp_dir("delete-add-same");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.removed_fields = vec!["Pin".into()];
+        submit.fields = vec![
+            field(Some("Recovery"), "Recovery", None, true),
+            field(None, "Pin", Some("9999"), false),
+        ];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(&events[0], Event::EntrySaved { .. }), "{events:?}");
+        assert_eq!(
+            custom_fields(&session, f.wiki),
+            [
+                ("Pin".to_owned(), "9999".to_owned(), false),
+                ("Recovery".to_owned(), "r-e-c-o-v".to_owned(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_field_deleted_and_another_renamed_to_its_name() {
+        let dir = temp_dir("delete-rename-onto");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.removed_fields = vec!["Pin".into()];
+        submit.fields = vec![field(Some("Recovery"), "Pin", None, true)];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(&events[0], Event::EntrySaved { .. }), "{events:?}");
+        assert_eq!(
+            custom_fields(&session, f.wiki),
+            [("Pin".to_owned(), "r-e-c-o-v".to_owned(), true)]
+        );
+    }
+
+    #[test]
+    fn a_save_is_one_vault_call_a_refusal_changes_nothing_and_one_history_version() {
+        let dir = temp_dir("one-call");
+        let (mut session, _, f) = unlocked(&dir);
+        let attach = dir.join("late.txt");
+        std::fs::write(&attach, b"late").unwrap();
+        // A refused one: a one-time code that is not one, with a title, a group, and a file that
+        // would otherwise have gone in.
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Changed".into();
+        submit.group = f.deep;
+        submit.added_attachments = vec![attach.clone()];
+        submit.totp = TotpEdit::Set(secret("not an otp at all !!"));
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(
+            matches!(&events[..], [Event::EntryRejected { .. }]),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        let view = open.vault.entry(f.wiki).unwrap();
+        assert_eq!(view.summary.title, "Wiki");
+        assert_eq!(view.summary.group, f.work, "not moved");
+        assert!(!view.attachments.iter().any(|a| a.name == "late.txt"));
+        assert!(!open.vault.is_dirty());
+        // The same without the bad code: all of it, and one version in the history.
+        let versions = open.vault.entry(f.wiki).unwrap().history.len();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Changed".into();
+        submit.group = f.deep;
+        submit.added_attachments = vec![attach];
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(matches!(&events[0], Event::EntrySaved { .. }), "{events:?}");
+        let view = session.open.as_ref().unwrap().vault.entry(f.wiki).unwrap();
+        assert_eq!(view.summary.title, "Changed");
+        assert_eq!(view.summary.group, f.deep);
+        assert!(view.attachments.iter().any(|a| a.name == "late.txt"));
+        assert_eq!(view.history.len(), versions + 1);
+    }
+
+    #[test]
+    fn a_delete_for_good_is_checked_again_when_it_arrives() {
+        let dir = temp_dir("forever-recheck");
+        let (mut session, _, f) = unlocked(&dir);
+        // Asked as "in the bin", but the entry is not there (it was restored meanwhile).
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not deleted")),
+            "{events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+        // Asked as "no bin", but there is one.
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::NoBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not deleted")),
+            "{events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        // Asked as "no bin" and the bin is off, but the entry is in a bin that was there: still
+        // not deleted (the entry has to be outside any bin; with the switch off the vault does
+        // not count one).
+        let open = session.open.as_mut().unwrap();
+        open.vault.delete_entry(f.wiki).unwrap();
+        open.vault.set_recycle_bin_enabled(false);
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(_)]),
+            "with the bin off, nothing is 'in the bin': {events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+    }
+
+    #[test]
+    fn every_entry_action_is_answered_even_with_no_vault() {
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 5,
+                target: FormTarget::New { group: None },
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FormFailed { request: 5, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_kept_copy_is_found_by_name_beside_the_database_and_in_the_apps_folder() {
+        let dir = temp_dir("recovery-find");
+        let f = database(&dir);
+        let app = dir.join("app").join("recovered");
+        std::fs::create_dir_all(&app).unwrap();
+        for name in [
+            "test.recovered-100.kdbx",
+            "test.recovered-300.kdbx",
+            "test.recovered-200.kdbx.lock",
+            "test.recovered-abc.kdbx",
+            "other.recovered-150.kdbx",
+            ".test.recovered-300.kdbx.lock",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(app.join("test.recovered-200.kdbx"), b"x").unwrap();
+        let found = recovery::find(&f.path, Some(&app));
+        let names: Vec<_> = found.iter().map(|r| (r.name.as_str(), r.beside)).collect();
+        assert_eq!(
+            names,
+            [
+                ("test.recovered-100.kdbx", true),
+                ("test.recovered-200.kdbx", false),
+                ("test.recovered-300.kdbx", true),
+            ]
+        );
+        // And an unlock says so.
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let Some(Event::Unlocked(unlocked)) = events.first() else {
+            panic!("{events:?}")
+        };
+        assert!(
+            unlocked
+                .recovered
+                .iter()
+                .any(|r| r.name == "test.recovered-300.kdbx" && r.beside),
+            "{:?}",
+            unlocked.recovered
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_go_beside_the_database_goes_to_the_apps_folder() {
+        let dir = temp_dir("recovery-fallback");
+        let (mut session, _, f) = unlocked(&dir);
+        let other = temp_dir("recovery-app-folder");
+        let app = other.join("recovered");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        let kept = recovery::keep(&mut session.open.as_mut().unwrap().vault, Some(&app));
+        read_only(&dir, false);
+        let kept = kept.expect("the copy went to the fallback");
+        assert!(kept.starts_with(&app), "{kept:?}");
+        assert_eq!(reopened(&kept).entry(f.wiki).unwrap().summary.title, "Mine");
+        assert!(
+            recovered_copies(&dir).is_empty(),
+            "nothing beside the database"
+        );
+        let found = recovery::find(&f.path, Some(&app));
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].beside);
+    }
+
+    /// The thread says "something is unsaved" for as long as a changing command is queued or
+    /// running, also in the moment between two batches, when the vault is clean.
+    #[test]
+    fn something_queued_is_unsaved_even_between_two_batches() {
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, channel, sync_channel};
+        let dir = temp_dir("unsaved-queued");
+        let fixture = database(&dir);
+        let (tx, rx) = channel::<Event>();
+        // The sink holds the thread inside a batch until the test lets it go.
+        let (gate_tx, gate_rx) = sync_channel::<()>(0);
+        let gate: Mutex<Receiver<()>> = Mutex::new(gate_rx);
+        let worker = spawn_with(
+            move |event| {
+                let hold = matches!(event, Event::List(_) | Event::Mutated { .. });
+                let _ = tx.send(event);
+                if hold {
+                    let _ = gate.lock().unwrap().recv();
+                }
+            },
+            || Session::with_board(Box::new(FakeBoard::default())),
+        );
+        assert!(!worker.has_unsaved());
+        worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
+        // Held in the first batch (the list of the unlock was said, the batch is not over).
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::List(_)
+            ) {
+                break;
+            }
+        }
+        worker.send(Command::Action(EntryAction::Delete(fixture.wiki)));
+        assert!(worker.has_unsaved(), "queued behind the running batch");
+        gate_tx.send(()).unwrap();
+        // The second batch runs: held when it says what it did, before the save.
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::Mutated { .. }
+            ) {
+                break;
+            }
+        }
+        assert!(worker.has_unsaved(), "running, not saved yet");
+        gate_tx.send(()).unwrap();
+        // Saved, and the thread idle: nothing is unsaved any more.
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::Save(SaveEvent::Saved { .. })
+            ) {
+                break;
+            }
+        }
+        let started = Instant::now();
+        while worker.has_unsaved() {
+            assert!(started.elapsed() < Duration::from_secs(10), "stays unsaved");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.shutdown(Duration::from_secs(10)));
     }
 }

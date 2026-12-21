@@ -30,6 +30,8 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, Timer};
 use zeroize::Zeroizing;
 
+mod edit;
+
 use crate::app::{App, Observed};
 use crate::window_mode;
 use crate::{MainWindow, Screen};
@@ -67,6 +69,7 @@ impl Plan {
                     | "disk"
                     | "wrong-then-right"
                     | "kdf"
+                    | "edit"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -459,6 +462,10 @@ impl Runner {
             "starts on the unlock screen",
             ui.get_screen() == Screen::Unlock,
         );
+        if scenario == "edit" {
+            self.edit_scenario().await;
+            return;
+        }
         if scenario == "kdf" {
             // A file that asks for more key derivation than the limit allows (made by
             // tools: the header of a sample with a bigger Argon2 workload).

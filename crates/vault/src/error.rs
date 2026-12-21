@@ -173,6 +173,12 @@ pub enum Error {
     #[error("cannot move: {0}")]
     InvalidMove(#[from] MoveError),
 
+    /// [`Vault::restore_entry`](crate::Vault::restore_entry) or
+    /// [`Vault::restore_group`](crate::Vault::restore_group) was given an item that is not in the
+    /// recycle bin (or is the bin itself).
+    #[error("the item is not in the recycle bin")]
+    NotInRecycleBin,
+
     /// The root group cannot be deleted.
     #[error("the root group cannot be deleted")]
     CannotDeleteRoot,

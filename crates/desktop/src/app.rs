@@ -24,14 +24,16 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
+mod editing;
+
 use crate::clipboard;
-use crate::panel::Panel;
+use crate::panel::{Panel, REVEAL_FOR};
 use crate::present;
 use crate::recent::{self, Recent, Recents};
 use crate::window_mode::{self, Mode};
 use crate::worker::{
-    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Listing,
-    Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
+    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Intent,
+    Listing, Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
 };
 use crate::{
     AttachItem, DetailData, FieldItem, MainWindow, RecentItem, Screen, SideRow,
@@ -87,6 +89,21 @@ pub enum Observed {
     ClipboardCleared(clipboard::Cleared),
     FileState(FileState),
     Locked,
+    // ---- editing and saving
+    FormOpened,
+    FormClosed,
+    EntrySaved,
+    EntryRejected,
+    Mutated,
+    Reloaded,
+    Saved,
+    SaveFailed {
+        file_changed: bool,
+    },
+    /// A question was put to the person.
+    Asked,
+    /// A lock or quit could not save first.
+    CloseBlocked,
 }
 
 type Observer = Box<dyn FnMut(Observed)>;
@@ -110,7 +127,23 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
     match event {
         Event::Unlocked(_) | Event::UnlockFailed { .. } => true,
         Event::ClipboardCleared(_) | Event::Locked => true,
-        Event::List(_)
+        // A save and the closing of the vault matter on any screen where a vault is open.
+        Event::Save(_) | Event::Closed(_) | Event::CloseBlocked { .. } => {
+            matches!(phase, Phase::Open)
+        }
+        Event::FormOpened { .. }
+        | Event::FormValue { .. }
+        | Event::EntrySaved { .. }
+        | Event::EntryRejected { .. }
+        | Event::Mutated { .. }
+        | Event::Reloaded { .. }
+        | Event::EditFailed(_)
+        | Event::ActionDone
+        | Event::FormFailed { .. }
+        | Event::NoRecycleBin { .. }
+        | Event::ReloadNeedsConfirm
+        | Event::FileChangedClean
+        | Event::List(_)
         | Event::Detail(_)
         | Event::Revealed { .. }
         | Event::Code(_)
@@ -188,6 +221,9 @@ pub struct App {
     switch_timer: Timer,
     deferred_timer: Timer,
     reveal_timer: Timer,
+    form_reveal_timer: Timer,
+    /// The entry form, the generator, the save state and the questions (see `editing`).
+    editing: RefCell<editing::Editing>,
     toast_timer: Timer,
     code_timer: Timer,
     file_timer: Timer,
@@ -262,6 +298,8 @@ impl App {
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
             reveal_timer: Timer::default(),
+            form_reveal_timer: Timer::default(),
+            editing: RefCell::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             file_timer: Timer::default(),
@@ -360,6 +398,7 @@ impl App {
             let app = app.clone();
             move || app.open_url()
         });
+        Self::wire_editing(ui, &app);
 
         APP.set(Some(app.clone()));
 
@@ -371,6 +410,68 @@ impl App {
         }
         app.load_recents();
         app
+    }
+
+    /// The window's callbacks for editing (see `editing`).
+    fn wire_editing(ui: &MainWindow, app: &Rc<App>) {
+        macro_rules! wire {
+            ($on:ident, $method:ident) => {
+                ui.$on({
+                    let app = app.clone();
+                    move || app.$method()
+                });
+            };
+            ($on:ident, $method:ident, 1) => {
+                ui.$on({
+                    let app = app.clone();
+                    move |a| app.$method(a)
+                });
+            };
+        }
+        wire!(on_new_entry, new_entry);
+        wire!(on_edit_entry, edit_entry);
+        wire!(on_delete_entry, delete_entry);
+        wire!(on_restore_entry, restore_entry);
+        wire!(on_delete_forever, delete_forever);
+        wire!(on_empty_bin, empty_bin);
+        wire!(on_banner_action, banner_action, 1);
+        wire!(on_confirm_answer, confirm_answer, 1);
+        wire!(on_form_save, form_save);
+        wire!(on_form_cancel, form_cancel);
+        ui.on_form_password_edited({
+            let app = app.clone();
+            move |text| app.form_password_edited(&text)
+        });
+        wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
+        wire!(on_form_generate, form_generate);
+        wire!(on_form_toggle_generator, form_toggle_generator);
+        wire!(on_form_generator_changed, form_generator_changed, 1);
+        wire!(on_form_use_generated, form_use_generated);
+        wire!(on_form_otp_action, form_otp_action, 1);
+        ui.on_form_otp_edited({
+            let app = app.clone();
+            move |text| app.form_otp_edited(&text)
+        });
+        ui.on_form_field_edited({
+            let app = app.clone();
+            move |index, text| app.form_field_edited(index, &text)
+        });
+        wire!(on_form_field_protect, form_field_protect, 1);
+        wire!(on_form_add_field, form_add_field);
+        wire!(on_form_remove_field, form_remove_field, 1);
+        ui.on_form_add_tag({
+            let app = app.clone();
+            move |text| app.form_add_tag(&text)
+        });
+        wire!(on_form_remove_tag, form_remove_tag, 1);
+        wire!(on_form_attach, form_attach);
+        wire!(on_form_attachment_action, form_attachment_action, 1);
+        wire!(on_form_typed, form_typed, 1);
+        wire!(on_quit_requested, quit_requested);
+        ui.window().on_close_requested({
+            let app = app.clone();
+            move || app.close_requested()
+        });
     }
 
     /// Read the settings file on a helper thread and hand the list to the UI thread.
@@ -911,18 +1012,12 @@ impl App {
     // ---- the main screen: what the user does ---------------------------------------------
 
     fn lock(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
         if !matches!(*self.phase.borrow(), Phase::Open) {
             return;
         }
-        self.worker.send(Command::Lock);
-        self.close_main(&ui);
-        let path = self.path.borrow().clone();
-        match path {
-            Some(path) => self.show_unlock(path),
-            None => self.show_first_run(),
-        }
-        self.observe(Observed::Locked);
+        // The worker saves what is unsaved first, drops the vault, and says so (`Event::Closed`);
+        // the screen follows then. A save that does not work asks the person (see `editing`).
+        self.leave(Intent::Lock);
     }
 
     /// Forget everything about the open database on this side.
@@ -936,6 +1031,7 @@ impl App {
         self.code_timer.stop();
         self.file_timer.stop();
         self.toast_timer.stop();
+        self.reset_editing(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());
@@ -1297,6 +1393,7 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
+            other => self.apply_editing(&ui, other),
         }
     }
 
@@ -1327,6 +1424,7 @@ impl App {
         ui.set_error(SharedString::new());
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
+        self.set_recovered(unlocked.recovered);
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {
@@ -1406,6 +1504,11 @@ impl App {
                     self.code_timer.stop();
                 }
             }
+        }
+        {
+            let b = self.browsing.borrow();
+            ui.set_in_bin_list(matches!(b.scope_target, Some(Target::Bin(_))));
+            ui.set_bin_has_entries(b.sidebar.bin.is_some_and(|(_, count)| count > 0));
         }
         ui.set_count_text(count.as_str().into());
         ui.set_empty_text(empty.as_str().into());
@@ -1518,6 +1621,7 @@ impl App {
                 .map_or_else(SharedString::new, |c| c.text.as_str().into()),
             code_seconds: detail.code.as_ref().map_or(0, |c| c.seconds as i32),
             footer: footer.as_str().into(),
+            in_bin: detail.in_bin,
         }
     }
 

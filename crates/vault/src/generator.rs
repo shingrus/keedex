@@ -153,6 +153,107 @@ pub fn entropy_bits(policy: &PasswordPolicy) -> f64 {
     }
 }
 
+/// How strong a typed or generated password looks, as the entry form shows it. A rough guide for
+/// a person, not a guarantee: see [`estimate_strength`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Strength {
+    Weak,
+    Fair,
+    Good,
+    Strong,
+}
+
+impl Strength {
+    /// One word for it: "Weak", "Fair", "Good" or "Strong".
+    pub fn label(self) -> &'static str {
+        match self {
+            Strength::Weak => "Weak",
+            Strength::Fair => "Fair",
+            Strength::Good => "Good",
+            Strength::Strong => "Strong",
+        }
+    }
+}
+
+/// What [`estimate_strength`] found.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct StrengthEstimate {
+    pub strength: Strength,
+    /// The estimate in bits, as the strength was derived from it.
+    pub bits: f64,
+    /// The number of characters (not bytes).
+    pub length: usize,
+}
+
+/// A rough estimate of how strong a password is, for showing a bar next to the field. `None` for
+/// an empty password.
+///
+/// The estimate is `effective length × log2(alphabet)`, where the alphabet is the sum of the
+/// character classes that appear (lowercase 26, uppercase 26, digits 10, ASCII symbols 33 (a space and the other
+/// ASCII characters that are not letters or digits count here), any other character 100) and the effective length counts a
+/// character that repeats an earlier one as a quarter. Under 40 bits is [`Strength::Weak`], under 60 [`Strength::Fair`], under 80
+/// [`Strength::Good`], and from 80 [`Strength::Strong`]. It knows nothing of dictionary words or
+/// keyboard patterns, so a long common phrase scores higher than it should; it is no replacement
+/// for a password generator, and the vault does not enforce it anywhere.
+pub fn estimate_strength(password: &str) -> Option<StrengthEstimate> {
+    if password.is_empty() {
+        return None;
+    }
+    let (mut lower, mut upper, mut digit, mut symbol, mut other) =
+        (false, false, false, false, false);
+    // Which ASCII characters were seen, in a bit set on the stack (no copy of the password is
+    // made); every other character counts as new each time it comes.
+    let mut seen = [0u64; 2];
+    let mut length = 0usize;
+    let mut distinct = 0usize;
+    for c in password.chars() {
+        length += 1;
+        if c.is_ascii() {
+            let (word, bit) = (usize::from(c as u8 / 64), 1u64 << (c as u8 % 64));
+            if seen[word] & bit == 0 {
+                seen[word] |= bit;
+                distinct += 1;
+            }
+        } else {
+            distinct += 1;
+        }
+        match c {
+            'a'..='z' => lower = true,
+            'A'..='Z' => upper = true,
+            '0'..='9' => digit = true,
+            c if c.is_ascii() => symbol = true,
+            _ => other = true,
+        }
+    }
+    let alphabet = [
+        (lower, 26.0),
+        (upper, 26.0),
+        (digit, 10.0),
+        (symbol, 33.0),
+        (other, 100.0),
+    ]
+    .iter()
+    .filter(|(used, _)| *used)
+    .map(|(_, size)| size)
+    .sum::<f64>()
+    .max(2.0);
+    let effective = distinct as f64 + (length - distinct) as f64 / 4.0;
+    let bits = effective * alphabet.log2();
+    let strength = match bits {
+        b if b < 40.0 => Strength::Weak,
+        b if b < 60.0 => Strength::Fair,
+        b if b < 80.0 => Strength::Good,
+        _ => Strength::Strong,
+    };
+    Some(StrengthEstimate {
+        strength,
+        bits,
+        length,
+    })
+}
+
 /// A source of random bytes.
 trait ByteSource {
     fn fill(&mut self, buf: &mut [u8]) -> Result<(), GeneratorError>;
@@ -648,5 +749,42 @@ mod tests {
         assert_eq!(run([1, 2, 0]), "!a2A");
         // Values beyond the range wrap by modulo, never out of bounds: 7%4=3, 5%3=2, 3%2=1.
         assert_eq!(run([7, 5, 3]), "aA2!");
+    }
+
+    #[test]
+    fn strength_is_none_for_nothing_and_grows_with_length_and_variety() {
+        assert_eq!(estimate_strength(""), None);
+        let level = |p: &str| estimate_strength(p).unwrap().strength;
+        assert_eq!(level("abc"), Strength::Weak);
+        assert_eq!(level("password"), Strength::Weak);
+        assert_eq!(level("Tr0ub4dor&3"), Strength::Good);
+        assert_eq!(level("v7#Kq2-mTz9!rLw4@Yc"), Strength::Strong);
+        // A repeated character adds little.
+        assert_eq!(level("aaaaaaaaaaaaaaaaaaaaaaaa"), Strength::Weak);
+        // Longer is never weaker for the same kind of characters.
+        assert!(level("correct horse battery staple") >= level("correct horse"));
+        let estimate = estimate_strength("héllo wörld").unwrap();
+        assert_eq!(estimate.length, 11, "characters, not bytes");
+        assert_eq!(Strength::Strong.label(), "Strong");
+        // A space (and any ASCII character that is not a letter or a digit) is in the 33-symbol
+        // class, not the 100 class of "any other character".
+        let bits = |p: &str| estimate_strength(p).unwrap().bits;
+        let alphabet_of = |p: &str| {
+            let n = estimate_strength(p).unwrap();
+            (n.bits / p.chars().count() as f64).exp2().round() as u32
+        };
+        assert_eq!(alphabet_of("a b"), 59, "26 letters + 33");
+        assert_eq!(alphabet_of("a\tb"), 59);
+        assert_eq!(alphabet_of("a\u{7f}b"), 59);
+        assert_eq!(alphabet_of("aé"), 126, "26 + 100");
+        assert!(bits("      ") < bits("éééééé"));
+    }
+
+    #[test]
+    fn generated_passwords_of_the_default_policy_are_strong() {
+        let secret = generate_password(&PasswordPolicy::default()).unwrap();
+        let estimate = estimate_strength(secret.expose()).unwrap();
+        assert_eq!(estimate.strength, Strength::Strong);
+        assert_eq!(estimate.length, 20);
     }
 }

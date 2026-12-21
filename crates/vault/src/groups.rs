@@ -284,6 +284,22 @@ impl Vault {
         true
     }
 
+    /// Whether an entry is in the recycle bin or in a group inside it, as [`Vault::delete_entry`]
+    /// sees it: `false` when the database has no bin or has it switched off.
+    ///
+    /// Errors: [`Error::EntryNotFound`].
+    pub fn is_in_recycle_bin(&self, id: EntryId) -> Result<bool> {
+        let parent = self
+            .db()
+            .entry(id.to_kdbx())
+            .ok_or(Error::EntryNotFound(id))?
+            .parent()
+            .id();
+        Ok(self
+            .bin_id()
+            .is_some_and(|bin| is_within(self.db(), parent, bin)))
+    }
+
     /// Whether deleting something that sits in `group` goes to the bin: the bin is on and the
     /// group is not the bin or inside it.
     pub(crate) fn should_recycle(&self, group: db::GroupId) -> bool {
@@ -496,6 +512,28 @@ impl Vault {
         }
         mark_moved(&mut group.times, when);
         Ok(true)
+    }
+
+    /// Take a group out of the recycle bin, with everything in it: it goes back below the group
+    /// it was in when it was recycled, or below the root group when that group is gone or is
+    /// itself in the bin. Returns the group it is below now. A move (see [`Vault::move_group`]).
+    ///
+    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::NotInRecycleBin`] (the
+    /// group is not inside the recycle bin, or is the bin itself, or there is no bin), and what
+    /// [`Vault::move_group`] returns.
+    pub fn restore_group(&mut self, id: GroupId) -> Result<GroupId> {
+        let kid = id.to_kdbx();
+        let db = self.db();
+        let group = db.group(kid).ok_or(Error::GroupNotFound(id))?;
+        let Some(parent) = group.parent().map(|parent| parent.id()) else {
+            return Err(Error::NotInRecycleBin);
+        };
+        if self.bin_id() == Some(kid) {
+            return Err(Error::NotInRecycleBin);
+        }
+        let target = self.restore_target(parent, group.previous_parent().map(|g| g.id()))?;
+        self.move_group(id, GroupId::from_kdbx(target))?;
+        Ok(GroupId::from_kdbx(target))
     }
 
     /// Delete a group with everything in it, the way KeePassXC does (see

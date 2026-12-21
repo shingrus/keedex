@@ -4,9 +4,10 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { DetailData, EntryRow, FieldItem, AttachItem, RecentItem, SideRow } from "types.slint";
+import { ConfirmDialog } from "overlays.slint";
+import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow } from "types.slint";
 
-export { DetailData, EntryRow, FieldItem, AttachItem, RecentItem, SideRow, Theme }
+export { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow, Theme }
 
 /// Which screen is shown.
 export enum Screen {
@@ -21,6 +22,24 @@ export enum Screen {
 export component MainWindow inherits Window {
     title: "Keedex";
     icon: @image-url("icons/keedex-mark.svg");
+    // The application menu's Quit is ours, so that Cmd+Q goes the way closing the window goes
+    // (unsaved changes are saved first, or asked about) and not straight to the end of the
+    // process. The rest of the application menu is the system's. Only on macOS: in Slint 1.19 a
+    // menu bar that is not there (the condition is false) gets no native menu on Windows and no
+    // in-window bar anywhere else (`lower_menus.rs`: the in-window bar is `!native && condition`,
+    // and `MenuFromItemTree` with a false condition has no entries, so muda makes no menu).
+    if Platform.os == OperatingSystemType.macos: MenuBar {
+        Menu {
+            title: "Keedex";
+            MenuItem {
+                title: "Quit Keedex";
+                role: quit;
+                activated => {
+                    root.quit-requested();
+                }
+            }
+        }
+    }
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
     // step, size and position and these limits together; the limits here say the same thing, so
@@ -62,6 +81,21 @@ export component MainWindow inherits Window {
     in property <int> clear-search-ticket;
     in property <int> focus-search-ticket;
     in-out property <int> current-row: -1;
+    // editing and saving
+    in property <bool> editing;
+    in-out property <FormData> form;
+    in property <bool> form-busy;
+    in property <int> form-focus-ticket;
+    in property <BannerData> banner;
+    in property <string> save-text;
+    in property <bool> save-problem;
+    in property <bool> in-bin-list;
+    in property <bool> bin-has-entries;
+    in property <bool> has-confirm;
+    in property <ConfirmData> confirm;
+    /// Changed by the owner when the focus has to go back to the main screen (a question was
+    /// answered, the form closed).
+    in property <int> refocus-ticket;
     /// How many characters the unlock field holds; for the self-test.
     out property <int> unlock-typed;
     /// Whether the unlock field shows its text, and how far its list is scrolled; for the self-test.
@@ -93,6 +127,8 @@ export component MainWindow inherits Window {
     // ---- what the user does
     /// The window's size changed.
     callback window-resized;
+    /// Quit from the application menu (Cmd+Q): the same as closing the window.
+    callback quit-requested;
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -114,6 +150,33 @@ export component MainWindow inherits Window {
     callback copy(what: int);
     callback toggle-reveal(what: int);
     callback open-url;
+    callback new-entry;
+    callback edit-entry;
+    callback delete-entry;
+    callback restore-entry;
+    callback delete-forever;
+    callback empty-bin;
+    callback banner-action(which: int);
+    callback confirm-answer(which: int);
+    callback form-save;
+    callback form-cancel;
+    callback form-password-edited(text: string);
+    callback form-toggle-reveal(what: int);
+    callback form-generate;
+    callback form-toggle-generator;
+    callback form-generator-changed(what: int);
+    callback form-use-generated;
+    callback form-otp-action(what: int);
+    callback form-otp-edited(text: string);
+    callback form-field-edited(index: int, text: string);
+    callback form-field-protect(index: int);
+    callback form-add-field;
+    callback form-remove-field(index: int);
+    callback form-add-tag(text: string);
+    callback form-remove-tag(index: int);
+    callback form-attach;
+    callback form-attachment-action(index: int);
+    callback form-typed(what: int);
 
     changed width => {
         root.window-resized();
@@ -207,6 +270,95 @@ export component MainWindow inherits Window {
         widen-text: root.widen-text;
         has-detail: root.has-detail;
         detail: root.detail;
+        editing: root.editing;
+        form <=> root.form;
+        form-busy: root.form-busy;
+        form-focus-ticket: root.form-focus-ticket;
+        refocus-ticket: root.refocus-ticket;
+        has-confirm: root.has-confirm;
+        banner: root.banner;
+        save-text: root.save-text;
+        save-problem: root.save-problem;
+        in-bin-list: root.in-bin-list;
+        bin-has-entries: root.bin-has-entries;
+        new-entry => {
+            root.new-entry();
+        }
+        edit-entry => {
+            root.edit-entry();
+        }
+        delete-entry => {
+            root.delete-entry();
+        }
+        restore-entry => {
+            root.restore-entry();
+        }
+        delete-forever => {
+            root.delete-forever();
+        }
+        empty-bin => {
+            root.empty-bin();
+        }
+        banner-action(which) => {
+            root.banner-action(which);
+        }
+        form-save => {
+            root.form-save();
+        }
+        form-cancel => {
+            root.form-cancel();
+        }
+        form-password-edited(t) => {
+            root.form-password-edited(t);
+        }
+        form-toggle-reveal(w) => {
+            root.form-toggle-reveal(w);
+        }
+        form-generate => {
+            root.form-generate();
+        }
+        form-toggle-generator => {
+            root.form-toggle-generator();
+        }
+        form-generator-changed(w) => {
+            root.form-generator-changed(w);
+        }
+        form-use-generated => {
+            root.form-use-generated();
+        }
+        form-otp-action(w) => {
+            root.form-otp-action(w);
+        }
+        form-otp-edited(t) => {
+            root.form-otp-edited(t);
+        }
+        form-field-edited(i, t) => {
+            root.form-field-edited(i, t);
+        }
+        form-field-protect(i) => {
+            root.form-field-protect(i);
+        }
+        form-add-field => {
+            root.form-add-field();
+        }
+        form-remove-field(i) => {
+            root.form-remove-field(i);
+        }
+        form-add-tag(t) => {
+            root.form-add-tag(t);
+        }
+        form-remove-tag(i) => {
+            root.form-remove-tag(i);
+        }
+        form-attach => {
+            root.form-attach();
+        }
+        form-attachment-action(i) => {
+            root.form-attachment-action(i);
+        }
+        form-typed(w) => {
+            root.form-typed(w);
+        }
         clear-search-ticket: root.clear-search-ticket;
         focus-search-ticket: root.focus-search-ticket;
         lock => {
@@ -241,6 +393,16 @@ export component MainWindow inherits Window {
         }
     }
 
+    // A question, over the main screen.
+    if root.has-confirm: confirm-dialog := ConfirmDialog {
+        data: root.confirm;
+        answer(which) => {
+            root.confirm-answer(which);
+        }
+        init => {
+            self.focus-first();
+        }
+    }
     // A short notice at the bottom, over everything.
     if root.toast != "": Rectangle {
         y: parent.height - self.height - 18px;

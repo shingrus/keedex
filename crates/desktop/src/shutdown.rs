@@ -1,8 +1,10 @@
 //! Leaving the app: whatever the way out, our text comes off the clipboard and the vault is
 //! dropped.
 //!
-//! Returning from `ui.run()` is only one way out. On macOS the app menu's Quit (Cmd+Q), the
-//! Dock's Quit and a logout go through `-[NSApplication terminate:]`, which sends
+//! Returning from `ui.run()` is only one way out. On macOS the app menu's Quit (Cmd+Q) is the
+//! window's own (a `MenuBar` with a Quit item in `main.slint`): it goes the way closing the window
+//! goes, saving first or asking about what cannot be saved (`App::quit_requested`). The Dock's
+//! Quit and a logout go through `-[NSApplication terminate:]`, which sends
 //! `applicationWillTerminate:` and then calls `exit()`: `run()` never returns, and nothing after
 //! it runs (winit 0.30 `app_state.rs`: `will_terminate` calls `internal_exit`, which delivers
 //! `LoopExiting`, which Slint hands to its `CustomApplicationHandler::exiting`). A signal
@@ -14,9 +16,12 @@
 //! - [`install_signal_handlers`] starts a thread that waits for TERM, INT and HUP, runs [`now`],
 //!   and exits with the conventional status 128 + signal.
 //!
-//! [`now`] is safe to call more than once and from any thread: it asks the worker to clear the
-//! clipboard if the text on it is ours and to drop the vault, and waits for that, but only for
-//! [`WAIT`], so a stuck worker cannot keep the process from leaving.
+//! Those cannot be stopped to ask anything, so [`now`] does the most it can without a person:
+//! the worker saves what is unsaved (never over a file that another program changed: then, and
+//! when saving does not work, the database is kept in a copy next to the file), clears the
+//! clipboard if the text on it is ours and drops the vault. [`now`] is safe to call more than once
+//! and from any thread. It waits for the worker for [`WAIT`], or for `SAVE_WAIT` when something is
+//! unsaved, so a stuck worker cannot keep the process from leaving for ever.
 
 use std::sync::OnceLock;
 use std::time::Duration;

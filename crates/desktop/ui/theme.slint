@@ -25,6 +25,9 @@ export global Theme {
     out property <color> accent: dark ? #85b7eb : #185fa5;
     out property <color> ok: dark ? #97c459 : #3b6d11;
     out property <color> danger: dark ? #f09595 : #a32d2d;
+    out property <color> warn: dark ? #e5b85c : #8a5a00;
+    out property <color> danger-fill: dark ? #3a1f1f : #fbeaea;
+    out property <color> warn-fill: dark ? #33291a : #fdf3dc;
     out property <color> primary: dark ? #efefef : #191919;
     out property <color> on-primary: dark ? #191919 : #ffffff;
 
@@ -75,6 +78,9 @@ export global Icons {
         if id == 5 { return @image-url("icons/trash.svg"); }
         if id == 6 { return @image-url("icons/database.svg"); }
         if id == 7 { return @image-url("icons/lock.svg"); }
+        if id == 8 { return @image-url("icons/edit.svg"); }
+        if id == 9 { return @image-url("icons/refresh.svg"); }
+        if id == 10 { return @image-url("icons/sliders.svg"); }
         return @image-url("icons/folder.svg");
     }
 }
