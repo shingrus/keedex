@@ -23,7 +23,7 @@ use crate::form::{
 };
 use crate::worker::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent,
-    Rejection, SaveEvent, SaveFailure,
+    Rejection, SaveEvent, SaveFailure, Stale,
 };
 use crate::worker::{MergeNotice, Recovered};
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
@@ -46,9 +46,40 @@ fn recovery_message(found: &[Recovered]) -> String {
         n => format!(" ({} more copies were kept earlier)", n - 1),
     };
     format!(
-        "Unsaved changes from an earlier session were kept in {}, {place}.{more}",
+        "Unsaved changes from an earlier session were kept in {}, {place}. The copy opens with \
+         the master key you used then (the old one, if it was changed since).{more}",
         last.name
     )
+}
+
+/// What the banner says when the master key of the file was changed by another program and
+/// nothing is unsaved here.
+const DISK_KEY_CHANGED: &str = "The master key of this database was changed by another program. \
+                                Lock the database and unlock it again with the new key.";
+
+/// How a failed save begins: with nothing but versions that a merge owes to the file, the person
+/// changed nothing and is not told that their changes are not saved.
+fn not_saved(owed_only: bool) -> &'static str {
+    if owed_only {
+        "Versions of entries from this device that the file lacks are not saved."
+    } else {
+        "Your changes are not saved."
+    }
+}
+
+/// The title and the text of the question when a lock or quit could not save first.
+fn close_blocked_text(owed_only: bool, reason: &str, leaving: &str) -> (&'static str, String) {
+    if owed_only {
+        (
+            "Some versions are not saved yet",
+            format!(
+                "Versions of entries from this device that the file lacks are not written to it \
+                 yet. {reason} If you discard and {leaving}, those versions are lost."
+            ),
+        )
+    } else {
+        ("Your changes are not saved", reason.to_owned())
+    }
 }
 
 /// What the save line and the banner say.
@@ -78,6 +109,9 @@ pub(super) enum Confirm {
         intent: Intent,
         /// The master key was changed by another program: all that can be done is keep a copy.
         key_changed: bool,
+        /// What is unsaved is only what a merge left that the file lacks: the person changed
+        /// nothing, and is not told that their changes are not saved.
+        owed_only: bool,
     },
 }
 
@@ -88,6 +122,8 @@ enum BannerAct {
     Retry,
     /// Keep what is unsaved in a copy of its own.
     SaveCopy,
+    /// Lock the database (the file has another master key now: it is unlocked again with it).
+    Lock,
     /// Go to an entry that was changed here and in another program.
     ShowConflicts,
     DismissMerge,
@@ -140,6 +176,14 @@ pub(super) struct Editing {
     merge: Option<MergeNotice>,
     /// Which of its conflicts "Show" went to last.
     merge_cursor: usize,
+    /// What merges told while a lock or quit was under way: kept until it is known whether the
+    /// vault closes (then it does not matter) or is blocked (then the person is told).
+    held_merge: Option<MergeNotice>,
+    /// The file has another master key than this vault: it cannot be merged, and nothing is
+    /// unsaved here. Said in a banner until the file is as this vault knows it again.
+    disk_key_changed: bool,
+    /// "Save a copy…" has been asked of the worker and is not answered yet.
+    copying: bool,
     confirm: Option<Confirm>,
     /// A lock or quit has been asked of the worker and is not answered yet.
     closing: Option<Intent>,
@@ -320,7 +364,11 @@ impl App {
     /// shortcuts do is held back until that is settled.
     fn is_busy(&self) -> bool {
         let e = self.editing.borrow();
-        e.confirm.is_some() || e.opening.is_some() || e.closing.is_some() || e.actions > 0
+        e.confirm.is_some()
+            || e.opening.is_some()
+            || e.closing.is_some()
+            || e.actions > 0
+            || e.copying
     }
 
     /// Whether a question can be put to the person now: not while another is up, or a form is
@@ -412,6 +460,8 @@ impl App {
                 original_fields: seed.fields.iter().map(|f| f.name.clone()).collect(),
                 had_totp,
                 saving: None,
+                revision: seed.revision,
+                stale: None,
             });
             e.reveals.clear();
             e.fetched_password = None;
@@ -503,6 +553,12 @@ impl App {
     // ---- saving the form ---------------------------------------------------------------------
 
     pub(super) fn form_save(&self) {
+        self.save_form(false);
+    }
+
+    /// The form's Save. With `overwrite` the person has been told that another program changed
+    /// the entry meanwhile, and wants theirs ("Save mine anyway").
+    fn save_form(&self, overwrite: bool) {
         let Some(ui) = self.ui.upgrade() else { return };
         {
             // A question is up, or a lock or quit is on its way: the form takes no Save.
@@ -514,16 +570,18 @@ impl App {
         let Some((values, changed)) = self.current_values(&ui) else {
             return;
         };
-        let (target, groups, original_fields) = {
+        let (target, groups, original_fields, revision) = {
             let e = self.editing.borrow();
             let Some(form) = e.form.as_ref() else { return };
-            if form.saving.is_some() {
+            // What another program did to the entry is answered first (the form says so).
+            if form.saving.is_some() || (form.stale.is_some() && !overwrite) {
                 return;
             }
             (
                 form.target.clone(),
                 form.groups.clone(),
                 form.original_fields.clone(),
+                form.revision,
             )
         };
         // Nothing was changed in an entry that exists: nothing to save.
@@ -531,13 +589,16 @@ impl App {
             self.close_form(&ui);
             return;
         }
-        let Some(submit) = values.submit(&groups, &original_fields) else {
+        let Some(mut submit) = values.submit(&groups, &original_fields) else {
             self.show_general_error(&ui, "There is no group to put the entry in.");
             return;
         };
+        submit.revision = revision;
+        submit.overwrite = overwrite;
         let request = self.request_id();
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.saving = Some(request);
+            form.stale = None;
         }
         self.clear_form_errors(&ui);
         ui.set_form_busy(true);
@@ -561,6 +622,8 @@ impl App {
         d.attachments_error = SharedString::new();
         d.group_error = SharedString::new();
         d.general_error = SharedString::new();
+        d.stale = SharedString::new();
+        d.stale_choice = false;
         for i in 0..d.fields.row_count() {
             if let Some(mut item) = d.fields.row_data(i)
                 && !item.error.is_empty()
@@ -620,6 +683,14 @@ impl App {
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.saving = None;
         }
+        if let Some(stale) = rejection.stale {
+            // Nothing was tried: the entry is not what the form started from.
+            ui.set_form_busy(false);
+            self.set_stale(ui, stale);
+            self.observe(Observed::EntryRejected);
+            self.continue_leave();
+            return;
+        }
         let mut d = ui.get_form();
         for FormError { spot, message } in rejection.errors {
             let message: SharedString = message.as_str().into();
@@ -655,6 +726,116 @@ impl App {
         ui.set_form_busy(false);
         self.observe(Observed::EntryRejected);
         self.continue_leave();
+    }
+
+    // ---- an entry that another program changed under the form ----------------------------------
+
+    /// After a merge: is the entry the form is open for still what the form started from? The
+    /// worker answers with [`Event::FormChecked`].
+    fn check_open_form(&self) {
+        let e = self.editing.borrow();
+        let Some(form) = e.form.as_ref() else { return };
+        let FormTarget::Edit(entry) = form.target else {
+            return;
+        };
+        if form.saving.is_some() || form.stale.is_some() || e.opening.is_some() {
+            return;
+        }
+        self.worker.send(Command::CheckForm {
+            serial: e.serial,
+            entry,
+            revision: form.revision,
+        });
+    }
+
+    fn apply_form_checked(&self, ui: &MainWindow, serial: u64, stale: Option<Stale>) {
+        let ours = {
+            let e = self.editing.borrow();
+            e.serial == serial
+                && e.opening.is_none()
+                && e.form
+                    .as_ref()
+                    .is_some_and(|f| f.saving.is_none() && f.stale.is_none())
+        };
+        if let (true, Some(stale)) = (ours, stale) {
+            self.set_stale(ui, stale);
+        }
+    }
+
+    /// Say in the form that another program changed, binned or deleted the entry. What the
+    /// person typed stays where it is until they say what to do. A form with nothing typed
+    /// has nothing to lose: it starts again from the entry as it is now.
+    fn set_stale(&self, ui: &MainWindow, stale: Stale) {
+        let Some(entry) = self
+            .editing
+            .borrow()
+            .form
+            .as_ref()
+            .and_then(FormState::entry)
+        else {
+            return;
+        };
+        if stale == Stale::Changed && !self.form_is_changed() {
+            ui.set_form_busy(true);
+            self.open_form(FormTarget::Edit(entry));
+            self.toast(
+                "This entry was changed by another program. The form shows the new version.",
+            );
+            return;
+        }
+        let (text, choice) = match stale {
+            Stale::Changed => (
+                "This entry was changed by another program while you were editing it. Saving \
+                 yours keeps the other version in the entry’s history.",
+                true,
+            ),
+            Stale::Binned => (
+                "This entry was moved to the Recycle Bin by another program while you were \
+                 editing it, so your changes cannot be saved. Restore it first to edit it.",
+                false,
+            ),
+            Stale::Deleted => (
+                "This entry was deleted by another program while you were editing it, so your \
+                 changes cannot be saved.",
+                false,
+            ),
+        };
+        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
+            form.stale = Some(stale);
+        }
+        let mut d = ui.get_form();
+        d.stale = text.into();
+        d.stale_choice = choice;
+        ui.set_form(d);
+        self.observe(Observed::FormStale(stale));
+    }
+
+    /// The form's answer to what was said about the entry: 1 "Save mine anyway", 2 "Discard my
+    /// changes" (the form starts again from the entry as it is now, or closes if it is gone).
+    pub(super) fn form_stale_answer(&self, which: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let (stale, entry) = {
+            let e = self.editing.borrow();
+            if e.confirm.is_some() || e.closing.is_some() {
+                return;
+            }
+            let Some(form) = e.form.as_ref() else { return };
+            if form.saving.is_some() {
+                return;
+            }
+            let Some(stale) = form.stale else { return };
+            (stale, form.entry())
+        };
+        match (which, stale, entry) {
+            (1, Stale::Changed, _) => self.save_form(true),
+            (2, Stale::Changed, Some(entry)) => {
+                // What was typed goes, because the person said so.
+                ui.set_form_busy(true);
+                self.open_form(FormTarget::Edit(entry));
+            }
+            (2, _, _) => self.close_form(&ui),
+            _ => {}
+        }
     }
 
     // ---- what the person types ---------------------------------------------------------------
@@ -1482,20 +1663,24 @@ impl App {
         };
         if let SaveStatus::Failed(f) = &e.save {
             return if f.kind == FailureKind::KeyChanged {
+                // The key may be put back: trying again is offered next to the copy.
                 plan(
                     2,
                     &f.message,
                     Some(("Save a copy…", BannerAct::SaveCopy)),
-                    None,
+                    Some(("Try again", BannerAct::Retry)),
                 )
             } else {
                 plan(
                     2,
-                    &format!("Your changes are not saved. {}", f.message),
+                    &format!("{} {}", not_saved(f.owed_only), f.message),
                     Some(("Retry", BannerAct::Retry)),
                     None,
                 )
             };
+        }
+        if e.disk_key_changed {
+            return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
         }
         if let Some(notice) = &e.merge
             && let Some(message) = notice.banner()
@@ -1537,7 +1722,12 @@ impl App {
             .and_then(|i| acts.get(i).copied().flatten());
         match act {
             Some(BannerAct::Retry) => self.worker.send(Command::Retry),
-            Some(BannerAct::SaveCopy) => self.worker.send(Command::SaveCopy { then: None }),
+            Some(BannerAct::SaveCopy) => {
+                // One copy at a time: a second click does not make a second file.
+                self.editing.borrow_mut().copying = true;
+                self.worker.send(Command::SaveCopy { then: None });
+            }
+            Some(BannerAct::Lock) => self.leave(Intent::Lock),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -1669,10 +1859,16 @@ impl App {
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
+                owed_only,
             } => ConfirmData {
-                title: "Your changes are not saved".into(),
+                title: close_blocked_text(*owed_only, "", "").0.into(),
                 message: match &self.editing.borrow().save {
-                    SaveStatus::Failed(f) => f.message.as_str().into(),
+                    SaveStatus::Failed(f) => {
+                        close_blocked_text(*owed_only, &f.message, leaving(*intent))
+                            .1
+                            .as_str()
+                            .into()
+                    }
                     _ => "The database could not be saved.".into(),
                 },
                 primary: if *key_changed {
@@ -1724,10 +1920,12 @@ impl App {
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
+                ..
             } => {
                 if which == 1 {
                     if key_changed {
                         // Closes the vault when the copy is made, without another save.
+                        self.editing.borrow_mut().copying = true;
                         self.begin_close_with(intent, Command::SaveCopy { then: Some(intent) });
                     } else {
                         self.worker.send(Command::Retry);
@@ -1855,8 +2053,16 @@ impl App {
             Event::FormFailed { request, message } => {
                 if self.editing.borrow().opening == Some(request) {
                     self.editing.borrow_mut().opening = None;
+                    // A form that was waiting to start again from its entry is not waiting any more.
+                    ui.set_form_busy(false);
                 }
                 self.toast(&message);
+            }
+            Event::FormChecked { serial, stale } => self.apply_form_checked(ui, serial, stale),
+            Event::DiskKeyChanged => {
+                self.editing.borrow_mut().disk_key_changed = true;
+                self.refresh_chrome();
+                self.observe(Observed::DiskKeyChanged);
             }
             Event::NoRecycleBin { entry } => {
                 self.action_answered();
@@ -1879,7 +2085,7 @@ impl App {
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),
-            Event::CopySaved(result) => self.apply_copy_kept(ui, result),
+            Event::CopySaved(result) => self.apply_copy_saved(ui, result),
             Event::EditFailed(message) => {
                 self.action_answered();
                 self.toast(&message);
@@ -1890,11 +2096,15 @@ impl App {
                 self.editing.borrow_mut().closing = None;
                 ui.set_form_busy(false);
                 let key_changed = failure.kind == FailureKind::KeyChanged;
+                let owed_only = failure.owed_only;
                 self.editing.borrow_mut().save = SaveStatus::Failed(failure);
+                // The vault stays open: what merges told while it was being closed is said now.
+                self.release_held_merge();
                 self.refresh_chrome();
                 self.ask(Confirm::CloseBlocked {
                     intent,
                     key_changed,
+                    owed_only,
                 });
                 self.observe(Observed::CloseBlocked);
             }
@@ -1906,26 +2116,59 @@ impl App {
     /// entry are asked for again, and the person is told what was merged, quietly.
     fn apply_merged(&self, sidebar: Sidebar, notice: MergeNotice) {
         self.refresh_lists(sidebar);
-        // On the way out there is nobody to tell (the screen is about to go).
-        if self.editing.borrow().closing.is_none() {
-            if let Some(toast) = notice.toast() {
-                self.toast(&toast);
+        if self.editing.borrow().closing.is_some() {
+            // On the way out the screen is about to go: what is told is kept, and said only if
+            // the vault turns out to stay open (see `release_held_merge`).
+            let mut e = self.editing.borrow_mut();
+            match &mut e.held_merge {
+                Some(held) => held.absorb(notice),
+                None => e.held_merge = Some(notice),
             }
-            if notice.needs_banner() {
-                {
-                    let mut e = self.editing.borrow_mut();
-                    match &mut e.merge {
-                        Some(shown) => shown.absorb(notice),
-                        None => e.merge = Some(notice),
-                    }
-                }
-                self.refresh_chrome();
-            }
+        } else {
+            self.tell_merge(notice);
         }
+        // An entry that is open in the form may be one of those that were changed.
+        self.check_open_form();
         self.observe(Observed::Merged);
     }
 
-    fn apply_copy_kept(&self, ui: &MainWindow, result: Result<Recovered, String>) {
+    /// Say what a merge brought: a toast, and a banner for what must stay on the screen.
+    fn tell_merge(&self, notice: MergeNotice) {
+        if let Some(toast) = notice.toast() {
+            self.toast(&toast);
+        }
+        if notice.needs_banner() {
+            {
+                let mut e = self.editing.borrow_mut();
+                match &mut e.merge {
+                    Some(shown) => shown.absorb(notice),
+                    None => e.merge = Some(notice),
+                }
+            }
+            self.refresh_chrome();
+        }
+    }
+
+    /// The file is as this vault knows it again: what was said about a master key that another
+    /// program changed no longer holds.
+    pub(super) fn file_is_as_known(&self) {
+        let was = std::mem::take(&mut self.editing.borrow_mut().disk_key_changed);
+        if was {
+            self.refresh_chrome();
+        }
+    }
+
+    /// A lock or quit that was under way did not close the vault: what merges told meanwhile is
+    /// said now.
+    fn release_held_merge(&self) {
+        let held = self.editing.borrow_mut().held_merge.take();
+        if let Some(notice) = held {
+            self.tell_merge(notice);
+        }
+    }
+
+    fn apply_copy_saved(&self, ui: &MainWindow, result: Result<Recovered, String>) {
+        self.editing.borrow_mut().copying = false;
         match result {
             Ok(copy) => {
                 // When the vault is being closed, the copy is the last thing: it is announced the
@@ -1937,7 +2180,8 @@ impl App {
                         "in Keedex's own folder"
                     };
                     self.toast(&format!(
-                        "Your unsaved changes were kept in {}, {place}.",
+                        "Your unsaved changes were kept in {}, {place}. It opens with the master \
+                         key you used here (the old one).",
                         copy.name
                     ));
                 }
@@ -1979,4 +2223,48 @@ impl App {
 /// Give the focus back to what the main screen would have it (the window does it from a timer).
 pub(super) fn bump_refocus(ui: &MainWindow) {
     ui.set_refocus_ticket(ui.get_refocus_ticket().wrapping_add(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_close_with_only_owed_versions_does_not_say_that_changes_are_not_saved() {
+        let reason = "Cannot write to the folder /x: permission denied";
+        let (title, text) = close_blocked_text(false, reason, "quit");
+        assert_eq!(title, "Your changes are not saved");
+        assert_eq!(text, reason);
+        let (title, text) = close_blocked_text(true, reason, "quit");
+        assert!(!title.contains("changes"), "{title}");
+        assert!(!text.contains("changes are not saved"), "{text}");
+        assert!(
+            text.contains("from this device that the file lacks"),
+            "{text}"
+        );
+        assert!(text.contains(reason), "{text}");
+        // What Discard loses is said.
+        assert!(
+            text.ends_with("If you discard and quit, those versions are lost."),
+            "{text}"
+        );
+        // The banner for a failed save: the same two ways.
+        assert_eq!(not_saved(false), "Your changes are not saved.");
+        assert!(not_saved(true).starts_with("Versions of entries from this device"));
+        assert!(!not_saved(true).contains("Your changes"));
+    }
+
+    #[test]
+    fn the_copies_say_which_master_key_opens_them() {
+        let found = [Recovered {
+            name: "a.recovered-1.kdbx".into(),
+            beside: true,
+        }];
+        let text = recovery_message(&found);
+        assert!(
+            text.contains("a.recovered-1.kdbx, next to the database"),
+            "{text}"
+        );
+        assert!(text.contains("the old one"), "{text}");
+    }
 }

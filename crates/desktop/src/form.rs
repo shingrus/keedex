@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use vault::{PasswordPolicy, Secret};
 use zeroize::Zeroizing;
 
-use crate::worker::{FormTarget, GroupChoice, Submit, SubmitField, TotpEdit};
+use crate::worker::{FormTarget, GroupChoice, Stale, Submit, SubmitField, TotpEdit};
 
 /// Text that is zeroed when dropped, compared by value, and never printed.
 #[derive(Clone, Default)]
@@ -171,6 +171,9 @@ impl FormValues {
                 .iter()
                 .filter_map(|a| a.source.clone())
                 .collect(),
+            // Set by the controller, which knows what the form started from.
+            revision: None,
+            overwrite: false,
         })
     }
 }
@@ -203,6 +206,11 @@ pub struct FormState {
     pub had_totp: bool,
     /// The save request that was sent and not answered, if any.
     pub saving: Option<u64>,
+    /// What the entry was like when the form was made (see `FormSeed::revision`).
+    pub revision: Option<u64>,
+    /// What another program did to the entry since, once the form was told (it asks what to do
+    /// before it saves anything).
+    pub stale: Option<Stale>,
 }
 
 impl FormState {
@@ -548,6 +556,8 @@ mod tests {
             original_fields: originals(),
             had_totp: false,
             saving: None,
+            revision: None,
+            stale: None,
         };
         assert!(state.entry().is_none());
     }

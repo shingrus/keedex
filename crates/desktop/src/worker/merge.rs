@@ -24,12 +24,17 @@ pub struct MergeNotice {
     pub groups: usize,
     /// The database's own settings that changed.
     pub settings: usize,
-    /// Entries that were changed here and in the other program. The newer version was kept and
-    /// the other is in the entry's history.
-    pub conflicts: usize,
+    /// The entries that were changed here and in the other program, each once however many merges
+    /// found it so (a save that was repeated finds the same one again). The newer version was
+    /// kept and the other is in the entry's history, unless the database keeps no history
+    /// ([`MergeNotice::no_history`]).
+    pub conflict_ids: Vec<EntryId>,
     /// Those of them that are in the list "All entries" (so that "Show" can find them there): not
     /// the ones in the recycle bin.
     pub conflicts_listed: Vec<EntryId>,
+    /// The database keeps no history (its limit is 0 versions or 0 bytes): the version that lost
+    /// a conflict was not kept anywhere.
+    pub no_history: bool,
     /// Times in the file that lay more than a day in the future and were not believed.
     pub implausible_times: usize,
     /// The file's key derivation, cipher or compression were taken over.
@@ -38,15 +43,23 @@ pub struct MergeNotice {
 
 impl MergeNotice {
     /// What the vault's summary says, with `is_listed` telling which entries are in the list "All
-    /// entries". `None` for a merge that found nothing to tell.
+    /// entries" and `no_history` whether the database keeps no history. `None` for a merge that
+    /// found nothing to tell.
     pub fn from_summary(
         summary: &MergeSummary,
         is_listed: impl Fn(EntryId) -> bool,
+        no_history: bool,
     ) -> Option<Self> {
         if summary.is_empty() {
             return None;
         }
-        let conflicts = summary.conflicts.len();
+        let mut conflict_ids: Vec<EntryId> = Vec::new();
+        for id in &summary.conflicts {
+            if !conflict_ids.contains(id) {
+                conflict_ids.push(*id);
+            }
+        }
+        let conflicts = conflict_ids.len();
         let notice = Self {
             added: summary.entries_added,
             // Every conflict is one event, counted as updated (the file won) or kept (this
@@ -59,17 +72,22 @@ impl MergeNotice {
                 + summary.groups_deleted
                 + summary.groups_moved,
             settings: summary.settings_changed,
-            conflicts,
-            conflicts_listed: summary
-                .conflicts
+            conflicts_listed: conflict_ids
                 .iter()
                 .copied()
                 .filter(|id| is_listed(*id))
                 .collect(),
+            conflict_ids,
+            no_history,
             implausible_times: summary.implausible_times,
             protection_adopted: summary.protection_adopted,
         };
         Some(notice)
+    }
+
+    /// How many entries were changed here and in the other program (each counted once).
+    pub fn conflicts(&self) -> usize {
+        self.conflict_ids.len()
     }
 
     /// Add what `other` says to this notice.
@@ -80,12 +98,17 @@ impl MergeNotice {
         self.moved += other.moved;
         self.groups += other.groups;
         self.settings += other.settings;
-        self.conflicts += other.conflicts;
+        for id in other.conflict_ids {
+            if !self.conflict_ids.contains(&id) {
+                self.conflict_ids.push(id);
+            }
+        }
         for id in other.conflicts_listed {
             if !self.conflicts_listed.contains(&id) {
                 self.conflicts_listed.push(id);
             }
         }
+        self.no_history |= other.no_history;
         self.implausible_times += other.implausible_times;
         self.protection_adopted |= other.protection_adopted;
     }
@@ -93,7 +116,7 @@ impl MergeNotice {
     /// Whether the person needs to be told something that stays (a banner), not only that the
     /// list changed.
     pub fn needs_banner(&self) -> bool {
-        self.conflicts > 0 || self.implausible_times > 0
+        self.conflicts() > 0 || self.implausible_times > 0
     }
 
     /// The line of a toast: what came from the other program, without the conflicts (they have
@@ -101,21 +124,15 @@ impl MergeNotice {
     pub fn toast(&self) -> Option<String> {
         let entries = |n: usize| if n == 1 { "entry" } else { "entries" };
         let mut parts = Vec::new();
-        if self.updated > 0 {
-            parts.push(format!(
-                "{} {} updated",
-                self.updated,
-                entries(self.updated)
-            ));
-        }
-        if self.added > 0 {
-            parts.push(format!("{} added", self.added));
-        }
-        if self.deleted > 0 {
-            parts.push(format!("{} deleted", self.deleted));
-        }
-        if self.moved > 0 {
-            parts.push(format!("{} moved", self.moved));
+        for (count, what) in [
+            (self.updated, "updated"),
+            (self.added, "added"),
+            (self.deleted, "deleted"),
+            (self.moved, "moved"),
+        ] {
+            if count > 0 {
+                parts.push(format!("{count} {} {what}", entries(count)));
+            }
         }
         if self.groups > 0 {
             parts.push(format!(
@@ -143,16 +160,31 @@ impl MergeNotice {
     /// one.
     pub fn banner(&self) -> Option<String> {
         let mut text = String::new();
-        match self.conflicts {
-            0 => {}
-            1 => text.push_str(
-                "1 entry was changed here and in another program. The newer version was kept; \
-                 the other is in its history.",
-            ),
-            n => text.push_str(&format!(
-                "{n} entries were changed here and in another program. The newer version was \
-                 kept; the other is in each entry’s history."
-            )),
+        let n = self.conflicts();
+        if n > 0 {
+            let subject = if n == 1 {
+                "1 entry was".to_owned()
+            } else {
+                format!("{n} entries were")
+            };
+            text.push_str(&format!(
+                "{subject} changed here and in another program. The newer version was kept; "
+            ));
+            if self.no_history {
+                // Nothing keeps the version that lost: do not say that something does.
+                text.push_str(&format!(
+                    "{} not kept, because this database keeps no history.",
+                    if n == 1 {
+                        "the other was"
+                    } else {
+                        "the others were"
+                    }
+                ));
+            } else if n == 1 {
+                text.push_str("the other is in its history.");
+            } else {
+                text.push_str("the other is in each entry’s history.");
+            }
         }
         if self.implausible_times > 0 {
             if !text.is_empty() {
@@ -172,6 +204,16 @@ mod tests {
         MergeNotice::default()
     }
 
+    fn id(n: u8) -> EntryId {
+        EntryId::from_uuid(uuid::Uuid::from_bytes([n; 16]))
+    }
+
+    fn with_conflicts(n: u8) -> MergeNotice {
+        let mut notice = notice();
+        notice.conflict_ids = (1..=n).map(id).collect();
+        notice
+    }
+
     #[test]
     fn the_toast_counts_what_came_from_the_other_program() {
         let mut n = notice();
@@ -179,22 +221,22 @@ mod tests {
         n.added = 1;
         assert_eq!(
             n.toast().as_deref(),
-            Some("Merged changes from another program: 3 entries updated, 1 added")
+            Some("Merged changes from another program: 3 entries updated, 1 entry added")
         );
         n.updated = 1;
+        n.added = 2;
         n.deleted = 2;
         n.moved = 1;
         n.groups = 2;
         assert_eq!(
             n.toast().as_deref(),
             Some(
-                "Merged changes from another program: 1 entry updated, 1 added, 2 deleted, \
-                 1 moved, 2 groups changed"
+                "Merged changes from another program: 1 entry updated, 2 entries added, \
+                 2 entries deleted, 1 entry moved, 2 groups changed"
             )
         );
         // Conflicts alone have no toast: they have a banner.
-        let mut conflicts = notice();
-        conflicts.conflicts = 2;
+        let conflicts = with_conflicts(2);
         assert_eq!(conflicts.toast(), None);
         assert!(conflicts.needs_banner());
         assert!(!n.needs_banner());
@@ -204,7 +246,7 @@ mod tests {
     fn the_banner_names_the_conflicts_and_the_times_that_were_not_believed() {
         let mut n = notice();
         assert_eq!(n.banner(), None);
-        n.conflicts = 1;
+        n = with_conflicts(1);
         assert_eq!(
             n.banner().as_deref(),
             Some(
@@ -212,7 +254,7 @@ mod tests {
                  the other is in its history."
             )
         );
-        n.conflicts = 2;
+        n = with_conflicts(2);
         assert_eq!(
             n.banner().as_deref(),
             Some(
@@ -226,7 +268,7 @@ mod tests {
                 "Some changes in the file are dated in the future and were not trusted."
             )
         );
-        n.conflicts = 0;
+        n.conflict_ids.clear();
         assert_eq!(
             n.banner().as_deref(),
             Some("Some changes in the file are dated in the future and were not trusted.")
@@ -234,18 +276,64 @@ mod tests {
     }
 
     #[test]
-    fn notices_add_up_and_a_conflict_is_listed_once() {
-        let id = EntryId::from_uuid(uuid::Uuid::from_bytes([3; 16]));
-        let mut first = notice();
-        first.conflicts = 1;
-        first.conflicts_listed = vec![id];
+    fn a_database_without_history_does_not_say_that_the_other_version_is_in_it() {
+        let mut one = with_conflicts(1);
+        one.no_history = true;
+        let text = one.banner().unwrap();
+        assert!(!text.contains("in its history"), "{text}");
+        assert_eq!(
+            text,
+            "1 entry was changed here and in another program. The newer version was kept; the \
+             other was not kept, because this database keeps no history."
+        );
+        let mut two = with_conflicts(2);
+        two.no_history = true;
+        assert_eq!(
+            two.banner().unwrap(),
+            "2 entries were changed here and in another program. The newer version was kept; \
+             the others were not kept, because this database keeps no history."
+        );
+    }
+
+    #[test]
+    fn notices_add_up_and_a_conflict_is_counted_once_however_often_it_was_found() {
+        let mut first = with_conflicts(1);
+        first.conflicts_listed = vec![id(1)];
         first.updated = 1;
         let mut second = first.clone();
         second.implausible_times = 2;
         first.absorb(second);
-        assert_eq!(first.conflicts, 2);
+        // The same entry found by two merges (a save that was repeated): one conflict, listed
+        // once, and the banner says "1 entry", not "2 entries".
+        assert_eq!(first.conflicts(), 1);
         assert_eq!(first.updated, 2);
-        assert_eq!(first.conflicts_listed, vec![id]);
+        assert_eq!(first.conflicts_listed, vec![id(1)]);
         assert_eq!(first.implausible_times, 2);
+        assert!(first.banner().unwrap().starts_with("1 entry was changed"));
+        // Another entry in a later merge adds one; one that is not listed (in the bin) counts
+        // too, and is not offered to "Show".
+        let mut third = with_conflicts(0);
+        third.conflict_ids = vec![id(1), id(2)];
+        third.conflicts_listed = vec![id(1)];
+        third.no_history = true;
+        first.absorb(third);
+        assert_eq!(first.conflicts(), 2);
+        assert_eq!(first.conflicts_listed, vec![id(1)]);
+        assert!(first.no_history);
+    }
+
+    #[test]
+    fn the_summary_counts_distinct_entries_and_knows_which_are_listed() {
+        let mut summary = MergeSummary::default();
+        summary.entries_updated = 2;
+        summary.entries_kept = 1;
+        summary.conflicts = vec![id(1), id(2), id(1)];
+        let notice = MergeNotice::from_summary(&summary, |e| e == id(1), false).unwrap();
+        assert_eq!(notice.conflicts(), 2);
+        assert_eq!(notice.conflicts_listed, vec![id(1)]);
+        assert_eq!(notice.updated, 1);
+        assert!(!notice.no_history);
+        let notice = MergeNotice::from_summary(&summary, |_| true, true).unwrap();
+        assert!(notice.no_history);
     }
 }

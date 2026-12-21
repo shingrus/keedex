@@ -35,7 +35,7 @@ mod merge;
 mod recovery;
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
-    Intent, Rejection, SaveEvent, SaveFailure, Submit, SubmitField, TotpEdit, capitalised,
+    Intent, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -190,6 +190,15 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
+    /// Is the entry that a form is open for still what the form started from? Asked after a merge
+    /// brought something in; answered by [`Event::FormChecked`].
+    CheckForm {
+        /// The form it is for (the shell's serial number of it).
+        serial: u64,
+        entry: EntryId,
+        /// The [`FormSeed::revision`] the form started from.
+        revision: Option<u64>,
+    },
     /// Try the save again after it failed.
     Retry,
     /// Keep what is unsaved in a copy of its own, next to the database (the answer to a save that
@@ -265,8 +274,19 @@ pub enum Event {
         sidebar: Sidebar,
         notice: MergeNotice,
     },
+    /// The answer to [`Command::CheckForm`]: what became of the entry since the form was made
+    /// (`None`: nothing).
+    FormChecked {
+        serial: u64,
+        stale: Option<Stale>,
+    },
     /// Something to say that is not an answer to anything asked, quietly.
     Notice(String),
+    /// The master key of the file was changed by another program, and nothing here is unsaved: the
+    /// file cannot be merged, and will not be until the database is unlocked again with the new
+    /// key. Said once for a file; the shell keeps saying it until the file is as this vault
+    /// knows it ([`Event::FileState`] `Same`).
+    DiskKeyChanged,
     /// The answer to [`Command::SaveCopy`].
     CopySaved(Result<Recovered, String>),
     /// Something the user asked for did not work (not a save: see [`Event::Save`]).
@@ -408,6 +428,9 @@ pub enum FileState {
 pub struct Session {
     open: Option<Open>,
     clip: Clip,
+    /// Where a copy goes that cannot go next to its database (see the `recovery` module), and
+    /// where copies are looked for besides.
+    recovery_folder: Option<PathBuf>,
 }
 
 impl Default for Session {
@@ -428,9 +451,15 @@ struct Open {
     /// For a database written by this very attempt: how its file looked right after. The file is
     /// removed again only if it still looks like that when the attempt is abandoned.
     created_stamp: Option<Stamp>,
-    /// How the file looked when merging it was refused and the person was told: not told again
-    /// for the same file.
+    /// How the file looked when merging it was refused and the person was told: not read again
+    /// and not told again while it looks the same.
     merge_refused: Option<Stamp>,
+    /// The person changed something (a form's Save, an entry action) that no save has written
+    /// yet. A vault that is unsaved without this holds only versions a merge owes to the file.
+    own_edits: bool,
+    /// How many times a merge from the file was really tried (a test counts them).
+    #[cfg(test)]
+    merge_tries: u32,
 }
 
 /// Where the file is and how it looked when the database was opened: what a file check needs,
@@ -477,9 +506,21 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
 
 impl Session {
     pub fn with_board(board: Box<dyn clipboard::Board>) -> Self {
+        // A test never reaches the real settings folder: it names a folder of its own
+        // (`with_recovery_folder`), or has none.
+        #[cfg(test)]
+        let folder = None;
+        #[cfg(not(test))]
+        let folder = recovery::app_folder();
+        Self::with_recovery_folder(board, folder)
+    }
+
+    /// A session whose copies that cannot go next to their database go to `folder`.
+    pub fn with_recovery_folder(board: Box<dyn clipboard::Board>, folder: Option<PathBuf>) -> Self {
         Self {
             open: None,
             clip: Clip::new(board),
+            recovery_folder: folder,
         }
     }
 
@@ -593,6 +634,11 @@ impl Session {
                 field,
             } => self.read_form_field(serial, entry, field, emit),
             Command::Action(action) => self.entry_action(action, emit),
+            Command::CheckForm {
+                serial,
+                entry,
+                revision,
+            } => self.check_form(serial, entry, revision, emit),
             Command::Retry => self.retry_save(emit),
             Command::SaveCopy { then } => self.save_copy(then, emit),
             Command::Shutdown => {
@@ -736,6 +782,9 @@ impl Session {
             stamp,
             created_stamp: created.then_some(stamp).flatten(),
             merge_refused: None,
+            own_edits: false,
+            #[cfg(test)]
+            merge_tries: 0,
             vault,
         };
         let sidebar = open.sidebar();
@@ -744,7 +793,7 @@ impl Session {
             query: String::new(),
             everywhere: false,
         });
-        let recovered = recovery::find(&path, recovery::app_folder().as_deref());
+        let recovered = recovery::find(&path, self.recovery_folder.as_deref());
         emit(Event::Unlocked(Unlocked {
             id,
             recovered,
@@ -1021,7 +1070,8 @@ pub const SAVE_WAIT: Duration = Duration::from_secs(15);
 pub struct Worker {
     tx: Sender<Command>,
     done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    /// Commands that change the vault, sent and not yet finished (their batch is saved and over).
+    /// Commands that change the vault, or may (the answer of a file check merges a changed file
+    /// and saves what that owes), sent and not yet finished (their batch is saved and over).
     queued: Arc<AtomicUsize>,
     /// The vault held unsaved changes at the end of the thread's last batch.
     dirty: Arc<AtomicBool>,
@@ -1042,9 +1092,9 @@ impl Worker {
         }
     }
 
-    /// Whether something is waiting to be saved: a command that changes the vault is queued or
-    /// running, or the vault holds changes that are not saved. On the way out the worker is given
-    /// time for it.
+    /// Whether something is waiting to be saved: a command that changes the vault (or a look at
+    /// the file that may merge it, and so owe it a save) is queued or running, or the vault holds
+    /// changes that are not saved. On the way out the worker is given time for it.
     pub fn has_unsaved(&self) -> bool {
         self.queued.load(Ordering::SeqCst) > 0 || self.dirty.load(Ordering::SeqCst)
     }
@@ -1120,7 +1170,7 @@ pub fn spawn_with(
                 let changing = batch.iter().filter(|c| changes_vault(c)).count();
                 for command in coalesce(batch) {
                     if matches!(command, Command::CheckFile) {
-                        start_file_check(&session, &checking, &answer);
+                        start_file_check(&session, &checking, &answer, &queued_count);
                         continue;
                     }
                     let shutdown = matches!(command, Command::Shutdown);
@@ -1153,7 +1203,12 @@ pub fn spawn_with(
 
 /// Look at the open database's file on a thread of its own and send the answer back to the
 /// worker as [`Command::FileChecked`]. Does nothing while the previous check is still running.
-fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Sender<Command>) {
+fn start_file_check(
+    session: &Session,
+    checking: &Arc<AtomicBool>,
+    answer: &Sender<Command>,
+    queued: &Arc<AtomicUsize>,
+) {
     let Some(probe) = session.file_probe() else {
         return;
     };
@@ -1162,15 +1217,23 @@ fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Send
     }
     let checking = checking.clone();
     let answer = answer.clone();
+    let queued = queued.clone();
     let started = thread::Builder::new().name("file-check".into()).spawn({
         let checking = checking.clone();
         move || {
             let (state, seen) = probe.look();
-            let _ = answer.send(Command::FileChecked {
+            // The answer may merge a file and save what that owes (a key derivation, a write): it
+            // counts as unsaved work from the moment it is sent, so that a quit that comes
+            // meanwhile gives the worker time for it (see `Worker::has_unsaved`).
+            queued.fetch_add(1, Ordering::SeqCst);
+            let sent = answer.send(Command::FileChecked {
                 path: probe.path,
                 state,
                 seen,
             });
+            if sent.is_err() {
+                queued.fetch_sub(1, Ordering::SeqCst);
+            }
             checking.store(false, Ordering::SeqCst);
         }
     });
@@ -1182,7 +1245,11 @@ fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Send
 /// Drop the commands that a later one in the batch makes pointless.
 /// Whether a command can change the vault (and so leave something to save).
 fn changes_vault(command: &Command) -> bool {
-    matches!(command, Command::SaveEntry { .. } | Command::Action(_))
+    // A look at the file that found it changed merges it, and saves what that owes.
+    matches!(
+        command,
+        Command::SaveEntry { .. } | Command::Action(_) | Command::FileChecked { .. }
+    )
 }
 
 fn coalesce(batch: Vec<Command>) -> Vec<Command> {
@@ -1315,14 +1382,43 @@ mod tests {
 
     impl Drop for TempDir {
         fn drop(&mut self) {
+            // A test that made its folder read-only and failed leaves it so: made writable first.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+            }
             let _ = std::fs::remove_dir_all(&self.0);
+            // The run's folder goes with the last test (it is not removed while it holds one).
+            let _ = std::fs::remove_dir(tests_root());
         }
     }
 
+    /// The folder of this run of the tests: its name has the process and a number from the clock,
+    /// so that nothing else that is in the system's temporary folder (another run, a cleanup
+    /// that goes by a name) shares a path with a test.
+    fn tests_root() -> &'static Path {
+        use std::sync::OnceLock;
+        static ROOT: OnceLock<PathBuf> = OnceLock::new();
+        ROOT.get_or_init(|| {
+            let nonce = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            std::env::temp_dir().join(format!(
+                "kdx-worker-tests-{}-{nonce:08x}",
+                std::process::id()
+            ))
+        })
+    }
+
+    /// A directory of its own for one test. `name` says what for; a second use of the same name
+    /// in the same run is a different directory.
     fn temp_dir(name: &str) -> TempDir {
-        let dir =
-            std::env::temp_dir().join(format!("keedex-desktop-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        use std::sync::atomic::AtomicU32;
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = tests_root().join(format!("{name}-{}", NEXT.fetch_add(1, Ordering::SeqCst)));
+        std::fs::create_dir_all(&dir)
+            .unwrap_or_else(|e| panic!("cannot make the test folder {}: {e}", dir.display()));
         TempDir(dir)
     }
 
@@ -2339,7 +2435,27 @@ mod tests {
     }
 
     fn reopened(path: &Path) -> Vault {
-        Vault::open(path, &creds()).unwrap()
+        Vault::open(path, &creds()).unwrap_or_else(|e| {
+            panic!("cannot open {}: {e} ({})", path.display(), listing_of(path))
+        })
+    }
+
+    /// What is in the folder of `path`, for the message of a test that cannot find its file.
+    fn listing_of(path: &Path) -> String {
+        let Some(folder) = path.parent() else {
+            return "no folder".into();
+        };
+        match std::fs::read_dir(folder) {
+            Ok(entries) => {
+                let mut names: Vec<String> = entries
+                    .flatten()
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                format!("the folder holds {names:?}")
+            }
+            Err(e) => format!("the folder {} cannot be read: {e}", folder.display()),
+        }
     }
 
     fn secret(text: &str) -> Secret {
@@ -2377,6 +2493,8 @@ mod tests {
             removed_fields: Vec::new(),
             removed_attachments: Vec::new(),
             added_attachments: Vec::new(),
+            revision: seed.revision,
+            overwrite: false,
         }
     }
 
@@ -2530,6 +2648,8 @@ mod tests {
             removed_fields: vec![],
             removed_attachments: vec![],
             added_attachments: vec![attach],
+            revision: None,
+            overwrite: false,
         };
         let events = save_entry(
             &mut session,
@@ -2806,7 +2926,8 @@ mod tests {
     fn read_only(dir: &Path, on: bool) {
         use std::os::unix::fs::PermissionsExt;
         let mode = if on { 0o555 } else { 0o755 };
-        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode))
+            .unwrap_or_else(|e| panic!("cannot set {mode:o} on {}: {e}", dir.display()));
     }
 
     #[cfg(unix)]
@@ -2866,7 +2987,9 @@ mod tests {
         let mut other = reopened(path);
         let root = other.groups().root.id;
         other.add_entry(root, NewEntry::new(title)).unwrap();
-        other.save().unwrap();
+        other
+            .save()
+            .unwrap_or_else(|e| panic!("the other program cannot save: {e}"));
     }
 
     /// Another program changes the title of an entry and saves.
@@ -2875,7 +2998,9 @@ mod tests {
         other
             .update_entry(entry, vault::EntryChanges::new().with_title(title))
             .unwrap();
-        other.save().unwrap();
+        other
+            .save()
+            .unwrap_or_else(|e| panic!("the other program cannot save: {e}"));
     }
 
     /// The times of the file have a resolution of a second: the next change is a later one.
@@ -2927,10 +3052,13 @@ mod tests {
             panic!("{events:?}");
         };
         assert_eq!(sidebar.all, 6, "the other program's entry is counted");
-        assert_eq!((notice.added, notice.updated, notice.conflicts), (1, 0, 0));
+        assert_eq!(
+            (notice.added, notice.updated, notice.conflicts()),
+            (1, 0, 0)
+        );
         assert_eq!(
             notice.toast().as_deref(),
-            Some("Merged changes from another program: 1 added")
+            Some("Merged changes from another program: 1 entry added")
         );
         assert!(!notice.needs_banner());
         // What was told comes before the save is said to be done.
@@ -2965,7 +3093,7 @@ mod tests {
         let [(_, notice)] = &merged(&events)[..] else {
             panic!("{events:?}");
         };
-        assert_eq!(notice.conflicts, 1);
+        assert_eq!(notice.conflicts(), 1);
         assert_eq!(notice.conflicts_listed, [f.wiki]);
         assert!(notice.needs_banner());
         assert_eq!(notice.toast(), None, "a conflict is a banner, not a toast");
@@ -2997,7 +3125,7 @@ mod tests {
         let [(_, notice)] = &merged(&events)[..] else {
             panic!("{events:?}");
         };
-        assert_eq!(notice.conflicts, 1, "{events:?}");
+        assert_eq!(notice.conflicts(), 1, "{events:?}");
         let open = session.open.as_ref().unwrap();
         assert!(!open.vault.is_dirty());
         assert!(!open.vault.has_versions_owed_to_the_file());
@@ -3017,7 +3145,9 @@ mod tests {
         stale
             .update_entry(entry, vault::EntryChanges::new().with_title("Stale device"))
             .unwrap();
-        stale.save_overwriting().unwrap();
+        stale
+            .save_overwriting()
+            .unwrap_or_else(|e| panic!("the stale device cannot save: {e}"));
     }
 
     #[test]
@@ -3156,10 +3286,12 @@ mod tests {
         };
         assert_eq!(sidebar.all, 5, "one came, one went");
         assert_eq!((notice.added, notice.updated, notice.deleted), (1, 1, 1));
-        assert_eq!(notice.conflicts, 0);
+        assert_eq!(notice.conflicts(), 0);
         assert_eq!(
             notice.toast().as_deref(),
-            Some("Merged changes from another program: 1 entry updated, 1 added, 1 deleted")
+            Some(
+                "Merged changes from another program: 1 entry updated, 1 entry added, 1 entry deleted"
+            )
         );
         // It is known now: the check says so, and nothing is unsaved or saved.
         assert!(
@@ -3231,7 +3363,8 @@ mod tests {
         let dir = temp_dir("changed-again");
         let (mut session, _, f) = unlocked(&dir);
         let open = session.open.as_mut().unwrap();
-        // The file changes under the first two saves (the vault says so), and not under the third.
+        // The file changes under the first two saves (the vault says so), for real: another
+        // program writes it each time, and not under the third, which merges all of it.
         other_program_adds(&f.path, "From elsewhere");
         open.vault
             .update_entry(f.wiki, vault::EntryChanges::new().with_title("Mine"))
@@ -3240,6 +3373,7 @@ mod tests {
         let result = edit::save_with(&mut open.vault, 4, |vault| {
             calls += 1;
             if calls < 3 {
+                other_program_adds(&f.path, &format!("Again {calls}"));
                 Err(Error::FileChanged)
             } else {
                 vault.save()
@@ -3247,8 +3381,8 @@ mod tests {
         });
         assert_eq!(calls, 3);
         assert!(result.outcome.is_ok(), "{result:?}");
-        assert_eq!(result.merged.as_ref().map(|n| n.added), Some(1));
-        assert_eq!(reopened(&f.path).count(&vault::Filter::All), 6);
+        assert_eq!(result.merged.as_ref().map(|n| n.added), Some(3));
+        assert_eq!(reopened(&f.path).count(&vault::Filter::All), 8);
         // A file that never stops changing: a bounded number of tries, then an ordinary failure
         // (Retry), not a question and not an overwrite.
         open.vault
@@ -3635,6 +3769,8 @@ mod tests {
             removed_fields: Vec::new(),
             removed_attachments: Vec::new(),
             added_attachments: Vec::new(),
+            revision: None,
+            overwrite: false,
         };
         let events = save_entry(&mut session, FormTarget::New { group: None }, submit);
         assert!(
@@ -3643,7 +3779,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     fn recovered_copies(dir: &Path) -> Vec<PathBuf> {
         std::fs::read_dir(dir)
             .unwrap()
@@ -3698,11 +3833,14 @@ mod tests {
         other
             .set_credentials(Credentials::password("a new master key"))
             .unwrap();
-        other.save().unwrap();
+        other
+            .save()
+            .unwrap_or_else(|e| panic!("the other program cannot save: {e}"));
     }
 
     fn opens_with_the_new_key(path: &Path) -> Vault {
-        Vault::open(path, &Credentials::password("a new master key")).unwrap()
+        Vault::open(path, &Credentials::password("a new master key"))
+            .unwrap_or_else(|e| panic!("cannot open {} with the new key: {e}", path.display()))
     }
 
     #[cfg(unix)]
@@ -3805,6 +3943,18 @@ mod tests {
                 .title,
             "Wiki"
         );
+        // Two copies in the same second are two files, both next to the database: a taken name
+        // is not a reason to go to the other folder, and no copy replaces another.
+        let mut names: Vec<String> = recovered_copies(&dir)
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert_ne!(names[0], names[1]);
+        let both = recovery::find(&f.path, None);
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().all(|r| r.beside), "{both:?}");
     }
 
     #[test]
@@ -3822,9 +3972,29 @@ mod tests {
             },
         );
         assert!(
-            matches!(&events[..], [Event::Notice(m), Event::FileState(FileState::Changed)] if m.contains("master key") && m.contains("unlock it again")),
+            matches!(
+                &events[..],
+                [Event::DiskKeyChanged, Event::FileState(FileState::Changed)]
+            ),
             "{events:?}"
         );
+        // Not said again, and not read again: the file looks as it did when it was refused.
+        for _ in 0..3 {
+            let probe = session.file_probe().unwrap();
+            let events = run(
+                &mut session,
+                Command::FileChecked {
+                    path: f.path.clone(),
+                    state: probe.state(),
+                    seen: None,
+                },
+            );
+            assert!(
+                matches!(&events[..], [Event::FileState(FileState::Changed)]),
+                "{events:?}"
+            );
+        }
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 1);
         // Nothing to keep a copy of.
         let events = run(&mut session, Command::SaveCopy { then: None });
         assert!(
@@ -4263,5 +4433,437 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(worker.shutdown(Duration::from_secs(10)));
+    }
+
+    // ---- an entry that another program changed under an open form --------------------------------
+
+    /// The look at the file that the thread makes now and then, answered in the session.
+    fn file_checked(session: &mut Session, path: &Path) -> Vec<Event> {
+        let probe = session.file_probe().unwrap();
+        run(
+            session,
+            Command::FileChecked {
+                path: path.to_path_buf(),
+                state: probe.state(),
+                seen: None,
+            },
+        )
+    }
+
+    /// What the form of `entry` (made with `revision`) is told now.
+    fn checked_form(session: &mut Session, entry: EntryId, revision: Option<u64>) -> Option<Stale> {
+        let events = run(
+            session,
+            Command::CheckForm {
+                serial: 5,
+                entry,
+                revision,
+            },
+        );
+        match &events[..] {
+            [Event::FormChecked { serial: 5, stale }] => *stale,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn rejected_as(events: &[Event]) -> Option<Stale> {
+        match events {
+            [Event::EntryRejected { rejection, .. }] => rejection.stale,
+            other => panic!("expected a rejection, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_form_made_before_another_program_changed_the_entry_does_not_undo_that_change() {
+        let dir = temp_dir("stale-changed");
+        let (mut session, _, f) = unlocked(&dir);
+        // The form is open on the wiki; another program renames it and the file is merged.
+        let mut mine = same_as(&session, f.wiki);
+        let revision = mine.revision;
+        assert!(revision.is_some());
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        assert_eq!(
+            checked_form(&mut session, f.wiki, revision),
+            None,
+            "not merged yet"
+        );
+        let events = file_checked(&mut session, &f.path);
+        assert_eq!(merged(&events).len(), 1, "{events:?}");
+        // The form is told at once, before anything is saved.
+        assert_eq!(
+            checked_form(&mut session, f.wiki, revision),
+            Some(Stale::Changed)
+        );
+        // Its Save is refused, and nothing is written over what the other program did.
+        mine.notes = "typed while it changed".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
+        assert_eq!(rejected_as(&events), Some(Stale::Changed));
+        assert!(flushed(&mut session).is_empty(), "nothing to save");
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty());
+        let entry = open.vault.entry(f.wiki).unwrap();
+        assert_eq!(entry.summary.title, "Theirs");
+        assert_eq!(entry.notes, "line one\nline two");
+    }
+
+    #[test]
+    fn save_mine_anyway_writes_the_form_and_the_other_version_goes_to_the_history() {
+        let dir = temp_dir("stale-overwrite");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut mine = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        mine.notes = "typed while it changed".into();
+        mine.overwrite = true;
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
+        assert!(
+            matches!(&events[..], [Event::EntrySaved { .. }]),
+            "{events:?}"
+        );
+        let events = flushed(&mut session);
+        assert!(
+            matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
+            "{events:?}"
+        );
+        let saved = reopened(&f.path);
+        let entry = saved.entry(f.wiki).unwrap();
+        // The form's values are the entry's now (all of them, as with any edit)...
+        assert_eq!(entry.summary.title, "Wiki");
+        assert_eq!(entry.notes, "typed while it changed");
+        // ...and the version the other program made is in the history.
+        assert!(
+            history_titles(&saved, f.wiki).contains(&"Theirs".to_owned()),
+            "{:?}",
+            history_titles(&saved, f.wiki)
+        );
+    }
+
+    #[test]
+    fn a_form_for_an_entry_that_another_program_binned_or_deleted_is_never_saved() {
+        let dir = temp_dir("stale-gone");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut for_wiki = same_as(&session, f.wiki);
+        let wiki_revision = for_wiki.revision;
+        let mut for_mail = same_as(&session, f.mail);
+        let mail_revision = for_mail.revision;
+        // Another program puts the wiki in the bin and deletes the mail for good.
+        let mut other = reopened(&f.path);
+        other.delete_entry(f.wiki).unwrap();
+        other.delete_entry_permanently(f.mail).unwrap();
+        other.save().unwrap();
+        file_checked(&mut session, &f.path);
+        assert_eq!(
+            checked_form(&mut session, f.wiki, wiki_revision),
+            Some(Stale::Binned)
+        );
+        assert_eq!(
+            checked_form(&mut session, f.mail, mail_revision),
+            Some(Stale::Deleted)
+        );
+        // "Save mine anyway" does not take an entry out of the bin or bring a deleted one back.
+        for_wiki.title = "Back from the bin?".into();
+        for_wiki.overwrite = true;
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), for_wiki);
+        assert_eq!(rejected_as(&events), Some(Stale::Binned));
+        for_mail.title = "Back from the dead?".into();
+        for_mail.overwrite = true;
+        let events = save_entry(&mut session, FormTarget::Edit(f.mail), for_mail);
+        assert_eq!(rejected_as(&events), Some(Stale::Deleted));
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty());
+        assert!(open.vault.is_in_recycle_bin(f.wiki).unwrap());
+        assert_eq!(open.vault.entry(f.wiki).unwrap().summary.title, "Wiki");
+        assert!(open.vault.entry(f.mail).is_err());
+    }
+
+    #[test]
+    fn an_unrelated_change_of_the_file_leaves_a_form_as_it_is() {
+        let dir = temp_dir("stale-unrelated");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut mine = same_as(&session, f.wiki);
+        let revision = mine.revision;
+        other_program_adds(&f.path, "Another entry");
+        let events = file_checked(&mut session, &f.path);
+        assert_eq!(merged(&events).len(), 1, "{events:?}");
+        assert_eq!(checked_form(&mut session, f.wiki, revision), None);
+        mine.title = "Mine".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
+        assert!(
+            matches!(&events[..], [Event::EntrySaved { .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_merge_inside_a_save_refuses_the_form_of_an_entry_it_changed() {
+        let dir = temp_dir("stale-in-save");
+        let (mut session, _, f) = unlocked(&dir);
+        // The form of the wiki is open (made now); the person's delete of another entry is
+        // saved in the meantime, and that save merges what another program did to the wiki.
+        let mut for_wiki = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.mail)));
+        assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
+        let events = flushed(&mut session);
+        assert_eq!(merged(&events).len(), 1, "the save merged: {events:?}");
+        for_wiki.title = "Mine".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), for_wiki);
+        assert_eq!(rejected_as(&events), Some(Stale::Changed));
+        assert_eq!(
+            session
+                .open
+                .as_ref()
+                .unwrap()
+                .vault
+                .entry(f.wiki)
+                .unwrap()
+                .summary
+                .title,
+            "Theirs"
+        );
+    }
+
+    // ---- a file that cannot be merged is not read at every look ----------------------------------
+
+    #[test]
+    fn a_file_that_was_refused_is_not_read_again_until_it_changes() {
+        let dir = temp_dir("refused-once");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_changes_the_key(&f.path);
+        for _ in 0..5 {
+            file_checked(&mut session, &f.path);
+        }
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 1);
+        // The file changes again (the key is changed once more): one more try, and one more word
+        // of it.
+        let mut other = opens_with_the_new_key(&f.path);
+        other
+            .set_credentials(Credentials::password("a newer master key"))
+            .unwrap();
+        other.save().unwrap();
+        let events = file_checked(&mut session, &f.path);
+        assert!(
+            matches!(
+                &events[..],
+                [Event::DiskKeyChanged, Event::FileState(FileState::Changed)]
+            ),
+            "{events:?}"
+        );
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+        file_checked(&mut session, &f.path);
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+    }
+
+    #[test]
+    fn a_file_that_is_missing_when_it_is_merged_is_not_taken_for_the_same() {
+        let dir = temp_dir("merge-missing");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_adds(&f.path, "From elsewhere");
+        let before = session.open.as_ref().unwrap().stamp;
+        // The look found the file changed; by the time it is merged another program is
+        // replacing it, and it is not there.
+        let moved = dir.join("moved-away.kdbx");
+        std::fs::rename(&f.path, &moved).unwrap();
+        let events = run(
+            &mut session,
+            Command::FileChecked {
+                path: f.path.clone(),
+                state: FileState::Changed,
+                seen: None,
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FileState(FileState::Changed)]),
+            "{events:?}"
+        );
+        assert_eq!(session.open.as_ref().unwrap().stamp, before);
+        // The file is back: the next look merges it, and only then is it the same.
+        std::fs::rename(&moved, &f.path).unwrap();
+        let events = file_checked(&mut session, &f.path);
+        assert_eq!(merged(&events).len(), 1, "{events:?}");
+        assert!(
+            matches!(events.last(), Some(Event::FileState(FileState::Same))),
+            "{events:?}"
+        );
+        assert_eq!(
+            session.open.as_ref().unwrap().stamp,
+            stamp_of(&f.path),
+            "the stamp is the file's now"
+        );
+    }
+
+    // ---- the way out waits for a merge that is on its way ----------------------------------------
+
+    #[test]
+    fn a_look_at_the_file_counts_as_unsaved_work_until_it_is_dealt_with() {
+        assert!(changes_vault(&Command::FileChecked {
+            path: PathBuf::new(),
+            state: FileState::Changed,
+            seen: None,
+        }));
+        let dir = temp_dir("check-counts");
+        let f = database(&dir);
+        let mut stale = reopened(&f.path);
+        other_program_renames(&f.path, f.wiki, "Mine");
+        let (tx, rx) = channel();
+        let worker = spawn_with(
+            move |event| {
+                let _ = tx.send(event);
+            },
+            || Session::with_board(Box::new(FakeBoard::default())),
+        );
+        worker.send(Command::Unlock(request(&f.path, PASSWORD)));
+        let next = |what: &str| rx.recv_timeout(Duration::from_secs(60)).expect(what);
+        while !matches!(next("unlocked"), Event::List(_)) {}
+        stale_device_replaces_the_file(&mut stale, f.wiki);
+        assert!(!worker.has_unsaved());
+        // The answer of a look at the file is on its way: the merge and the save that it owes
+        // must not be cut short by a quit, whose wait is 3 s when nothing is unsaved.
+        worker.send(Command::FileChecked {
+            path: f.path.clone(),
+            state: FileState::Changed,
+            seen: None,
+        });
+        assert!(worker.has_unsaved());
+        // The thread's own look at the file counts as well, and the count goes back to nothing.
+        worker.send(Command::CheckFile);
+        let mut saved = false;
+        while !saved {
+            saved = matches!(
+                next("saved after the merge"),
+                Event::Save(SaveEvent::Saved { .. })
+            );
+        }
+        let started = Instant::now();
+        while worker.has_unsaved() {
+            assert!(started.elapsed() < Duration::from_secs(20), "stays unsaved");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.shutdown(Duration::from_secs(10)));
+        assert!(history_titles(&reopened(&f.path), f.wiki).contains(&"Mine".to_owned()));
+    }
+
+    // ---- what a merge tells, from the vault -------------------------------------------------------
+
+    #[test]
+    fn a_conflict_in_a_database_that_keeps_no_history_says_that_nothing_kept_the_other_version() {
+        let dir = temp_dir("no-history");
+        let f = database(&dir);
+        {
+            let mut v = reopened(&f.path);
+            assert!(v.set_history_limits(vault::HistoryLimits::new(Some(0), None)));
+            v.save().unwrap();
+        }
+        let (mut session, _) = session();
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        let mut mine = same_as(&session, f.wiki);
+        mine.title = "Mine".into();
+        mine.overwrite = true;
+        save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
+        let events = flushed(&mut session);
+        let notices = merged(&events);
+        assert_eq!(notices.len(), 1, "{events:?}");
+        let notice = notices[0].1;
+        assert_eq!(notice.conflicts(), 1);
+        assert!(notice.no_history);
+        let text = notice.banner().unwrap();
+        assert!(text.contains("keeps no history"), "{text}");
+        assert!(!text.contains("in its history"), "{text}");
+    }
+
+    #[test]
+    fn a_save_that_finds_the_same_conflict_twice_counts_it_once() {
+        let dir = temp_dir("conflict-twice");
+        let (mut session, _, f) = unlocked(&dir);
+        let open = session.open.as_mut().unwrap();
+        a_second_later();
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        a_second_later();
+        open.vault
+            .update_entry(f.wiki, vault::EntryChanges::new().with_title("Mine"))
+            .unwrap();
+        // The first try merges and then (the file changing under it, as the vault would say) is
+        // asked to go on: the second finds the conflict's entry again in the merge it makes.
+        let mut calls = 0;
+        let result = edit::save_with(&mut open.vault, 3, |vault| {
+            calls += 1;
+            if calls == 1 {
+                vault.merge_from_file().unwrap();
+                Err(Error::FileChanged)
+            } else {
+                vault.save()
+            }
+        });
+        assert!(result.outcome.is_ok(), "{result:?}");
+        let notice = result.merged.expect("a merge was made");
+        assert_eq!(notice.conflicts(), 1, "{notice:?}");
+    }
+
+    // ---- what the way out says -------------------------------------------------------------------
+
+    #[test]
+    fn a_save_that_fails_with_only_owed_versions_does_not_blame_changes_of_the_person() {
+        let dir = temp_dir("owed-only");
+        let f = database(&dir);
+        let mut stale = reopened(&f.path);
+        other_program_renames(&f.path, f.wiki, "Mine");
+        let (mut session, _) = session();
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        stale_device_replaces_the_file(&mut stale, f.wiki);
+        file_checked(&mut session, &f.path);
+        assert!(
+            session
+                .open
+                .as_ref()
+                .unwrap()
+                .vault
+                .has_versions_owed_to_the_file()
+        );
+        // The save of what is owed cannot be made (the folder is read-only).
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return; // not a place where a folder can be made unwritable (root)
+        }
+        let events = run(&mut session, Command::Close(Intent::Quit));
+        read_only(&dir, false);
+        let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
+            panic!("{events:?}");
+        };
+        assert!(failure.owed_only, "{failure:?}");
+        // A person's own change makes it "your changes" again.
+        let mut submit = same_as(&session, f.mail);
+        submit.title = "Typed".into();
+        save_entry(&mut session, FormTarget::Edit(f.mail), submit);
+        read_only(&dir, true);
+        let events = run(&mut session, Command::Close(Intent::Quit));
+        read_only(&dir, false);
+        let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
+            panic!("{events:?}");
+        };
+        assert!(!failure.owed_only, "{failure:?}");
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_next_to_the_database_goes_to_the_folder_the_session_was_given() {
+        let dir = temp_dir("session-folder");
+        let spare = temp_dir("session-spare");
+        let (mut session, _, f) = unlocked(&dir);
+        session.recovery_folder = Some(spare.to_path_buf());
+        other_program_changes_the_key(&f.path);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        // Next to the database cannot be written: its folder is gone (another program moved it).
+        std::fs::remove_dir_all(&*dir).unwrap();
+        // So the copy goes to the folder the session has, never to the real settings folder.
+        let events = run(&mut session, Command::SaveCopy { then: None });
+        let [Event::CopySaved(Ok(copy))] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(!copy.beside, "{copy:?}");
+        assert!(spare.join(&copy.name).exists());
     }
 }

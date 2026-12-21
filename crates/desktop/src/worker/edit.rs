@@ -7,6 +7,16 @@
 //! a batch of commands, so several changes in the queue are saved once) writes it with the vault's
 //! safe save. Nothing here merges, validates a format or touches history: that is all the vault.
 //!
+//! # An entry that another program changed under an open form
+//!
+//! A form is made from the entry as it is then ([`FormSeed::revision`]) and its Save carries that
+//! revision back ([`Submit::revision`]). If the entry is not like that any more (the merge of the
+//! other program's file brought a change, a move to the bin, a deletion), the worker refuses the
+//! Save with a [`Stale`] answer and writes nothing: the window asks the person, who may "save
+//! mine anyway" (`Submit::overwrite`, for a changed entry only; the other version goes to the
+//! history like any version an edit replaces) or discard what was typed. After a merge the window
+//! asks [`Command::CheckForm`](super::Command) so that the person is told at once.
+//!
 //! # What happens when the file was changed by another program
 //!
 //! The vault merges it: a save that finds the file changed merges it into the database and writes
@@ -19,6 +29,7 @@
 //! ([`FailureKind::KeyChanged`]: never overwritten, only a copy can be kept), and everything a
 //! write can run into.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use vault::{
@@ -75,6 +86,10 @@ pub struct FormSeed {
     pub has_totp: bool,
     pub fields: Vec<FieldSeed>,
     pub attachments: Vec<(String, u64)>,
+    /// What the entry was like when the form was made (see [`Open::revision_of`]); sent back
+    /// with the Save, so that a change made meanwhile by another program is not undone. `None`
+    /// for a new entry.
+    pub revision: Option<u64>,
 }
 
 /// What the user did to the one-time code in the form.
@@ -116,6 +131,13 @@ pub struct Submit {
     pub removed_attachments: Vec<String>,
     /// Files to attach; read here, at the moment of saving.
     pub added_attachments: Vec<PathBuf>,
+    /// The [`FormSeed::revision`] the form started from. When the entry is not like that any more
+    /// (another program changed it, the merge of its file brought the change in), the save is
+    /// refused with [`Stale::Changed`], unless `overwrite` is set. `None`: not checked.
+    pub revision: Option<u64>,
+    /// "Save mine anyway": the person was told the entry changed and wants their version; the
+    /// version in the vault goes to the entry's history, as with any edit.
+    pub overwrite: bool,
 }
 
 /// Which place on the form an error belongs to.
@@ -151,6 +173,19 @@ pub struct FormError {
 #[derive(Debug)]
 pub struct Rejection {
     pub errors: Vec<FormError>,
+    /// The save was not even tried: the entry is not what the form started from.
+    pub stale: Option<Stale>,
+}
+
+/// What became of the entry a form is open for, since the form was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// Another program changed it (and its file was merged in).
+    Changed,
+    /// It is in the Recycle Bin now.
+    Binned,
+    /// It is gone.
+    Deleted,
 }
 
 /// Where an error of the vault belongs on the form.
@@ -217,6 +252,10 @@ pub struct SaveFailure {
     pub kind: FailureKind,
     /// The vault's message.
     pub message: String,
+    /// What is unsaved is only what a merge left that the file lacks (versions of this device
+    /// that lost to the file's): the person changed nothing, and is not told that "your changes"
+    /// are not saved.
+    pub owed_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,7 +309,9 @@ pub(super) fn save_with(
         let result = save(vault);
         if let Some(summary) = vault.last_merge() {
             let listed = |id| !matches!(vault.is_in_recycle_bin(id), Ok(true) | Err(_));
-            if let Some(notice) = MergeNotice::from_summary(summary, listed) {
+            if let Some(notice) =
+                MergeNotice::from_summary(summary, listed, keeps_no_history(vault))
+            {
                 match &mut merged {
                     Some(all) => all.absorb(notice),
                     None => merged = Some(notice),
@@ -284,6 +325,7 @@ pub(super) fn save_with(
                 break Err(SaveFailure {
                     kind: FailureKind::Other,
                     message: "The file keeps being changed by another program.".into(),
+                    owed_only: false,
                 });
             }
             Err(error) => {
@@ -293,11 +335,19 @@ pub(super) fn save_with(
                         _ => FailureKind::Other,
                     },
                     message: plain_message(&error),
+                    owed_only: false,
                 });
             }
         }
     };
     SaveResult { outcome, merged }
+}
+
+/// Whether the database keeps no history at all (a limit of 0 versions or 0 bytes): a version that
+/// lost a conflict is then kept nowhere.
+fn keeps_no_history(vault: &Vault) -> bool {
+    let limits = vault.history_limits();
+    limits.max_items == Some(0) || limits.max_size_bytes == Some(0)
 }
 
 /// What a failed save says, in plain words. The vault's own text names the temporary file it
@@ -326,10 +376,6 @@ pub fn plain_message(error: &Error) -> String {
 const KEY_CHANGED: &str = "The master key of this database was changed by another program, so \
                            your changes cannot be saved in it. Keedex does not overwrite it.";
 
-/// The same, when there is nothing unsaved here.
-const KEY_CHANGED_CLEAN: &str = "The master key of this database was changed by another program. \
-                                 Lock the database and unlock it again with the new key.";
-
 impl Open {
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
     pub(super) fn save(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
@@ -350,6 +396,7 @@ impl Open {
             Ok(outcome) => {
                 self.failure = None;
                 self.merge_refused = None;
+                self.own_edits = false;
                 // The file is ours now: a check of it must not call that a change.
                 if let Some(path) = self.vault.path() {
                     self.stamp = stamp_of(path);
@@ -359,7 +406,8 @@ impl Open {
                 }));
                 true
             }
-            Err(failure) => {
+            Err(mut failure) => {
+                failure.owed_only = !self.own_edits && self.vault.has_versions_owed_to_the_file();
                 self.failure = Some(failure.clone());
                 emit(Event::Save(SaveEvent::Failed(failure)));
                 false
@@ -371,20 +419,38 @@ impl Open {
     /// the vault, and say what it brought. Whatever the merge left that the file lacks (a version
     /// of this vault's own that lost) is saved by the batch's flush. Returns whether the file is
     /// merged (or was never different), so that it is not a change any more.
+    ///
+    /// A file that was refused (its master key was changed) is not read again while it looks as
+    /// it did then: the merge costs a full read and a key derivation, and nothing new could come
+    /// of it. It is "changed, and the person was told". A file that changes again is tried once.
     pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
         let Some(path) = self.vault.path().map(Path::to_path_buf) else {
             return false;
         };
         // Taken before the file is read: a change in between is then seen as one.
         let seen = stamp_of(&path);
+        if seen.is_some() && seen == self.merge_refused {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.merge_tries += 1;
+        }
         match self.vault.merge_from_file() {
             Ok(summary) => {
-                self.stamp = seen;
                 self.merge_refused = None;
+                // A file that was gone when it was looked at (another program is replacing it)
+                // has no stamp to remember: the old one stays, so that the next look finds the
+                // file changed, and nothing says that it is the same.
+                if seen.is_some() {
+                    self.stamp = seen;
+                }
                 if let Some(summary) = summary {
                     let listed =
                         |id| !matches!(self.vault.is_in_recycle_bin(id), Ok(true) | Err(_));
-                    if let Some(notice) = MergeNotice::from_summary(&summary, listed) {
+                    if let Some(notice) =
+                        MergeNotice::from_summary(&summary, listed, keeps_no_history(&self.vault))
+                    {
                         emit(Event::Merged {
                             sidebar: self.sidebar(),
                             notice,
@@ -396,7 +462,7 @@ impl Open {
                         self.wants_save = true;
                     }
                 }
-                true
+                seen.is_some()
             }
             // Another Keedex is saving just now: the next look finds the file again.
             Err(Error::Busy) => false,
@@ -404,13 +470,13 @@ impl Open {
                 // Said once for a file, not at every look.
                 if self.merge_refused != seen || seen.is_none() {
                     self.merge_refused = seen;
-                    emit(Event::Notice(match error {
-                        Error::DiskKeyChanged => KEY_CHANGED_CLEAN.to_owned(),
-                        other => format!(
+                    emit(match error {
+                        Error::DiskKeyChanged => Event::DiskKeyChanged,
+                        other => Event::Notice(format!(
                             "Cannot merge the changes another program made to the file: {}",
                             plain_message(&other)
-                        ),
-                    }));
+                        )),
+                    });
                 }
                 false
             }
@@ -442,6 +508,7 @@ impl Session {
             } else {
                 // Nothing left to save (it was dealt with meanwhile): the failure is over.
                 open.failure = None;
+                open.own_edits = false;
                 emit(Event::Save(SaveEvent::Saved {
                     without_backup: false,
                 }));
@@ -457,7 +524,7 @@ impl Session {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        match recovery::keep_copy(&mut open.vault, recovery::app_folder().as_deref()) {
+        match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
             Ok(copy) => {
                 emit(Event::CopySaved(Ok(copy)));
                 if let Some(intent) = then {
@@ -478,6 +545,7 @@ impl Session {
             let failure = open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
+                owed_only: false,
             });
             emit(Event::CloseBlocked { intent, failure });
             return;
@@ -533,6 +601,7 @@ impl Session {
                         spot: FormSpot::Form,
                         message: "The database is not open.".into(),
                     }],
+                    stale: None,
                 },
             });
             return;
@@ -540,6 +609,7 @@ impl Session {
         match open.apply_form(target, submit) {
             Ok(entry) => {
                 open.wants_save = true;
+                open.own_edits = true;
                 emit(Event::EntrySaved {
                     request,
                     entry,
@@ -568,6 +638,24 @@ impl Session {
         });
     }
 
+    /// Is the entry a form is open for still what the form started from? Asked by the shell after
+    /// a merge brought something in; answered by [`Event::FormChecked`].
+    pub(super) fn check_form(
+        &self,
+        serial: u64,
+        entry: EntryId,
+        revision: Option<u64>,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        emit(Event::FormChecked {
+            serial,
+            stale: open.stale(entry, revision),
+        });
+    }
+
     // ---- entry actions ------------------------------------------------------------------
 
     pub(super) fn entry_action(&mut self, action: EntryAction, emit: &mut dyn FnMut(Event)) {
@@ -579,6 +667,7 @@ impl Session {
         match open.run_action(action) {
             Ok(Outcome::Done(notice)) => {
                 open.wants_save = true;
+                open.own_edits = true;
                 emit(Event::Mutated {
                     sidebar: open.sidebar(),
                     notice,
@@ -616,7 +705,7 @@ impl Session {
         if save_current(&mut open.vault).outcome.is_ok() {
             return;
         }
-        match recovery::keep(&mut open.vault, recovery::app_folder().as_deref()) {
+        match recovery::keep(&mut open.vault, self.recovery_folder.as_deref()) {
             Ok(copy) => eprintln!("the unsaved changes were kept in {}", copy.display()),
             Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
         }
@@ -772,6 +861,7 @@ impl Open {
                     has_totp: false,
                     fields: Vec::new(),
                     attachments: Vec::new(),
+                    revision: None,
                 })
             }
             FormTarget::Edit(id) => {
@@ -823,8 +913,57 @@ impl Open {
                         .iter()
                         .map(|a| (a.name.clone(), a.size))
                         .collect(),
+                    revision: self.revision_of(id).ok(),
                 })
             }
+        }
+    }
+
+    /// What an entry is like, as far as a form for it cares: a number that is not the same when
+    /// anything the form shows (or the entry's last modification, or its history) is different.
+    /// It is worked out from the vault and never leaves the process: the password is not in it
+    /// (a changed password is a modification, and so is in the time and the history), and neither
+    /// is the value of a protected field. `Err` for an entry that is gone or in the recycle bin.
+    pub(super) fn revision_of(&self, id: EntryId) -> Result<u64, Stale> {
+        let view = self.vault.entry(id).map_err(|_| Stale::Deleted)?;
+        if self.vault.is_in_recycle_bin(id).unwrap_or(false) {
+            return Err(Stale::Binned);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        view.times.modified.hash(&mut hasher);
+        view.history.len().hash(&mut hasher);
+        for field in [
+            FieldRef::Title,
+            FieldRef::UserName,
+            FieldRef::Url,
+            FieldRef::Notes,
+        ] {
+            let text = self.vault.reveal(id, &field);
+            text.as_ref().map(|s| s.expose()).ok().hash(&mut hasher);
+        }
+        view.summary.tags.hash(&mut hasher);
+        view.summary.group.hash(&mut hasher);
+        view.summary.has_totp.hash(&mut hasher);
+        for field in &view.fields {
+            field.name.hash(&mut hasher);
+            field.protected.hash(&mut hasher);
+            if !field.protected {
+                field.value.hash(&mut hasher);
+            }
+        }
+        for attachment in &view.attachments {
+            attachment.name.hash(&mut hasher);
+            attachment.size.hash(&mut hasher);
+        }
+        Ok(hasher.finish())
+    }
+
+    /// What became of the entry since the form was made, if anything. A binned or deleted entry
+    /// is never saved to; a changed one is, when the person says so.
+    fn stale(&self, id: EntryId, revision: Option<u64>) -> Option<Stale> {
+        match self.revision_of(id) {
+            Err(stale) => Some(stale),
+            Ok(now) => revision.filter(|then| *then != now).map(|_| Stale::Changed),
         }
     }
 
@@ -842,8 +981,20 @@ impl Open {
         let reject = |error: FormError| {
             Box::new(Rejection {
                 errors: vec![error],
+                stale: None,
             })
         };
+        // The entry is looked at first: a form made before another program changed it would
+        // write all its old values over the new ones.
+        if let FormTarget::Edit(id) = &target {
+            let revision = submit.revision.filter(|_| !submit.overwrite);
+            if let Some(stale) = self.stale(*id, revision) {
+                return Err(Box::new(Rejection {
+                    errors: Vec::new(),
+                    stale: Some(stale),
+                }));
+            }
+        }
         let attachments = self
             .read_attachments(&submit.added_attachments)
             .map_err(reject)?;
