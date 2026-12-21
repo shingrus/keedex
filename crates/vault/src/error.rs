@@ -77,13 +77,16 @@ pub enum Error {
     NoPath,
 
     /// The file on disk is no longer the one the vault read or wrote last, so saving would
-    /// replace someone else's changes. Nothing was written. A shell can offer
+    /// replace someone else's changes, and it was not merged: merging is off
+    /// ([`SaveOptions::merge`](crate::SaveOptions::merge)), the vault never had a file it
+    /// descends from, or the file changed *again* while the save was running (it is merged by the
+    /// next save). Nothing was written. A shell can offer
     /// [`Vault::save_overwriting`](crate::Vault::save_overwriting), which saves anyway: the
     /// replaced version is then kept as `<name>.bak` only if
     /// [`SaveOptions::backup`](crate::SaveOptions::backup) is on and `<name>.bak` is not too long
     /// a file name, and the next replacement of a version written by someone else replaces that
     /// backup in turn. Without such a backup the other version is lost.
-    #[error("the file has changed on disk since it was read")]
+    #[error("the file has changed on disk and was not merged")]
     FileChanged,
 
     /// [`Vault::save_as`](crate::Vault::save_as) found a file at the new path. Nothing was
@@ -136,6 +139,32 @@ pub enum Error {
         expected: u64,
         found: u64,
     },
+
+    /// The file on disk is not the one this vault came from: its root group is another one, so
+    /// the two are not versions of one database and cannot be merged. Nothing changed.
+    #[error("the file on disk is a different database")]
+    NotTheSameDatabase,
+
+    /// The file on disk cannot be opened with the credentials this vault read it with: somebody
+    /// changed the master password or key file elsewhere. Nothing was merged, saved or changed,
+    /// and the vault is as it was. The file on disk is still readable with its new credentials:
+    /// open it as a new vault with them (and bring the unsaved changes over by hand), or
+    /// [`Vault::save_overwriting`](crate::Vault::save_overwriting) to discard what is there.
+    #[error("the master key of the file on disk was changed by somebody else")]
+    DiskKeyChanged,
+
+    /// The file on disk could not be read as a database (damaged, cut short, too large, a key
+    /// derivation over the vault's limits, ...), so it was not merged. `reason` says why. The
+    /// vault is unchanged, and so is the file.
+    #[error("the file on disk cannot be merged: {reason}")]
+    DiskFile {
+        #[source]
+        reason: Box<Error>,
+    },
+
+    /// The merge of the file on disk into the vault failed. The vault is unchanged.
+    #[error("the file on disk could not be merged: {0}")]
+    MergeFailed(String),
 
     #[error("no entry {0}")]
     EntryNotFound(EntryId),
@@ -397,6 +426,7 @@ impl From<kdbx::Error> for Error {
             other @ (kdbx::Error::Save(_) | kdbx::Error::CannotWrite(_)) => {
                 Error::Save(other.to_string())
             }
+            kdbx::Error::Merge(error) => Error::MergeFailed(error.to_string()),
         }
     }
 }

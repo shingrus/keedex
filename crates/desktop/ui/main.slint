@@ -180,6 +180,7 @@ export component MainWindow inherits Window {
     callback confirm-answer(which: int);
     callback form-save;
     callback form-cancel;
+    callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
     callback form-generate;
@@ -347,6 +348,9 @@ export component MainWindow inherits Window {
             }
             form-cancel => {
                 root.form-cancel();
+            }
+            form-stale-answer(which) => {
+                root.form-stale-answer(which);
             }
             form-password-edited(t) => {
                 root.form-password-edited(t);

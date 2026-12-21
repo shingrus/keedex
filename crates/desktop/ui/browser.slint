@@ -52,6 +52,7 @@ export component BrowserView inherits Rectangle {
     callback delete-forever;
     callback empty-bin;
     callback banner-action(which: int);
+    callback form-stale-answer(which: int);
     callback form-save;
     callback form-cancel;
     callback form-password-edited(text: string);
@@ -428,6 +429,9 @@ export component BrowserView inherits Rectangle {
                 }
                 cancel => {
                     root.form-cancel();
+                }
+                stale-answer(which) => {
+                    root.form-stale-answer(which);
                 }
                 password-edited(t) => {
                     root.form-password-edited(t);

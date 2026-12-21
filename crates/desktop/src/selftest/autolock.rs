@@ -361,51 +361,231 @@ impl Runner {
                 && ui.get_lock_note() == SLEEP_NOTE,
         );
 
-        // ---- changes that cannot be saved: a copy is kept, the vault is locked, nothing is overwritten ---
-        self.app.test_set_idle(Some(IDLE));
+        // ---- a file that another program changed is merged by the lock, and saved: no copy ---------
+        // (The vault holds an unsaved change because its folder could not be written; then the
+        // folder is fine, and the other program saves its changes, one of them to the same entry.)
+        self.app.test_set_idle(None);
         self.check("unlocks", self.open_database().await);
         let path = self.app.current_path().expect("a database is open");
+        let folder = path.parent().expect("a folder").to_path_buf();
+        let config = std::path::PathBuf::from(
+            std::env::var_os("KEEDEX_DESKTOP_CONFIG_DIR").expect("the harness names it"),
+        );
+        self.app.pause_file_checks();
+        {
+            let _restore = Restore {
+                folder: folder.clone(),
+                blocker: config.join("recovered"),
+            };
+            set_writable(&folder, false);
+            let taken = self.rename("Mailbox 5", "Mailbox 5 (mine)").await;
+            let failed = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::SaveFailed { key_changed: false })
+                })
+                .await;
+            set_writable(&folder, true);
+            self.settle().await;
+            self.check(
+                "a folder that cannot be written leaves a change unsaved, with a banner",
+                taken && failed && ui.get_banner().kind == 2,
+            );
+        }
+        // The times of the file have a resolution of a second: their change is the later one.
+        sleep(Duration::from_millis(1100)).await;
         self.other_program_adds("External one");
-        let theirs = std::fs::read(&path).expect("the file can be read");
-        let taken = self.rename("Mailbox 1", "Mailbox 1 (kept)").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { file_changed: true })
-            })
-            .await;
-        self.settle().await;
-        self.check(
-            "a file changed by another program leaves changes that cannot be saved, with a banner",
-            taken && failed && ui.get_banner().kind == 2,
-        );
-        self.check(
-            "an entry is chosen, its password shown, copied; a question is up",
-            self.select_title("Mailbox 2").await && {
-                self.forget_seen();
-                ui.invoke_toggle_reveal(1);
-                let shown = self
-                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Revealed))
-                    .await;
-                ui.invoke_copy(1);
-                let copied = self
-                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Copied))
-                    .await;
-                ui.invoke_banner_action(1);
-                self.settle().await;
-                shown && copied && ui.get_detail().password_shown && ui.get_has_confirm()
-            },
-        );
+        self.other_program_renames("Mailbox 5", "Mailbox 5 (theirs)");
         self.forget_seen();
+        self.app.test_set_idle(Some(IDLE));
         self.press(Key::Shift);
         let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
         let note = ui.get_lock_note().to_string();
-        let copies: Vec<String> = std::fs::read_dir(path.parent().expect("a folder"))
-            .expect("the folder can be read")
-            .flatten()
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.contains(".recovered-") && !n.ends_with(".lock"))
-            .collect();
+        let merge_line = "Changes from another program were merged before locking; 1 entry was \
+                          changed in both places. The newer version was kept; the other is in \
+                          its history.";
+        self.check(
+            "the lock merged the other program's file, saved, and locked; the note says what was decided, with no title",
+            locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && note == format!("{IDLE_NOTE}\n{merge_line}"),
+        );
+        self.snap("57-unlock-merged").await;
+        {
+            let file = self.file_now();
+            let all = file.entries(vault::Filter::All);
+            let theirs = all.iter().find(|e| e.title == "Mailbox 5 (theirs)");
+            let history: Vec<String> = theirs
+                .and_then(|e| file.entry(e.id).ok())
+                .map(|v| v.history.into_iter().map(|h| h.title).collect())
+                .unwrap_or_default();
+            self.check(
+                "the file has the other program's entry, the newer version of the entry that both changed, and the other in its history",
+                all.iter().any(|e| e.title == "External one")
+                    && theirs.is_some()
+                    && history.iter().any(|t| t == "Mailbox 5 (mine)"),
+            );
+        }
+        self.check(
+            "no copy was kept for a file that only had to be merged",
+            recovered_copies(&folder).is_empty(),
+        );
+
+        // ---- a form whose entry another program changed is not applied over it: the lock waits ------
+        self.app.test_set_idle(None);
+        self.check("unlocks", self.open_database().await);
+        let opened = self.select_title("Mailbox 6").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 6 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 6", "Mailbox 6 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(crate::worker::Stale::Changed { .. }))
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the form was told that the entry changed, and keeps what was typed",
+            opened
+                && told
+                && ui.get_form().stale_choice
+                && ui.get_form().title == "Mailbox 6 (typed)",
+        );
+        self.forget_seen();
+        system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        let stale = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockStaleForm)
+            })
+            .await;
+        let blocked = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockBlocked)
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "the lock did not apply the form over the other program's change and did not drop it: the vault stays open, the form asks",
+            stale
+                && blocked
+                && ui.get_screen() == Screen::Main
+                && ui.get_editing()
+                && form.title == "Mailbox 6 (typed)"
+                && form.stale.starts_with("This entry was changed by another program")
+                && form.stale_choice
+                && !ui.get_has_detail(),
+        );
+        self.snap("58-autolock-stale-form").await;
+        self.check(
+            "the file has the other program's version and nothing of what was typed",
+            {
+                let all = self.file_now().entries(vault::Filter::All);
+                all.iter().any(|e| e.title == "Mailbox 6 (theirs)")
+                    && !all.iter().any(|e| e.title.contains("(typed)"))
+            },
+        );
+        // The person is back and answers: their changes go. Then the lock is a plain one.
+        self.press(Key::Shift);
+        self.settle().await;
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        self.forget_seen();
+        self.app.test_set_idle(Some(IDLE));
+        self.press(Key::Shift);
+        let locked = self.locks_within(LOCKED_BY).await;
+        self.settle().await;
+        self.check(
+            "after the answer the lock goes through, with one line",
+            locked.is_some() && ui.get_lock_note() == IDLE_NOTE,
+        );
+
+        // ---- an entry that another program deleted: the same ----------------------------------------
+        self.app.test_set_idle(None);
+        self.check("unlocks", self.open_database().await);
+        let opened = self.select_title("Mailbox 7").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 7 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 7")
+                .expect("the entry is there")
+                .id;
+            other
+                .delete_entry_permanently(id)
+                .expect("the entry is deleted");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(crate::worker::Stale::Deleted))
+            })
+            .await;
+        self.settle().await;
+        self.forget_seen();
+        system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        let stale = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockStaleForm)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "an entry deleted elsewhere: the form is kept with its question, the vault stays open",
+            opened
+                && told
+                && stale
+                && ui.get_screen() == Screen::Main
+                && ui.get_editing()
+                && ui.get_form().title == "Mailbox 7 (typed)"
+                && !ui.get_form().stale.is_empty()
+                && !ui.get_form().stale_choice,
+        );
+        self.press(Key::Shift);
+        self.settle().await;
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        self.lock_now().await;
+
+        // ---- a master key changed by another program: a copy is kept, the file is left alone ------
+        self.app.test_set_idle(None);
+        self.check("unlocks", self.open_database().await);
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password(NEW_KEY))
+                .expect("the key is changed");
+        });
+        let theirs = std::fs::read(&path).expect("the file can be read");
+        let taken = self.rename("Mailbox 1", "Mailbox 1 (kept)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: true })
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "a master key changed by another program leaves changes that cannot be saved, with a banner",
+            taken
+                && failed
+                && ui.get_banner().kind == 2
+                && ui.get_banner().action1 == "Save a copy…",
+        );
+        self.check(
+            "an entry is chosen, its password shown, copied; a question is up",
+            self.select_title("Mailbox 2").await && self.question_with_a_copied_password().await,
+        );
+        self.forget_seen();
+        self.app.test_set_idle(Some(IDLE));
+        self.press(Key::Shift);
+        let locked = self.locks_within(LOCKED_BY).await;
+        self.settle().await;
+        let note = ui.get_lock_note().to_string();
+        let copies = recovered_copies(&folder);
         self.check(
             "the lock kept a copy of what it could not save, and locked; the note names the copy",
             locked.is_some()
@@ -426,6 +606,13 @@ impl Runner {
             "the other program's file was not overwritten",
             std::fs::read(&path).is_ok_and(|now| now == theirs),
         );
+        // The other program puts the key back, so that the database can be opened again.
+        self.other_program_with(NEW_KEY, |other| {
+            other
+                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
+                .expect("the key is changed back");
+        });
+        self.app.test_set_idle(None);
         self.check("unlocks", self.open_database().await);
         self.settle().await;
         let banner = ui.get_banner();
@@ -437,12 +624,16 @@ impl Runner {
         self.settle().await;
 
         // ---- not even a copy can be written: the vault stays, the screen is emptied of secrets -------
-        self.other_program_adds("External two");
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password(NEW_KEY))
+                .expect("the key is changed");
+        });
         let theirs = std::fs::read(&path).expect("the file can be read");
         let taken = self.rename("Mailbox 3", "Mailbox 3 (blocked)").await;
         let failed = self
             .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { file_changed: true })
+                matches!(o, Observed::SaveFailed { key_changed: true })
             })
             .await;
         self.settle().await;
@@ -451,10 +642,6 @@ impl Runner {
             taken && failed && ui.get_banner().kind == 2,
         );
         // The folder cannot take a copy, and neither can the app's own place for copies.
-        let folder = path.parent().expect("a folder").to_path_buf();
-        let config = std::path::PathBuf::from(
-            std::env::var_os("KEEDEX_DESKTOP_CONFIG_DIR").expect("the harness names it"),
-        );
         let _restore = Restore {
             folder: folder.clone(),
             blocker: config.join("recovered"),
@@ -465,23 +652,11 @@ impl Runner {
         let before_copies = copies.len();
         self.check(
             "an entry is chosen, its password shown, copied; a question is up",
-            self.select_title("Mailbox 4").await && {
-                self.forget_seen();
-                ui.invoke_toggle_reveal(1);
-                let shown = self
-                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Revealed))
-                    .await;
-                ui.invoke_copy(1);
-                let copied = self
-                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Copied))
-                    .await;
-                ui.invoke_banner_action(1);
-                self.settle().await;
-                shown && copied && ui.get_detail().password_shown && ui.get_has_confirm()
-            },
+            self.select_title("Mailbox 4").await && self.question_with_a_copied_password().await,
         );
         let rows = self.app.rows().len();
         self.forget_seen();
+        self.app.test_set_idle(Some(IDLE));
         self.press(Key::Shift);
         let blocked = self
             .saw(LOCKED_BY, |o| matches!(o, Observed::AutoLockBlocked))
@@ -494,7 +669,8 @@ impl Runner {
                 && ui.get_screen() == Screen::Main
                 && !ui.get_has_confirm()
                 && banner.kind == 2
-                && banner.action1 == "Reload from disk",
+                && banner.action1 == "Save a copy…"
+                && banner.action2 == "Try again",
         );
         self.check(
             "the entry view is empty, nothing is revealed, no row is chosen",
@@ -513,19 +689,8 @@ impl Runner {
         );
         self.check(
             "the other program's file was not overwritten, and no copy was made",
-            std::fs::read(&path).is_ok_and(|now| now == theirs) && {
-                let now = std::fs::read_dir(&folder)
-                    .map(|d| {
-                        d.flatten()
-                            .filter(|e| {
-                                let n = e.file_name().to_string_lossy().into_owned();
-                                n.contains(".recovered-") && !n.ends_with(".lock")
-                            })
-                            .count()
-                    })
-                    .unwrap_or(0);
-                now == before_copies
-            },
+            std::fs::read(&path).is_ok_and(|now| now == theirs)
+                && recovered_copies(&folder).len() == before_copies,
         );
         self.snap("45-autolock-blocked-banner").await;
         // One idle interval later it tries again, and is refused again.
@@ -576,17 +741,23 @@ impl Runner {
             "Cancel leaves the vault open, with the banner",
             !ui.get_has_confirm() && ui.get_screen() == Screen::Main && ui.get_banner().kind == 2,
         );
-        // The folder can be written again; the person reloads, and the next idle lock is a plain one.
+        // The folder can be written again and the other program puts the key back: Try again saves,
+        // and the next idle lock is a plain one.
         set_writable(&folder, true);
         let _ = std::fs::remove_file(config.join("recovered"));
+        self.other_program_with(NEW_KEY, |other| {
+            other
+                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
+                .expect("the key is changed back");
+        });
         self.forget_seen();
-        ui.invoke_banner_action(1);
-        self.settle().await;
-        ui.invoke_confirm_answer(1);
-        let reloaded = self
-            .saw(Duration::from_secs(5), |o| matches!(o, Observed::Reloaded))
+        ui.invoke_banner_action(2);
+        let saved = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
             .await;
-        self.check("Reload from disk drops the changes", reloaded);
+        self.check("Try again with the key as it was saves", saved);
+        self.forget_seen();
+        self.press(Key::Shift);
         let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
         if locked.is_none() || ui.get_lock_note() != IDLE_NOTE {
@@ -604,6 +775,44 @@ impl Runner {
                 && ui.get_lock_note() == IDLE_NOTE,
         );
     }
+
+    /// An entry is chosen: show its password, copy it, and raise a question (a lock by hand that
+    /// cannot save asks). Whether all that happened.
+    async fn question_with_a_copied_password(&self) -> bool {
+        let ui = self.ui();
+        self.forget_seen();
+        ui.invoke_toggle_reveal(1);
+        let shown = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::Revealed))
+            .await;
+        ui.invoke_copy(1);
+        let copied = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::Copied))
+            .await;
+        ui.invoke_lock();
+        let asked = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CloseBlocked)
+            })
+            .await;
+        self.settle().await;
+        shown && copied && asked && ui.get_detail().password_shown && ui.get_has_confirm()
+    }
+}
+
+/// A master key that the other program gives the file.
+const NEW_KEY: &str = "a key nobody told us";
+
+/// The copies of a database that a lock kept, by name, in its folder.
+fn recovered_copies(folder: &std::path::Path) -> Vec<String> {
+    std::fs::read_dir(folder)
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.contains(".recovered-") && !n.ends_with(".lock"))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// Puts the folder back (writable) and takes the file away that stood in for the app's folder of

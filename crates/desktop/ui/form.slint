@@ -2,6 +2,7 @@ import { ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Area, Btn, Field, Glyph, Icon, IconBtn, LinkText, Pill } from "components.slint";
 import { FormData } from "types.slint";
+import { Banner } from "overlays.slint";
 
 component Caption inherits Text {
     font-size: Theme.text-small;
@@ -42,6 +43,9 @@ export component FormView inherits Rectangle {
 
     callback save;
     callback cancel;
+    /// The answer to what was said about an entry that another program changed: 1 save mine
+    /// anyway, 2 discard what was typed.
+    callback stale-answer(which: int);
     /// Something was typed in the password field.
     callback password-edited(text: string);
     /// Show or hide: 1 the password, 2 the one-time code, 100 + n custom field n.
@@ -87,11 +91,28 @@ export component FormView inherits Rectangle {
         root.focus-pending = true;
     }
 
-    ScrollView {
+    // The entry was changed by another program while this form was open: said above everything,
+    // with the two things that can be done about it.
+    stale-banner := Banner {
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height - bar.height;
+        data: {
+            kind: root.data.stale == "" ? 0 : (root.data.stale-choice ? 1 : 2),
+            message: root.data.stale,
+            action1: root.data.stale-choice ? "Save mine anyway" : "Discard my changes",
+            action2: root.data.stale-choice ? "Discard my changes" : "",
+        };
+        action(which) => {
+            root.stale-answer(root.data.stale-choice ? which : 2);
+        }
+    }
+
+    ScrollView {
+        x: 0px;
+        y: stale-banner.height;
+        width: root.width;
+        height: root.height - bar.height - stale-banner.height;
         VerticalLayout {
             // A column of its own width in a wide window.
             padding-left: max(16px, (root.width - 600px) / 2);
@@ -735,7 +756,7 @@ export component FormView inherits Rectangle {
             Btn {
                 text: root.busy ? "Saving…" : "Save";
                 primary: true;
-                enabled: !root.busy;
+                enabled: !root.busy && root.data.stale == "";
                 clicked => {
                     root.save();
                 }

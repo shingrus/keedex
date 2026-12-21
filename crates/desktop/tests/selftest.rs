@@ -217,23 +217,27 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     );
     assert!(log.contains("selftest: PASSED"), "{log}");
 
-    // What is in the file: the other program's entries are there, and so are the entries of the
-    // forms that an automatic lock applied; what could not be saved, and the form the vault
-    // refused, are not.
+    // What is in the file: the other program's entry is there (merged by the lock, with no copy
+    // for it), and so are the entries of the forms that an automatic lock applied and the change
+    // that the "Try again" saved at the end; what could not be saved, the form the vault refused
+    // and the forms that asked about an entry that another program changed or deleted are not.
     let saved = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
     let all = saved.entries(Filter::All);
     let has = |title: &str| all.iter().any(|e| e.title == title);
-    assert!(has("External one") && has("External two"));
-    assert!(has("Mailbox 1") && has("Mailbox 3"));
+    assert!(has("External one"));
+    assert!(has("Mailbox 1") && has("Mailbox 3 (blocked)"));
+    assert!(has("Mailbox 5 (theirs)") && !has("Mailbox 5 (mine)"));
+    assert!(has("Mailbox 6 (theirs)") && !has("Mailbox 7"));
     assert!(has("Applied by the lock") && has("Idle with a form"));
-    assert!(!all.iter().any(|e| e.title.contains("(blocked)")));
+    assert!(!all.iter().any(|e| e.title.contains("(typed)")));
     assert!(!all.iter().any(|e| e.title.contains("(kept)")));
     assert!(!has("Refused twice") && !has("Half typed"));
     // The form with the code that was refused was saved without the code.
     assert!(has("Refused one"));
     assert!(all.iter().any(|e| e.title == "Refused one" && !e.has_totp));
-    assert_eq!(all.len(), 12 + 5);
-    // The copy that the first blocked lock kept has the change that could not be saved.
+    // 12 and "External one", "Applied by the lock", "Refused one", "Idle with a form", less "Mailbox 7".
+    assert_eq!(all.len(), 12 + 4 - 1);
+    // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
         .flatten()
@@ -381,8 +385,8 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     );
     // The other changes of the scenario.
     assert!(
-        by_title("Mailbox 1 (edited)").is_some(),
-        "overwrite kept this version"
+        by_title("Mailbox 1 (edited)").is_some() && by_title("External one").is_some(),
+        "the save merged the other program's file and kept this version"
     );
     // The steps that need a folder that cannot be written say whether they could run (not as root).
     if log.contains("selftest: read-only steps ran") {
@@ -400,15 +404,25 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
             by_title("Mailbox 3 (unsaved)").is_none() && by_title("Mailbox 4 (kept)").is_none()
         );
     }
+    // Changed here and in another program: the newer is the entry, the other is in its history.
+    let mine = by_title("Mailbox 2 (mine)").expect("the newer version of the conflict");
+    assert!(by_title("Mailbox 2").is_none() && by_title("Mailbox 2 (theirs)").is_none());
     assert!(
-        by_title("Mailbox 2").is_some() && by_title("LOST").is_none(),
-        "reload dropped it"
+        saved
+            .entry(mine.id)
+            .unwrap()
+            .history
+            .iter()
+            .any(|h| h.title == "Mailbox 2 (theirs)"),
+        "the version that lost is in the history"
     );
-    assert!(
-        by_title("External one").is_none(),
-        "overwrite replaced the other program's file"
-    );
-    assert!(by_title("External two").is_some() && by_title("External three").is_some());
+    // Changed or deleted by another program while nothing was unsaved: merged without a question.
+    assert!(by_title("Mailbox 7 (elsewhere)").is_some() && by_title("Mailbox 8").is_none());
+    // An entry that was deleted elsewhere while its form said it had changed is gone, and what
+    // was typed for it was not written.
+    assert!(!all.iter().any(|e| e.title.starts_with("Mailbox 14")));
+    // The master key was changed and put back: nothing of this side was lost.
+    assert!(by_title("Mailbox 9 (kept)").is_some() && by_title("Mailbox 10 (after)").is_some());
     assert!(
         !all.iter().any(|e| e.title.starts_with("A very long")),
         "deleted for good"
@@ -437,8 +451,8 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     assert!(!kind.protected && token.protected);
     assert_eq!(
         all.len(),
-        60 + 4,
-        "the 60, the two new entries and the two external ones"
+        60 + 2 + 1 - 1 - 1,
+        "the 60, the two new entries, the external one, and two that were deleted elsewhere"
     );
     if let Some(bin) = saved.recycle_bin() {
         assert!(

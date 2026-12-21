@@ -7,14 +7,29 @@
 //! a batch of commands, so several changes in the queue are saved once) writes it with the vault's
 //! safe save. Nothing here merges, validates a format or touches history: that is all the vault.
 //!
+//! # An entry that another program changed under an open form
+//!
+//! A form is made from the entry as it is then ([`FormSeed::revision`]) and its Save carries that
+//! revision back ([`Submit::revision`]). If the entry is not like that any more (the merge of the
+//! other program's file brought a change, a move to the bin, a deletion), the worker refuses the
+//! Save with a [`Stale`] answer and writes nothing: the window asks the person, who may "save
+//! mine anyway" (the save carries the revision the person was told about, so a later change is refused again; the other version goes to the
+//! history like any version an edit replaces) or discard what was typed. After a merge the window
+//! asks [`Command::CheckForm`](super::Command) so that the person is told at once.
+//!
 //! # What happens when the file was changed by another program
 //!
-//! [`save_current`] is the one place that decides. Today the vault's `save` answers
-//! `Error::FileChanged`, and this function reports it as [`FailureKind::FileChanged`]; the shell
-//! then asks the user (reload from disk, or overwrite). When the vault's `save` merges the
-//! changed file by itself and returns a summary, only this function changes: it passes the
-//! summary on, and the `FileChanged` arm (with the two resolutions in [`Session::resolve`]) goes.
+//! The vault merges it: a save that finds the file changed merges it into the database and writes
+//! the result, and [`Vault::merge_from_file`] does the merge alone. Nobody is asked anything. This
+//! module passes on what was merged ([`MergeNotice`], from the vault's `MergeSummary`) for the shell
+//! to say, quietly, and saves at once when the merge left versions that only this vault has
+//! ([`Vault::has_versions_owed_to_the_file`]). [`save_current`] is the one place that saves.
+//! What can still fail: the file changes again during the save (the save is repeated a few times,
+//! and then it is an ordinary failure with Retry), the master key was changed elsewhere
+//! ([`FailureKind::KeyChanged`]: never overwritten, only a copy can be kept), and everything a
+//! write can run into.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use vault::{
@@ -22,6 +37,7 @@ use vault::{
     TotpChange, Vault,
 };
 
+use super::merge::MergeNotice;
 use super::{Open, Session, recovery, stamp_of};
 use crate::worker::{Event, Field};
 
@@ -70,6 +86,10 @@ pub struct FormSeed {
     pub has_totp: bool,
     pub fields: Vec<FieldSeed>,
     pub attachments: Vec<(String, u64)>,
+    /// What the entry was like when the form was made (see [`Open::revision_of`]); sent back
+    /// with the Save, so that a change made meanwhile by another program is not undone. `None`
+    /// for a new entry.
+    pub revision: Option<u64>,
 }
 
 /// What the user did to the one-time code in the form.
@@ -94,7 +114,7 @@ pub struct SubmitField {
 }
 
 /// Everything the form sends on Save.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Submit {
     pub title: String,
     pub username: String,
@@ -111,6 +131,12 @@ pub struct Submit {
     pub removed_attachments: Vec<String>,
     /// Files to attach; read here, at the moment of saving.
     pub added_attachments: Vec<PathBuf>,
+    /// The [`FormSeed::revision`] the form started from, or, after the person was told that the
+    /// entry changed and chose "Save mine anyway", the revision they were told about
+    /// ([`Stale::Changed`]). When the entry is not like that any more (another program changed it,
+    /// the merge of its file brought the change in), the save is refused with [`Stale::Changed`].
+    /// `None`: not checked.
+    pub revision: Option<u64>,
 }
 
 /// Which place on the form an error belongs to.
@@ -146,6 +172,32 @@ pub struct FormError {
 #[derive(Debug)]
 pub struct Rejection {
     pub errors: Vec<FormError>,
+    /// The save was not even tried: the entry is not what the form started from.
+    pub stale: Option<Stale>,
+}
+
+/// What became of the entry a form is open for, since the form was made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// Another program changed it (and its file was merged in). `revision` is what the entry is
+    /// like now: the window sends it back with "Save mine anyway", and a change made after that
+    /// is refused again. `kept` says whether the version that the save replaces goes to the
+    /// history.
+    Changed { revision: u64, kept: Kept },
+    /// It is in the Recycle Bin now.
+    Binned,
+    /// It is gone.
+    Deleted,
+}
+
+/// Whether a version of an entry that an edit replaces is kept in its history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Yes,
+    /// The database keeps no history (a limit of 0 versions or of 0 bytes).
+    No,
+    /// There is a size limit that the version may not fit.
+    Maybe,
 }
 
 /// Where an error of the vault belongs on the form.
@@ -201,8 +253,9 @@ pub fn capitalised(message: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailureKind {
-    /// The file was changed by another program since it was read.
-    FileChanged,
+    /// The master key of the file was changed by another program: the file cannot be merged with
+    /// this vault and is never overwritten. A copy of what is here can be kept.
+    KeyChanged,
     Other,
 }
 
@@ -211,6 +264,10 @@ pub struct SaveFailure {
     pub kind: FailureKind,
     /// The vault's message.
     pub message: String,
+    /// What is unsaved is only what a merge left that the file lacks (versions of this device
+    /// that lost to the file's): the person changed nothing, and is not told that "your changes"
+    /// are not saved.
+    pub owed_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,28 +288,78 @@ pub enum Intent {
     Quit,
 }
 
-/// How the user decided about a file that was changed by another program.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Resolution {
-    /// Read the file again; unsaved changes are dropped.
-    Reload,
-    /// Save anyway; the other program's version is replaced (kept as `.bak` if the vault can).
-    Overwrite,
+/// How many times in all a save is tried when the file keeps changing under it. A file that is
+/// changed again during the save is merged again by the next try; a program that rewrites it all
+/// the time is not waited for for ever.
+const SAVE_TRIES: usize = 4;
+
+/// What a save did: whether it worked, and what it merged from the file on the way (also when it
+/// did not work: the merge stays in memory).
+#[derive(Debug)]
+pub struct SaveResult {
+    pub outcome: Result<vault::SaveOutcome, SaveFailure>,
+    pub merged: Option<MergeNotice>,
 }
 
-/// THE place that decides what saving does when the file on disk is not the one the vault read.
-///
-/// Today: nothing is written and the answer is [`FailureKind::FileChanged`], for the shell to ask
-/// the user. When the vault's `save` merges the two files itself (and returns a summary of what it
-/// merged), this is the one function to change.
-pub fn save_current(vault: &mut Vault) -> Result<vault::SaveOutcome, SaveFailure> {
-    vault.save().map_err(|error| SaveFailure {
-        kind: match error {
-            Error::FileChanged => FailureKind::FileChanged,
-            _ => FailureKind::Other,
-        },
-        message: plain_message(&error),
-    })
+/// THE place that saves. The vault merges a file that is not the one it read or wrote last, and
+/// writes the merged database; a file that changes again during the save is merged by a new try.
+pub fn save_current(vault: &mut Vault) -> SaveResult {
+    save_with(vault, SAVE_TRIES, Vault::save)
+}
+
+/// [`save_current`] with the vault's save and the number of tries given (for a test that makes the
+/// file change under the save).
+pub(super) fn save_with(
+    vault: &mut Vault,
+    tries: usize,
+    mut save: impl FnMut(&mut Vault) -> vault::Result<vault::SaveOutcome>,
+) -> SaveResult {
+    let mut merged: Option<MergeNotice> = None;
+    let mut tried = 0;
+    let outcome = loop {
+        tried += 1;
+        let result = save(vault);
+        if let Some(summary) = vault.last_merge() {
+            let listed = |id| !matches!(vault.is_in_recycle_bin(id), Ok(true) | Err(_));
+            if let Some(notice) =
+                MergeNotice::from_summary(summary, listed, keeps_no_history(vault))
+            {
+                match &mut merged {
+                    Some(all) => all.absorb(notice),
+                    None => merged = Some(notice),
+                }
+            }
+        }
+        match result {
+            Ok(outcome) => break Ok(outcome),
+            Err(Error::FileChanged) if tried < tries => {}
+            Err(Error::FileChanged) => {
+                break Err(SaveFailure {
+                    kind: FailureKind::Other,
+                    message: "The file keeps being changed by another program.".into(),
+                    owed_only: false,
+                });
+            }
+            Err(error) => {
+                break Err(SaveFailure {
+                    kind: match error {
+                        Error::DiskKeyChanged => FailureKind::KeyChanged,
+                        _ => FailureKind::Other,
+                    },
+                    message: plain_message(&error),
+                    owed_only: false,
+                });
+            }
+        }
+    };
+    SaveResult { outcome, merged }
+}
+
+/// Whether the database keeps no history at all (a limit of 0 versions): a version that lost a
+/// conflict is then kept nowhere. A size limit does not do that: the vault keeps the loser of a
+/// conflict over a size limit (and trims the other versions to make room for it).
+pub(super) fn keeps_no_history(vault: &Vault) -> bool {
+    vault.history_limits().max_items == Some(0)
 }
 
 /// What a failed save says, in plain words. The vault's own text names the temporary file it
@@ -271,9 +378,20 @@ pub fn plain_message(error: &Error) -> String {
                 _ => format!("Cannot write {}: {what}", path.display()),
             }
         }
+        Error::DiskKeyChanged => KEY_CHANGED.into(),
         other => capitalised(&other.to_string()),
     }
 }
+
+/// What a save that cannot go on says when the master key of the file was changed by another
+/// program.
+const KEY_CHANGED: &str = "The master key of this database was changed by another program, so \
+                           your changes cannot be saved in it. Keedex does not overwrite it.";
+
+/// The same, when what is unsaved is only what a merge owes to the file.
+const KEY_CHANGED_OWED: &str = "The master key of this database was changed by another program, \
+                                so the versions of entries from this device that the file lacks \
+                                cannot be saved in it. Keedex does not overwrite it.";
 
 impl Open {
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
@@ -283,14 +401,19 @@ impl Open {
         self.after_save(result, emit)
     }
 
-    fn after_save(
-        &mut self,
-        result: Result<vault::SaveOutcome, SaveFailure>,
-        emit: &mut dyn FnMut(Event),
-    ) -> bool {
-        match result {
+    fn after_save(&mut self, result: SaveResult, emit: &mut dyn FnMut(Event)) -> bool {
+        // What was merged is on the screen before the save is said to be done.
+        if let Some(notice) = result.merged {
+            emit(Event::Merged {
+                sidebar: self.sidebar(),
+                notice,
+            });
+        }
+        match result.outcome {
             Ok(outcome) => {
                 self.failure = None;
+                self.merge_refused = None;
+                self.own_edits = false;
                 // The file is ours now: a check of it must not call that a change.
                 if let Some(path) = self.vault.path() {
                     self.stamp = stamp_of(path);
@@ -300,9 +423,81 @@ impl Open {
                 }));
                 true
             }
-            Err(failure) => {
+            Err(mut failure) => {
+                failure.owed_only = !self.own_edits && self.vault.has_versions_owed_to_the_file();
+                if failure.owed_only && failure.kind == FailureKind::KeyChanged {
+                    failure.message = KEY_CHANGED_OWED.into();
+                }
                 self.failure = Some(failure.clone());
                 emit(Event::Save(SaveEvent::Failed(failure)));
+                false
+            }
+        }
+    }
+
+    /// The file on disk was changed by another program and nothing here is unsaved: merge it into
+    /// the vault, and say what it brought. Whatever the merge left that the file lacks (a version
+    /// of this vault's own that lost) is saved by the batch's flush. Returns whether the file is
+    /// merged (or was never different), so that it is not a change any more.
+    ///
+    /// A file that was refused (its master key was changed) is not read again while it looks as
+    /// it did then: the merge costs a full read and a key derivation, and nothing new could come
+    /// of it. It is "changed, and the person was told". A file that changes again is tried once.
+    pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
+        let Some(path) = self.vault.path().map(Path::to_path_buf) else {
+            return false;
+        };
+        // Taken before the file is read: a change in between is then seen as one.
+        let seen = stamp_of(&path);
+        if seen.is_some() && seen == self.merge_refused {
+            return false;
+        }
+        #[cfg(test)]
+        {
+            self.merge_tries += 1;
+        }
+        match self.vault.merge_from_file() {
+            Ok(summary) => {
+                self.merge_refused = None;
+                // A file that was gone when it was looked at (another program is replacing it)
+                // has no stamp to remember: the old one stays, so that the next look finds the
+                // file changed, and nothing says that it is the same.
+                if seen.is_some() {
+                    self.stamp = seen;
+                }
+                if let Some(summary) = summary {
+                    let listed =
+                        |id| !matches!(self.vault.is_in_recycle_bin(id), Ok(true) | Err(_));
+                    if let Some(notice) =
+                        MergeNotice::from_summary(&summary, listed, keeps_no_history(&self.vault))
+                    {
+                        emit(Event::Merged {
+                            sidebar: self.sidebar(),
+                            notice,
+                        });
+                    }
+                    if self.vault.is_dirty() {
+                        // Versions that only this vault has (see the vault's documentation): they
+                        // are saved at once, nothing is offered.
+                        self.wants_save = true;
+                    }
+                }
+                seen.is_some()
+            }
+            // Another Keedex is saving just now: the next look finds the file again.
+            Err(Error::Busy) => false,
+            Err(error) => {
+                // Said once for a file, not at every look.
+                if self.merge_refused != seen || seen.is_none() {
+                    self.merge_refused = seen;
+                    emit(match error {
+                        Error::DiskKeyChanged => Event::DiskKeyChanged,
+                        other => Event::Notice(format!(
+                            "Cannot merge the changes another program made to the file: {}",
+                            plain_message(&other)
+                        )),
+                    });
+                }
                 false
             }
         }
@@ -311,8 +506,8 @@ impl Open {
 
 impl Session {
     /// Save what the commands of this batch changed. Called after a batch (see `spawn_with`), so
-    /// that several changes that were queued together are written once. A file that is waiting
-    /// for the user's decision (changed by another program) is not tried again by itself.
+    /// that several changes that were queued together are written once. A merge that left
+    /// something to write (see `Open::merge_from_disk`) is saved here too, in the same batch.
     pub fn flush(&mut self, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -320,13 +515,6 @@ impl Session {
         // Only what a command of this batch changed is saved: a save that failed is not tried
         // again by every later batch, but by "Retry" (or by the next change).
         if !std::mem::take(&mut open.wants_save) || !open.vault.is_dirty() {
-            return;
-        }
-        if open
-            .failure
-            .as_ref()
-            .is_some_and(|f| f.kind == FailureKind::FileChanged)
-        {
             return;
         }
         open.save(emit);
@@ -340,6 +528,7 @@ impl Session {
             } else {
                 // Nothing left to save (it was dealt with meanwhile): the failure is over.
                 open.failure = None;
+                open.own_edits = false;
                 emit(Event::Save(SaveEvent::Saved {
                     without_backup: false,
                 }));
@@ -347,44 +536,23 @@ impl Session {
         }
     }
 
-    /// The user's answer to a file changed by another program.
-    pub(super) fn resolve(
-        &mut self,
-        how: Resolution,
-        confirmed: bool,
-        emit: &mut dyn FnMut(Event),
-    ) {
+    /// "Save a copy…" on a save that cannot be made (the master key was changed elsewhere): what
+    /// is unsaved is kept in a file of its own, named and placed as the copy of the way out (see the
+    /// `recovery` module), and the vault stays as it is, open and unsaved. With `then`, the vault is
+    /// closed afterwards without a save: that is "save a copy and quit".
+    pub(super) fn save_copy(&mut self, then: Option<Intent>, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
+            emit(Event::CopySaved(Err("The database is not open.".into())));
             return;
         };
-        // Reading the file again drops what is unsaved: only after the person said so.
-        if how == Resolution::Reload && !confirmed && open.vault.is_dirty() {
-            emit(Event::ReloadNeedsConfirm);
-            return;
-        }
-        match how {
-            Resolution::Overwrite => {
-                emit(Event::Save(SaveEvent::Saving));
-                let result = open.vault.save_overwriting().map_err(|error| SaveFailure {
-                    kind: FailureKind::Other,
-                    message: plain_message(&error),
-                });
-                open.after_save(result, emit);
-            }
-            Resolution::Reload => match open.vault.reload() {
-                Ok(()) => {
-                    open.failure = None;
-                    if let Some(path) = open.vault.path() {
-                        open.stamp = stamp_of(path);
-                    }
-                    emit(Event::Reloaded {
-                        sidebar: open.sidebar(),
-                    });
+        match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
+            Ok(copy) => {
+                emit(Event::CopySaved(Ok(copy)));
+                if let Some(intent) = then {
+                    self.finish_close(intent, emit);
                 }
-                Err(error) => emit(Event::EditFailed(format!(
-                    "Cannot read the file again: {error}"
-                ))),
-            },
+            }
+            Err(why) => emit(Event::CopySaved(Err(why))),
         }
     }
 
@@ -398,11 +566,16 @@ impl Session {
             let failure = open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
+                owed_only: false,
             });
             emit(Event::CloseBlocked { intent, failure });
             return;
         }
-        // The vault is gone: the screen can follow at once; our text leaves the clipboard after.
+        self.finish_close(intent, emit);
+    }
+
+    /// The vault is dropped: the screen can follow at once; our text leaves the clipboard after.
+    fn finish_close(&mut self, intent: Intent, emit: &mut dyn FnMut(Event)) {
         self.open = None;
         emit(Event::Locked);
         emit(Event::Closed(intent));
@@ -415,6 +588,11 @@ impl Session {
     }
 
     /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file.
+    ///
+    /// The save is the ordinary one: a file that another program changed is merged and written,
+    /// and the vault is dropped (what the merge told is the shell's to hold, see `Event::Merged`).
+    /// Only a save that really fails (a folder that cannot be written, a master key that another
+    /// program changed) keeps a copy; and only when not even that works does the vault stay open.
     pub(super) fn auto_lock_with(
         &mut self,
         fallback: Option<&std::path::Path>,
@@ -427,6 +605,7 @@ impl Session {
             let failure = open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
+                owed_only: false,
             });
             let database = open.vault.path().map(std::path::Path::to_path_buf);
             match recovery::keep(&mut open.vault, fallback) {
@@ -437,7 +616,11 @@ impl Session {
                         .unwrap_or_default();
                     let beside =
                         database.as_deref().and_then(std::path::Path::parent) == copy.parent();
-                    emit(Event::CopyKept { name, beside });
+                    emit(Event::AutoLockCopy {
+                        name,
+                        beside,
+                        owed_only: failure.owed_only,
+                    });
                 }
                 Err(_) => {
                     // Not even a copy: the vault stays open and the person is told.
@@ -495,6 +678,7 @@ impl Session {
                         spot: FormSpot::Form,
                         message: "The database is not open.".into(),
                     }],
+                    stale: None,
                 },
             });
             return;
@@ -502,6 +686,7 @@ impl Session {
         match open.apply_form(target, submit) {
             Ok(entry) => {
                 open.wants_save = true;
+                open.own_edits = true;
                 emit(Event::EntrySaved {
                     request,
                     entry,
@@ -530,6 +715,24 @@ impl Session {
         });
     }
 
+    /// Is the entry a form is open for still what the form started from? Asked by the shell after
+    /// a merge brought something in; answered by [`Event::FormChecked`].
+    pub(super) fn check_form(
+        &self,
+        serial: u64,
+        entry: EntryId,
+        revision: Option<u64>,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        emit(Event::FormChecked {
+            serial,
+            stale: open.stale(entry, revision),
+        });
+    }
+
     // ---- entry actions ------------------------------------------------------------------
 
     pub(super) fn entry_action(&mut self, action: EntryAction, emit: &mut dyn FnMut(Event)) {
@@ -541,6 +744,7 @@ impl Session {
         match open.run_action(action) {
             Ok(Outcome::Done(notice)) => {
                 open.wants_save = true;
+                open.own_edits = true;
                 emit(Event::Mutated {
                     sidebar: open.sidebar(),
                     notice,
@@ -562,11 +766,12 @@ impl Session {
     }
 
     /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
-    /// what is unsaved, even after an earlier failure of another kind. The vault's save never
-    /// overwrites a file that changed, so that case (and any other failure) ends in a copy of
-    /// the database (see the `recovery` module: next to the file, or in the app's own folder),
-    /// written with the vault's own safe save; the path is the only thing said, on stderr. The
-    /// next time the database is opened, the shell says that the copy is there.
+    /// what is unsaved, even after an earlier failure of another kind. A file that another program
+    /// changed is merged and written, like at any save. When the save does not work (the folder
+    /// cannot be written, the master key was changed elsewhere), the database ends up in a copy (see
+    /// the `recovery` module: next to the file, or in the app's own folder), written with the
+    /// vault's own safe save; the path is the only thing said, on stderr. The next time the
+    /// database is opened, the shell says that the copy is there. The file is never overwritten.
     pub(super) fn save_on_the_way_out(&mut self) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -574,10 +779,10 @@ impl Session {
         if !open.vault.is_dirty() {
             return;
         }
-        if save_current(&mut open.vault).is_ok() {
+        if save_current(&mut open.vault).outcome.is_ok() {
             return;
         }
-        match recovery::keep(&mut open.vault, recovery::app_folder().as_deref()) {
+        match recovery::keep(&mut open.vault, self.recovery_folder.as_deref()) {
             Ok(copy) => eprintln!("the unsaved changes were kept in {}", copy.display()),
             Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
         }
@@ -733,6 +938,7 @@ impl Open {
                     has_totp: false,
                     fields: Vec::new(),
                     attachments: Vec::new(),
+                    revision: None,
                 })
             }
             FormTarget::Edit(id) => {
@@ -784,8 +990,102 @@ impl Open {
                         .iter()
                         .map(|a| (a.name.clone(), a.size))
                         .collect(),
+                    revision: self.revision_of(id).ok(),
                 })
             }
+        }
+    }
+
+    /// What an entry is like, as far as a form for it cares: a number that is not the same when
+    /// anything the form shows (or the entry's last modification, or its history) is different.
+    /// It is worked out from the vault and never leaves the process: the password is not in it
+    /// (a changed password is a modification, and so is in the time and the history), and neither
+    /// is the value of a protected field. `Err` for an entry that is gone or in the recycle bin.
+    pub(super) fn revision_of(&self, id: EntryId) -> Result<u64, Stale> {
+        let view = self.vault.entry(id).map_err(|_| Stale::Deleted)?;
+        if self.vault.is_in_recycle_bin(id).unwrap_or(false) {
+            return Err(Stale::Binned);
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        view.times.modified.hash(&mut hasher);
+        view.history.len().hash(&mut hasher);
+        for field in [
+            FieldRef::Title,
+            FieldRef::UserName,
+            FieldRef::Url,
+            FieldRef::Notes,
+        ] {
+            let text = self.vault.reveal(id, &field);
+            text.as_ref().map(|s| s.expose()).ok().hash(&mut hasher);
+        }
+        view.summary.tags.hash(&mut hasher);
+        view.summary.group.hash(&mut hasher);
+        view.summary.has_totp.hash(&mut hasher);
+        for field in &view.fields {
+            field.name.hash(&mut hasher);
+            field.protected.hash(&mut hasher);
+            if !field.protected {
+                field.value.hash(&mut hasher);
+            }
+        }
+        for attachment in &view.attachments {
+            attachment.name.hash(&mut hasher);
+            attachment.size.hash(&mut hasher);
+        }
+        Ok(hasher.finish())
+    }
+
+    /// What became of the entry since the form was made, if anything. A binned or deleted entry
+    /// is never saved to; a changed one is, when the person says so.
+    fn stale(&self, id: EntryId, revision: Option<u64>) -> Option<Stale> {
+        match self.revision_of(id) {
+            Err(stale) => Some(stale),
+            Ok(now) => revision
+                .filter(|then| *then != now)
+                .map(|_| Stale::Changed {
+                    revision: now,
+                    kept: self.replaced_version_is_kept(id),
+                }),
+        }
+    }
+
+    /// Whether the version of an entry that an ordinary edit replaces goes to its history. The
+    /// vault applies the limits to an edit's version as to any: a limit of 0 versions or 0 bytes
+    /// keeps nothing, and a size limit keeps it when it fits, which is told here from the sizes
+    /// the entry shows (with room to spare); when that is not clear, it is "maybe".
+    fn replaced_version_is_kept(&self, id: EntryId) -> Kept {
+        let limits = self.vault.history_limits();
+        if limits.max_items == Some(0) || limits.max_size_bytes == Some(0) {
+            return Kept::No;
+        }
+        let Some(limit) = limits.max_size_bytes else {
+            return Kept::Yes;
+        };
+        let Ok(view) = self.vault.entry(id) else {
+            return Kept::Maybe;
+        };
+        let mut size: u64 = 1024;
+        for field in [
+            FieldRef::Title,
+            FieldRef::UserName,
+            FieldRef::Password,
+            FieldRef::Url,
+            FieldRef::Notes,
+        ] {
+            if let Ok(text) = self.vault.reveal(id, &field) {
+                size += 2 * text.expose().len() as u64;
+            }
+        }
+        for field in &view.fields {
+            size += 2 * (field.name.len() + field.value.as_deref().map_or(0, str::len)) as u64;
+        }
+        for attachment in &view.attachments {
+            size += attachment.size;
+        }
+        if size <= limit {
+            Kept::Yes
+        } else {
+            Kept::Maybe
         }
     }
 
@@ -803,8 +1103,19 @@ impl Open {
         let reject = |error: FormError| {
             Box::new(Rejection {
                 errors: vec![error],
+                stale: None,
             })
         };
+        // The entry is looked at first: a form made before another program changed it would
+        // write all its old values over the new ones.
+        if let FormTarget::Edit(id) = &target
+            && let Some(stale) = self.stale(*id, submit.revision)
+        {
+            return Err(Box::new(Rejection {
+                errors: Vec::new(),
+                stale: Some(stale),
+            }));
+        }
         let attachments = self
             .read_attachments(&submit.added_attachments)
             .map_err(reject)?;

@@ -126,7 +126,7 @@ impl Runner {
     }
 
     /// Open the form for the entry that is shown with Cmd+E.
-    async fn open_edit(&self) -> bool {
+    pub(super) async fn open_edit(&self) -> bool {
         self.forget_seen();
         self.chord("e");
         let opened = self
@@ -171,19 +171,55 @@ impl Runner {
         );
     }
 
-    /// Another program changes the file: a second vault adds an entry and saves.
-    pub(super) fn other_program_adds(&self, title: &str) {
+    /// Another program changes the file: a second vault (opened with `password`) is changed by
+    /// `change` and saves. A save of that vault merges nothing: it is the one that was last.
+    pub(super) fn other_program_with(
+        &self,
+        password: &str,
+        change: impl FnOnce(&mut vault::Vault),
+    ) {
         let path = self.app.current_path().expect("a database is open");
-        let mut other = vault::Vault::open(
+        let mut other = vault::Vault::open(&path, &vault::Credentials::password(password))
+            .expect("the file opens in the test");
+        change(&mut other);
+        other.save().expect("the other program saves");
+    }
+
+    pub(super) fn other_program(&self, change: impl FnOnce(&mut vault::Vault)) {
+        self.other_program_with(self.plan.password.as_str(), change);
+    }
+
+    pub(super) fn other_program_adds(&self, title: &str) {
+        self.other_program(|other| {
+            let root = other.groups().root.id;
+            other
+                .add_entry(root, vault::NewEntry::new(title))
+                .expect("the entry is added");
+        });
+    }
+
+    pub(super) fn other_program_renames(&self, from: &str, to: &str) {
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == from)
+                .expect("the entry is there")
+                .id;
+            other
+                .update_entry(id, vault::EntryChanges::new().with_title(to))
+                .expect("the entry is renamed");
+        });
+    }
+
+    /// The file as it is now, read by a vault of its own.
+    pub(super) fn file_now(&self) -> vault::Vault {
+        let path = self.app.current_path().expect("a database is open");
+        vault::Vault::open(
             &path,
             &vault::Credentials::password(self.plan.password.as_str()),
         )
-        .expect("the file opens in the test");
-        let root = other.groups().root.id;
-        other
-            .add_entry(root, vault::NewEntry::new(title))
-            .expect("the entry is added");
-        other.save().expect("the other program saves");
+        .expect("the file opens in the test")
     }
 
     pub(super) async fn edit_scenario(self: &Rc<Self>) {
@@ -892,20 +928,12 @@ impl Runner {
         }
         self.forget_seen();
         self.app.check_file();
-        let _ = self
-            .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::FileState(_))
-            })
-            .await;
-        self.settle().await;
-        self.forget_seen();
-        ui.invoke_banner_action(1);
-        let reloaded = self
-            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Reloaded))
+        let merged = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
             .await;
         self.lists().await;
         self.settle().await;
-        self.check("the file without a recycle bin is read", reloaded);
+        self.check("the file without a recycle bin is merged", merged);
         self.check("an entry is selected", self.select_title("Mailbox 5").await);
         self.forget_seen();
         self.chord_backspace();
@@ -978,12 +1006,7 @@ impl Runner {
         let taken = self.rename("Mailbox 3", "Mailbox 3 (unsaved)").await;
         let failed = self
             .saw(Duration::from_secs(10), |o| {
-                matches!(
-                    o,
-                    Observed::SaveFailed {
-                        file_changed: false
-                    }
-                )
+                matches!(o, Observed::SaveFailed { key_changed: false })
             })
             .await;
         self.settle().await;
@@ -1032,113 +1055,610 @@ impl Runner {
         );
     }
 
+    /// The file is changed by another program: the vault merges it, and nobody is asked.
     async fn file_changed_checks(self: &Rc<Self>) {
         let ui = self.ui();
-        // ---- overwrite
+        // The window looks at the file every few seconds: not while this is going on, because a
+        // change that has to be found by a save would be merged by the look first.
+        self.app.pause_file_checks();
+        // ---- an entry from elsewhere, and a change here: merged at the save, told by a toast
         self.other_program_adds("External one");
-        let taken = self.rename("Mailbox 1", "Mailbox 1 (edited)").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { file_changed: true })
-            })
-            .await;
-        self.settle().await;
-        let banner = ui.get_banner();
-        self.check(
-            "a file changed by another program is a banner with Reload and Overwrite",
-            taken
-                && failed
-                && banner.kind == 2
-                && banner.action1 == "Reload from disk"
-                && banner.action2 == "Overwrite",
-        );
-        self.snap("46-banner-file-changed").await;
-        ui.invoke_banner_action(2);
-        self.settle().await;
-        self.check("Overwrite asks first", ui.get_has_confirm());
-        self.snap("47-confirm-overwrite").await;
-        ui.invoke_confirm_answer(0);
-        self.settle().await;
-        self.check(
-            "Cancel changes nothing: the banner stays",
-            !ui.get_has_confirm() && ui.get_banner().kind == 2,
-        );
         self.forget_seen();
-        ui.invoke_banner_action(2);
-        self.settle().await;
-        ui.invoke_confirm_answer(1);
+        let taken = self.rename("Mailbox 1", "Mailbox 1 (edited)").await;
+        let merged = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        let toast = ui.get_toast().to_string();
         let saved = self
             .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
-            .await;
-        self.settle().await;
-        self.check(
-            "Overwrite saves this version",
-            saved && ui.get_banner().kind == 0,
-        );
-        // ---- reload
-        self.other_program_adds("External two");
-        let taken = self.rename("Mailbox 2", "LOST").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { file_changed: true })
-            })
-            .await;
-        self.settle().await;
-        self.check(
-            "the changed file is noticed at the save again",
-            taken && failed && ui.get_banner().action1 == "Reload from disk",
-        );
-        self.forget_seen();
-        ui.invoke_banner_action(1);
-        self.settle().await;
-        self.check(
-            "Reload asks first, and says what is lost",
-            ui.get_has_confirm(),
-        );
-        self.snap("48-confirm-reload").await;
-        ui.invoke_confirm_answer(1);
-        let reloaded = self
-            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Reloaded))
             .await;
         self.lists().await;
         ui.invoke_query_edited("".into());
         self.lists().await;
         self.settle().await;
         self.check(
-            "Reload brings the other program's file and drops what was unsaved here",
-            reloaded
+            "a file changed by another program is merged at the save, and nothing is asked",
+            taken
+                && merged
+                && saved
+                && !ui.get_has_confirm()
                 && ui.get_banner().kind == 0
-                && self.titles().iter().any(|t| t == "External two")
-                && !self
-                    .titles()
-                    .iter()
-                    .any(|t| t == "LOST" || t == "External one"),
+                && ui.get_save_text() == "Saved",
         );
-        // ---- a file changed while nothing is unsaved
-        self.forget_seen();
-        self.other_program_adds("External three");
-        self.app.check_file();
-        let _ = self
-            .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::FileState(_))
-            })
-            .await;
-        self.settle().await;
         self.check(
-            "a changed file with nothing unsaved is a quiet offer to reload",
-            ui.get_banner().kind == 1 && ui.get_banner().action1 == "Reload",
+            "a quiet toast says what came from the other program",
+            toast == "Merged changes from another program: 1 entry added",
         );
-        self.snap("49-banner-reload-offer").await;
+        self.snap("46-toast-merged").await;
+        self.check(
+            "the list has the other program's entry and this change",
+            self.titles().iter().any(|t| t == "External one")
+                && self.titles().iter().any(|t| t == "Mailbox 1 (edited)"),
+        );
+        {
+            let file = self.file_now();
+            let all = file.entries(vault::Filter::All);
+            self.check(
+                "the file has both: the other program's entry and this change",
+                all.iter().any(|e| e.title == "External one")
+                    && all.iter().any(|e| e.title == "Mailbox 1 (edited)"),
+            );
+        }
+
+        // ---- an entry changed here and elsewhere: both versions kept, a notice with Show
+        self.other_program_renames("Mailbox 2", "Mailbox 2 (theirs)");
+        // The times of the file have a resolution of a second: this change is the later one.
+        sleep(Duration::from_millis(1100)).await;
+        self.forget_seen();
+        let taken = self.rename("Mailbox 2", "Mailbox 2 (mine)").await;
+        let merged = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        let saved = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
+            .await;
+        self.lists().await;
+        self.settle().await;
+        let banner = ui.get_banner();
+        self.check(
+            "an entry changed here and in another program is a notice, and nothing is asked",
+            taken
+                && merged
+                && saved
+                && !ui.get_has_confirm()
+                && banner.kind == 1
+                && banner.message.starts_with(
+                    "1 entry was changed here and in another program. The newer version was kept; \
+                     the other is in its history.",
+                )
+                && banner.action1 == "Show"
+                && banner.action2 == "Dismiss",
+        );
+        self.snap("47-banner-conflict").await;
+        {
+            let file = self.file_now();
+            let entry = file
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 2 (mine)");
+            let history: Vec<String> = entry
+                .as_ref()
+                .and_then(|e| file.entry(e.id).ok())
+                .map(|v| v.history.into_iter().map(|h| h.title).collect())
+                .unwrap_or_default();
+            self.check(
+                "the newer version is the entry, and the other one is in its history, in the file",
+                entry.is_some() && history.iter().any(|t| t == "Mailbox 2 (theirs)"),
+            );
+        }
         self.forget_seen();
         ui.invoke_banner_action(1);
-        let reloaded = self
-            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Reloaded))
+        let shown = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::Detailed))
             .await;
         self.lists().await;
         self.settle().await;
         self.check(
-            "Reload then needs no question and shows the new entry",
-            reloaded && !ui.get_has_confirm() && ui.get_banner().kind == 0,
+            "Show goes to the entry that was changed on both sides",
+            shown && ui.get_has_detail() && ui.get_detail().title == "Mailbox 2 (mine)",
+        );
+        ui.invoke_banner_action(2);
+        self.settle().await;
+        self.check("Dismiss takes the notice away", ui.get_banner().kind == 0);
+
+        // ---- nothing unsaved: the file is looked at, merged, and what is open is refreshed
+        self.check(
+            "an entry is open",
+            self.select_title("Mailbox 7").await && ui.get_detail().title == "Mailbox 7",
+        );
+        self.other_program_renames("Mailbox 7", "Mailbox 7 (elsewhere)");
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 8")
+                .expect("the entry is there")
+                .id;
+            other
+                .delete_entry_permanently(id)
+                .expect("the entry is deleted");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let merged = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        let toast = ui.get_toast().to_string();
+        self.lists().await;
+        self.settle().await;
+        self.check(
+            "a changed file with nothing unsaved is merged by itself, and nothing is asked",
+            merged && !ui.get_has_confirm() && ui.get_banner().kind == 0,
+        );
+        self.check(
+            "the toast counts what the other program did",
+            toast == "Merged changes from another program: 1 entry updated, 1 entry deleted",
+        );
+        self.snap("48-toast-merged-clean").await;
+        self.check(
+            "the entry that was open is shown as it is now",
+            ui.get_has_detail() && ui.get_detail().title == "Mailbox 7 (elsewhere)",
+        );
+        ui.invoke_query_edited("Mailbox 8".into());
+        self.lists().await;
+        let gone = !self.titles().iter().any(|t| t == "Mailbox 8");
+        ui.invoke_query_edited("".into());
+        self.lists().await;
+        self.check("an entry that the other program deleted is gone", gone);
+        self.check(
+            "nothing was saved for a merge that left nothing to write",
+            ui.get_save_text() == "Saved",
+        );
+        self.stale_form_checks().await;
+        self.key_changed_clean_checks().await;
+        self.key_changed_checks().await;
+        self.app.resume_file_checks();
+    }
+
+    /// The entry that a form is open for is changed, or taken away, by another program: the form
+    /// says so at once, keeps what was typed, and asks what to do before anything is written.
+    async fn stale_form_checks(self: &Rc<Self>) {
+        use crate::worker::Stale;
+        let ui = self.ui();
+        // ---- changed elsewhere, and "Save mine anyway"
+        let opened = self.select_title("Mailbox 11").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 11 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 11", "Mailbox 11 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "an entry that another program changed under the open form is said in the form, \
+             with both ways out, and what was typed stays",
+            opened
+                && told
+                && ui.get_editing()
+                && form.stale.starts_with(
+                    "This entry was changed by another program while you were editing it.",
+                )
+                && form.stale_choice
+                && form.title == "Mailbox 11 (typed)",
+        );
+        self.snap("53-form-stale-changed").await;
+        // The form takes no Save until it is answered.
+        self.forget_seen();
+        ui.invoke_form_save();
+        self.settle().await;
+        self.check(
+            "Save does nothing while the question is up",
+            ui.get_editing() && !ui.get_form_busy() && ui.get_form().title == "Mailbox 11 (typed)",
+        );
+        self.forget_seen();
+        ui.invoke_form_stale_answer(1);
+        let taken = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::EntrySaved)
+            })
+            .await;
+        let saved = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
+            .await;
+        self.settle().await;
+        {
+            let file = self.file_now();
+            let entry = file
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 11 (typed)");
+            let history: Vec<String> = entry
+                .as_ref()
+                .and_then(|e| file.entry(e.id).ok())
+                .map(|v| v.history.into_iter().map(|h| h.title).collect())
+                .unwrap_or_default();
+            self.check(
+                "Save mine anyway writes the form, and the other version is in the history",
+                taken
+                    && saved
+                    && !ui.get_editing()
+                    && entry.is_some()
+                    && history.iter().any(|t| t == "Mailbox 11 (theirs)"),
+            );
+        }
+
+        // ---- changed elsewhere, and "Discard my changes"
+        let opened = self.select_title("Mailbox 13").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 13 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 13", "Mailbox 13 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.forget_seen();
+        ui.invoke_form_stale_answer(2);
+        let reopened = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormOpened)
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "Discard my changes starts the form again from the entry as it is now",
+            opened
+                && told
+                && reopened
+                && ui.get_editing()
+                && form.title == "Mailbox 13 (theirs)"
+                && form.stale.is_empty(),
+        );
+        ui.invoke_form_cancel();
+        self.settle().await;
+        self.check("the untouched form closes", !ui.get_editing());
+
+        // ---- changed elsewhere, and then taken away while the question is up
+        let opened = self.select_title("Mailbox 14").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 14 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 14", "Mailbox 14 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 14 (theirs)")
+                .expect("the entry is there")
+                .id;
+            other
+                .delete_entry_permanently(id)
+                .expect("the entry is deleted");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let gone = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Deleted))
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "an entry that is taken away while the form already says it changed is said again, \
+             with only Discard, and what was typed stays",
+            opened
+                && told
+                && gone
+                && form.stale.contains("was deleted by another program")
+                && !form.stale_choice
+                && form.title == "Mailbox 14 (typed)",
+        );
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        self.lists().await;
+        self.check("Discard closes the form", !ui.get_editing());
+
+        // ---- a database that keeps no history says that the other version is lost
+        let original = std::cell::Cell::new(None);
+        self.other_program(|other| {
+            original.set(Some(other.history_limits()));
+            other.set_history_limits(vault::HistoryLimits::new(Some(0), None));
+        });
+        self.forget_seen();
+        self.app.check_file();
+        self.saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        self.lists().await;
+        let opened = self.select_title("Mailbox 15").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 15 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 15", "Mailbox 15 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "in a database that keeps no history the form says that the other version will be lost",
+            opened
+                && told
+                && ui
+                    .get_form()
+                    .stale
+                    .contains("This database keeps no history, so the other version will be lost."),
+        );
+        self.snap("55-form-stale-no-history").await;
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        ui.invoke_form_cancel();
+        self.settle().await;
+        // The limits are put back for what follows.
+        self.other_program(|other| {
+            other.set_history_limits(original.get().expect("the limits were read"));
+        });
+        self.forget_seen();
+        self.app.check_file();
+        self.saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+
+        // ---- taken away: the only way out is to discard
+        self.other_program_adds("Doomed");
+        self.forget_seen();
+        self.app.check_file();
+        let merged = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        self.lists().await;
+        let opened = self.select_title("Doomed").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Doomed (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Doomed")
+                .expect("the entry is there")
+                .id;
+            other
+                .delete_entry_permanently(id)
+                .expect("the entry is deleted");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Deleted))
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "an entry that another program deleted is said in the form, with only Discard",
+            merged
+                && opened
+                && told
+                && form.stale.starts_with(
+                    "This entry was deleted by another program while you were editing it",
+                )
+                && !form.stale_choice
+                && form.title == "Doomed (typed)",
+        );
+        self.snap("54-form-stale-deleted").await;
+        ui.invoke_form_save();
+        self.settle().await;
+        self.check("Save does nothing for it either", ui.get_editing());
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        self.check("Discard closes the form", !ui.get_editing());
+        ui.invoke_query_edited("".into());
+        self.lists().await;
+    }
+
+    /// The master key is changed by another program and nothing is unsaved: the file cannot be
+    /// merged. A banner says so and stays, and the file is not read again at every look; when the
+    /// key is as it was, the banner goes.
+    async fn key_changed_clean_checks(self: &Rc<Self>) {
+        use crate::worker::FileState;
+        let ui = self.ui();
+        let password = self.plan.password.to_string();
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password("a key nobody told us"))
+                .expect("the key is changed");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::DiskKeyChanged)
+            })
+            .await;
+        self.settle().await;
+        let banner = ui.get_banner();
+        self.check(
+            "a master key changed elsewhere with nothing unsaved is a banner that stays, with Lock",
+            told && banner.kind == 2
+                && banner.message
+                    == "The master key of this database was changed by another program. Lock the \
+                        database and unlock it again with the new key."
+                && banner.action1 == "Lock"
+                && banner.action2.is_empty()
+                && !ui.get_has_confirm(),
+        );
+        self.snap("52-banner-key-changed-clean").await;
+        self.forget_seen();
+        self.app.check_file();
+        let again = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FileState(FileState::Changed))
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the next look at the same file says nothing new, and the banner stays",
+            again
+                && ui.get_banner().kind == 2
+                && !self
+                    .seen
+                    .borrow()
+                    .iter()
+                    .any(|o| matches!(o, Observed::DiskKeyChanged)),
+        );
+        self.other_program_with("a key nobody told us", |other| {
+            other
+                .set_credentials(vault::Credentials::password(&password))
+                .expect("the key is changed back");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let same = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FileState(FileState::Same))
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "with the key as it was, the banner goes",
+            same && ui.get_banner().kind == 0,
+        );
+    }
+
+    /// The master key is changed by another program: the file is never overwritten, and a copy of
+    /// what is unsaved can be kept. When the key is as it was, saving goes on.
+    async fn key_changed_checks(self: &Rc<Self>) {
+        let ui = self.ui();
+        let password = self.plan.password.to_string();
+        let path = self.app.current_path().expect("a database is open");
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password("another master key"))
+                .expect("the key is changed");
+        });
+        let before = std::fs::read(&path).expect("the file is read");
+        self.forget_seen();
+        let taken = self.rename("Mailbox 9", "Mailbox 9 (kept)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: true })
+            })
+            .await;
+        self.settle().await;
+        let banner = ui.get_banner();
+        self.check(
+            "a changed master key is a banner that offers a copy or another try, and nothing is asked",
+            taken
+                && failed
+                && banner.kind == 2
+                && banner.message.contains("master key")
+                && banner.action1 == "Save a copy…"
+                && banner.action2 == "Try again"
+                && !ui.get_has_confirm(),
+        );
+        self.snap("49-banner-key-changed").await;
+        self.check(
+            "the file was not overwritten",
+            std::fs::read(&path).expect("the file is read") == before,
+        );
+        self.forget_seen();
+        ui.invoke_banner_action(1);
+        let kept = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CopySaved)
+            })
+            .await;
+        let toast = ui.get_toast().to_string();
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let copies: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .expect("the folder is read")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.file_name().is_some_and(|n| {
+                    n.to_string_lossy()
+                        .starts_with(&format!("{stem}.recovered-"))
+                })
+            })
+            .collect();
+        let copy_has_it = copies.len() == 1
+            && vault::Vault::open(&copies[0], &vault::Credentials::password(&password))
+                .map(|v| {
+                    v.entries(vault::Filter::All)
+                        .iter()
+                        .any(|e| e.title == "Mailbox 9 (kept)")
+                })
+                .unwrap_or(false);
+        self.check(
+            "Save a copy keeps what is unsaved in a file of its own, next to the database",
+            kept && copy_has_it && toast.contains(".recovered-") && ui.get_banner().kind == 2,
+        );
+        self.check(
+            "the toast says which master key opens the copy",
+            toast.contains("It opens with the master key you used here (the old one)."),
+        );
+        for copy in copies {
+            let _ = std::fs::remove_file(copy);
+        }
+        // "Try again" with the key still changed fails the same way, and the banner stays.
+        self.forget_seen();
+        ui.invoke_banner_action(2);
+        let failed_again = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: true })
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "Try again with the key still changed fails the same way",
+            failed_again && ui.get_banner().kind == 2 && ui.get_banner().action2 == "Try again",
+        );
+        // The other program puts the key back: the next change is saved, with this one in it.
+        self.other_program_with("another master key", |other| {
+            other
+                .set_credentials(vault::Credentials::password(&password))
+                .expect("the key is changed back");
+        });
+        self.forget_seen();
+        ui.invoke_banner_action(2);
+        let retried = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
+            .await;
+        self.settle().await;
+        self.check(
+            "Try again with the key as it was saves, and the banner goes",
+            retried && ui.get_banner().kind == 0,
+        );
+        self.forget_seen();
+        let taken = self.rename("Mailbox 10", "Mailbox 10 (after)").await;
+        let saved = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
+            .await;
+        self.settle().await;
+        let file = self.file_now();
+        let all = file.entries(vault::Filter::All);
+        self.check(
+            "with the key as it was, the save goes through and the banner goes",
+            taken
+                && saved
+                && ui.get_banner().kind == 0
+                && all.iter().any(|e| e.title == "Mailbox 9 (kept)")
+                && all.iter().any(|e| e.title == "Mailbox 10 (after)"),
         );
     }
 
@@ -1199,6 +1719,11 @@ impl Runner {
                 matches!(o, Observed::SaveFailed { .. })
             })
             .await;
+        // Another program changes the file (the folder is writable for a moment), and the lock
+        // that follows merges it before it finds that it cannot write.
+        self.make_read_only(false);
+        self.other_program_renames("Mailbox 12", "Mailbox 12 (elsewhere)");
+        self.make_read_only(true);
         self.forget_seen();
         self.chord("l");
         let blocked = self
@@ -1210,6 +1735,10 @@ impl Runner {
         self.check(
             "lock with unsaved changes that cannot be saved does not lock, and asks",
             blocked && ui.get_screen() == Screen::Main && ui.get_has_confirm(),
+        );
+        self.check(
+            "what was merged while the lock was under way is told once it is blocked",
+            ui.get_toast() == "Merged changes from another program: 1 entry updated",
         );
         self.snap("50-confirm-lock-not-saved").await;
         ui.invoke_confirm_answer(0);

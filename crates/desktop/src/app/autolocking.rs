@@ -16,13 +16,24 @@
 //!   and the line says so, with the entry's title.
 //! - A form whose save is already on its way is waited for; its secrets are masked and our text
 //!   taken off the clipboard meanwhile (once).
-//! - If the changes cannot be saved (the save failed, or the file was changed by another program)
-//!   the worker keeps a copy of them beside the file (or in the app's folder), drops the vault
-//!   all the same, and the unlock screen names the copy in a second line; the "kept copy" banner
-//!   follows at the next unlock. Only if not even the copy can be written does the vault stay
-//!   open: the banner says what is wrong, the secrets are taken off the screen (reveals, the
-//!   entry view, our clipboard text) and the lock is tried again one idle interval later, unless
-//!   the person comes back first. A retry never touches a question, a form or the sheet.
+//! - A form with changes is applied for an entry that exists as the form saw it. If the entry is
+//!   not that any more (another program changed, binned or deleted it, and the merge of its file
+//!   told the form, which asks what to do), the form is not applied over what the other program
+//!   did and is not dropped either: the lock does not happen, the vault stays open with the form
+//!   and its question, and the lock is tried again one idle interval later (a retry never
+//!   touches a form). The person answers when they are back.
+//! - The save of the lock is the ordinary one: a file that another program changed is merged and
+//!   written, and the vault is locked; nothing about it stays on the unlock screen except one
+//!   line when entries were changed in both places (counted, with no title). If the changes
+//!   cannot be saved (the folder cannot be written, the master key was changed by another
+//!   program) the worker keeps a copy of them beside the file (or in the app's folder), drops the
+//!   vault all the same, and the unlock screen names the copy in a second line; the "kept copy"
+//!   banner follows at the next unlock. Only if not even the copy can be written does the vault
+//!   stay open: the banner says what is wrong (as for any failed save), the secrets are taken off
+//!   the screen (reveals, the entry view, our clipboard text) and the lock is tried again one
+//!   idle interval later, unless the person comes back first. A retry never touches a question, a
+//!   form or the sheet. What merges told meanwhile is said when the vault stays open, and not at
+//!   all on the unlock screen.
 //! - A quit that is asked for while the lock is on its way is done when the lock has answered
 //!   (locked: the window closes; blocked: the usual way out, which asks). The entry view, the
 //!   selection and the reveals are emptied the moment the lock is sent.
@@ -150,7 +161,7 @@ impl App {
                 self.clear_for_auto_lock(ui, &plan, false);
                 // The answer of the vault ends in a tick that locks (see `editing`).
                 if self.auto_apply.get().is_none() {
-                    self.auto_apply_form(ui);
+                    self.auto_apply_form(ui, reason);
                 }
             }
         }
@@ -199,6 +210,7 @@ impl App {
         self.auto.borrow_mut().closed();
         self.auto_closing.set(None);
         self.auto_apply.set(None);
+        self.auto_apply_reason.set(None);
         self.auto_masked.set(false);
         self.quit_after_auto.set(false);
         *self.auto_kept.borrow_mut() = None;

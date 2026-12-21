@@ -99,11 +99,19 @@ pub enum Observed {
     EntrySaved,
     EntryRejected,
     Mutated,
-    Reloaded,
+    /// The file that another program changed was merged into the vault.
+    Merged,
+    /// The form was told that the entry it is for was changed, binned or deleted by another
+    /// program.
+    FormStale(crate::worker::Stale),
+    /// The banner about a master key that another program changed (nothing was unsaved).
+    DiskKeyChanged,
     Saved,
     SaveFailed {
-        file_changed: bool,
+        key_changed: bool,
     },
+    /// The answer to "Save a copy…".
+    CopySaved,
     /// A question was put to the person.
     Asked,
     /// A lock or quit could not save first.
@@ -117,7 +125,12 @@ pub enum Observed {
     /// The automatic lock was due, and the vault refused the form (again): its changes were
     /// dropped.
     AutoLockDroppedForm,
-    /// The automatic lock was due and could not drop the vault (it could not save first).
+    /// The automatic lock was due, and the entry of the form with changes is not what the form
+    /// started from (another program changed, binned or deleted it): nothing was applied, the
+    /// vault stays open and the form asks what to do.
+    AutoLockStaleForm,
+    /// The automatic lock was due and could not drop the vault (it could not save first, or a
+    /// form of the person's could not be applied: see `AutoLockStaleForm`).
     AutoLockBlocked,
     // ---- the settings
     SettingsOpened,
@@ -150,7 +163,10 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::Unlocked(_) | Event::UnlockFailed { .. } => true,
         Event::ClipboardCleared(_) | Event::Locked => true,
         // A save and the closing of the vault matter on any screen where a vault is open.
-        Event::Save(_) | Event::CopyKept { .. } | Event::Closed(_) | Event::CloseBlocked { .. } => {
+        Event::Save(_)
+        | Event::AutoLockCopy { .. }
+        | Event::Closed(_)
+        | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
         }
         Event::FormOpened { .. }
@@ -158,13 +174,15 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::EntrySaved { .. }
         | Event::EntryRejected { .. }
         | Event::Mutated { .. }
-        | Event::Reloaded { .. }
+        | Event::Merged { .. }
+        | Event::FormChecked { .. }
+        | Event::DiskKeyChanged
+        | Event::Notice(_)
+        | Event::CopySaved(_)
         | Event::EditFailed(_)
         | Event::ActionDone
         | Event::FormFailed { .. }
         | Event::NoRecycleBin { .. }
-        | Event::ReloadNeedsConfirm
-        | Event::FileChangedClean
         | Event::List(_)
         | Event::Detail(_)
         | Event::Revealed { .. }
@@ -173,6 +191,16 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::CopyFailed(_)
         | Event::FileState(_) => matches!(phase, Phase::Open),
     }
+}
+
+/// A copy that an automatic lock kept of what could not be saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoKept {
+    name: String,
+    /// Beside the database (and not in the app's own folder).
+    beside: bool,
+    /// What was kept is only what a merge left that the file lacks (the person changed nothing).
+    owed_only: bool,
 }
 
 /// What a sidebar row selects.
@@ -256,9 +284,11 @@ pub struct App {
     auto_closing: Cell<Option<Reason>>,
     /// The request of a form that is applied for an automatic lock.
     auto_apply: Cell<Option<u64>>,
+    /// Why the lock that waits for that form is due (for a lock that the form blocks).
+    auto_apply_reason: Cell<Option<Reason>>,
     /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
-    /// and the entry whose form was dropped.
-    auto_kept: RefCell<Option<(String, bool)>>,
+    /// the entry whose form was dropped, and what a merge decided.
+    auto_kept: RefCell<Option<AutoKept>>,
     auto_dropped: RefCell<Option<String>>,
     /// A form that the vault refused was saved without some of its parts: the entry's title as
     /// saved, and what was left out.
@@ -354,6 +384,7 @@ impl App {
             auto_timer: Timer::default(),
             auto_closing: Cell::new(None),
             auto_apply: Cell::new(None),
+            auto_apply_reason: Cell::new(None),
             auto_kept: RefCell::new(None),
             auto_dropped: RefCell::new(None),
             auto_left_out: RefCell::new(None),
@@ -515,6 +546,7 @@ impl App {
         wire!(on_confirm_answer, confirm_answer, 1);
         wire!(on_form_save, form_save);
         wire!(on_form_cancel, form_cancel);
+        wire!(on_form_stale_answer, form_stale_answer, 1);
         ui.on_form_password_edited({
             let app = app.clone();
             move |text| app.form_password_edited(&text)
@@ -1465,6 +1497,11 @@ impl App {
                 self.observe(Observed::ClipboardCleared(cleared));
             }
             Event::FileState(state) => {
+                if state == FileState::Same {
+                    // The file is as this vault knows it: a master key that was changed and put
+                    // back, or a file that was merged after all.
+                    self.file_is_as_known();
+                }
                 ui.set_status_text(
                     match state {
                         FileState::Same => "File unchanged",
@@ -1510,10 +1547,18 @@ impl App {
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
         self.set_recovered(unlocked.recovered);
+        self.start_file_timer();
+        self.observe(Observed::Unlocked {
+            open_time: unlocked.open_time,
+        });
         // A sleep or a screen lock that came while this was being unlocked: lock at once.
         if let Some(reason) = self.opening_system.take() {
             self.system_event(reason);
         }
+    }
+
+    /// Look at the file on disk every few seconds while the database is open.
+    fn start_file_timer(&self) {
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {
@@ -1523,9 +1568,18 @@ impl App {
                     app.worker.send(Command::CheckFile);
                 }
             });
-        self.observe(Observed::Unlocked {
-            open_time: unlocked.open_time,
-        });
+    }
+
+    /// Stop looking at the file by itself, and start again (the self-test: a change that has to
+    /// be found by a save, not by the next look).
+    #[cfg(feature = "selftest")]
+    pub fn pause_file_checks(&self) {
+        self.file_timer.stop();
+    }
+
+    #[cfg(feature = "selftest")]
+    pub fn resume_file_checks(&self) {
+        self.start_file_timer();
     }
 
     /// Note the database as the most recently opened and write the settings file, on a helper
@@ -2199,6 +2253,17 @@ mod tests {
                 },
                 Event::CopyFailed("Cannot copy".into()),
                 Event::FileState(FileState::Changed),
+                Event::Notice("Cannot merge".into()),
+                Event::CopySaved(Err("no".into())),
+                Event::DiskKeyChanged,
+                Event::FormChecked {
+                    serial: 1,
+                    stale: Some(worker::Stale::Deleted),
+                },
+                Event::Merged {
+                    sidebar: Sidebar::default(),
+                    notice: crate::worker::MergeNotice::default(),
+                },
             ]
         };
         for event in late() {
