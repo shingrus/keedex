@@ -82,16 +82,21 @@
 //! * **The unit is the entry, not the field.** An entry that both sides changed (even different
 //!   fields) keeps the version with the newer modification time; the other version is filed in
 //!   its history, and the entry is in [`MergeSummary::conflicts`]. **The version that lost is
-//!   never removed by the history limits of that merge**: older versions are trimmed to make
-//!   room, and with a limit of 0 versions (or a size limit it alone exceeds) the history stays
-//!   one version over the limit until the next ordinary edit of the entry applies the limits.
+//!   in the history right after that merge, and in the file the merging save writes**: that
+//!   merge does not trim it (older versions are trimmed to make room, and with a limit of 0
+//!   versions or a size limit it alone exceeds, the history is over the limit after it). From
+//!   then on the history limit applies to it like to any version: the next edit of the entry or
+//!   a later merge may remove it. The vault also remembers the state of every entry in the file
+//!   it read or wrote last (the base): **an entry that only one side changed since is no
+//!   conflict**, the side that changed it wins whatever the times say, and nothing is filed.
 //! * **Times have a resolution of one second, and clocks differ.** An edit made a second apart on
 //!   two machines, or on a machine whose clock is wrong, can make the earlier change win. The
 //!   other one is then in the history (see above). With equal times and different content, the
 //!   vault's version stays and the file's is filed. A time of the file more than 24 hours in the
 //!   future is taken as now ([`MergeSummary::clamped_times`]).
-//! * A move bumps the modification time of an entry (as in KeePassXC): a move on one side later
-//!   than an edit on the other puts the edit in the history, not in the entry.
+//! * A move bumps the modification time of an entry (as in KeePassXC): an entry that was only
+//!   moved on one side takes the other side's edit all the same (the base tells); where the base
+//!   does not tell, a move later than an edit on the other side puts the edit in the history.
 //! * Objects only one side has stay, unless the other side's records of deletions say they were
 //!   deleted after their last change or move (a tie goes to the deletion). Groups go only when
 //!   empty.
@@ -100,7 +105,11 @@
 //!   has no way to change them, so the other program's choice stands. The settings without a
 //!   time of their own (history limits, memory protection, maintenance days, master key change
 //!   recommendation and requirement, colour) follow the time of the settings, and the file's
-//!   are also taken on equal times if the vault had no changes of its own. The file is opened
+//!   are also taken on equal times if the vault had no changes of its own (a known time beats an
+//!   unknown one: the vault's known time against the file's unknown keeps the vault's). A
+//!   weaker key derivation, cipher or compression that another program with the key chose is
+//!   adopted like any other, there is no floor ([`MergeSummary::protection_adopted`] says it
+//!   happened; the CLI prints a line). The file is opened
 //!   with the credentials the vault last read or wrote it with (which survive
 //!   [`Vault::set_credentials`]), or else with its current ones; if neither opens it, somebody
 //!   changed the master key elsewhere and the save is refused with [`Error::DiskKeyChanged`],
@@ -137,6 +146,7 @@
 //!   network and FAT volumes answer on macOS), that refusal is ignored: the file is renamed into
 //!   place without having been fully synced, so a power loss shortly after can lose the save.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, Metadata, TryLockError};
@@ -273,6 +283,8 @@ pub struct PreparedSave {
     credentials: Credentials,
     /// What had to be merged from the stored file to make these bytes.
     merge: Option<MergeSummary>,
+    /// The state of every entry in these bytes.
+    base: BaseDigests,
 }
 
 impl PreparedSave {
@@ -335,6 +347,34 @@ impl Fingerprint {
     }
 }
 
+/// The state of every entry in the file the vault read or wrote last: what a merge needs to tell
+/// the entries the vault has not changed since (and those that file has not) from the ones both
+/// sides changed. Digests of the entries, which are a function of their contents: `Debug` shows
+/// the number only.
+#[derive(Clone, Default)]
+pub(crate) struct BaseDigests(HashMap<kdbx::db::EntryId, [u8; 32]>);
+
+impl BaseDigests {
+    pub(crate) fn of(db: &kdbx::Database) -> Self {
+        Self(kdbx::state_digests(db))
+    }
+
+    /// The entries of `db` that are in the state the base has them in.
+    pub(crate) fn unchanged_in(&self, db: &kdbx::Database) -> HashSet<kdbx::db::EntryId> {
+        kdbx::state_digests(db)
+            .into_iter()
+            .filter(|(id, digest)| self.0.get(id) == Some(digest))
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+
+impl fmt::Debug for BaseDigests {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "BaseDigests({} entries)", self.0.len())
+    }
+}
+
 /// What the vault remembers about the file it came from, and how it saves.
 #[derive(Debug)]
 pub(crate) struct SaveState {
@@ -349,6 +389,9 @@ pub(crate) struct SaveState {
     pub(crate) file_credentials: Option<Credentials>,
     /// What the last save or merge took from the file on disk.
     pub(crate) last_merge: Option<MergeSummary>,
+    /// The state of every entry in the remembered file (see [`BaseDigests`]). Empty when the
+    /// vault has no file.
+    pub(crate) base: BaseDigests,
     pub(crate) options: SaveOptions,
 }
 
@@ -360,17 +403,19 @@ impl SaveState {
             ours: false,
             file_credentials: None,
             last_merge: None,
+            base: BaseDigests::default(),
             options: SaveOptions::default(),
         }
     }
 
-    /// A vault read from these bytes with these credentials.
-    pub(crate) fn read_from(data: &[u8], credentials: &Credentials) -> Self {
+    /// A vault read from these bytes, which are `db`, with these credentials.
+    pub(crate) fn read_from(data: &[u8], credentials: &Credentials, db: &kdbx::Database) -> Self {
         Self {
             fingerprint: Some(Fingerprint::of(data)),
             ours: false,
             file_credentials: Some(credentials.clone()),
             last_merge: None,
+            base: BaseDigests::of(db),
             options: SaveOptions::default(),
         }
     }
@@ -530,6 +575,7 @@ impl Vault {
         self.save.fingerprint = Some(prepared.fingerprint.clone());
         self.save.ours = true;
         self.save.file_credentials = Some(prepared.credentials.clone());
+        self.save.base = prepared.base.clone();
         self.mark_saved(prepared.changes);
     }
 
@@ -600,7 +646,7 @@ impl Vault {
     fn serialise_verified(&self) -> Result<PreparedSave> {
         let changes = self.change_count();
         let bytes = self.to_bytes()?;
-        verify_bytes(
+        let base = verify_bytes(
             &bytes,
             &self.credentials,
             &self.options,
@@ -613,6 +659,7 @@ impl Vault {
             vault_id: self.id(),
             credentials: self.credentials.clone(),
             merge: self.save.last_merge.clone(),
+            base,
         })
     }
 
@@ -759,6 +806,9 @@ impl Vault {
     /// key file counts as no password; an empty password alone is a password. The old
     /// credentials are wiped when dropped.
     ///
+    /// The key derivation settings (rounds, memory, cipher) are not changed: the new key is
+    /// derived with the settings the file has, which may be weak if another program chose them.
+    ///
     /// **The old credentials keep working on old copies.** The `<name>.bak` file next to the
     /// database, and any version history of a cloud service that syncs the folder, still open
     /// with the previous password or key file. A shell should say so, and can offer
@@ -844,19 +894,20 @@ impl Vault {
 /// database has the shape `expected`. The point is that what is about to replace a good file can
 /// be opened again, and has not lost structure on the way.
 ///
-/// Costs one key derivation.
+/// Costs one key derivation. Returns the state of every entry in the bytes.
 pub(crate) fn verify_bytes(
     bytes: &[u8],
     credentials: &Credentials,
     options: &OpenOptions,
     expected: &Shape,
-) -> Result<()> {
+) -> Result<BaseDigests> {
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
     };
     let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, &options.into())
         .map_err(|error| verification(Error::from(error)))?;
-    expected.expect(&Shape::of(&db)).map_err(verification)
+    expected.expect(&Shape::of(&db)).map_err(verification)?;
+    Ok(BaseDigests::of(&db))
 }
 
 // ---- paths -------------------------------------------------------------------------------------
@@ -1518,7 +1569,7 @@ mod tests {
     }
 
     /// The reason inside a `SaveVerification`.
-    fn reason(result: Result<()>) -> Error {
+    fn reason(result: Result<BaseDigests>) -> Error {
         match result {
             Err(Error::SaveVerification { reason }) => *reason,
             other => panic!("expected SaveVerification, got {other:?}"),

@@ -990,10 +990,12 @@ fn a_move_and_a_later_edit_on_the_other_side_are_both_kept() {
     }
 }
 
-/// Rule (known limit): a move bumps the modification time of an entry, so a move that is later
-/// than an edit on the other side wins the whole entry and the edit goes to the history.
+/// Rule: a move bumps the modification time of an entry, but changes nothing in it; the vault
+/// knows the version both started from, so the side that only moved the entry has nothing of its
+/// own to keep: the edit of the other side is the entry, in the place the move put it, and
+/// there is no conflict.
 #[test]
-fn a_move_later_than_an_edit_puts_the_edit_in_the_history() {
+fn a_move_later_than_an_edit_does_not_hide_the_edit() {
     let (a_first, b_first) = both(
         entry_and_two_groups,
         |v| {
@@ -1012,13 +1014,8 @@ fn a_move_later_than_an_edit_puts_the_edit_in_the_history() {
             "{:?} first",
             out.first
         );
-        assert_eq!(
-            password(disk, "one"),
-            "p0",
-            "the moved version is the entry"
-        );
-        assert!(history_passwords(disk, "one").contains(&"edited".to_string()));
-        assert_eq!(out.summary().conflicts, [eid(disk, "one")]);
+        assert_eq!(password(disk, "one"), "edited", "the edit is the entry");
+        assert!(out.summary().conflicts.is_empty(), "{:?}", out.summary());
     }
 }
 
@@ -1345,8 +1342,8 @@ fn an_entry_recycled_on_one_side_and_edited_later_on_the_other_is_recycled_and_e
     }
 }
 
-/// Rule: an entry edited on one side and recycled later on the other: the move's version is the
-/// entry, it is in the bin, and the edit is in its history.
+/// Rule: an entry edited on one side and recycled later on the other: the recycling changed
+/// nothing in the entry, so the edit is the entry, and it is in the bin.
 #[test]
 fn an_entry_edited_and_then_recycled_on_the_other_side_is_recycled() {
     let (a_first, b_first) = both(
@@ -1367,7 +1364,7 @@ fn an_entry_edited_and_then_recycled_on_the_other_side_is_recycled() {
             "{:?} first",
             out.first
         );
-        assert!(history_passwords(disk, "one").contains(&"edited".to_string()));
+        assert_eq!(password(disk, "one"), "edited");
     }
 }
 
@@ -3763,7 +3760,9 @@ fn a_clamped_time_alone_makes_a_merge_not_empty() {
     assert_eq!(summary.changes(), 0, "{summary:?}");
     assert!(summary.conflicts.is_empty());
     assert!(!summary.is_empty(), "{summary:?}");
-    assert!(!a.is_dirty());
+    // the vault holds the record with the time it was taken as, which the file does not: the next
+    // save writes it
+    assert!(a.is_dirty());
     // without a far time, the same kind of merge is empty
     rewrite_file(&path, 3600, |db| {
         db.deleted_objects.clear();
@@ -3937,6 +3936,37 @@ fn cost_5000_entries_with_10_versions_each() {
     assert!(summary.conflicts.is_empty(), "{summary:?}");
 }
 
+/// Rule: an attachment of 20 MB that ten versions of an entry share is hashed once per merge, not
+/// once per version: the merge of a file in which another program changed the entry costs a
+/// fraction of a second (it cost 339 ms in release when every version was hashed again; the bound
+/// is generous, for a debug build).
+#[test]
+fn cost_a_big_attachment_shared_by_ten_versions() {
+    const SIZE: usize = 20 * 1024 * 1024;
+    let base_bytes = base(|v| {
+        v.set_history_limits(HistoryLimits::new(None, None));
+        one_entry(v);
+        let id = eid(v, "one");
+        v.add_attachment(id, "big.bin", &blob(7, SIZE)).unwrap();
+        for i in 0..9 {
+            at(BASE_T + 1 + i, || set_password(v, "one", &format!("q{i}")));
+        }
+    });
+    let mut a = Vault::from_bytes(&base_bytes, &creds()).unwrap();
+    assert_eq!(history_passwords(&a, "one").len(), 10);
+    let mut other = kdbx::open(&base_bytes, &creds()).unwrap();
+    at(3000, || edit_first_entry(&mut other, "x"));
+    let disk = kdbx::save(&other, &creds()).unwrap();
+
+    let start = std::time::Instant::now();
+    let summary = a.merge_bytes(&disk).unwrap().expect("a changed file");
+    let elapsed = start.elapsed();
+    eprintln!("cost: 10 versions sharing 20 MB: merge_bytes {elapsed:?}, {summary:?}");
+    assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    assert_eq!(summary.entries_updated, 1, "{summary:?}");
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+}
+
 // ---- 20. what the merge tells ---------------------------------------------------------------------
 
 /// Rule: a search finds what a merge brought: the index of the vault is not stale after it.
@@ -4063,13 +4093,13 @@ fn a_merge_that_only_brings_history_versions_the_limits_trim_is_empty() {
     assert_eq!(state(&a), before, "nothing changed");
 }
 
-/// Rule: what a merge keeps of a version it could not tell from a loser settles at the next merge
-/// of the same file, and only real changes are counted. B edited "one" six times under a limit of
-/// 10 (A's limit is 3, which it keeps: it has changes of its own). The first merge updates "one";
-/// the version A had (the base's, which the limit would cut) is kept with the newest of the others.
-/// A second merge of the same history cuts it back to the newest three, a change that is counted
-/// once; after that a file that changed only "two" gives one update, the one of "two": the
-/// versions of "one" that come back every time and are cut every time are not counted.
+/// Rule: a vault that did not change an entry takes the other side's version of it without a
+/// loser (it knows the version both started from), so the history that results is what the limit
+/// makes of the union at once, and only real changes are counted. B edited "one" six times under a
+/// limit of 10 (A's limit is 3, which it keeps: it has changes of its own). The first merge
+/// updates "one" and its history is the newest three; a file that then changed only "two" gives
+/// one update, the one of "two": the versions of "one" that come back every time and are cut every
+/// time are not counted.
 #[test]
 fn merging_the_same_long_history_again_counts_only_real_changes() {
     let mut p = pair(|v| {
@@ -4091,18 +4121,19 @@ fn merging_the_same_long_history_again_counts_only_real_changes() {
     assert_eq!(p.a.history_limits().max_items, Some(3), "its own limit");
     assert_eq!(password(&p.a, "one"), "pb5");
     let after_first = history_passwords(&p.a, "one");
-    assert_eq!(after_first.len(), 3);
-    assert_eq!(after_first[1..], ["pb3", "pb4"]);
+    assert_eq!(
+        after_first,
+        ["pb2", "pb3", "pb4"],
+        "no old version is kept as a loser"
+    );
+    assert!(first.conflicts.is_empty(), "{first:?}");
 
-    // the same file's history again: cut to the newest three, which differs from what was kept
+    // the same file's history again: nothing of "one" is a change, only "two"
     at(SAVE_T + 2, || set_password(&mut p.b, "two", "x"));
     at(SAVE_T + 3, || p.b.save().unwrap());
     let second = at(SAVE_T + 4, || p.a.merge_from_file()).unwrap().unwrap();
     assert_eq!(history_passwords(&p.a, "one"), ["pb2", "pb3", "pb4"]);
-    assert_eq!(
-        second.entries_updated, 2,
-        "`one` settles, `two` changes: {second:?}"
-    );
+    assert_eq!(second.entries_updated, 1, "only `two` changes: {second:?}");
 
     // from now on the history of "one" is what the limit makes of the union, every time
     at(SAVE_T + 5, || set_password(&mut p.b, "two", "y"));
@@ -4451,4 +4482,292 @@ fn a_second_prepare_save_merges_the_file_that_changed_after_the_first_merge() {
         all_titles(&a),
         ["from a", "from b", "from c1", "from c2", "one"]
     );
+}
+
+// ---- 14. the version both sides started from ---------------------------------------------------
+//
+// The vault remembers the state of every entry in the file it read or wrote last (the base). An
+// entry that one side did not change since is no conflict: the side that changed it wins, whatever
+// the times say, and no version is filed as a loser.
+
+/// Rule: with a history limit of 0, a clean vault that reloads a file whose only change is an
+/// edit of an entry holds no version over the limit afterwards, and a save has nothing to write;
+/// also when the vault has changes of its own in other entries (it then writes them, and the file
+/// has no version over the limit either).
+#[test]
+fn a_reload_of_an_entry_only_the_file_changed_leaves_no_version_over_a_limit_of_zero() {
+    let mut p = pair(|v| {
+        limited_entry(0)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2001, || set_password(&mut p.b, "one", "pb"));
+    at(SAVE_T, || p.b.save().unwrap());
+
+    // clean: brought up to date, nothing over the limit, nothing to save
+    let summary = at(SAVE_T + 1, || p.a.merge_from_file())
+        .unwrap()
+        .expect("the file changed");
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+    assert_eq!(summary.entries_updated, 1, "{summary:?}");
+    assert_eq!(password(&p.a, "one"), "pb");
+    assert!(history_passwords(&p.a, "one").is_empty());
+    assert!(!p.a.is_dirty());
+    assert_eq!(
+        at(SAVE_T + 2, || p.a.save()).unwrap(),
+        SaveOutcome::NothingToSave
+    );
+
+    // dirty in another entry: the same, and the save writes the other entry only
+    let mut q = pair(|v| {
+        limited_entry(0)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut q.a, "two", "pa"));
+    at(2001, || set_password(&mut q.b, "one", "pb"));
+    at(SAVE_T, || q.b.save().unwrap());
+    at(SAVE_T + 1, || q.a.save()).unwrap();
+    let summary = q.a.last_merge().expect("merged").clone();
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+    let disk = Vault::open(&q.path, &creds()).unwrap();
+    assert_eq!(password(&disk, "one"), "pb");
+    assert_eq!(password(&disk, "two"), "pa");
+    assert!(history_passwords(&disk, "one").is_empty());
+    assert!(history_passwords(&disk, "two").is_empty());
+}
+
+/// Rule: an entry that this vault edited and put back to what the file had is unchanged: the
+/// other side's edit is the entry, however late the restoring edit was made, and nothing is
+/// filed as a loser.
+#[test]
+fn an_entry_restored_to_the_content_of_the_file_takes_the_others_edit() {
+    let (a_first, b_first) = both(
+        one_entry,
+        |v| {
+            at(2000, || set_password(v, "one", "x"));
+            at(2004, || set_password(v, "one", "p0"));
+        },
+        |v| at(2001, || set_password(v, "one", "pb")),
+    );
+    // A saved first: B (which changed it) merges A's file, whose "one" is as the base had it
+    let id = eid(&a_first.disk, "one");
+    assert!(a_first.summary().conflicts.is_empty());
+    assert_eq!(password(&a_first.disk, "one"), "pb");
+    // B saved first: A (restored) merges B's file
+    assert!(b_first.summary().conflicts.is_empty());
+    assert_eq!(password(&b_first.disk, "one"), "pb");
+    assert_eq!(current(&b_first.disk, id).password, "pb");
+}
+
+/// Rule: an entry that both sides changed is a conflict as before, with the newer version the
+/// entry and the other in the history, base or no base.
+#[test]
+fn an_entry_both_sides_changed_is_still_a_conflict_and_the_loser_is_filed() {
+    let (a_first, b_first) = both(
+        one_entry,
+        |v| at(2000, || set_password(v, "one", "pa")),
+        |v| at(2001, || set_password(v, "one", "pb")),
+    );
+    for out in [&a_first, &b_first] {
+        assert_eq!(password(&out.disk, "one"), "pb");
+        assert_eq!(history_passwords(&out.disk, "one"), ["p0", "pa"]);
+        assert_eq!(out.summary().conflicts, [eid(&out.disk, "one")]);
+    }
+}
+
+/// Rule: what a merge read becomes the base: an entry that this vault took from a file and did
+/// not touch since is unchanged at the next merge, also when the save that followed the first
+/// merge failed (the bytes were prepared and never stored) and the stored file was changed
+/// again, by a clock that was behind.
+#[test]
+fn the_file_a_merge_read_is_the_base_of_the_next_merge() {
+    let mut p = pair(|v| {
+        one_entry(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut p.a, "two", "pa"));
+    at(2001, || set_password(&mut p.b, "one", "pb"));
+    at(SAVE_T, || p.b.save().unwrap());
+    let disk1 = fs::read(&p.path).unwrap();
+
+    // A prepares the bytes against the file B stored, and never stores them
+    let first = at(SAVE_T + 1, || p.a.prepare_save(Some(&disk1)))
+        .unwrap()
+        .expect("A has changes");
+    assert!(first.merge().unwrap().conflicts.is_empty());
+    assert_eq!(password(&p.a, "one"), "pb");
+
+    // B edits "one" again with a clock that is behind its own first edit, and stores it
+    at(1500, || set_password(&mut p.b, "one", "pb2"));
+    at(SAVE_T + 2, || p.b.save().unwrap());
+    let disk2 = fs::read(&p.path).unwrap();
+
+    // A did not touch "one" after the first merge: the file's newer-in-content version is
+    // the entry, though its time is older
+    let second = at(SAVE_T + 3, || p.a.prepare_save(Some(&disk2)))
+        .unwrap()
+        .expect("A has changes");
+    let merged = second.merge().expect("merged");
+    assert!(merged.conflicts.is_empty(), "{merged:?}");
+    assert_eq!(password(&p.a, "one"), "pb2");
+    assert_eq!(password(&p.a, "two"), "pa");
+}
+
+/// Rule: the same with `merge_from_file` in place of a failed save.
+#[test]
+fn a_reload_makes_the_file_it_read_the_base_of_the_next_one() {
+    let mut p = pair(|v| {
+        one_entry(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut p.a, "two", "pa"));
+    at(2001, || set_password(&mut p.b, "one", "pb"));
+    at(SAVE_T, || p.b.save().unwrap());
+    let first = at(SAVE_T + 1, || p.a.merge_from_file()).unwrap().unwrap();
+    assert!(first.conflicts.is_empty(), "{first:?}");
+    at(1500, || set_password(&mut p.b, "one", "pb2"));
+    at(SAVE_T + 2, || p.b.save().unwrap());
+    let second = at(SAVE_T + 3, || p.a.merge_from_file()).unwrap().unwrap();
+    assert!(second.conflicts.is_empty(), "{second:?}");
+    assert_eq!(password(&p.a, "one"), "pb2");
+    assert!(
+        p.a.is_dirty(),
+        "its own change to `two` is still to be saved"
+    );
+}
+
+/// Rule: what a vault saved is the base of its next merge: another program changes an entry the
+/// vault saved, with a time older than the vault's last edit of it (its clock was behind); the
+/// vault did not touch the entry since it saved, so the file's version is the entry.
+#[test]
+fn what_a_vault_saved_is_the_base_of_its_next_merge() {
+    let Pair {
+        dir: _dir,
+        path,
+        mut a,
+        ..
+    } = pair(one_entry);
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+    rewrite_file(&path, 1500, |db| edit_first_entry(db, "theirs"));
+    let summary = at(SAVE_T + 2, || a.merge_from_file())
+        .unwrap()
+        .expect("the other program's file");
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+    let id = eid(&a, "one");
+    assert_eq!(current(&a, id).notes, "theirs");
+    assert!(!a.is_dirty());
+}
+
+/// Rule: a deletion of an entry this vault did not change wins whatever the times say: the entry
+/// was only moved here (the move is newer than the deletion), which changes nothing in it.
+#[test]
+fn an_entry_only_moved_here_is_deleted_by_the_others_deletion() {
+    let (a_first, b_first) = both(
+        entry_and_two_groups,
+        |v| {
+            at(2002, || {
+                let (id, to) = (eid(v, "one"), gid(v, "G1"));
+                v.move_entry(id, to).unwrap();
+            })
+        },
+        |v| {
+            at(2001, || {
+                let id = eid(v, "one");
+                v.delete_entry_permanently(id).unwrap();
+            })
+        },
+    );
+    for out in [&a_first, &b_first] {
+        assert!(
+            !all_titles(&out.disk).contains(&"one".to_string()),
+            "{:?} first: {:?}",
+            out.first,
+            all_titles(&out.disk)
+        );
+    }
+}
+
+/// Rule: the other way round, an entry deleted here that the file changed is kept with the
+/// file's change when the change is newer than the deletion (the rule as it was: our deletion
+/// of an entry the other side changed is judged by the times).
+#[test]
+fn an_entry_deleted_here_and_changed_in_the_file_is_judged_by_the_times() {
+    let (a_first, b_first) = both(
+        two_entries,
+        |v| {
+            at(2000, || {
+                let id = eid(v, "one");
+                v.delete_entry_permanently(id).unwrap();
+            })
+        },
+        |v| at(2001, || set_password(v, "one", "edited")),
+    );
+    for out in [&a_first, &b_first] {
+        assert_eq!(password(&out.disk, "one"), "edited", "{:?}", out.first);
+    }
+}
+
+/// Rule: a vault that has no path (a shell that stores the bytes itself) knows the base as well:
+/// `merge_bytes` takes the other side's edit of an entry this vault did not change, and files
+/// the loser of an entry both changed.
+#[test]
+fn a_vault_with_no_path_knows_its_base_too() {
+    let base_bytes = base(one_entry);
+    let theirs = {
+        let mut other = Vault::from_bytes(&base_bytes, &creds()).unwrap();
+        at(2001, || {
+            set_password(&mut other, "one", "pb");
+            other.add_simple("two", "user", "p0");
+        });
+        other.to_bytes().unwrap()
+    };
+    // it changed another entry only: the file's edit of "one" is taken, with no conflict
+    let mut quiet = Vault::from_bytes(&base_bytes, &creds()).unwrap();
+    at(2002, || quiet.add_simple("three", "user", "p0"));
+    let summary = at(SAVE_T, || quiet.merge_bytes(&theirs))
+        .unwrap()
+        .expect("another file");
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+    assert_eq!(password(&quiet, "one"), "pb");
+    assert_eq!(all_titles(&quiet), ["one", "three", "two"]);
+
+    // it changed "one" too, and later: a conflict, its own version wins
+    let mut busy = Vault::from_bytes(&base_bytes, &creds()).unwrap();
+    at(2002, || set_password(&mut busy, "one", "pa"));
+    let summary = at(SAVE_T, || busy.merge_bytes(&theirs))
+        .unwrap()
+        .expect("another file");
+    assert_eq!(summary.conflicts, [eid(&busy, "one")], "{summary:?}");
+    assert_eq!(password(&busy, "one"), "pa");
+    assert_eq!(history_passwords(&busy, "one"), ["p0", "pb"]);
+}
+
+/// Rule: a key derivation, cipher or compression that another program changed is adopted and
+/// said so in the summary; a merge that changes none says nothing; a weaker setting is kept too.
+#[test]
+fn the_summary_says_when_the_protection_of_the_file_was_taken_over() {
+    let Pair {
+        dir: _dir,
+        path,
+        mut a,
+        ..
+    } = pair(one_entry);
+    // a file that differs in the entries only
+    rewrite_file(&path, 3000, |db| edit_first_entry(db, "theirs"));
+    let plain = at(4000, || a.merge_from_file()).unwrap().expect("changed");
+    assert!(!plain.protection_adopted, "{plain:?}");
+
+    rewrite_file(&path, 5000, |db| {
+        another_programs_taste(db);
+        edit_first_entry(db, "theirs again");
+    });
+    let changed = at(6000, || a.merge_from_file()).unwrap().expect("changed");
+    assert!(changed.protection_adopted, "{changed:?}");
+    assert!(!changed.is_empty(), "{changed:?}");
+    assert!(a.last_merge().unwrap().protection_adopted);
+
+    // the same settings again: not said again
+    rewrite_file(&path, 7000, |db| edit_first_entry(db, "and again"));
+    let same = at(8000, || a.merge_from_file()).unwrap().expect("changed");
+    assert!(!same.protection_adopted, "{same:?}");
 }

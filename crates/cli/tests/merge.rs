@@ -364,6 +364,50 @@ fn a_time_of_the_file_in_the_future_is_taken_as_now_and_the_run_says_so() {
     assert_eq!(titles(&database), ["Base", "Slow"]);
 }
 
+/// A file whose compression another program changed is merged, the run says so on one line of its
+/// own, and what it saves has the other program's compression.
+#[test]
+fn a_compression_another_program_chose_is_said_and_kept() {
+    let scratch = Scratch::new("protection");
+    let (database, output) = stale_run(
+        &scratch,
+        |dir| database_with(dir, &["Base"]),
+        |database| add_waiting(database, "Slow"),
+        "pw-Slow\n",
+        |database| {
+            let bytes = std::fs::read(database).unwrap();
+            let credentials = Credentials::password(PASSWORD);
+            let mut db = kdbx::open(&bytes, &credentials).unwrap();
+            db.config.compression_config = kdbx::CompressionConfig::None;
+            std::fs::write(database, kdbx::save(&db, &credentials).unwrap()).unwrap();
+        },
+        |output| text(&output.stderr).contains("were changed by another program"),
+    );
+    ok(&output);
+    let stderr = text(&output.stderr);
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("another program"))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "keedex: the key derivation or cipher settings of the file on disk were changed by another program and are kept"
+        ],
+        "{stderr}"
+    );
+    let saved = kdbx::open(
+        &std::fs::read(&database).unwrap(),
+        &Credentials::password(PASSWORD),
+    )
+    .unwrap();
+    assert_eq!(
+        saved.config.compression_config,
+        kdbx::CompressionConfig::None
+    );
+    assert_eq!(titles(&database), ["Base", "Slow"]);
+}
+
 /// The year 3000 as the time of a record in a database.
 fn year_3000() -> chrono::NaiveDateTime {
     chrono::DateTime::from_timestamp(32_503_680_000, 0)
@@ -404,7 +448,7 @@ fn an_entry_changed_on_both_sides_is_named_in_the_merge_line() {
     let id = vault.entries(Filter::All)[0].id;
     assert!(check_merge_line(&lines[0]) >= 1, "{}", lines[0]);
     assert!(
-        lines[0].contains("1 entry was changed on both sides, the other version is in the history")
+        lines[0].contains("1 entry was changed on both sides, the other version was put in the history (the history limit applies to it from now on): ")
             && lines[0].ends_with(&id.to_string()),
         "{}",
         lines[0]

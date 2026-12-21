@@ -8,14 +8,16 @@ use std::io::Cursor;
 
 mod limits;
 
-pub use keepass::config::DatabaseConfig;
 use keepass::config::KdfConfig;
+pub use keepass::config::{CompressionConfig, DatabaseConfig};
 pub use keepass::db;
 use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
 use zeroize::Zeroizing;
 
-pub use keepass::db::merge::{MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MetaField};
+pub use keepass::db::merge::{
+    MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MergeOptions, MetaField,
+};
 pub use limits::{KdfLimit, KdfRequest, OpenLimits, format_bytes};
 
 /// What unlocks a database: a password, a key file, or both.
@@ -444,22 +446,36 @@ fn open_once(
 }
 
 /// Merge `source` (another version of the same database) into `destination`: see
-/// [`keepass::Database::merge`] for the rules. The credentials of `destination` are never
-/// changed, and neither is its configuration (key derivation, cipher, compression): a caller that
-/// adopts the source's sets `destination.config` itself. The settings that have no time of their
-/// own (history limits, memory protection, ...) follow the time of the settings, and the source's
-/// are taken also on equal or unknown times when `prefer_source_settings` is set. On an error
-/// `destination` may be half merged: merge into a copy and keep it only on success.
+/// [`keepass::Database::merge`] for the rules and [`MergeOptions`] for what a caller that knows
+/// the version both started from can say. The credentials of `destination` are never changed,
+/// and neither is its configuration (key derivation, cipher, compression): a caller that adopts
+/// the source's sets `destination.config` itself. On an error `destination` may be half merged:
+/// merge into a copy and keep it only on success.
 pub fn merge(
     destination: &mut Database,
     source: &Database,
-    prefer_source_settings: bool,
+    options: &MergeOptions,
 ) -> Result<MergeLog, Error> {
-    let options = keepass::db::merge::MergeOptions::default()
-        .prefer_source_settings_on_tie(prefer_source_settings);
     destination
-        .merge_with(source, &options)
+        .merge_with(source, options)
         .map_err(Error::Merge)
+}
+
+/// A digest of the state of every entry (contents and expiry, not times, place or history): the
+/// same for two versions of an entry exactly when they hold the same. A caller that keeps these
+/// for the file it read or wrote last can tell which entries it has not changed since, and say so
+/// to [`merge`].
+pub fn state_digests(db: &Database) -> std::collections::HashMap<db::EntryId, [u8; 32]> {
+    db.current_state_digests()
+}
+
+/// Whether two configurations agree in what protects the file: the key derivation, the outer
+/// and inner cipher and the compression (not the format version, nor custom data).
+pub fn same_protection(a: &DatabaseConfig, b: &DatabaseConfig) -> bool {
+    a.kdf_config == b.kdf_config
+        && a.outer_cipher_config == b.outer_cipher_config
+        && a.inner_cipher_config == b.inner_cipher_config
+        && a.compression_config == b.compression_config
 }
 
 /// Fix the clock of the current thread (Unix seconds; `None`: the system clock again), for tests

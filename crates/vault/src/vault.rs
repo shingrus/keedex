@@ -109,9 +109,10 @@ impl Vault {
     ) -> Result<Self> {
         let (db, credentials) =
             kdbx::open_resolved_with_limits(data, credentials, &options.into())?;
+        let save = crate::save::SaveState::read_from(data, &credentials, &db);
         Ok(Self {
             db,
-            save: crate::save::SaveState::read_from(data, &credentials),
+            save,
             credentials,
             options: options.clone(),
             path: None,

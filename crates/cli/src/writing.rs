@@ -441,8 +441,10 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
 }
 
 /// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
-/// file on disk (1 entry changed on both sides, the other version is in its history: ...)`.
-/// Ids only, nothing secret. A second line says how many times of the file were in the future.
+/// file on disk; 1 entry was changed on both sides, the other version was put in the history
+/// (the history limit applies to it from now on): <id>`. Ids only, nothing secret. Further
+/// lines say that the key derivation or cipher settings of the file were taken over, and how many
+/// times of the file were in the future.
 fn merge_line(merge: &MergeSummary) -> String {
     let changes = merge.changes();
     let mut line = String::new();
@@ -455,7 +457,7 @@ fn merge_line(merge: &MergeSummary) -> String {
     if !merge.conflicts.is_empty() {
         let ids: Vec<String> = merge.conflicts.iter().map(ToString::to_string).collect();
         line.push_str(&format!(
-            "; {} entr{} changed on both sides, the other version is in the history: {}",
+            "; {} entr{} changed on both sides, the other version was put in the history (the history limit applies to it from now on): {}",
             ids.len(),
             if ids.len() == 1 { "y was" } else { "ies were" },
             ids.join(", ")
@@ -463,6 +465,11 @@ fn merge_line(merge: &MergeSummary) -> String {
     }
     if !line.is_empty() {
         line.push('\n');
+    }
+    if merge.protection_adopted {
+        line.push_str(
+            "keedex: the key derivation or cipher settings of the file on disk were changed by another program and are kept\n",
+        );
     }
     if merge.clamped_times > 0 {
         line.push_str(&format!(

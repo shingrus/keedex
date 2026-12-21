@@ -13,20 +13,34 @@
 //!   united and the database's history limits applied. The unit is the entry, not the field:
 //!   when both sides changed an entry (even different fields), one side's changes are in the
 //!   history, not in the entry, and the entry is listed in [`MergeSummary::conflicts`].
-//!   **The version that lost is never removed by the limits of this merge**: the older versions
-//!   are trimmed to make room, and when the limit leaves none (a limit of 0 versions, or a size
-//!   limit that the version alone exceeds) the history stays one version over the limit until the
-//!   next ordinary edit of that entry applies the limits, as for any version. So the file that a
-//!   merging save writes has the loser of every conflict in the history. (A later merge applies
-//!   the limits as ever: a history is a window of the newest versions, and a side that picks the
-//!   file up cannot tell which version was a loser once the merge is over.)
 //!
-//!   **A conflict that is none.** Without a common ancestor a version of the other side that the
-//!   winner's history no longer holds looks like a loser, though it may be only a stale read of
-//!   an entry that was edited more often than the limit since (with a limit of 0 versions: any
-//!   entry that the other side edited, because its history holds nothing). The merge then lists
-//!   the entry as a conflict and keeps that old version in the history, one over the limit, until
-//!   the next ordinary edit. That costs a version of history, never data.
+//!   **What survives of the version that lost.** The merge that files it does not trim it: the
+//!   older versions are trimmed to make room, and when the limit leaves none (a limit of 0
+//!   versions, or a size limit that the version alone exceeds) the history is over the limit
+//!   after that merge. So the loser is in the history right after the merge, and in the file
+//!   that a merging save writes. From then on the history limit applies to it like to any
+//!   version: the next ordinary edit of the entry, or a later merge (here or in another program
+//!   that has the file), trims the history to the limit and may remove it. A history that is
+//!   over the limits when a merge adds nothing to it has them applied too, so that the two
+//!   sides of a merge end with the same history.
+//!
+//!   **Which entries are conflicts: the base.** The vault remembers the state of every entry
+//!   (its contents and expiry, not times, place or history) in the file it last read or wrote:
+//!   the version both sides started from. At a merge, an entry whose state in memory is still the
+//!   base's is *unchanged here*, and one whose state in the file is the base's is *unchanged in
+//!   the file*. An entry that only one side changed is no conflict: the side that changed it
+//!   wins, whatever the times say (a move, which bumps the modification time, or a clock that is
+//!   behind, does not hide an edit); nothing is filed as a loser and the history limits apply to
+//!   it as ever (so with a limit of 0 versions a clean reload leaves no version over the limit
+//!   and nothing to save). A deletion on one side of an entry that the other side did not
+//!   change wins whatever the times say; an entry that was deleted on one side and changed on
+//!   the other is judged by the times, as below. An entry that both sides changed is a conflict,
+//!   as above; so is every entry that is not in the base (added here and by the file, or a vault
+//!   with no base). An entry edited and then put back to what the base had is unchanged.
+//!   The base is built when the vault is opened, and set to the file's state by a merge, and to
+//!   the state of the bytes by a save (the bytes are read back to verify them, which gives it).
+//!   It is not kept as a second copy of the database: one digest per entry.
+//!
 //! * An object on one side only stays, unless the other side's records of deletions hold it with
 //!   a deletion time not earlier than its last change or move (**a tie goes to the deletion**).
 //!   A group is deleted only when nothing is left in it; a group that a surviving object needs
@@ -36,13 +50,18 @@
 //!   (reordering is not merged)**. An entry that was added to a group the other side recycled
 //!   lands in the bin with it.
 //! * Times have a resolution of one second, and the clocks of two machines may disagree: a
-//!   change that was really earlier can win, and then the loser is in the history. With equal
-//!   times and different content the version in memory stays and the one on disk is filed. **A
-//!   time of the file that is later than 24 hours from now is taken as now** (and counted in
-//!   [`MergeSummary::clamped_times`]): a file cannot win every comparison for ever by a date in
-//!   the year 3000.
-//! * A move bumps the modification time of an entry (as in KeePassXC): a move on one side later
-//!   than an edit on the other puts the edit in the history, not in the entry.
+//!   change that was really earlier can win (unless the base says the other side did not change
+//!   the entry), and then the loser is in the history. With equal times and different content
+//!   the version in memory stays and the one on disk is filed. **A time of the file that decides
+//!   a winner and is later than 24 hours from now is taken as now** (the modification and
+//!   location times of the current entries and groups, deletion records, the times of the
+//!   settings, custom icons; counted in [`MergeSummary::clamped_times`]): a file cannot win every
+//!   comparison for ever by a date in the year 3000. The times of history versions are never
+//!   changed.
+//! * A move bumps the modification time of an entry (as in KeePassXC). Where the base says that
+//!   the entry was only moved on that side, the other side's edit is the entry anyway (see
+//!   above); where the base does not tell (the entry is not in it), a move on one side later than
+//!   an edit on the other puts the edit in the history, not in the entry.
 //! * **Versions of an entry's history that one side trimmed by hand come back** when the other
 //!   side still has them (histories are united), and a clean vault is then dirty after a reload.
 //! * Where the database's own settings are concerned: the name, the description and the default
@@ -52,13 +71,20 @@
 //!   requirement, and the colour**, follow the time of the settings (`SettingsChanged`): the
 //!   file's are taken when that is newer, and also when it is equal or unknown if the vault was
 //!   clean before the merge (it then ends up as the file is); a vault with changes of its own
-//!   keeps its own then. Custom data is merged by key and its time.
+//!   keeps its own then. **A time that is known beats one that is not**: when the vault's time
+//!   is known and the file's is not, the vault's settings stay; when only the file's is known,
+//!   the file's are taken. Custom data is merged by key and its time.
 //! * **The master key is never taken from the file** (the credentials stay the vault's own). The
 //!   **key derivation settings, the cipher, the inner cipher and the compression of the file are
 //!   adopted after a successful merge, always**, because this vault has no way to change them
 //!   itself and the file was opened within the vault's own limits for the key derivation: saving
-//!   after a merge writes them as the other program set them. (If the vault gets a way to change
-//!   them, that must be decided again.)
+//!   after a merge writes them as the other program set them. **That includes a weaker setting**
+//!   (fewer rounds, less memory, no compression, another cipher) chosen by another program that
+//!   has the key: it is kept, there is no floor and no "the stronger one wins", and
+//!   [`Vault::set_credentials`] does not change the key derivation either (it re-keys with the
+//!   settings the file has). [`MergeSummary::protection_adopted`] tells a shell when the file's
+//!   settings differed from the vault's, so that it can say so. (If the vault gets a way to
+//!   change them, that must be decided again.)
 //! * A file that cannot be opened with the credentials the vault last read or wrote it with, nor
 //!   with its current credentials (somebody else changed the master key) is refused
 //!   ([`Error::DiskKeyChanged`]).
@@ -116,6 +142,10 @@ pub struct MergeSummary {
     /// How many times of the file were later than 24 hours from now and were taken as now: a
     /// clock that is wrong, or a file that was made to win every comparison. Not a change.
     pub clamped_times: usize,
+    /// The key derivation, the cipher or the compression of the file on disk were not what the
+    /// vault had, and the vault now has the file's (see the module documentation). Another
+    /// program changed them; a weaker setting is kept too. Not a change that is counted.
+    pub protection_adopted: bool,
     /// How many things the merge noted that it did not stop for (two versions of an entry or a
     /// group changed in the same second, histories with versions without a time, a move that
     /// would have put a group inside itself, ...). Not a change.
@@ -140,7 +170,10 @@ impl MergeSummary {
     /// Whether the file had nothing that the vault did not have (its bytes differed, its content
     /// did not).
     pub fn is_empty(&self) -> bool {
-        self.changes() == 0 && self.conflicts.is_empty() && self.clamped_times == 0
+        self.changes() == 0
+            && self.conflicts.is_empty()
+            && self.clamped_times == 0
+            && !self.protection_adopted
     }
 
     /// What a merge did, or [`Error::MergeFailed`] when it could not put something where it
@@ -211,6 +244,7 @@ impl fmt::Debug for MergeSummary {
             .field("groups_moved", &self.groups_moved)
             .field("conflicts", &self.conflicts)
             .field("settings_changed", &self.settings_changed)
+            .field("protection_adopted", &self.protection_adopted)
             .field("clamped_times", &self.clamped_times)
             .field("warnings", &self.warnings)
             .finish()
@@ -293,9 +327,16 @@ impl Vault {
         // the file's settings that have no time of their own also on equal times.
         let was_dirty = self.is_dirty();
         let mut merged = self.db().clone();
-        let log = kdbx::merge(&mut merged, &disk, !was_dirty)?;
-        let summary = MergeSummary::from_log(&log)?;
+        // What the vault holds as it was when it read or wrote the file, and what the file holds
+        // as it was: an entry that only one side changed since is no conflict.
+        let options = kdbx::MergeOptions::default()
+            .prefer_source_settings_on_tie(!was_dirty)
+            .unchanged_in_destination(self.save.base.unchanged_in(self.db()))
+            .unchanged_in_source(self.save.base.unchanged_in(&disk));
+        let log = kdbx::merge(&mut merged, &disk, &options)?;
+        let mut summary = MergeSummary::from_log(&log)?;
         // the key derivation, the cipher and the compression are the file's; the key is ours
+        summary.protection_adopted = !kdbx::same_protection(&merged.config, &disk.config);
         merged.config = disk.config.clone();
         if merged.max_group_depth() > self.options.max_group_depth as usize {
             return Err(Error::TooDeeplyNested {
@@ -313,10 +354,11 @@ impl Vault {
         // does not need.
         let needs_save = was_dirty || {
             let mut probe = disk.clone();
-            kdbx::merge(&mut probe, &merged, false).is_err()
+            kdbx::merge(&mut probe, &merged, &kdbx::MergeOptions::default()).is_err()
                 || probe != disk && {
                     let mut settled = disk.clone();
-                    kdbx::merge(&mut settled, &disk, false).is_err() || probe != settled
+                    kdbx::merge(&mut settled, &disk, &kdbx::MergeOptions::default()).is_err()
+                        || probe != settled
                 }
         };
 
@@ -329,6 +371,7 @@ impl Vault {
             self.mark_saved(self.change_count());
         }
         self.save.fingerprint = Some(Fingerprint::of(current));
+        self.save.base = crate::save::BaseDigests::of(&disk);
         self.save.ours = false;
         self.save.file_credentials = Some(resolved);
         self.save.last_merge = Some(summary.clone());
