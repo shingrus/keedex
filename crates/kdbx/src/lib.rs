@@ -16,7 +16,7 @@ pub use keepass::{Database, DatabaseKey, DatabaseVersion};
 use zeroize::Zeroizing;
 
 pub use keepass::db::merge::{
-    MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MergeOptions, MetaField,
+    EntryVersions, MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MergeOptions, MetaField,
 };
 pub use limits::{KdfLimit, KdfRequest, OpenLimits, format_bytes};
 

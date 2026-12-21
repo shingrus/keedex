@@ -47,7 +47,9 @@
 //! whose loser the winner's history does not hold, MUST be reported as one (checked the other
 //! way round too). Every loser is protected from the limits of the merge that files it, a
 //! conflict's and an ordinary reload's alike (the "protected" set below), except with a history
-//! limit of 0 and, for an ordinary reload, when the winner's history holds the loser already.
+//! limit of 0 for an ordinary reload (when the winner's history holds the loser, the version of it
+//! that stands for the loser is the one protected). Nothing a vault held is lost to a merge at any limit but 0:
+//! a version that was filed is owed to the file, and the vault is dirty until a save has written it.
 //! The side that saved first and picks the file up never finds a conflict. The histories are then the same
 //! everywhere, limits or not, with these exceptions, which are all of the tolerance:
 //!
@@ -1137,8 +1139,8 @@ fn run_order(
     // when they are equal the destination's stays). The loser is filed, and protected from the
     // limits of that merge, in every case but one: an ordinary reload (rule B1: its side did not
     // change the entry since the base and the winner is strictly newer) is no conflict, and its
-    // loser is protected too unless the history limit is 0 or the winner's history holds the
-    // loser already. `plain_update` is the set of the ordinary reloads (no conflict may be
+    // loser is protected too (the version of the winner's history that holds it, if there is one)
+    // unless the history limit is 0. `plain_update` is the set of the ordinary reloads (no conflict may be
     // reported for them), `protected_loser` the set of the entries with a protected loser.
     let mut plain_update: BTreeSet<String> = BTreeSet::new();
     let mut protected_loser: BTreeSet<String> = BTreeSet::new();
@@ -1149,16 +1151,16 @@ fn run_order(
         if a.content == b.content {
             continue;
         }
-        let (winner, loser, loser_side) = match a.modified.cmp(&b.modified) {
-            std::cmp::Ordering::Less => (b, a, Some(0)),
-            std::cmp::Ordering::Greater => (a, b, Some(1)),
-            std::cmp::Ordering::Equal => (a, b, None),
+        let loser_side = match a.modified.cmp(&b.modified) {
+            std::cmp::Ordering::Less => Some(0),
+            std::cmp::Ordering::Greater => Some(1),
+            std::cmp::Ordering::Equal => None,
         };
         match loser_side {
             Some(x) if !model.content_changed[x].contains(uid) => {
                 plain_update.insert(uid.clone());
-                let held = winner.history.iter().any(|(_, c)| *c == loser.content);
-                if base.limits.max_items != Some(0) && !held {
+                // (the loser is protected, or the version of the winner's history that holds it)
+                if base.limits.max_items != Some(0) {
                     protected_loser.insert(uid.clone());
                 }
             }
@@ -2053,11 +2055,6 @@ fn note_seen(seen: &mut Seen, snap: &Snapshot) {
         let versions = seen.entry(uid.clone()).or_default();
         versions.insert((e.modified, show(&e.content)));
         versions.extend(e.history.iter().map(|(m, c)| (*m, show(c))));
-        // the versions that were in a history somewhere (under another key: they are not
-        // counted among the versions involved)
-        seen.entry(format!("{uid}#history"))
-            .or_default()
-            .extend(e.history.iter().map(|(m, c)| (*m, show(c))));
     }
 }
 
@@ -2185,31 +2182,13 @@ fn check_nothing_lost(
         };
         let kept = versions_of(now);
         // The version the vault had as the entry (hard): after the merge it is the entry or in its
-        // history, whatever the number of versions, and in the file that the vault's next save
-        // writes (this check is made on both). The exceptions: a limit of 0 versions (there is no
-        // room for any version: a conflict's loser is kept over it, an ordinary reload's is not);
-        // a limit on the size of the history (which versions fit is not for the test to say; with
-        // it the winner's history holds a version that the union cut to the size: seeds 80, 1,
-        // 33, 51, 61, 73 and 92 of the older copies are examples); and, with a limit of `n`
-        // versions, a version whose content a history somewhere held already (the winner's: the
-        // entry before it was moved, an attachment was added, ...): the merge does not file it
-        // again, and the union of the histories, cut to `n`, may take it out, while the file
-        // that the winner wrote keeps it. The test cannot see the winner's history, so it skips
-        // the versions whose content was in some history of the run when more than `n` versions
-        // are involved (seeds 701515, 708575, 711300 and 715989 of the older copies are
-        // examples). A version that no history ever held (a password nobody else had) is
-        // checked always.
-        let held_elsewhere = limits.max_items.is_some_and(|n| {
-            seen.get(uid).is_some_and(|set| set.len() > n as usize)
-                && seen
-                    .get(&format!("{uid}#history"))
-                    .is_some_and(|set| set.iter().any(|(_, c)| *c == show(&entry.content)))
-        });
-        if limits.max_items != Some(0)
-            && limits.max_size_bytes.is_none()
-            && !held_elsewhere
-            && !kept.iter().any(|(_, c)| **c == entry.content)
-        {
+        // history, whatever the number of versions and whatever the limits (a size limit too: the
+        // version that the winner's history holds is protected, and the one that was filed is
+        // owed to the file and written by the next save), and in the file that the vault's next
+        // save writes (this check is made on both). The one exception: a limit of 0 versions
+        // (there is no room for any version: a conflict's loser is kept over it, an ordinary
+        // reload's is not).
+        if limits.max_items != Some(0) && !kept.iter().any(|(_, c)| **c == entry.content) {
             run.fail(
                 "stale-current-lost",
                 &format!(
@@ -2362,6 +2341,31 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                     &format!("step {step}: {tag}'s vault"),
                     &before,
                     &after,
+                    &seen,
+                    &deleted_at,
+                    &base.limits,
+                );
+            }
+            if action == 1 && !writers[w].is_dirty() {
+                // a clean vault is not saved when the app quits: everything that it held before
+                // the merge must be in the file as it is on disk now (what the vault filed from
+                // its own and the file lacks is owed to the file, and the vault is dirty)
+                let file = fs::read(&path).unwrap();
+                let on_disk = snapshot(
+                    &run,
+                    &expect(
+                        &run,
+                        "reopen",
+                        "the file",
+                        Vault::from_bytes(&file, &creds()),
+                    ),
+                );
+                note_seen(&mut seen, &on_disk);
+                check_nothing_lost(
+                    &run,
+                    &format!("step {step}: the file under {tag}'s clean vault"),
+                    &before,
+                    &on_disk,
                     &seen,
                     &deleted_at,
                     &base.limits,

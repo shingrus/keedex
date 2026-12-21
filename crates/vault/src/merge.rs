@@ -35,16 +35,30 @@
 //!   whatever the base says. When the loser's side did not change the entry since the base and
 //!   the winner is strictly newer, that is the ordinary case of another program having edited
 //!   it: no conflict is reported, the event is an update, and the loser's version is put in the
-//!   history (unless the winner's history holds it already) **and, when the winner's history
-//!   does not hold it, protected from this merge's trimming exactly like a conflict's loser**:
-//!   it may be a version that the winner never saw
-//!   (a stale device that edited an older version several times, later than this vault's
-//!   edit), and a version that nobody has seen must not be trimmed on the spot. Only with a
-//!   history limit of 0 is it not kept, so a clean reload then leaves no version over the limit
-//!   and nothing to save. With another limit a reload of a file that was edited more than the
-//!   limit times may leave a version over the limit in memory; the vault stays clean (the
-//!   file already has what is needed), the next save writes it, and the next ordinary edit
-//!   applies the limit. Every other difference is a conflict, as above: both sides
+//!   history (unless the winner's history holds it already) **and protected from this merge's
+//!   trimming exactly like a conflict's loser** (when the winner's history holds it as some
+//!   version, that version is the one protected: the union of the histories must not push the
+//!   contents out): it may be a version that the winner never saw (a stale device that edited
+//!   an older version several times, later than this vault's edit), and a version that nobody
+//!   has seen must not be trimmed on the spot. Only with a history limit of 0 is it not kept,
+//!   so a clean reload then leaves no version over the limit and nothing to save. With another
+//!   limit a reload of a file that was edited more than the limit times may leave a version
+//!   over the limit in memory.
+//!
+//!   **A version that this vault filed must reach a file.** The vault's version that lost (a
+//!   conflict's or an ordinary reload's) is in memory only: the file the vault merged does not
+//!   have it. Such a version is *owed to the file*: the vault is **not clean** after the merge
+//!   (a clean vault is not saved when the app quits, and the version would be gone), every
+//!   later merge protects it from trimming too (a second change of the file before the save
+//!   must not take it out), and the owed state ends when a save of this vault has written a
+//!   file whose history holds it (read back from the saved bytes), or when the version is not
+//!   in the history any more (an ordinary edit of the entry applied the limit: then the user's
+//!   own action trimmed it, as documented). A save that fails leaves it owed; locking the
+//!   vault drops it with everything else. The save writes it, once: the file then holds a
+//!   version over the limit, which the next ordinary edit of the entry, or a merge in another
+//!   program that has the file, trims to the limit like any version (so a version can still
+//!   leave the file later, when other writers' histories meet in the limit). Every other
+//!   difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a
 //!   stale device, a restored backup, a sync conflict resolved the wrong way round) as well as a
@@ -61,7 +75,8 @@
 //!   had not changed the entry and the file's version is newer: a stale device whose edit of an
 //!   older version is dated later than this vault's version replaces it (the password goes back
 //!   to the stale device's), and the version that was replaced is in the history (except with a
-//!   limit of 0). That is what every KeePass merge does; the times decide.
+//!   limit of 0) and owed to the file (see above). That is what every KeePass merge does; the
+//!   times decide.
 //!
 //! * An object on one side only stays, unless the other side's records of deletions hold it with
 //!   a deletion time not earlier than its last change or move (**a tie goes to the deletion**).
@@ -85,11 +100,24 @@
 //!   file's is filed). So a real edit beats a version dated in the year 3000 in both
 //!   directions, whichever side holds it, and the far-future version is the loser, in the
 //!   history, protected like any loser. A deletion is never believed against an entry, or an
-//!   entry against a deletion, when either time is implausible: the entry stays. The number of
-//!   implausible times of the file that took part in a comparison and that the vault does not
-//!   hold just so is [`MergeSummary::implausible_times`]; a file re-saved by another program
-//!   without a change merges as nothing, whatever its dates are. The times of history versions
-//!   are not compared.
+//!   entry against a deletion, when either time is implausible: the entry stays. Every
+//!   implausible time of the file, of those a merge compares, that the vault does not hold just
+//!   so is counted in [`MergeSummary::implausible_times`] (whether or not the comparison went
+//!   against it); a file re-saved by another program without a change merges as nothing,
+//!   whatever its dates are. The times of history versions are not compared.
+//!
+//!   **Two devices must not write for ever because of a time that one does not believe.** A
+//!   device whose clock is a day or more ahead and one whose clock is right each keep their own
+//!   version of an entry (the right one never believes the far one's time), and each would find
+//!   the other's file different from its own. The vault is therefore not made dirty by an entry
+//!   whose current version in the file has an implausible time while the file's history holds
+//!   this vault's current version and every version this vault has of it: the file lacks
+//!   nothing the vault has of that entry. (An entry that the vault changed since, or has a
+//!   version of that the file's history lacks, still makes it dirty.) The warning stays in the
+//!   summary on every merge. **Consequences, not fixed:** a version dated in the future that
+//!   later becomes plausible wins over the edits made in between (they are in the history), and
+//!   a device whose clock is far ahead has its edits distrusted by the others until the date
+//!   passes.
 //! * A move bumps the modification time of an entry (as in KeePassXC). A move on one side later
 //!   than an edit on the other therefore wins the entry by time, and the edit is filed in the
 //!   history as the loser of a conflict (the side that edited did change the entry); a move that
@@ -132,6 +160,7 @@
 //! above), history versions that memory still had, and the references between attachments,
 //! custom icons and their users.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use kdbx::{MergeEventTarget, MergeEventType};
@@ -178,8 +207,9 @@ pub struct MergeSummary {
     pub settings_changed: usize,
     /// How many times of the file lay more than 24 hours in the future and were not trusted (they
     /// count as older than every real time in every comparison, and are never rewritten): a clock
-    /// that is wrong, or a file that was made to win every comparison. Only the times that the
-    /// vault does not hold just so are counted. Not a change.
+    /// that is wrong, or a file that was made to win every comparison. Every such time, of those
+    /// a merge compares, that the vault does not hold just so is counted, whether or not the
+    /// comparison went against it. Not a change.
     pub implausible_times: usize,
     /// The key derivation, the cipher or the compression of the file on disk were not what the
     /// vault had, and the vault now has the file's (see the module documentation). Another
@@ -305,7 +335,9 @@ impl Vault {
     ///
     ///   A vault that was clean stays clean when memory then holds nothing that `current` lacks
     ///   (the usual case: somebody saved more); otherwise it is dirty, and the next save writes the
-    ///   merged database. A dirty vault stays dirty.
+    ///   merged database: in particular when a version of the vault's own was filed in a history
+    ///   (it lost against the file's) and is not in `current`'s histories. A dirty vault stays
+    ///   dirty.
     ///
     /// Errors, with the vault unchanged: [`Error::DiskKeyChanged`] when `current` cannot be opened
     /// with either (somebody changed the master key elsewhere); [`Error::TooDeeplyNested`] when
@@ -372,7 +404,8 @@ impl Vault {
         let options = kdbx::MergeOptions::default()
             .prefer_source_settings_on_tie(!was_dirty)
             .unchanged_in_destination(self.save.base.unchanged_in(self.db()))
-            .unchanged_in_source(self.save.base.unchanged_in(&disk));
+            .unchanged_in_source(self.save.base.unchanged_in(&disk))
+            .protected_versions(self.save.owed.protected());
         let log = kdbx::merge(&mut merged, &disk, &options)?;
         let mut summary = MergeSummary::from_log(&log)?;
         // the key derivation, the cipher and the compression are the file's; the key is ours
@@ -385,6 +418,14 @@ impl Vault {
         }
         let changed = merged != *self.db();
 
+        // The versions that this vault filed and that no file has held yet: they are only in
+        // memory, so the vault is not clean until a save has written them (and every merge until
+        // then does not trim them, see `MergeOptions::protected_versions`).
+        let owed = self
+            .save
+            .owed
+            .after_merge(&log.filed_destination_versions, &merged, &disk);
+
         // Is there something in memory that the file lacks? Then the vault is dirty: merging what
         // we have into the file would change the file. Merging `merged` into a copy of the file
         // changes nothing at all exactly when the file holds everything that `merged` has. If it
@@ -392,13 +433,21 @@ impl Vault {
         // limits), so the copy is compared with the file merged into itself before it is called
         // a change; that costs a merge more, which the usual case (a file that has it all)
         // does not need.
-        let needs_save = was_dirty || {
+        //
+        // An entry whose current version in the file has an implausible time, and whose history
+        // holds this vault's current version and every version this vault has of it, is left out
+        // of the comparison: the file has everything the vault has of it, and the vault does not
+        // believe the file's time, so a merge of the vault into the file would put the vault's
+        // version over the file's, and the other writer's merge would put its own back: for as
+        // long as the clock is off, the two would write on every exchange.
+        let needs_save = was_dirty || !owed.is_empty() || {
+            let options = kdbx::MergeOptions::default()
+                .ignore_entry_contents(covered_by_implausible(&merged, &disk));
             let mut probe = disk.clone();
-            kdbx::merge(&mut probe, &merged, &kdbx::MergeOptions::default()).is_err()
+            kdbx::merge(&mut probe, &merged, &options).is_err()
                 || probe != disk && {
                     let mut settled = disk.clone();
-                    kdbx::merge(&mut settled, &disk, &kdbx::MergeOptions::default()).is_err()
-                        || probe != settled
+                    kdbx::merge(&mut settled, &disk, &options).is_err() || probe != settled
                 }
         };
 
@@ -412,9 +461,39 @@ impl Vault {
         }
         self.save.fingerprint = Some(Fingerprint::of(current));
         self.save.base = crate::save::BaseDigests::of(&disk);
+        self.save.owed = owed;
         self.save.ours = false;
         self.save.file_credentials = Some(resolved);
         self.save.last_merge = Some(summary.clone());
         Ok(summary)
     }
+}
+
+/// The entries whose current version in `disk` has an implausible modification time (the file
+/// is not believed about it), while the file's history holds this vault's current version of
+/// them and every version the vault has of them in its history is in the file's history or is
+/// the file's current version: nothing that the file lacks is written for them by this vault.
+fn covered_by_implausible(
+    merged: &kdbx::Database,
+    disk: &kdbx::Database,
+) -> HashSet<kdbx::db::EntryId> {
+    let suspects = disk.implausible_entries();
+    if suspects.is_empty() {
+        return suspects;
+    }
+    let ours = merged.entry_versions(&suspects);
+    let theirs = disk.entry_versions(&suspects);
+    suspects
+        .into_iter()
+        .filter(|id| {
+            let (Some(ours), Some(theirs)) = (ours.get(id), theirs.get(id)) else {
+                return false;
+            };
+            theirs.history.contains(&ours.current)
+                && ours
+                    .history
+                    .iter()
+                    .all(|version| theirs.history.contains(version) || *version == theirs.current)
+        })
+        .collect()
 }

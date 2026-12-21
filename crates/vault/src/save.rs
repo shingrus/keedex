@@ -144,7 +144,11 @@
 //! as a conflict; an edit made on a device whose clock is behind loses to a newer-dated version
 //! and is in the history; a deletion dated after an edit it never saw removes the entry; a stale
 //! device's later edit replaces a version it never saw, which is then in the history (no
-//! conflict is reported when this vault had not changed the entry).
+//! conflict is reported when this vault had not changed the entry); a version dated in the
+//! future that later becomes plausible wins over the edits made in between (they are in the
+//! history); a device whose clock is far ahead has its edits distrusted by the others until the
+//! date passes; a version this vault filed (it lost against the file's) is owed to the file and
+//! the vault is not clean until a save has written it.
 //!
 //! [`Vault::merge_from_file`] and [`Vault::merge_bytes`] merge without writing, for a shell that
 //! reloads when the window gets the focus or has no file system.
@@ -300,6 +304,8 @@ pub struct PreparedSave {
     merge: Option<MergeSummary>,
     /// The state of every entry in these bytes.
     base: BaseDigests,
+    /// The versions that the vault owed to the file and that these bytes hold.
+    settles: Owed,
 }
 
 impl PreparedSave {
@@ -384,6 +390,110 @@ impl BaseDigests {
     }
 }
 
+/// The versions of the entries' histories that a merge of this vault filed (the version of the
+/// vault that lost against the file's) and that no file has held since: **owed to the file**. The
+/// vault has them, protected from the limits of the merge that filed them, and they are only in
+/// memory until a save writes them; until then every later merge protects them too, and the
+/// vault is not clean. Digests of versions (see [`kdbx::Database::entry_versions`]), nothing
+/// secret: `Debug` shows the number only.
+#[derive(Clone, Default)]
+pub(crate) struct Owed(HashMap<kdbx::db::EntryId, HashSet<[u8; 32]>>);
+
+impl Owed {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// What to pass to a merge as the versions that it must not trim.
+    pub(crate) fn protected(&self) -> HashMap<kdbx::db::EntryId, HashSet<[u8; 32]>> {
+        self.0.clone()
+    }
+
+    /// The owed versions after a merge made `merged` out of the vault and `disk` (the file, which
+    /// is what the vault remembers from now on): the ones that were owed before and the ones that
+    /// this merge filed, as far as `merged` still has them in its histories and `disk` has not.
+    pub(crate) fn after_merge(
+        &self,
+        filed: &[(kdbx::db::EntryId, [u8; 32])],
+        merged: &kdbx::Database,
+        disk: &kdbx::Database,
+    ) -> Self {
+        let mut candidates = self.0.clone();
+        for (id, digest) in filed {
+            candidates.entry(*id).or_default().insert(*digest);
+        }
+        if candidates.is_empty() {
+            return Self::default();
+        }
+        let ids: HashSet<_> = candidates.keys().copied().collect();
+        let ours = merged.entry_versions(&ids);
+        let theirs = disk.entry_versions(&ids);
+        let mut owed = HashMap::new();
+        for (id, digests) in candidates {
+            let Some(ours) = ours.get(&id) else { continue };
+            let kept: HashSet<[u8; 32]> = digests
+                .into_iter()
+                .filter(|digest| {
+                    ours.history.contains(digest)
+                        && theirs.get(&id).is_none_or(|file| {
+                            *digest != file.current && !file.history.contains(digest)
+                        })
+                })
+                .collect();
+            if !kept.is_empty() {
+                owed.insert(id, kept);
+            }
+        }
+        Self(owed)
+    }
+
+    /// The owed versions that `db` (the file as it was read back after a save) holds, as the
+    /// current version or in a history.
+    pub(crate) fn held_by(&self, db: &kdbx::Database) -> Self {
+        if self.0.is_empty() {
+            return Self::default();
+        }
+        let ids: HashSet<_> = self.0.keys().copied().collect();
+        let file = db.entry_versions(&ids);
+        let mut held = HashMap::new();
+        for (id, digests) in &self.0 {
+            let Some(file) = file.get(id) else { continue };
+            let found: HashSet<[u8; 32]> = digests
+                .iter()
+                .copied()
+                .filter(|digest| *digest == file.current || file.history.contains(digest))
+                .collect();
+            if !found.is_empty() {
+                held.insert(*id, found);
+            }
+        }
+        Self(held)
+    }
+
+    /// A save wrote `held`: those are not owed any more.
+    pub(crate) fn settle(&mut self, held: &Self) {
+        for (id, digests) in &held.0 {
+            if let Some(owed) = self.0.get_mut(id) {
+                owed.retain(|digest| !digests.contains(digest));
+                if owed.is_empty() {
+                    self.0.remove(id);
+                }
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Owed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Owed({} versions of {} entries)",
+            self.0.values().map(HashSet::len).sum::<usize>(),
+            self.0.len()
+        )
+    }
+}
+
 impl fmt::Debug for BaseDigests {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "BaseDigests({} entries)", self.0.len())
@@ -407,6 +517,8 @@ pub(crate) struct SaveState {
     /// The state of every entry in the remembered file (see [`BaseDigests`]). Empty when the
     /// vault has no file.
     pub(crate) base: BaseDigests,
+    /// The versions that merges filed and no save has written yet (see [`Owed`]).
+    pub(crate) owed: Owed,
     pub(crate) options: SaveOptions,
 }
 
@@ -419,6 +531,7 @@ impl SaveState {
             file_credentials: None,
             last_merge: None,
             base: BaseDigests::default(),
+            owed: Owed::default(),
             options: SaveOptions::default(),
         }
     }
@@ -431,6 +544,7 @@ impl SaveState {
             file_credentials: Some(credentials.clone()),
             last_merge: None,
             base: BaseDigests::of(db),
+            owed: Owed::default(),
             options: SaveOptions::default(),
         }
     }
@@ -591,6 +705,7 @@ impl Vault {
         self.save.ours = true;
         self.save.file_credentials = Some(prepared.credentials.clone());
         self.save.base = prepared.base.clone();
+        self.save.owed.settle(&prepared.settles);
         self.mark_saved(prepared.changes);
     }
 
@@ -642,8 +757,9 @@ impl Vault {
     /// to [`SaveOptions::lock_timeout`], then [`Error::Busy`]) and otherwise does what
     /// [`Vault::merge_bytes`] does with the bytes it finds: `Ok(None)` when the file is the one the
     /// vault read or wrote last (or is gone), the summary of the merge otherwise. A clean vault
-    /// whose file somebody else changed is thus brought up to date and stays clean; a dirty one
-    /// has the file's changes merged in and stays dirty.
+    /// whose file somebody else changed is thus brought up to date and stays clean (unless it
+    /// filed a version of its own that the file lacks: that is owed to the file, and the vault is
+    /// dirty); a dirty one has the file's changes merged in and stays dirty.
     ///
     /// [`Error::NoPath`] if the vault has no file. The errors of [`Vault::merge_bytes`], with the
     /// vault unchanged.
@@ -661,11 +777,12 @@ impl Vault {
     fn serialise_verified(&self) -> Result<PreparedSave> {
         let changes = self.change_count();
         let bytes = self.to_bytes()?;
-        let base = verify_bytes(
+        let (base, settles) = verify_bytes_settling(
             &bytes,
             &self.credentials,
             &self.options,
             &Shape::of(self.db()),
+            &self.save.owed,
         )?;
         Ok(PreparedSave {
             fingerprint: Fingerprint::of(&bytes),
@@ -675,6 +792,7 @@ impl Vault {
             credentials: self.credentials.clone(),
             merge: self.save.last_merge.clone(),
             base,
+            settles,
         })
     }
 
@@ -910,19 +1028,32 @@ impl Vault {
 /// be opened again, and has not lost structure on the way.
 ///
 /// Costs one key derivation. Returns the state of every entry in the bytes.
+#[cfg(test)]
 pub(crate) fn verify_bytes(
     bytes: &[u8],
     credentials: &Credentials,
     options: &OpenOptions,
     expected: &Shape,
 ) -> Result<BaseDigests> {
+    verify_bytes_settling(bytes, credentials, options, expected, &Owed::default())
+        .map(|(base, _)| base)
+}
+
+/// [`verify_bytes`], and which of the versions that the vault `owed` to the file the bytes hold.
+pub(crate) fn verify_bytes_settling(
+    bytes: &[u8],
+    credentials: &Credentials,
+    options: &OpenOptions,
+    expected: &Shape,
+    owed: &Owed,
+) -> Result<(BaseDigests, Owed)> {
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
     };
     let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, &options.into())
         .map_err(|error| verification(Error::from(error)))?;
     expected.expect(&Shape::of(&db)).map_err(verification)?;
-    Ok(BaseDigests::of(&db))
+    Ok((BaseDigests::of(&db), owed.held_by(&db)))
 }
 
 // ---- paths -------------------------------------------------------------------------------------

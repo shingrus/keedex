@@ -4242,10 +4242,13 @@ fn merging_the_same_long_history_again_counts_only_real_changes() {
     assert_eq!(p.a.history_limits().max_items, Some(3), "its own limit");
     assert_eq!(password(&p.a, "one"), "pb5");
     let after_first = history_passwords(&p.a, "one");
+    // (round 6: the version that the file's history holds as an old one, here A's own `p0`, is
+    // protected from this merge's trimming, in place of the oldest of the others: the contents
+    // the vault had are not trimmed on the spot just because another history holds them too)
     assert_eq!(
         after_first,
-        ["pb2", "pb3", "pb4"],
-        "no old version is kept as a loser"
+        ["p0", "pb3", "pb4"],
+        "the vault's own version is kept by this merge, the oldest other version made room"
     );
     assert!(first.conflicts.is_empty(), "{first:?}");
 
@@ -4253,8 +4256,13 @@ fn merging_the_same_long_history_again_counts_only_real_changes() {
     at(SAVE_T + 2, || set_password(&mut p.b, "two", "x"));
     at(SAVE_T + 3, || p.b.save().unwrap());
     let second = at(SAVE_T + 4, || p.a.merge_from_file()).unwrap().unwrap();
+    // (the protection of `p0` lasted one merge, and the file holds it: the limit now takes it
+    // out in favour of the newer `pb2`, which is the one more change of "one" that counts here)
     assert_eq!(history_passwords(&p.a, "one"), ["pb2", "pb3", "pb4"]);
-    assert_eq!(second.entries_updated, 1, "only `two` changes: {second:?}");
+    assert_eq!(
+        second.entries_updated, 2,
+        "`two`, and `one` once more (the protected p0 gives way): {second:?}"
+    );
 
     // from now on the history of "one" is what the limit makes of the union, every time
     at(SAVE_T + 5, || set_password(&mut p.b, "two", "y"));
@@ -5158,9 +5166,9 @@ fn set_notes(vault: &mut Vault, title: &str, notes: &str) {
 /// `limit + 1` times at later times from the old version, and its bytes replace the file. A
 /// merges: the times say B's version is the entry, which is no conflict (A has not changed "one"
 /// since it saved), but A's password is a version that nobody else has seen: it is filed and kept
-/// from this merge's trimming, for every limit but 0. The vault stays clean (the file holds what
-/// the limit lets it hold), and nothing is written for ever after: the vaults do not ping-pong.
-/// The next save writes what memory has; the next ordinary edit applies the limit.
+/// from this merge's trimming, for every limit but 0. The vault is NOT clean (the version is in
+/// memory only until a save writes it); the save writes it, and nothing is written for ever
+/// after: the vaults do not ping-pong. The next ordinary edit applies the limit.
 #[test]
 fn a_stale_device_with_several_edits_does_not_drop_an_unseen_password_change() {
     for limit in [1u32, 2, 3] {
@@ -5197,21 +5205,30 @@ fn a_stale_device_with_several_edits_does_not_drop_an_unseen_password_change() {
         );
         assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
         assert_eq!(summary.entries_updated, 1, "limit {limit}: {summary:?}");
+        // the version that was filed is only in memory: the vault is not clean, so that a save
+        // writes it (a clean vault is not saved on quit, and `pa` would be gone)
         assert!(
-            !a.is_dirty(),
-            "limit {limit}: the file holds what the limit allows"
+            a.is_dirty(),
+            "limit {limit}: the filed version is in memory only, the vault must be saved"
+        );
+        at(SAVE_T + 3, || a.save().unwrap());
+        let written = fs::read(&path).unwrap();
+        assert!(
+            history_passwords(&Vault::open(&path, &creds()).unwrap(), "one")
+                .contains(&"pa".to_string()),
+            "limit {limit}: the file the save wrote holds `pa`"
         );
 
         // exchange 2: the stale device, opened from that file, merges it: nothing; exchange 3: A
         // again: nothing. No write.
         let mut b = Vault::open(&path, &creds()).unwrap();
-        assert!(at(SAVE_T + 3, || b.merge_from_file()).unwrap().is_none());
+        assert!(at(SAVE_T + 4, || b.merge_from_file()).unwrap().is_none());
         assert!(!b.is_dirty(), "limit {limit}");
         assert!(at(SAVE_T + 4, || a.merge_from_file()).unwrap().is_none());
         assert!(!a.is_dirty(), "limit {limit}");
         assert_eq!(
             fs::read(&path).unwrap(),
-            stale,
+            written,
             "limit {limit}: nothing was written"
         );
 
@@ -5347,4 +5364,456 @@ fn the_unchanged_loser_in_the_file_is_no_conflict_and_nothing_is_filed() {
         assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
         assert!(!b.is_dirty(), "limit {limit}");
     }
+}
+
+// ---- 25. a version this vault filed reaches the file ------------------------------------------------
+
+/// The stale-device scenario of the tests above: A saved `pa` for "one"; a stale device that never
+/// saw it edited the notes of "one" `limit + 1` times, later, and its bytes replaced the file.
+/// Returns the vault A after it has merged that file (nothing saved since).
+fn a_after_the_stale_file(limit: u32) -> (Pair, Vec<u8>) {
+    let mut p = pair(|v| {
+        limited_entry(limit)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut p.a, "one", "pa"));
+    at(SAVE_T, || p.a.save().unwrap());
+    for k in 0..=limit {
+        at(3001 + 2 * i64::from(k), || {
+            set_notes(&mut p.b, "one", &format!("nb{k}"))
+        });
+    }
+    let stale = at(3100, || p.b.to_bytes().unwrap());
+    fs::write(&p.path, &stale).unwrap();
+    at(SAVE_T + 2, || p.a.merge_from_file()).unwrap().unwrap();
+    (p, stale)
+}
+
+/// A reload that filed the vault's own version (the file never had it) leaves the vault DIRTY, so
+/// that it is saved when the app quits: a clean vault is not saved, and the version, which was
+/// only in memory, would be gone. Quitting after the save keeps it, for every limit.
+#[test]
+fn a_reload_that_filed_a_saved_password_leaves_the_vault_dirty_and_quitting_keeps_it() {
+    for limit in [1u32, 2, 3] {
+        let (
+            Pair {
+                dir: _d,
+                path,
+                mut a,
+                ..
+            },
+            _,
+        ) = a_after_the_stale_file(limit);
+        assert!(a.is_dirty(), "limit {limit}");
+        assert!(
+            history_passwords(&a, "one").contains(&"pa".to_string()),
+            "limit {limit}"
+        );
+        at(SAVE_T + 3, || a.save().unwrap()); // what the app does with a dirty vault on quit
+        drop(a);
+        let reopened = Vault::open(&path, &creds()).unwrap();
+        assert!(
+            history_passwords(&reopened, "one").contains(&"pa".to_string()),
+            "limit {limit}: pa lost on quit: {:?}",
+            history_passwords(&reopened, "one")
+        );
+        assert!(!reopened.is_dirty());
+    }
+}
+
+/// The same with the default limits (10 versions, 6 MiB) and an entry with a 2.5 MB attachment (a
+/// scanned document): the size limit leaves room for two versions, so three stale edits do it.
+#[test]
+fn default_limits_and_a_big_attachment_keep_a_saved_password_on_quit() {
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        b: mut stale,
+    } = pair(|v| {
+        v.add_simple("one", "user", "p0");
+        let id = eid(v, "one");
+        v.add_attachment(id, "scan.pdf", &blob(7, 2_500_000))
+            .unwrap();
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+    for k in 0..3 {
+        at(3001 + 2 * k, || {
+            set_notes(&mut stale, "one", &format!("nb{k}"))
+        });
+    }
+    let bytes = at(3100, || stale.to_bytes().unwrap());
+    fs::write(&path, &bytes).unwrap();
+    at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+    assert!(a.is_dirty(), "the version is in memory only");
+    at(SAVE_T + 3, || a.save().unwrap());
+    drop(a);
+    let reopened = Vault::open(&path, &creds()).unwrap();
+    assert!(
+        history_passwords(&reopened, "one").contains(&"pa".to_string()),
+        "pa lost on quit: {:?}",
+        history_passwords(&reopened, "one")
+    );
+}
+
+/// The protection lasted one merge, once: A reloads the stale file (`pa` filed and protected); the
+/// stale writer saves once more (another entry) before A saves; A's save merges that file first,
+/// and the version is still protected: the file A writes holds it.
+#[test]
+fn a_second_change_of_the_file_before_the_save_keeps_the_protected_loser() {
+    for limit in [1u32, 2, 3] {
+        let (
+            Pair {
+                dir: _d,
+                path,
+                mut a,
+                b: mut stale,
+            },
+            _,
+        ) = a_after_the_stale_file(limit);
+        let after_reload = history_passwords(&a, "one");
+        // the stale writer saves again (another entry)
+        at(3200, || set_password(&mut stale, "two", "p1"));
+        fs::write(&path, at(3201, || stale.to_bytes().unwrap())).unwrap();
+        at(SAVE_T + 3, || set_password(&mut a, "two", "pz")); // the user edits and saves
+        at(SAVE_T + 4, || a.save().unwrap());
+        let disk = Vault::open(&path, &creds()).unwrap();
+        let hist = history_passwords(&disk, "one");
+        assert!(
+            hist.contains(&"pa".to_string()),
+            "limit {limit}: pa lost by the second merge: after the reload {after_reload:?}, file {hist:?}"
+        );
+    }
+}
+
+/// The same with a save that fails in between (the file cannot be replaced): the version stays
+/// owed, and a later save that works writes it, through one more change of the file.
+#[cfg(unix)]
+#[test]
+fn a_failed_save_keeps_the_version_owed_to_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let limit = 2;
+    let (
+        Pair {
+            dir,
+            path,
+            mut a,
+            b: mut stale,
+        },
+        _,
+    ) = a_after_the_stale_file(limit);
+    at(SAVE_T + 3, || set_password(&mut a, "two", "pz"));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o400)).unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = at(SAVE_T + 4, || a.save());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(a.is_dirty());
+    // the file changes again, then the save works
+    at(3300, || set_password(&mut stale, "two", "p2"));
+    fs::write(&path, at(3301, || stale.to_bytes().unwrap())).unwrap();
+    at(SAVE_T + 5, || a.save().unwrap());
+    let disk = Vault::open(&path, &creds()).unwrap();
+    assert!(
+        history_passwords(&disk, "one").contains(&"pa".to_string()),
+        "{:?}",
+        history_passwords(&disk, "one")
+    );
+}
+
+/// A writes the version once (limits 1, 2, 3, 10; three vaults on one file): after that one
+/// extra write, nobody writes any more, and every vault is clean. (The stale device, which never
+/// saved its own edits itself, writes them once: that is its own change, not the version.)
+#[test]
+fn a_filed_version_is_written_once_and_then_nobody_writes() {
+    for limit in [1u32, 2, 3, 10] {
+        let Pair {
+            dir: _d,
+            path,
+            mut a,
+            b: mut stale,
+        } = pair(|v| {
+            limited_entry(limit)(v);
+            v.add_simple("two", "user", "p0");
+        });
+        let mut c = Vault::open(&path, &creds()).unwrap();
+        at(2000, || set_password(&mut a, "one", "pa"));
+        at(SAVE_T, || a.save().unwrap());
+        at(SAVE_T + 1, || c.merge_from_file()).unwrap();
+        for k in 0..=limit {
+            at(3001 + 2 * i64::from(k), || {
+                set_notes(&mut stale, "one", &format!("nb{k}"))
+            });
+        }
+        let bytes = at(3100, || stale.to_bytes().unwrap());
+        fs::write(&path, &bytes).unwrap();
+        at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+        assert!(a.is_dirty(), "limit {limit}: the extra write is due");
+        at(SAVE_T + 3, || a.save().unwrap()); // the one extra write
+        assert!(
+            history_passwords(&Vault::open(&path, &creds()).unwrap(), "one")
+                .contains(&"pa".to_string())
+        );
+        let mut writes = 0;
+        for round in 0..4i64 {
+            for (name, v) in [("c", &mut c), ("stale", &mut stale), ("a", &mut a)] {
+                let _ = at(SAVE_T + 10 + round, || v.merge_from_file()).unwrap();
+                if v.is_dirty() {
+                    // (only the stale device, whose own edits were never saved by itself: its
+                    // bytes were put in the file by hand, so it is dirty, once)
+                    assert_eq!(
+                        (name, round),
+                        ("stale", 0),
+                        "limit {limit}: an unexpected write"
+                    );
+                    writes += 1;
+                    at(SAVE_T + 11 + round, || v.save().unwrap());
+                }
+            }
+        }
+        assert!(
+            writes <= 1,
+            "limit {limit}: {writes} writes after the extra one"
+        );
+        let settled = fs::read(&path).unwrap();
+        for v in [&mut c, &mut stale, &mut a] {
+            let _ = at(SAVE_T + 50, || v.merge_from_file()).unwrap();
+            assert!(!v.is_dirty(), "limit {limit}");
+        }
+        assert_eq!(fs::read(&path).unwrap(), settled, "limit {limit}");
+    }
+}
+
+/// Two vaults that both keep editing the same entry and saving, for 20 exchanges: the history
+/// does not grow without bound (a protected version is written by the next save and the limit
+/// applies again), and at the end nobody writes any more.
+#[test]
+fn owed_versions_do_not_grow_over_twenty_exchanges() {
+    let limit = 3u32;
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair(|v| {
+        limited_entry(limit)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    let mut longest = 0;
+    for round in 0..20i64 {
+        let t = 2000 + 100 * round;
+        at(t, || set_password(&mut a, "one", &format!("a{round}")));
+        // a stale edit of B: B did not merge since the last round, and edits at a later time
+        at(t + 10, || set_password(&mut b, "one", &format!("b{round}")));
+        at(t + 20, || set_notes(&mut b, "one", &format!("n{round}")));
+        for (v, dt) in [(&mut a, 30), (&mut b, 40)] {
+            at(t + dt, || {
+                let _ = v.save();
+            });
+            longest = longest.max(history_passwords(v, "one").len());
+        }
+    }
+    // settle: everyone merges and saves what is due, a few times
+    for round in 0..6i64 {
+        for v in [&mut a, &mut b] {
+            let _ = at(SAVE_T + round, || v.merge_from_file());
+            if v.is_dirty() {
+                at(SAVE_T + round, || v.save().unwrap());
+            }
+            longest = longest.max(history_passwords(v, "one").len());
+        }
+    }
+    assert!(
+        longest <= limit as usize + 3,
+        "the history grew to {longest} versions under a limit of {limit}"
+    );
+    let settled = fs::read(&path).unwrap();
+    for v in [&mut a, &mut b] {
+        let _ = at(SAVE_T + 90, || v.merge_from_file()).unwrap();
+        assert!(!v.is_dirty());
+    }
+    assert_eq!(fs::read(&path).unwrap(), settled);
+}
+
+/// A changes the password to `pa`, then back to `p0` (the site refused `pa`), and saves. A stale
+/// device changes p0 -> pb1 -> pb2 later. Limit 2. After A's reload, `p0` (A's saved current
+/// password) is the old version that stands for it in the other history, and it is protected: it
+/// is in the history, and in the file after the save.
+#[test]
+fn a_reverted_password_held_only_as_an_old_version_is_kept_by_the_union() {
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        b: mut stale,
+    } = pair(|v| {
+        limited_entry(2)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(2002, || set_password(&mut a, "one", "p0"));
+    at(SAVE_T, || a.save().unwrap());
+    at(3001, || set_password(&mut stale, "one", "pb1"));
+    at(3003, || set_password(&mut stale, "one", "pb2"));
+    let bytes = at(3100, || stale.to_bytes().unwrap());
+    fs::write(&path, &bytes).unwrap();
+    at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+    let cur = password(&a, "one");
+    let hist = history_passwords(&a, "one");
+    assert!(
+        cur == "p0" || hist.contains(&"p0".to_string()),
+        "A's saved current password p0 is neither current nor in the history: {cur:?} {hist:?}"
+    );
+    if a.is_dirty() {
+        at(SAVE_T + 3, || a.save().unwrap());
+    }
+    let disk = Vault::open(&path, &creds()).unwrap();
+    assert!(
+        password(&disk, "one") == "p0"
+            || history_passwords(&disk, "one").contains(&"p0".to_string()),
+        "{:?}",
+        history_passwords(&disk, "one")
+    );
+}
+
+/// A device whose clock is 4.6 days ahead edited an entry that a device with a normal clock did
+/// not touch. The normal one never believes the fast one's time, and keeps its own version, which
+/// the file's history holds: it has nothing to write, so it does not write (and does not make the
+/// fast device write back): no ping-pong for as long as the clock is off. The fast device's edit
+/// is in the normal device's history (the conflict), the normal device's version is in the file's
+/// history, and nothing is lost on either side. The warning about the time stays on every merge.
+#[test]
+fn a_device_with_a_fast_clock_and_a_normal_one_do_not_write_forever() {
+    const FAST: i64 = 400_000;
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair(one_entry);
+    at(FAST + 2001, || set_password(&mut b, "one", "pb"));
+    at(FAST + 9000, || b.save().unwrap());
+    let mut writes = Vec::new();
+    for round in 0..6i64 {
+        let sa = at(9001 + 10 * round, || a.merge_from_file()).unwrap();
+        if let Some(sa) = &sa {
+            assert_eq!(sa.implausible_times, 1, "round {round}: {sa:?}");
+        }
+        let a_dirty = a.is_dirty();
+        if a_dirty {
+            at(9002 + 10 * round, || a.save().unwrap());
+        }
+        at(FAST + 9001 + 10 * round, || b.merge_from_file()).unwrap();
+        let b_dirty = b.is_dirty();
+        if b_dirty {
+            at(FAST + 9002 + 10 * round, || b.save().unwrap());
+        }
+        writes.push((a_dirty, b_dirty));
+    }
+    let after_first = writes[1..].iter().filter(|(a, b)| *a || *b).count();
+    assert!(
+        writes[1..].iter().all(|(a, _)| !a),
+        "the normal device writes after the first exchange: {writes:?}"
+    );
+    assert_eq!(after_first, 0, "{writes:?}");
+    // nothing is lost: the normal device has its own version and the fast device's in its history
+    assert_eq!(password(&a, "one"), "p0");
+    assert!(history_passwords(&a, "one").contains(&"pb".to_string()));
+    // the normal device's version is in the file's history, and the file has the fast device's
+    let disk = Vault::open(&path, &creds()).unwrap();
+    assert_eq!(password(&disk, "one"), "pb");
+    assert!(history_passwords(&disk, "one").contains(&"p0".to_string()));
+    assert_eq!(password(&b, "one"), "pb");
+}
+
+/// The same when the normal device has edited the entry too (its version is not in the file's
+/// history): it writes once (its version over the unbelieved one), the fast device writes its
+/// own back once, and from the second exchange on nobody writes.
+#[test]
+fn a_fast_clock_and_a_normal_one_that_both_edited_write_a_bounded_number_of_times() {
+    const FAST: i64 = 400_000;
+    let Pair {
+        dir: _d,
+        path: _p,
+        mut a,
+        mut b,
+    } = pair(one_entry);
+    at(FAST + 2001, || set_password(&mut b, "one", "pb"));
+    at(FAST + 9000, || b.save().unwrap());
+    at(2500, || set_password(&mut a, "one", "pa"));
+    let mut writes = Vec::new();
+    for round in 0..6i64 {
+        at(9001 + 10 * round, || a.merge_from_file()).unwrap();
+        let a_dirty = a.is_dirty();
+        if a_dirty {
+            at(9002 + 10 * round, || a.save().unwrap());
+        }
+        at(FAST + 9001 + 10 * round, || b.merge_from_file()).unwrap();
+        let b_dirty = b.is_dirty();
+        if b_dirty {
+            at(FAST + 9002 + 10 * round, || b.save().unwrap());
+        }
+        writes.push((a_dirty, b_dirty));
+    }
+    assert!(
+        writes[2..].iter().all(|(a, b)| !a && !b),
+        "writes: {writes:?}"
+    );
+    // nothing is lost on either side
+    for (name, v) in [("a", &a), ("b", &b)] {
+        let mut all = history_passwords(v, "one");
+        all.push(password(v, "one"));
+        for want in ["p0", "pa", "pb"] {
+            assert!(
+                all.contains(&want.to_string()),
+                "{name} lost {want}: {all:?}"
+            );
+        }
+    }
+}
+
+/// Documented, not fixed: an entry dated T_F, which was implausible when A edited it and is
+/// plausible later, wins over A's edit once it is within a day (the version of a device that
+/// never reloaded since is the newest by its time); A's edit is in the history, not lost.
+#[test]
+fn a_far_future_version_that_becomes_plausible_wins_and_the_edit_in_between_is_in_the_history() {
+    const T_F: i64 = 200_000;
+    let bytes = base_raw(|db| {
+        let root = db.root().id();
+        let mut g = db.group_mut(root).unwrap();
+        {
+            let mut e = g.add_entry();
+            e.set_unprotected("Title", "far");
+            e.set_protected("Password", "p0");
+            e.times.last_modification = Some(time(T_F));
+        }
+        let mut e2 = g.add_entry();
+        e2.set_unprotected("Title", "two");
+        e2.set_protected("Password", "p0");
+    });
+    let Pair {
+        dir: _d,
+        path: _p,
+        mut a,
+        b: mut c,
+    } = pair_from(&bytes);
+    at(2000, || set_password(&mut a, "far", "pa"));
+    at(9000, || a.save().unwrap());
+    // days later T_F is within 24 h: C, which still holds the T_F version, edits another entry
+    at(150_000, || set_password(&mut c, "two", "pc"));
+    at(150_001, || c.save().unwrap());
+    at(150_002, || a.merge_from_file()).unwrap().unwrap();
+    assert_eq!(
+        password(&a, "far"),
+        "p0",
+        "the T_F version is the newest now"
+    );
+    assert!(
+        history_passwords(&a, "far").contains(&"pa".to_string()),
+        "A's edit is in the history: {:?}",
+        history_passwords(&a, "far")
+    );
 }
