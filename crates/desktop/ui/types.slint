@@ -154,6 +154,12 @@ export struct FormData {
     attachments-error: string,
     group-error: string,
     general-error: string,
+    /// Another program changed the entry (or took it away) while the form was open: what that
+    /// means for the form, said above it; empty when nothing happened.
+    stale: string,
+    /// The form can still be saved over the other version ("Save mine anyway"); otherwise the
+    /// only way out is to discard what was typed.
+    stale-choice: bool,
 }
 
 /// A bar over the main window: something that stays until it is dealt with.

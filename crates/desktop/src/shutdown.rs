@@ -17,9 +17,11 @@
 //!   and exits with the conventional status 128 + signal.
 //!
 //! Those cannot be stopped to ask anything, so [`now`] does the most it can without a person:
-//! the worker saves what is unsaved (never over a file that another program changed: then, and
-//! when saving does not work, the database is kept in a copy next to the file), clears the
-//! clipboard if the text on it is ours and drops the vault. [`now`] is safe to call more than once
+//! the worker saves what is unsaved (a file that another program changed is merged and written,
+//! like at any save; only when the save does not work, for instance because the folder cannot be
+//! written or the master key was changed elsewhere, is the database kept in a copy next to the
+//! file, and the file is never overwritten), clears the clipboard if the text on it is ours and
+//! drops the vault. [`now`] is safe to call more than once
 //! and from any thread. It waits for the worker for [`WAIT`], or for `SAVE_WAIT` when something is
 //! unsaved, so a stuck worker cannot keep the process from leaving for ever.
 
