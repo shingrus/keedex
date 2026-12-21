@@ -26,7 +26,7 @@ publish.workspace = true
 # version is filed in the history, deletions by their time, moves without cycles, attachments by
 # content, the history limits applied; merging in either direction gives the same result.
 # Go back to the crates.io release once upstream has these fixes.
-keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "4f8b6c82923575bb585fe3fbd22cff813242ce0d", features = ["save_kdbx4", "merge"] }
+keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "2e80461a7c727e6aec30d3704aec3bea87685fed", features = ["save_kdbx4", "merge"] }
 thiserror.workspace = true
 chrono.workspace = true
 zeroize.workspace = true

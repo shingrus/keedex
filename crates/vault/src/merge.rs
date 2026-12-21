@@ -24,25 +24,37 @@
 //!   over the limits when a merge adds nothing to it has them applied too, so that the two
 //!   sides of a merge end with the same history.
 //!
-//!   **Which entries are conflicts: the base.** The vault remembers the state of every entry
-//!   (its contents and expiry, not times, place or history) in the file it last read or wrote:
-//!   the version both sides started from. At a merge, an entry whose state in memory is still the
-//!   base's is *unchanged here*, and one whose state in the file is the base's is *unchanged in
-//!   the file*. An entry that only one side changed is no conflict: the side that changed it
-//!   wins, whatever the times say (a move, which bumps the modification time, or a clock that is
-//!   behind, does not hide an edit); nothing is filed as a loser and the history limits apply to
-//!   it as ever (so with a limit of 0 versions a clean reload leaves no version over the limit
-//!   and nothing to save). A deletion on one side of an entry that the other side did not
-//!   change wins whatever the times say; an entry that was deleted on one side and changed on
-//!   the other is judged by the times, as below. An entry that both sides changed is a conflict,
-//!   as above; so is every entry that is not in the base (added here and by the file, or a vault
-//!   with no base). An entry edited and then put back to what the base had is unchanged.
-//!   The base is built when the vault is opened, and set to the file's state by a merge, and to
-//!   the state of the bytes by a save (the bytes are read back to verify them, which gives it).
-//!   It is not kept as a second copy of the database: one digest per entry.
+//!   **The times decide who wins; the base decides only how the loser is treated.** The vault
+//!   remembers the state of every entry (its contents and expiry, not times, place or history) in
+//!   the file it last read or wrote: the version both sides started from. At a merge, an entry
+//!   whose state in memory is still the base's is *unchanged here*, and one whose state in the
+//!   file is the base's is *unchanged in the file*. The entry is always the version with the
+//!   newer modification time (with equal times and different contents the one in memory stays),
+//!   whatever the base says. When the loser's side did not change the entry since the base and
+//!   the winner is strictly newer, that is the ordinary case of another program having edited
+//!   it: no conflict is reported, the event is an update, the loser's version is put in the
+//!   history like an ordinary edit does (unless the winner's history holds it already), and it
+//!   is **not** protected: the history limits apply to it at once, so with a limit of 0
+//!   versions a clean reload leaves no version over the limit and nothing to save, and with
+//!   any other limit a stale device's later edit still leaves the version the vault saved in the
+//!   history. Every other difference is a conflict, as above, with a protected loser: both sides
+//!   changed the entry; or the side that has the newer version did not change it and the other
+//!   did, which is what a **file that is older than what the vault last read** looks like (a
+//!   stale device, a restored backup, a sync conflict resolved the wrong way round) as well as a
+//!   real edit made on a device whose clock is behind: the newer version stays, and the older
+//!   one is only filed (and reported) if the history does not hold it already, so such a file
+//!   cannot roll back an entry the vault has. An entry that is not in the base (added here and
+//!   by the file, or a vault with no base) is a conflict when the versions differ. An entry
+//!   edited and then put back to what the base had is unchanged. The base is built when the
+//!   vault is opened, and set to the file's state by a merge, and to the state of the bytes by
+//!   a save (the bytes are read back to verify them, which gives it). It is not kept as a second
+//!   copy of the database: one digest per entry.
 //!
 //! * An object on one side only stays, unless the other side's records of deletions hold it with
 //!   a deletion time not earlier than its last change or move (**a tie goes to the deletion**).
+//!   Deletions are decided by the times alone, in both directions: what the vault knows of the
+//!   base plays no part, so an older deletion (say a stale device's) does not delete an entry
+//!   that was edited or moved after it.
 //!   A group is deleted only when nothing is left in it; a group that a surviving object needs
 //!   comes back. When both sides deleted something, the earlier deletion time is kept.
 //! * The newer move decides where an object is; a move that would make a cycle is undone. What is
@@ -50,18 +62,20 @@
 //!   (reordering is not merged)**. An entry that was added to a group the other side recycled
 //!   lands in the bin with it.
 //! * Times have a resolution of one second, and the clocks of two machines may disagree: a
-//!   change that was really earlier can win (unless the base says the other side did not change
-//!   the entry), and then the loser is in the history. With equal times and different content
-//!   the version in memory stays and the one on disk is filed. **A time of the file that decides
-//!   a winner and is later than 24 hours from now is taken as now** (the modification and
-//!   location times of the current entries and groups, deletion records, the times of the
-//!   settings, custom icons; counted in [`MergeSummary::clamped_times`]): a file cannot win every
-//!   comparison for ever by a date in the year 3000. The times of history versions are never
-//!   changed.
-//! * A move bumps the modification time of an entry (as in KeePassXC). Where the base says that
-//!   the entry was only moved on that side, the other side's edit is the entry anyway (see
-//!   above); where the base does not tell (the entry is not in it), a move on one side later than
-//!   an edit on the other puts the edit in the history, not in the entry.
+//!   change that was really earlier can win, and then the loser is in the history. With equal
+//!   times and different content the version in memory stays and the one on disk is filed.
+//!   **A time of the file that is later than 24 hours from now is taken as now** (the
+//!   modification and location times of the current entries and groups, deletion records, the
+//!   times of the settings, custom icons; counted in [`MergeSummary::clamped_times`]): a file
+//!   cannot win every comparison for ever by a date in the year 3000. A time that the vault holds
+//!   just so for the same entry, group, deletion record or setting is neither counted nor taken
+//!   as now, so a file re-saved by another program without a change merges as nothing, whatever
+//!   its dates are, and a group that is newer but does not differ is not updated by every merge.
+//!   The times of history versions are never changed.
+//! * A move bumps the modification time of an entry (as in KeePassXC). A move on one side later
+//!   than an edit on the other therefore wins the entry by time, and the edit is filed in the
+//!   history as the loser of a conflict (the side that edited did change the entry); a move that
+//!   is older than the edit leaves the edit the entry, in the place the move gave it.
 //! * **Versions of an entry's history that one side trimmed by hand come back** when the other
 //!   side still has them (histories are united), and a clean vault is then dirty after a reload.
 //! * Where the database's own settings are concerned: the name, the description and the default
@@ -112,9 +126,12 @@ use crate::vault::Vault;
 /// What merging the file on disk into the vault changed. Counts and ids only: nothing secret, in
 /// `Debug` too.
 ///
-/// An entry that both sides had changed is a *conflict*: the newer version is the entry, the other
-/// one is filed in its history and stays there (see the module documentation), and its id is in
-/// [`MergeSummary::conflicts`] so that a shell can show it.
+/// An entry whose two versions differ is a *conflict* unless it is an ordinary reload: the newer
+/// version is the entry, the other one is filed in its history and stays there (see the module
+/// documentation), and its id is in [`MergeSummary::conflicts`] so that a shell can show it. It is
+/// an ordinary reload, which is no conflict, when the side that has the older version did not
+/// change the entry since the version both started from. A file older than what the vault last
+/// read cannot roll an entry back: the newer version stays.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MergeSummary {
@@ -133,7 +150,8 @@ pub struct MergeSummary {
     pub groups_updated: usize,
     pub groups_deleted: usize,
     pub groups_moved: usize,
-    /// The entries that both sides had changed (see above), in the order they were found.
+    /// The entries whose versions differed and are not an ordinary reload (see above), in the
+    /// order they were found.
     pub conflicts: Vec<EntryId>,
     /// Changes to the database's own settings (name, description, default user name, colour,
     /// history limits and the other settings that go with the time of the settings, recycle bin,
@@ -328,7 +346,8 @@ impl Vault {
         let was_dirty = self.is_dirty();
         let mut merged = self.db().clone();
         // What the vault holds as it was when it read or wrote the file, and what the file holds
-        // as it was: an entry that only one side changed since is no conflict.
+        // as it was. The times decide the winner; these decide only how the loser is treated (an
+        // entry that the loser's side did not change, to a strictly newer winner, is no conflict).
         let options = kdbx::MergeOptions::default()
             .prefer_source_settings_on_tie(!was_dirty)
             .unchanged_in_destination(self.save.base.unchanged_in(self.db()))

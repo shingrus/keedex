@@ -37,15 +37,17 @@
 //! * which group is the recycle bin is compared last, under its own name, because of a finding
 //!   (see the report of the test): deleting the bin does not give the setting a new time.
 //!
-//! **What is compared exactly, and the tolerance that remains.** The sides know the version both
-//! started from (the base), so an entry that only one side changed is that side's, whatever the
-//! times say, and no conflict is reported for it: a conflict is reported only for an entry whose
-//! contents both sides changed (a move or an undone edit is no change; a history cut by hand is
-//! none either), and the side that saved first and picks the file up never finds one. The
-//! histories are then the same everywhere, limits or not, with these exceptions, which are all of
-//! the tolerance:
+//! **What is compared exactly, and the tolerance that remains.** The times decide which version
+//! of an entry is the entry; the sides know the version both started from (the base), and that
+//! decides only how the loser is treated. No conflict is reported for an entry whose loser side
+//! did not change it since the base when the winner is strictly newer (checked, with the loser
+//! worked out from the two sides' own times and contents); every other difference is a conflict
+//! with a protected loser (the "protected" set below: both sides changed the contents, or the
+//! newer side did not and the older did, as with a move that bumped the time), and the side that
+//! saved first and picks the file up never finds one. The histories are then the same
+//! everywhere, limits or not, with these exceptions, which are all of the tolerance:
 //!
-//! * **An entry whose contents both sides changed (the "both" entries).** The merge that files
+//! * **An entry with a protected loser (the "both" entries).** The merge that files
 //!   the loser does not trim it (so the file it writes holds it, over the limit if the limit
 //!   leaves no room: with a limit of 0 versions nothing else is ever over, and nothing outside
 //!   these entries; checked), and the side that picks the file up afterwards applies the limit
@@ -72,6 +74,10 @@
 //! `KEEDEX_FUZZ_NO_GROUP_DELETE=1` leaves out the operations that delete groups: another finding
 //! (a group that one side deleted while the other moved an entry into it) fails many seeds and
 //! hides what else there is.
+//!
+//! The second test of the file, `an_older_copy_of_the_file_loses_nothing_for_every_seed`, adds a
+//! third kind of writer that drops an older copy of the file on the path without merging; see
+//! "older copies of the file" below for what it checks.
 //!
 //! A failing seed is printed with the log of its operations and reproduces alone:
 //! `KEEDEX_FUZZ_START=<seed> KEEDEX_FUZZ_SEEDS=1`. `KEEDEX_FUZZ_SEEDS` (default 60),
@@ -1123,6 +1129,29 @@ fn run_order(
             .cloned()
             .collect();
     }
+    // The entries whose two current versions differ and that the merging save does not treat as
+    // an ordinary reload (rule B): the times say which side wins (the newer one; when they are
+    // equal the destination's stays), and the loser is a plain update, with no conflict and no
+    // protection, only when its side did not change the entry since the base and the winner is
+    // strictly newer. Every other difference is a conflict, whose loser is filed and protected
+    // from the limits of that merge.
+    let protected_loser: BTreeSet<String> = snap_own[0]
+        .entries
+        .iter()
+        .filter_map(|(uid, a)| snap_own[1].entries.get(uid).map(|b| (uid, a, b)))
+        .filter(|(uid, a, b)| {
+            if a.content == b.content {
+                return false;
+            }
+            let loser = match a.modified.cmp(&b.modified) {
+                std::cmp::Ordering::Less => Some(0),
+                std::cmp::Ordering::Greater => Some(1),
+                std::cmp::Ordering::Equal => None,
+            };
+            !loser.is_some_and(|x| !model.content_changed[x].contains(*uid))
+        })
+        .map(|(uid, _, _)| uid.clone())
+        .collect();
     let dirty_own = [sides[0].vault.is_dirty(), sides[1].vault.is_dirty()];
     run.log.push(format!(
         "before the saves: dirty {dirty_own:?}, A has {} entries, B has {}",
@@ -1171,9 +1200,9 @@ fn run_order(
             ),
         );
     }
-    // A conflict is an entry that both sides changed (their contents: a move, or a history cut
-    // by hand, is no change that the other side's edit has to lose to or be filed against), and
-    // only such an entry: the vault knows the file it started from.
+    // A conflict is an entry whose two versions differ and that is not an ordinary reload: no
+    // conflict is reported for an entry whose loser side did not change it since the base and
+    // whose winner is newer (the times decide the winner, the base only the loser's treatment).
     if let Some(summary) = &merged {
         for id in &summary.conflicts {
             let Some(uid) = model.uids.get(id) else {
@@ -1182,12 +1211,14 @@ fn run_order(
                     &format!("a conflict on {id}, an entry nobody made"),
                 );
             };
-            if !(model.content_changed[0].contains(uid) && model.content_changed[1].contains(uid)) {
+            if !protected_loser.contains(uid) {
                 run.fail(
                     "conflict",
                     &format!(
-                        "{uid} is a conflict, but the contents were changed by A: {}, by B: {}",
+                        "{uid} is a conflict, but the loser's side did not change it and the winner is newer (A modified {:?}, changed {}; B modified {:?}, changed {})",
+                        snap_own[0].entries.get(uid).map(|e| e.modified),
                         model.content_changed[0].contains(uid),
+                        snap_own[1].entries.get(uid).map(|e| e.modified),
                         model.content_changed[1].contains(uid)
                     ),
                 );
@@ -1322,6 +1353,7 @@ fn run_order(
     let own_conflicts: BTreeSet<String> = model.content_changed[0]
         .intersection(&model.content_changed[1])
         .cloned()
+        .chain(protected_loser.iter().cloned())
         .collect();
     // The entries whose histories are only compared loosely: those, and with a limit on the
     // history the ones that both sides touched in any way (an edit put back, a move, a history cut
@@ -1881,6 +1913,520 @@ fn merging_converges_and_loses_nothing_for_every_seed() {
         start + seeds,
         failures.len(),
         began.elapsed()
+    );
+    for (class, seeds) in &classes {
+        eprintln!(
+            "  {class}: {} seeds, the first {:?}",
+            seeds.len(),
+            seeds.iter().take(10).collect::<Vec<_>>()
+        );
+    }
+    if let Some((seed, message)) = failures.first() {
+        panic!(
+            "{} of {seeds} seeds failed; the first, seed {seed}:\n{message}",
+            failures.len()
+        );
+    }
+}
+
+// ---- older copies of the file -------------------------------------------------------------------
+//
+// A third kind of writer. Two vaults, A (even seconds) and B (odd ones), edit and save properly:
+// `save` merges the file when it changed. The third writer, C, holds an OLDER copy of the file (one
+// taken earlier in the same run, at the start of it or at any later save), makes edits of its own
+// at a time that is pinned before the newest edit of the run or after it, and drops its bytes on
+// the path without merging: a sync client resolving a conflict, a restored backup, a device that
+// never saw the newest save.
+//
+// The hard check, made after every merge a proper writer does (`save` that merged and
+// `merge_from_file`), on the vault and on the file that a save wrote: **a version that the vault
+// held before the merge, its current content or one in its history, is the entry's current
+// content or in its history after it.** A content that some writer saved and that nobody replaced
+// by a later edit of the entry is such a version for every vault that read it; the copy that
+// replaced the file does not unsave it.
+//
+// The exceptions are exactly these:
+//
+// * the entry is gone, which needs a deletion (an entry that was deleted by anyone, at a second
+//   that is not earlier than the second the vault last modified the entry at: an older deletion,
+//   say one by C, does not delete an entry a later edit has touched);
+// * the history limit of the database is smaller than the number of versions involved: with a
+//   limit of `n` versions, an entry is checked only when the versions it ever had, over the whole
+//   run (the current ones and the histories of every vault and every copy, a version that is the
+//   entry in one place and in a history in another counted once, but its second copy in the
+//   history takes a place in the history all the same), are at most `n` in number: then all of
+//   them fit at once, even if the entry is one of them and the loser of a conflict (which a
+//   merge protects from its limits, at the cost of the older versions it trims to make room, or
+//   of a newer one: the protected version takes its room whatever its time) another. With a size limit on the history nothing is checked (which versions fit is
+//   not for the test to say). So the check bites with no limit, and with a limit for the
+//   entries that were edited rarely.
+//
+// And, once the writers have settled (each saves and picks the file up until nothing changes),
+// all three agree on what every entry is, whatever its history.
+
+const STALE_STEPS: usize = 14;
+
+/// Every version an entry had in any vault or copy of the run, as (second, content): the current
+/// ones and those of the histories alike, a version that is the entry in one place and in a
+/// history in another counted once.
+type Seen = BTreeMap<String, BTreeSet<(Option<i64>, String)>>;
+
+fn note_seen(seen: &mut Seen, snap: &Snapshot) {
+    for (uid, e) in &snap.entries {
+        let versions = seen.entry(uid.clone()).or_default();
+        versions.insert((e.modified, show(&e.content)));
+        versions.extend(e.history.iter().map(|(m, c)| (*m, show(c))));
+    }
+}
+
+fn uids_of(vault: &Vault) -> BTreeSet<String> {
+    entry_ids(vault)
+        .into_iter()
+        .filter_map(|id| {
+            content_now(vault, id)
+                .ok()
+                .and_then(|(_, _, c)| uid_of(&c).map(str::to_owned))
+        })
+        .collect()
+}
+
+/// One random edit for the older-copies test: only operations that change an entry or remove it
+/// (and add one), each with its own second `t`. Returns the description and the uids it removed.
+fn stale_op(
+    vault: &mut Vault,
+    rng: &mut Rng,
+    t: i64,
+    tag: char,
+    counter: &mut u32,
+    data: &[Vec<u8>],
+) -> (String, BTreeSet<String>) {
+    let before = uids_of(vault);
+    let entries = entry_ids(vault);
+    let groups = group_ids(vault);
+    let gid = groups[rng.below(groups.len())];
+    let op = if entries.is_empty() {
+        0
+    } else {
+        rng.below(100)
+    };
+    let id = if entries.is_empty() {
+        None
+    } else {
+        Some(entries[rng.below(entries.len())])
+    };
+    let desc = match (op, id) {
+        (0..=9, _) | (_, None) => {
+            let uid = format!("{tag}s{counter}");
+            *counter += 1;
+            let r = vault.add_entry(
+                gid,
+                NewEntry::new(format!("T{t}"))
+                    .with_user_name("user")
+                    .with_password(format!("P{t}"))
+                    .with_field(NewField::new("uid", uid.clone(), false)),
+            );
+            format!("add_entry({uid}) -> {}", r.is_ok())
+        }
+        (10..=44, Some(id)) => {
+            let changes = match rng.below(3) {
+                0 => EntryChanges::new().with_title(format!("T{t}")),
+                1 => EntryChanges::new().with_notes(format!("N{t}")),
+                _ => EntryChanges::new().with_password(format!("P{t}")),
+            };
+            format!(
+                "update_entry({id}) -> {:?}",
+                vault.update_entry(id, changes)
+            )
+        }
+        (45..=54, Some(id)) => format!(
+            "set_field({id}) -> {:?}",
+            vault.update_entry(
+                id,
+                EntryChanges::new().set_field(NewField::new("f1", format!("V{t}"), false))
+            )
+        ),
+        (55..=64, Some(id)) => {
+            let d = rng.pick(data).clone();
+            let name = *rng.pick(&NAMES);
+            format!(
+                "add_attachment({id}, {name}) -> {:?}",
+                vault.add_attachment(id, name, &d)
+            )
+        }
+        (65..=76, Some(id)) => format!("move_entry({id}) -> {:?}", vault.move_entry(id, gid)),
+        (77..=88, Some(id)) => format!(
+            "delete_entry_permanently({id}) -> {:?}",
+            vault.delete_entry_permanently(id)
+        ),
+        (_, Some(id)) => format!("clear_history({id}) -> {:?}", vault.clear_history(id)),
+    };
+    let after = uids_of(vault);
+    (
+        format!("{tag}@{t}: {desc}"),
+        before.difference(&after).cloned().collect(),
+    )
+}
+
+/// The versions of an entry in a snapshot: its current content and its history.
+fn versions_of(e: &EntrySnap) -> Vec<(Option<i64>, &Content)> {
+    let mut all = vec![(e.modified, &e.content)];
+    all.extend(e.history.iter().map(|(m, c)| (*m, c)));
+    all
+}
+
+/// The hard check: nothing a vault held is lost by a merge (see above).
+fn check_nothing_lost(
+    run: &Run,
+    what: &str,
+    before: &Snapshot,
+    after: &Snapshot,
+    seen: &Seen,
+    deleted_at: &BTreeMap<String, i64>,
+    limits: &HistoryLimits,
+) {
+    if limits.max_size_bytes.is_some() {
+        return;
+    }
+    for (uid, entry) in &before.entries {
+        let Some(now) = after.entries.get(uid) else {
+            let legitimately = deleted_at
+                .get(uid)
+                .is_some_and(|t| entry.modified.is_none_or(|m| *t >= m));
+            if !legitimately {
+                run.fail(
+                    "stale-entry-lost",
+                    &format!(
+                        "{what}: entry {uid} (modified {:?}) is gone after the merge, and no deletion at or after that second is known (deletions: {:?})",
+                        entry.modified,
+                        deleted_at.get(uid)
+                    ),
+                );
+            }
+            continue;
+        };
+        let kept = versions_of(now);
+        for (modified, content) in versions_of(entry) {
+            if kept.iter().any(|(_, c)| *c == content) {
+                continue;
+            }
+            if let Some(n) = limits.max_items {
+                let involved = seen.get(uid).map_or(0, BTreeSet::len);
+                if involved > n as usize {
+                    continue;
+                }
+            }
+            run.fail(
+                "stale-version-lost",
+                &(format!(
+                    "{what}: the version of {uid} modified at {modified:?} was held before the merge and is neither the entry nor in its history after it (limits {limits:?})\n  the version: {}\n  now: {:?}: {}\n  history: {:?}",
+                    show(content),
+                    now.modified,
+                    show(&now.content),
+                    now.history.iter().map(|(m, c)| format!("{m:?} {}", show(c))).collect::<Vec<_>>()
+                )
+                    + &format!(
+                        "\n  before: {:?}: {}\n  history: {:?}\n  seen: {:?}",
+                        entry.modified,
+                        show(&entry.content),
+                        entry.history.iter().map(|(m, c)| format!("{m:?} {}", show(c))).collect::<Vec<_>>(),
+                        seen.get(uid)
+                    )),
+            );
+        }
+    }
+}
+
+fn run_stale_seed(seed: u64, max_ops: usize) {
+    let data = contents();
+    kdbx::set_test_clock(None);
+    let mut rng = Rng(seed ^ 0x57A1_E000_0000_0000);
+    // Half of the seeds have no limit on the history: that is where the check bites.
+    let want_unlimited = rng.below(2) == 0;
+    let base = loop {
+        let candidate = build_base(&mut rng, &data);
+        if !want_unlimited || candidate.limits == HistoryLimits::unlimited() {
+            break candidate;
+        }
+    };
+    let mut run = Run {
+        seed,
+        order: "older copies",
+        log: vec![format!("limits {:?}", base.limits)],
+    };
+    let dir = TempDir::new(seed + 0x5_0000_0000);
+    let path = dir.0.join("db.kdbx");
+    fs::write(&path, &base.bytes).unwrap();
+    let open = || {
+        expect(
+            &Run {
+                seed,
+                order: "older copies",
+                log: Vec::new(),
+            },
+            "setup",
+            "open",
+            Vault::open(&path, &creds()),
+        )
+    };
+    let mut writers = [open(), open()];
+    let mut counters = [0u32; 3];
+    let mut copies: Vec<Vec<u8>> = vec![base.bytes.clone()];
+    let mut used: BTreeSet<i64> = BTreeSet::new();
+    let mut last_t = OPS_T;
+    let mut seen = Seen::new();
+    let mut deleted_at: BTreeMap<String, i64> = BTreeMap::new();
+    let snapshot = |run: &Run, vault: &Vault| match Snapshot::of(vault) {
+        Ok(s) => s,
+        Err(e) => run.fail("snapshot", &e),
+    };
+    note_seen(&mut seen, &snapshot(&run, &writers[0]));
+
+    let next_t = |parity: i64, used: &mut BTreeSet<i64>, last_t: &mut i64| {
+        let mut t = *last_t + 1;
+        while t % 2 != parity || used.contains(&t) {
+            t += 1;
+        }
+        used.insert(t);
+        *last_t = t;
+        t
+    };
+
+    let steps = 3 + rng.below(STALE_STEPS - 2);
+    for step in 0..steps {
+        let choice = rng.below(10);
+        if choice <= 5 {
+            // a proper writer: some edits, then a merging save or a pick-up
+            let w = rng.below(2);
+            let tag = if w == 0 { 'A' } else { 'B' };
+            for _ in 0..rng.below(max_ops / 2 + 1) {
+                let t = next_t(w as i64, &mut used, &mut last_t);
+                kdbx::set_test_clock(Some(t));
+                let (line, removed) =
+                    stale_op(&mut writers[w], &mut rng, t, tag, &mut counters[w], &data);
+                run.log.push(line);
+                for uid in removed {
+                    let slot = deleted_at.entry(uid).or_insert(t);
+                    *slot = (*slot).max(t);
+                }
+            }
+            note_seen(&mut seen, &snapshot(&run, &writers[w]));
+            let before = snapshot(&run, &writers[w]);
+            last_t += 1;
+            kdbx::set_test_clock(Some(last_t));
+            let action = rng.below(3);
+            let mut merged = false;
+            if action != 0 {
+                let r = expect(
+                    &run,
+                    "merge",
+                    "merge_from_file",
+                    writers[w].merge_from_file(),
+                );
+                merged |= r.is_some();
+                run.log
+                    .push(format!("step {step}: {tag} merge_from_file -> {r:?}"));
+            }
+            let mut wrote = false;
+            if action != 1 {
+                let r = expect(&run, "save", "save", writers[w].save());
+                merged |= writers[w].last_merge().is_some() && r == SaveOutcome::Saved;
+                wrote = r == SaveOutcome::Saved;
+                run.log.push(format!("step {step}: {tag} save -> {r:?}"));
+            }
+            let after = snapshot(&run, &writers[w]);
+            note_seen(&mut seen, &after);
+            if merged || action == 2 {
+                check_nothing_lost(
+                    &run,
+                    &format!("step {step}: {tag}'s vault"),
+                    &before,
+                    &after,
+                    &seen,
+                    &deleted_at,
+                    &base.limits,
+                );
+            }
+            if wrote {
+                let file = fs::read(&path).unwrap();
+                let on_disk = snapshot(
+                    &run,
+                    &expect(
+                        &run,
+                        "reopen",
+                        "the file",
+                        Vault::from_bytes(&file, &creds()),
+                    ),
+                );
+                note_seen(&mut seen, &on_disk);
+                check_nothing_lost(
+                    &run,
+                    &format!("step {step}: the file {tag} saved"),
+                    &before,
+                    &on_disk,
+                    &seen,
+                    &deleted_at,
+                    &base.limits,
+                );
+                copies.push(file);
+            }
+        } else if choice <= 7 {
+            let file = fs::read(&path).unwrap();
+            run.log
+                .push(format!("step {step}: a copy of the file is taken"));
+            copies.push(file);
+        } else {
+            // the older copy replaces the file, with edits of its own at pinned seconds
+            let k = rng.below(copies.len());
+            let mut c = expect(
+                &run,
+                "setup",
+                "open a copy",
+                Vault::from_bytes(&copies[k], &creds()),
+            );
+            let later = rng.below(2) == 0;
+            run.log.push(format!(
+                "step {step}: C holds copy {k} of {}, its edits are {}",
+                copies.len(),
+                if later {
+                    "after the newest edit"
+                } else {
+                    "before the newest edit"
+                }
+            ));
+            let before_c = snapshot(&run, &c);
+            note_seen(&mut seen, &before_c);
+            for _ in 0..rng.below(4) {
+                let t = if later {
+                    let mut t = last_t + 1 + rng.below(6) as i64;
+                    while used.contains(&t) {
+                        t += 1;
+                    }
+                    used.insert(t);
+                    t
+                } else {
+                    let free: Vec<i64> = (OPS_T..last_t).filter(|t| !used.contains(t)).collect();
+                    if free.is_empty() {
+                        continue;
+                    }
+                    let t = *rng.pick(&free);
+                    used.insert(t);
+                    t
+                };
+                kdbx::set_test_clock(Some(t));
+                let (line, removed) = stale_op(&mut c, &mut rng, t, 'C', &mut counters[2], &data);
+                run.log.push(line);
+                for uid in removed {
+                    let slot = deleted_at.entry(uid).or_insert(t);
+                    *slot = (*slot).max(t);
+                }
+            }
+            if later {
+                // the proper writers' later edits go after C's
+                last_t = used.iter().next_back().copied().unwrap_or(last_t);
+            }
+            note_seen(&mut seen, &snapshot(&run, &c));
+            kdbx::set_test_clock(Some(last_t + 1));
+            let bytes = expect(&run, "stale", "to_bytes", c.to_bytes());
+            fs::write(&path, &bytes).unwrap();
+        }
+    }
+
+    // everybody settles: save (merging) and pick up, until nothing changes
+    for round in 0..6 {
+        let mut acted = false;
+        for (w, writer) in writers.iter_mut().enumerate() {
+            last_t += 2;
+            kdbx::set_test_clock(Some(last_t));
+            let before = snapshot(&run, &*writer);
+            let m = expect(&run, "settle", "merge_from_file", writer.merge_from_file());
+            let r = expect(&run, "settle", "save", writer.save());
+            acted |= m.is_some() || r == SaveOutcome::Saved;
+            let after = snapshot(&run, &*writer);
+            note_seen(&mut seen, &after);
+            check_nothing_lost(
+                &run,
+                &format!("settling, round {round}, writer {w}"),
+                &before,
+                &after,
+                &seen,
+                &deleted_at,
+                &base.limits,
+            );
+        }
+        if !acted {
+            break;
+        }
+        if round == 5 {
+            run.fail("settle", "the writers do not settle in six rounds");
+        }
+    }
+    let on_disk = snapshot(&run, &open());
+    let [a, b] = [snapshot(&run, &writers[0]), snapshot(&run, &writers[1])];
+    for (name, s) in [("A", &a), ("B", &b)] {
+        let (mine, file) = (
+            s.without_bin()
+                .without_history_of(&s.entries.keys().cloned().collect()),
+            on_disk
+                .without_bin()
+                .without_history_of(&on_disk.entries.keys().cloned().collect()),
+        );
+        if mine != file {
+            run.fail(
+                "stale-converge",
+                &format!(
+                    "{name} differs from the file after settling:\n  {}",
+                    mine.diff(&file)
+                ),
+            );
+        }
+    }
+    kdbx::set_test_clock(None);
+}
+
+#[test]
+fn an_older_copy_of_the_file_loses_nothing_for_every_seed() {
+    let seeds = env("KEEDEX_FUZZ_SEEDS", 60);
+    let start = env("KEEDEX_FUZZ_START", 0);
+    let max_ops = usize::try_from(env("KEEDEX_FUZZ_STEPS", 12)).unwrap();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    template();
+    let failures = std::sync::Mutex::new(Vec::<(u64, String)>::new());
+    std::thread::scope(|scope| {
+        for worker in 0..threads {
+            let failures = &failures;
+            scope.spawn(move || {
+                let mut seed = start + worker as u64;
+                while seed < start + seeds {
+                    if let Err(panic) = std::panic::catch_unwind(|| run_stale_seed(seed, max_ops)) {
+                        let message = panic
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                            .unwrap_or_default();
+                        failures.lock().unwrap().push((seed, message));
+                    }
+                    kdbx::set_test_clock(None);
+                    seed += threads as u64;
+                }
+            });
+        }
+    });
+    let mut failures = failures.into_inner().unwrap();
+    failures.sort();
+    let mut classes: BTreeMap<String, Vec<u64>> = BTreeMap::new();
+    for (seed, message) in &failures {
+        let class = message
+            .split(']')
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('[')
+            .to_owned();
+        classes.entry(class).or_default().push(*seed);
+    }
+    eprintln!(
+        "older copies, seeds {start}..{}: {} failed",
+        start + seeds,
+        failures.len()
     );
     for (class, seeds) in &classes {
         eprintln!(

@@ -87,19 +87,26 @@
 //!   versions or a size limit it alone exceeds, the history is over the limit after it). From
 //!   then on the history limit applies to it like to any version: the next edit of the entry or
 //!   a later merge may remove it. The vault also remembers the state of every entry in the file
-//!   it read or wrote last (the base): **an entry that only one side changed since is no
-//!   conflict**, the side that changed it wins whatever the times say, and nothing is filed.
+//!   it read or wrote last (the base). **The times always decide which version is the entry; the
+//!   base decides only how the loser is treated.** When the loser's side did not change the entry
+//!   since the base and the winner is strictly newer (another program edited it, the vault only
+//!   reloads), there is no conflict: the loser is put in the history like an ordinary edit
+//!   puts it, not protected, so with a history limit of 0 it is not kept, and with another limit
+//!   a stale device's later edit still leaves the version the vault saved in the history. **A
+//!   file that is older than what the vault last read cannot roll an entry back**: the newer
+//!   version stays, and the older is filed (and reported) only if the history does not hold it.
 //! * **Times have a resolution of one second, and clocks differ.** An edit made a second apart on
 //!   two machines, or on a machine whose clock is wrong, can make the earlier change win. The
 //!   other one is then in the history (see above). With equal times and different content, the
 //!   vault's version stays and the file's is filed. A time of the file more than 24 hours in the
 //!   future is taken as now ([`MergeSummary::clamped_times`]).
-//! * A move bumps the modification time of an entry (as in KeePassXC): an entry that was only
-//!   moved on one side takes the other side's edit all the same (the base tells); where the base
-//!   does not tell, a move later than an edit on the other side puts the edit in the history.
+//! * A move bumps the modification time of an entry (as in KeePassXC): a move later than an edit
+//!   on the other side wins by time and puts the edit in the history (a conflict); a move older
+//!   than the edit leaves the edit the entry, in the place the move gave it.
 //! * Objects only one side has stay, unless the other side's records of deletions say they were
-//!   deleted after their last change or move (a tie goes to the deletion). Groups go only when
-//!   empty.
+//!   deleted after their last change or move (a tie goes to the deletion): by the times alone,
+//!   in both directions, so a stale device's older deletion does not delete an edited entry.
+//!   Groups go only when empty.
 //! * **The master key is never merged** (the credentials stay the vault's own), but the **key
 //!   derivation, the cipher and the compression of the file are adopted**, always: this vault
 //!   has no way to change them, so the other program's choice stands. The settings without a
@@ -348,8 +355,8 @@ impl Fingerprint {
 }
 
 /// The state of every entry in the file the vault read or wrote last: what a merge needs to tell
-/// the entries the vault has not changed since (and those that file has not) from the ones both
-/// sides changed. Digests of the entries, which are a function of their contents: `Debug` shows
+/// the entries the vault has not changed since (and those that file has not) from the ones that
+/// are changed, which decides how the version that loses by the times is treated. Digests of the entries, which are a function of their contents: `Debug` shows
 /// the number only.
 #[derive(Clone, Default)]
 pub(crate) struct BaseDigests(HashMap<kdbx::db::EntryId, [u8; 32]>);
