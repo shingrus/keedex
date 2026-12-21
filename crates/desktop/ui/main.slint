@@ -20,6 +20,7 @@ export enum Screen {
 
 export component MainWindow inherits Window {
     title: "Keedex";
+    icon: @image-url("icons/keedex-mark.svg");
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
     // step, size and position and these limits together; the limits here say the same thing, so

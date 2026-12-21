@@ -292,14 +292,13 @@ export component LinkText inherits Rectangle {
     }
 }
 
-/// The Keedex mark: a rounded square with a keyhole cut out of it, drawn in the accent colour (a
-/// placeholder until there is a real logo).
+/// The Keedex mark: the project's icon (`icons/keedex-mark.svg`, the same as `site/favicon.svg`),
+/// shown as it is. Its dark square has a grey outline, which keeps it visible on a dark window.
 export component AppMark inherits Image {
     in property <length> size: 28px;
     source: @image-url("icons/keedex-mark.svg");
     width: size;
     height: size;
-    colorize: Theme.accent;
     accessible-role: image;
     accessible-label: "Keedex";
 }
