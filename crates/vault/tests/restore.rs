@@ -183,7 +183,12 @@ fn reload_replaces_the_memory_with_the_file_and_drops_unsaved_changes() {
         .update_entry(id, EntryChanges::new().with_title("From elsewhere"))
         .unwrap();
     other.save().unwrap();
+    // A save merges the changed file; with merging off it refuses (the old behaviour, kept for
+    // callers that do not want a merge), and a reload is what takes the file as it is.
+    let options = vault.save_options().clone();
+    vault.set_save_options(options.clone().with_merge(false));
     assert!(matches!(vault.save(), Err(Error::FileChanged)));
+    vault.set_save_options(options);
 
     vault.reload().unwrap();
     assert!(!vault.is_dirty());

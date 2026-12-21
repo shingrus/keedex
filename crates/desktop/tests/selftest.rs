@@ -133,8 +133,8 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     );
     // The other changes of the scenario.
     assert!(
-        by_title("Mailbox 1 (edited)").is_some(),
-        "overwrite kept this version"
+        by_title("Mailbox 1 (edited)").is_some() && by_title("External one").is_some(),
+        "the save merged the other program's file and kept this version"
     );
     // The steps that need a folder that cannot be written say whether they could run (not as root).
     if log.contains("selftest: read-only steps ran") {
@@ -152,15 +152,22 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
             by_title("Mailbox 3 (unsaved)").is_none() && by_title("Mailbox 4 (kept)").is_none()
         );
     }
+    // Changed here and in another program: the newer is the entry, the other is in its history.
+    let mine = by_title("Mailbox 2 (mine)").expect("the newer version of the conflict");
+    assert!(by_title("Mailbox 2").is_none() && by_title("Mailbox 2 (theirs)").is_none());
     assert!(
-        by_title("Mailbox 2").is_some() && by_title("LOST").is_none(),
-        "reload dropped it"
+        saved
+            .entry(mine.id)
+            .unwrap()
+            .history
+            .iter()
+            .any(|h| h.title == "Mailbox 2 (theirs)"),
+        "the version that lost is in the history"
     );
-    assert!(
-        by_title("External one").is_none(),
-        "overwrite replaced the other program's file"
-    );
-    assert!(by_title("External two").is_some() && by_title("External three").is_some());
+    // Changed or deleted by another program while nothing was unsaved: merged without a question.
+    assert!(by_title("Mailbox 7 (elsewhere)").is_some() && by_title("Mailbox 8").is_none());
+    // The master key was changed and put back: nothing of this side was lost.
+    assert!(by_title("Mailbox 9 (kept)").is_some() && by_title("Mailbox 10 (after)").is_some());
     assert!(
         !all.iter().any(|e| e.title.starts_with("A very long")),
         "deleted for good"
@@ -189,8 +196,8 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     assert!(!kind.protected && token.protected);
     assert_eq!(
         all.len(),
-        60 + 4,
-        "the 60, the two new entries and the two external ones"
+        60 + 2 + 1 - 1,
+        "the 60, the two new entries, the external one, and one that was deleted elsewhere"
     );
     if let Some(bin) = saved.recycle_bin() {
         assert!(
