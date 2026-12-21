@@ -5,6 +5,13 @@
 //! about the vault's content: the counts, the lists, the search and every secret come from the
 //! worker, which owns the vault. What this file does decide is presentation: which screen is
 //! shown, the words of the empty states, the sidebar rows built from what the worker reports.
+//!
+//! What this does not (yet) do: Slint's own strings are not wiped. The password a person types is
+//! held by the text field as a Slint string until the field is cleared; it is copied into a wiped
+//! buffer at once when sent to the worker (see `unlock`), and the field is emptied after, but the
+//! freed Slint buffers are not zeroed. A revealed secret likewise sits in a Slint string for the
+//! seconds it is shown. Nothing blocking runs here: the file system and the system's "open"
+//! are asked on helper threads that post their answer back.
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -18,6 +25,7 @@ use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
 use crate::clipboard;
+use crate::panel::Panel;
 use crate::present;
 use crate::recent::{self, Recents};
 use crate::worker::{
@@ -29,24 +37,28 @@ use crate::{
     rows::{self, EntryRows},
 };
 
-/// How long a revealed password or field stays on screen without the user doing anything.
-pub const REVEAL_FOR: Duration = Duration::from_secs(15);
 /// How long a notice ("Copied") stays.
 const TOAST_FOR: Duration = Duration::from_secs(3);
 
-/// How long a notice stays: `KEEDEX_DESKTOP_TOAST_SECS` makes it longer for the self-test, which
-/// takes its snapshots slowly.
+/// How long a notice stays. A self-test build lets `KEEDEX_DESKTOP_TOAST_SECS` make it longer,
+/// because the self-test takes its snapshots slowly.
 fn toast_for() -> Duration {
-    std::env::var("KEEDEX_DESKTOP_TOAST_SECS")
+    #[cfg(feature = "selftest")]
+    if let Some(secs) = std::env::var("KEEDEX_DESKTOP_TOAST_SECS")
         .ok()
         .and_then(|s| s.parse().ok())
-        .map_or(TOAST_FOR, Duration::from_secs)
+    {
+        return Duration::from_secs(secs);
+    }
+    TOAST_FOR
 }
 /// How often the file on disk is looked at while a database is open.
 const FILE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
-/// What a shell test can watch for: one value per event the UI has applied.
+/// What a shell test can watch for: one value per event the UI has applied. Only a build with the
+/// `selftest` feature has an observer to receive them.
 #[derive(Debug, Clone)]
+#[cfg_attr(not(feature = "selftest"), allow(dead_code))]
 pub enum Observed {
     Unlocked {
         /// The worker's time to read, derive the key and decrypt.
@@ -71,7 +83,7 @@ pub enum Observed {
 
 type Observer = Box<dyn FnMut(Observed)>;
 
-enum Phase {
+pub(crate) enum Phase {
     /// No database is open (first run, unlock screen, create screen).
     Closed,
     /// An unlock or a create is running on the worker.
@@ -80,6 +92,24 @@ enum Phase {
         cancel: Arc<AtomicBool>,
     },
     Open,
+}
+
+/// Whether an answer of the worker still belongs on the screen shown now. Answers that arrive
+/// after the screen changed (locked, cancelled, another database) are dropped; the ones that
+/// carry their own check (`Unlocked`, `UnlockFailed` by attempt number) and the ones that matter
+/// on any screen (the clipboard, a lock) are let through.
+pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
+    match event {
+        Event::Unlocked(_) | Event::UnlockFailed { .. } => true,
+        Event::ClipboardCleared(_) | Event::Locked => true,
+        Event::List(_)
+        | Event::Detail(_)
+        | Event::Revealed { .. }
+        | Event::Code(_)
+        | Event::Copied { .. }
+        | Event::CopyFailed(_)
+        | Event::FileState(_) => matches!(phase, Phase::Open),
+    }
 }
 
 /// What a sidebar row selects.
@@ -117,8 +147,6 @@ struct Browsing {
     everywhere: bool,
     lines: Vec<SideLine>,
     detail_fields: Vec<DetailField>,
-    /// What is shown revealed right now.
-    revealed: Vec<Field>,
     file_name: String,
 }
 
@@ -133,12 +161,15 @@ pub struct App {
     /// The database the unlock screen is for.
     path: RefCell<Option<PathBuf>>,
     /// The database the app was started with, if any.
+    #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     launch_path: RefCell<Option<PathBuf>>,
     key_file: RefCell<Option<PathBuf>>,
     pending_kdf: Cell<Option<KdfRequest>>,
     recents: RefCell<Recents>,
     browsing: RefCell<Browsing>,
-    selected: Cell<Option<EntryId>>,
+    /// Which entry is chosen and which one the panel shows, and what is revealed on it.
+    panel: RefCell<Panel>,
+    #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     observer: RefCell<Option<Observer>>,
     reveal_timer: Timer,
     toast_timer: Timer,
@@ -186,10 +217,7 @@ impl App {
                 });
             });
         }));
-        let recents = recent::config_dir().map_or_else(
-            || Recents::load(std::env::temp_dir().join("keedex-no-config")),
-            Recents::load,
-        );
+        crate::shutdown::register(worker.clone());
         let rows = Rc::new(EntryRows::default());
         let side = Rc::new(VecModel::default());
         let recents_model = Rc::new(VecModel::default());
@@ -205,9 +233,11 @@ impl App {
             launch_path: RefCell::new(path.clone()),
             key_file: RefCell::new(None),
             pending_kdf: Cell::new(None),
-            recents: RefCell::new(recents),
+            // Filled in by a helper thread (see `load_recents`): reading the settings file is not
+            // done on the UI thread.
+            recents: RefCell::new(Recents::in_memory()),
             browsing: RefCell::default(),
-            selected: Cell::new(None),
+            panel: RefCell::default(),
             observer: RefCell::default(),
             reveal_timer: Timer::default(),
             toast_timer: Timer::default(),
@@ -307,16 +337,63 @@ impl App {
 
         APP.set(Some(app.clone()));
 
-        // The first screen.
-        let first = path.or_else(|| app.recents.borrow().most_recent().map(|r| r.path.clone()));
-        match first {
-            Some(path) => app.show_unlock(path),
-            None => app.show_first_run(),
+        // The first screen: the unlock screen of the file on the command line at once; otherwise
+        // nothing is drawn until the list of recent databases has been read (a moment).
+        ui.set_screen(Screen::Starting);
+        if let Some(path) = path {
+            app.show_unlock(path);
         }
+        app.load_recents();
         app
     }
 
+    /// Read the settings file on a helper thread and hand the list to the UI thread.
+    fn load_recents(&self) {
+        let Some(dir) = recent::config_dir() else {
+            // No config folder: the list lives in memory for this run (see `recent`).
+            self.recents_loaded(Recents::in_memory());
+            return;
+        };
+        let started = std::thread::Builder::new()
+            .name("recents-load".into())
+            .spawn(move || {
+                let loaded = Recents::load(dir);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = current() {
+                        app.recents_loaded(loaded);
+                    }
+                });
+            });
+        if started.is_err() {
+            self.recents_loaded(Recents::in_memory());
+        }
+    }
+
+    fn recents_loaded(&self, loaded: Recents) {
+        self.recents.borrow_mut().absorb(loaded);
+        let Some(ui) = self.ui.upgrade() else { return };
+        match ui.get_screen() {
+            // Nothing was chosen yet: the most recent database, or the first-run screen.
+            Screen::Starting => {
+                let first = self.recents.borrow().most_recent().map(|r| r.path.clone());
+                match first {
+                    Some(path) => self.show_unlock(path),
+                    None => self.show_first_run(),
+                }
+            }
+            Screen::Unlock => {
+                let current = self.path.borrow().clone();
+                if let Some(current) = current {
+                    self.fill_recents(&current, dirs::home_dir().as_deref());
+                }
+            }
+            Screen::FirstRun => ui.set_has_recents(!self.recents.borrow().items().is_empty()),
+            _ => {}
+        }
+    }
+
     /// Go back to the unlock screen of the database named on the command line (the self-test).
+    #[cfg(feature = "selftest")]
     pub fn reopen_command_line(&self) {
         if let Some(path) = self.launch_path.borrow().clone() {
             self.show_unlock(path);
@@ -324,19 +401,26 @@ impl App {
     }
 
     /// Look at the file on disk now, instead of at the next tick (the self-test).
+    #[cfg(feature = "selftest")]
     pub fn check_file(&self) {
         self.worker.send(Command::CheckFile);
     }
 
     /// The file of the open (or about to be opened) database.
+    #[cfg(feature = "selftest")]
     pub fn current_path(&self) -> Option<PathBuf> {
         self.path.borrow().clone()
     }
 
+    #[cfg(feature = "selftest")]
     pub fn set_observer(&self, observer: impl FnMut(Observed) + 'static) {
         *self.observer.borrow_mut() = Some(Box::new(observer));
     }
 
+    #[cfg(not(feature = "selftest"))]
+    fn observe(&self, _what: Observed) {}
+
+    #[cfg(feature = "selftest")]
     fn observe(&self, what: Observed) {
         // Taken out while it runs, so an observer may call back into the app.
         let taken = self.observer.borrow_mut().take();
@@ -350,6 +434,7 @@ impl App {
     }
 
     /// The entries on screen, for tests.
+    #[cfg(feature = "selftest")]
     pub fn rows(&self) -> &EntryRows {
         &self.rows
     }
@@ -357,7 +442,7 @@ impl App {
     /// Wait for the worker to finish what it does at the end: clear the clipboard if it is still
     /// ours, drop the vault. Called when the window is closed or the app quits.
     pub fn quit(&self) -> bool {
-        self.worker.shutdown(Duration::from_secs(3))
+        crate::shutdown::now()
     }
 
     // ---- screens -----------------------------------------------------------------------
@@ -376,18 +461,16 @@ impl App {
     pub fn show_unlock(&self, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         *self.phase.borrow_mut() = Phase::Closed;
-        let modified = std::fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| i64::try_from(d.as_secs()).unwrap_or(0));
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
+        // The folder or the cloud service now; "changed N ago" follows when the helper thread has
+        // looked at the file (a file on a network mount can take its time to answer).
         ui.set_where_line(
-            present::where_line(&path, home.as_deref(), modified, now_unix())
+            present::where_line(&path, home.as_deref(), None, now_unix())
                 .as_str()
                 .into(),
         );
+        self.look_at_file_time(path.clone());
         ui.set_key_file_name(SharedString::new());
         ui.set_error(SharedString::new());
         ui.set_kdf_prompt(false);
@@ -398,6 +481,38 @@ impl App {
         *self.path.borrow_mut() = Some(path);
         ui.set_screen(Screen::Unlock);
         bump_focus(&ui);
+    }
+
+    /// When was the file last changed? Asked on a helper thread; the answer completes the
+    /// unlock screen's line if that screen is still for the same file.
+    fn look_at_file_time(&self, path: PathBuf) {
+        let _ = std::thread::Builder::new()
+            .name("file-time".into())
+            .spawn(move || {
+                let modified = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| i64::try_from(d.as_secs()).unwrap_or(0));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = current() {
+                        app.file_time_known(&path, modified);
+                    }
+                });
+            });
+    }
+
+    fn file_time_known(&self, path: &Path, modified: Option<i64>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_screen() != Screen::Unlock || self.path.borrow().as_deref() != Some(path) {
+            return;
+        }
+        let home = dirs::home_dir();
+        ui.set_where_line(
+            present::where_line(path, home.as_deref(), modified, now_unix())
+                .as_str()
+                .into(),
+        );
     }
 
     fn fill_recents(&self, current: &Path, home: Option<&Path>) {
@@ -559,10 +674,13 @@ impl App {
             ui.set_error("The two passwords are not the same.".into());
             return;
         }
-        let mut path = PathBuf::from(path);
-        if path.extension().is_none() {
-            path.set_extension("kdbx");
-        }
+        let path = match new_database_path(&path) {
+            Ok(path) => path,
+            Err(message) => {
+                ui.set_error(message.into());
+                return;
+            }
+        };
         *self.path.borrow_mut() = Some(path.clone());
         let id = self.begin_opening(&ui);
         let cancel = self.cancel_flag();
@@ -651,7 +769,7 @@ impl App {
         self.rows.clear();
         self.side.set_vec(Vec::new());
         *self.browsing.borrow_mut() = Browsing::default();
-        self.selected.set(None);
+        self.panel.borrow_mut().reset();
         self.reveal_timer.stop();
         self.code_timer.stop();
         self.file_timer.stop();
@@ -716,13 +834,7 @@ impl App {
     fn side_move(&self, delta: i32) {
         let target = {
             let b = self.browsing.borrow();
-            let items: Vec<&Target> = b.lines.iter().filter_map(|l| l.target.as_ref()).collect();
-            let at = items
-                .iter()
-                .position(|t| Some(*t) == b.scope_target.as_ref())
-                .unwrap_or(0);
-            let next = (at as i64 + i64::from(delta)).clamp(0, items.len() as i64 - 1);
-            items.get(next as usize).map(|t| (*t).clone())
+            next_side_target(&b.lines, b.scope_target.as_ref(), delta)
         };
         if let Some(target) = target {
             self.select_target(target);
@@ -766,25 +878,42 @@ impl App {
     }
 
     fn set_selected(&self, id: Option<EntryId>) {
-        self.selected.set(id);
+        // Revealed text goes at once; the panel keeps showing the old entry until the new one's
+        // details arrive, and copy and reveal keep acting on that old entry (see `panel`).
         self.forget_revealed();
+        self.panel.borrow_mut().select(id);
         self.worker.send(Command::Select(id));
     }
 
     /// Hide what is shown revealed, and drop it from the window.
     fn forget_revealed(&self) {
         self.reveal_timer.stop();
-        let had = !self.browsing.borrow().revealed.is_empty();
-        self.browsing.borrow_mut().revealed.clear();
+        let had = self.panel.borrow_mut().hide_all();
         if !had {
             return;
         }
+        self.hide_in_window(None);
+    }
+
+    /// Take revealed text out of the window: the given field, or all of them.
+    fn hide_in_window(&self, only: Option<&Field>) {
         if let Some(ui) = self.ui.upgrade() {
+            let positions: Vec<Field> = self
+                .browsing
+                .borrow()
+                .detail_fields
+                .iter()
+                .map(|f| f.field.clone())
+                .collect();
             let mut detail = ui.get_detail();
-            detail.password_shown = false;
-            detail.password_text = SharedString::new();
+            if only.is_none() || only == Some(&Field::Password) {
+                detail.password_shown = false;
+                detail.password_text = SharedString::new();
+            }
             for i in 0..detail.fields.row_count() {
-                if let Some(mut item) = detail.fields.row_data(i)
+                let wanted = only.is_none_or(|field| positions.get(i) == Some(field));
+                if wanted
+                    && let Some(mut item) = detail.fields.row_data(i)
                     && item.shown
                 {
                     item.shown = false;
@@ -816,18 +945,24 @@ impl App {
         }
     }
 
+    /// Copy, reveal and open-address act on the entry the panel shows, not on the row chosen
+    /// last: between choosing a row and its details arriving the panel still shows the old entry.
+    fn shown_entry(&self) -> Option<EntryId> {
+        self.panel.borrow().shown()
+    }
+
     fn copy(&self, what: i32) {
-        let (Some(entry), Some(field)) = (self.selected.get(), self.field_for(what)) else {
+        let (Some(entry), Some(field)) = (self.shown_entry(), self.field_for(what)) else {
             return;
         };
         self.worker.send(Command::Copy { entry, field });
     }
 
     fn toggle_reveal(&self, what: i32) {
-        let (Some(entry), Some(field)) = (self.selected.get(), self.field_for(what)) else {
+        let (Some(entry), Some(field)) = (self.shown_entry(), self.field_for(what)) else {
             return;
         };
-        let shown = self.browsing.borrow().revealed.contains(&field);
+        let shown = self.panel.borrow().is_revealed(&field);
         if shown {
             self.hide(&field);
         } else {
@@ -836,40 +971,62 @@ impl App {
     }
 
     fn hide(&self, field: &Field) {
-        self.browsing.borrow_mut().revealed.retain(|f| f != field);
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut detail = ui.get_detail();
-        match field {
-            Field::Password => {
-                detail.password_shown = false;
-                detail.password_text = SharedString::new();
-            }
-            other => {
-                let at = self
-                    .browsing
-                    .borrow()
-                    .detail_fields
-                    .iter()
-                    .position(|f| &f.field == other);
-                if let Some(mut item) = at.and_then(|i| detail.fields.row_data(i).map(|r| (i, r))) {
-                    item.1.shown = false;
-                    item.1.value = SharedString::new();
-                    detail.fields.set_row_data(item.0, item.1);
-                }
+        self.panel.borrow_mut().hide(field);
+        self.hide_in_window(Some(field));
+        self.arm_reveal_timer();
+    }
+
+    /// One timer, set to the earliest deadline among the revealed fields.
+    fn arm_reveal_timer(&self) {
+        let next = self.panel.borrow().next_deadline();
+        match next {
+            None => self.reveal_timer.stop(),
+            Some(at) => {
+                let weak = self.ui.clone();
+                self.reveal_timer.start(
+                    TimerMode::SingleShot,
+                    at.saturating_duration_since(Instant::now()),
+                    move || {
+                        if weak.upgrade().is_some()
+                            && let Some(app) = current()
+                        {
+                            app.hide_expired();
+                        }
+                    },
+                );
             }
         }
-        ui.set_detail(detail);
+    }
+
+    fn hide_expired(&self) {
+        let due = self.panel.borrow_mut().expire(Instant::now());
+        for field in &due {
+            self.hide_in_window(Some(field));
+        }
+        self.arm_reveal_timer();
     }
 
     fn open_url(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // The address of the panel (the entry it shows), checked again here.
         let url = ui.get_detail().url.to_string();
-        if !ui.get_has_detail() || !present::is_web_url(&url) {
+        if self.shown_entry().is_none() || !ui.get_has_detail() || !present::is_web_url(&url) {
             return;
         }
-        if let Err(error) = open::that_detached(url.trim()) {
-            self.toast(&format!("Cannot open the address: {error}"));
-        }
+        // The system may take its time to start the browser: not on the UI thread.
+        let url = url.trim().to_owned();
+        let _ = std::thread::Builder::new()
+            .name("open-url".into())
+            .spawn(move || {
+                if let Err(error) = open::that_detached(&url) {
+                    let message = format!("Cannot open the address: {error}");
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(app) = current() {
+                            app.toast(&message);
+                        }
+                    });
+                }
+            });
     }
 
     fn toast(&self, text: &str) {
@@ -888,6 +1045,11 @@ impl App {
 
     fn apply(&self, event: Event) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // A late answer (a toast about a copy, a file check, a list) must not show up on a screen
+        // it does not belong to.
+        if !applies(&self.phase.borrow(), &event) {
+            return;
+        }
         match event {
             Event::Unlocked(unlocked) => self.apply_unlocked(&ui, unlocked),
             Event::UnlockFailed { id, failure } => {
@@ -931,8 +1093,11 @@ impl App {
                 field,
                 secret,
             } => {
-                if self.selected.get() == Some(entry) && matches!(*self.phase.borrow(), Phase::Open)
-                {
+                let new = self
+                    .panel
+                    .borrow_mut()
+                    .reveal(entry, field.clone(), Instant::now());
+                if new {
                     self.apply_revealed(&ui, field, secret.expose());
                 }
             }
@@ -951,7 +1116,13 @@ impl App {
                 self.toast(&message);
                 self.observe(Observed::CopyFailed);
             }
-            Event::ClipboardCleared(cleared) => self.observe(Observed::ClipboardCleared(cleared)),
+            Event::ClipboardCleared(cleared) => {
+                if cleared == clipboard::Cleared::GaveUp {
+                    // Shown whatever the screen: the user needs to know the secret may be there.
+                    self.toast("Could not clear the clipboard. Copy something else to replace it.");
+                }
+                self.observe(Observed::ClipboardCleared(cleared));
+            }
             Event::FileState(state) => {
                 ui.set_status_text(
                     match state {
@@ -978,12 +1149,7 @@ impl App {
             return;
         }
         *self.phase.borrow_mut() = Phase::Open;
-        {
-            let mut recents = self.recents.borrow_mut();
-            recents.touch(&unlocked.path, now_unix());
-            // A settings file that cannot be written is not worth stopping the user for.
-            let _ = recents.save();
-        }
+        self.remember(&unlocked.path);
         *self.path.borrow_mut() = Some(unlocked.path.clone());
         {
             let mut b = self.browsing.borrow_mut();
@@ -1011,6 +1177,21 @@ impl App {
         self.observe(Observed::Unlocked {
             open_time: unlocked.open_time,
         });
+    }
+
+    /// Note the database as the most recently opened and write the settings file, on a helper
+    /// thread. A settings file that cannot be written is not worth stopping the user for.
+    fn remember(&self, path: &Path) {
+        let mut snapshot = {
+            let mut recents = self.recents.borrow_mut();
+            recents.touch(path, now_unix());
+            recents.clone()
+        };
+        let _ = std::thread::Builder::new()
+            .name("recents-save".into())
+            .spawn(move || {
+                let _ = snapshot.save();
+            });
     }
 
     fn rebuild_side(&self) {
@@ -1050,17 +1231,15 @@ impl App {
         };
         self.rows.replace(listing.entries);
         // Keep the selection if the entry is still in the list; otherwise there is none.
-        let kept = self
-            .selected
-            .get()
-            .and_then(|id| self.rows.position_of(id).map(|row| (id, row)));
+        let selected = self.panel.borrow().selected();
+        let kept = selected.and_then(|id| self.rows.position_of(id));
         match kept {
-            Some((_, row)) => ui.set_current_row(row as i32),
+            Some(row) => ui.set_current_row(row as i32),
             None => {
                 ui.set_current_row(-1);
-                if self.selected.get().is_some() {
-                    self.selected.set(None);
+                if selected.is_some() {
                     self.forget_revealed();
+                    self.panel.borrow_mut().list_changed(false);
                     ui.set_has_detail(false);
                     self.code_timer.stop();
                 }
@@ -1077,7 +1256,9 @@ impl App {
 
     fn apply_detail(&self, ui: &MainWindow, detail: Option<Detail>) {
         match detail {
-            Some(detail) if self.selected.get() == Some(detail.id) => {
+            Some(detail) if self.panel.borrow_mut().detail_arrived(detail.id) => {
+                // The panel is rebuilt hidden: nothing stays revealed, nor is a timer left for it.
+                self.reveal_timer.stop();
                 let data = self.detail_data(&detail);
                 self.browsing.borrow_mut().detail_fields = detail.fields;
                 ui.set_detail(data);
@@ -1088,7 +1269,7 @@ impl App {
                         .start(TimerMode::Repeated, Duration::from_secs(1), move || {
                             if weak.upgrade().is_some()
                                 && let Some(app) = current()
-                                && let Some(id) = app.selected.get()
+                                && let Some(id) = app.shown_entry()
                             {
                                 app.worker.send(Command::RefreshCode(id));
                             }
@@ -1100,6 +1281,8 @@ impl App {
             // Stale (another row was chosen since).
             Some(_) => return,
             None => {
+                self.panel.borrow_mut().nothing_shown();
+                self.reveal_timer.stop();
                 self.code_timer.stop();
                 ui.set_has_detail(false);
             }
@@ -1177,7 +1360,7 @@ impl App {
     }
 
     fn apply_code(&self, ui: &MainWindow, code: CodeLine) {
-        if self.selected.get() != Some(code.entry) {
+        if !self.panel.borrow().is_shown(code.entry) {
             return;
         }
         let mut detail = ui.get_detail();
@@ -1201,8 +1384,12 @@ impl App {
                     .detail_fields
                     .iter()
                     .position(|f| &f.field == other);
-                let Some(i) = at else { return };
+                let Some(i) = at else {
+                    self.panel.borrow_mut().hide(&field);
+                    return;
+                };
                 let Some(mut item) = detail.fields.row_data(i) else {
+                    self.panel.borrow_mut().hide(&field);
                     return;
                 };
                 item.shown = true;
@@ -1211,17 +1398,8 @@ impl App {
             }
         }
         ui.set_detail(detail);
-        self.browsing.borrow_mut().revealed.push(field);
-        // Hide again after a while, whatever else happens.
-        let weak = self.ui.clone();
-        self.reveal_timer
-            .start(TimerMode::SingleShot, REVEAL_FOR, move || {
-                if weak.upgrade().is_some()
-                    && let Some(app) = current()
-                {
-                    app.forget_revealed();
-                }
-            });
+        // Hide again after a while, whatever else happens: each field on its own deadline.
+        self.arm_reveal_timer();
         self.observe(Observed::Revealed);
     }
 }
@@ -1253,6 +1431,32 @@ impl Browsing {
             Some(Target::Bin(_)) => "Recycle Bin".into(),
         }
     }
+}
+
+/// The row Up or Down in the sidebar goes to: `delta` item rows from the current one, stopping at
+/// the first and the last. `None` when there is no item row at all (an empty sidebar).
+fn next_side_target(lines: &[SideLine], current: Option<&Target>, delta: i32) -> Option<Target> {
+    let items: Vec<&Target> = lines.iter().filter_map(|l| l.target.as_ref()).collect();
+    let last = i64::try_from(items.len().checked_sub(1)?).ok()?;
+    let at = items
+        .iter()
+        .position(|t| Some(*t) == current)
+        .map_or(0, |i| i as i64);
+    let next = (at + i64::from(delta)).clamp(0, last);
+    items.get(usize::try_from(next).ok()?).map(|t| (*t).clone())
+}
+
+/// The path typed for a new database, made into one: it has to be absolute (a bare name would be
+/// made in whatever folder the app happens to run in), and gets `.kdbx` when it has no extension.
+fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
+    let mut path = PathBuf::from(typed.trim());
+    if !path.is_absolute() || path.file_name().is_none() {
+        return Err("Choose a folder: use “Choose where…” or type the full path.");
+    }
+    if path.extension().is_none() {
+        path.set_extension("kdbx");
+    }
+    Ok(path)
 }
 
 /// The sidebar as lines: the library, the groups that are visible (a collapsed group hides what is
@@ -1531,5 +1735,151 @@ mod tests {
         assert_eq!(count, "0 found in all entries");
         assert_eq!(empty, "Nothing matches “zzz”.");
         assert_eq!(widen, "Only in Work");
+    }
+
+    // ---- state decisions without a window ------------------------------------------------
+
+    fn opening(id: u64) -> Phase {
+        Phase::Opening {
+            id,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn entry_id(n: u8) -> EntryId {
+        EntryId::from_uuid(uuid::Uuid::from_bytes([n; 16]))
+    }
+
+    #[test]
+    fn answers_about_an_open_database_are_dropped_once_it_is_locked_or_before_it_is_open() {
+        let late = || {
+            vec![
+                Event::List(listing(0, Scope::All, "", false)),
+                Event::Detail(None),
+                Event::Revealed {
+                    entry: entry_id(1),
+                    field: Field::Password,
+                    secret: vault::Secret::from("s"),
+                },
+                Event::Code(CodeLine {
+                    entry: entry_id(1),
+                    text: "123 456".into(),
+                    seconds: 5,
+                }),
+                Event::Copied {
+                    field: Field::Password,
+                    clears_in: Duration::from_secs(30),
+                },
+                Event::CopyFailed("Cannot copy".into()),
+                Event::FileState(FileState::Changed),
+            ]
+        };
+        for event in late() {
+            assert!(applies(&Phase::Open, &event), "{event:?} while open");
+            assert!(!applies(&Phase::Closed, &event), "{event:?} after a lock");
+            assert!(!applies(&opening(3), &event), "{event:?} while unlocking");
+        }
+    }
+
+    #[test]
+    fn what_matters_on_every_screen_is_let_through() {
+        let always = [
+            Event::ClipboardCleared(clipboard::Cleared::GaveUp),
+            Event::ClipboardCleared(clipboard::Cleared::Yes),
+            Event::Locked,
+        ];
+        for event in always {
+            for phase in [Phase::Closed, opening(1), Phase::Open] {
+                assert!(applies(&phase, &event), "{event:?}");
+            }
+        }
+        // The attempt number of an unlock answer is checked where it is applied: a late one for
+        // a cancelled attempt must still arrive there, to be discarded.
+        let failed = Event::UnlockFailed {
+            id: 9,
+            failure: worker::Failure {
+                wrong_credentials: true,
+                message: String::new(),
+                kdf: None,
+            },
+        };
+        assert!(applies(&Phase::Closed, &failed));
+    }
+
+    #[test]
+    fn up_and_down_in_the_sidebar_stop_at_the_ends_and_never_panic_on_an_empty_one() {
+        let item = |t| SideLine {
+            target: Some(t),
+            label: String::new(),
+            icon: 0,
+            count: None,
+            depth: 0,
+            chevron: None,
+            quiet: false,
+        };
+        let caption = SideLine {
+            target: None,
+            ..item(Target::All)
+        };
+        // Nothing to move to: no row at all, or only captions.
+        assert_eq!(next_side_target(&[], None, 1), None);
+        assert_eq!(next_side_target(&[], Some(&Target::All), -1), None);
+        assert_eq!(
+            next_side_target(std::slice::from_ref(&caption), None, 1),
+            None
+        );
+        let lines = [
+            caption,
+            item(Target::All),
+            item(Target::Codes),
+            item(Target::Tag("a".into())),
+        ];
+        assert_eq!(
+            next_side_target(&lines, Some(&Target::All), 1),
+            Some(Target::Codes)
+        );
+        assert_eq!(
+            next_side_target(&lines, Some(&Target::All), -1),
+            Some(Target::All),
+            "stops at the first"
+        );
+        assert_eq!(
+            next_side_target(&lines, Some(&Target::Tag("a".into())), 1),
+            Some(Target::Tag("a".into())),
+            "stops at the last"
+        );
+        assert_eq!(
+            next_side_target(&lines, None, 1),
+            Some(Target::Codes),
+            "no current row counts as the first"
+        );
+    }
+
+    #[test]
+    fn a_typed_path_for_a_new_database_is_absolute_and_gets_its_extension() {
+        assert_eq!(
+            new_database_path("  /home/ann/Passwords  ").unwrap(),
+            PathBuf::from("/home/ann/Passwords.kdbx")
+        );
+        assert_eq!(
+            new_database_path("/home/ann/Work.kdbx").unwrap(),
+            PathBuf::from("/home/ann/Work.kdbx")
+        );
+        for refused in [
+            "Passwords",
+            "Passwords.kdbx",
+            "./x.kdbx",
+            "../x.kdbx",
+            "~/x",
+            "",
+            "/",
+        ] {
+            assert!(
+                new_database_path(refused)
+                    .unwrap_err()
+                    .starts_with("Choose a folder"),
+                "{refused:?}"
+            );
+        }
     }
 }

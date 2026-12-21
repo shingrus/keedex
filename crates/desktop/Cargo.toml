@@ -18,6 +18,10 @@ winit-hooks = ["slint/unstable-winit-030"]
 # Renderers beyond the default OpenGL one (femtovg); see the report of the renderer comparison.
 skia = ["slint/renderer-skia"]
 software = ["slint/renderer-software"]
+# The hidden, scripted self-test of the real window: the `KEEDEX_PASSWORD` and `KEEDEX_DESKTOP_*`
+# environment variables, the settings-folder override, the snapshots. Off by default: a normal
+# build has none of it (see `src/selftest.rs`).
+selftest = []
 # Everything Slint turns on by default (software renderer, system tray, ...), for comparison.
 slint-default = ["slint/default"]
 
@@ -30,9 +34,20 @@ arboard = { version = "3.7", default-features = false }
 dirs = "7"
 open = "5"
 sha2.workspace = true
+getrandom.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# Quit signals (TERM, INT, HUP) run the same shutdown as closing the window: see `shutdown.rs`.
+signal-hook = "0.3"
+# O_NOFOLLOW for the settings file's temporary file.
+libc = "0.2"
 
 [build-dependencies]
 slint-build = "1.19.1"
 
 [dev-dependencies]
 uuid.workspace = true
+
+[[test]]
+name = "selftest"
+required-features = ["selftest"]

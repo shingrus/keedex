@@ -282,6 +282,16 @@ pub(crate) fn visit(group: &GroupRef<'_>, skip: Option<db::GroupId>, f: &mut dyn
     }
 }
 
+/// Call `f` for every entry of `group` and everything below it, recycle bin included.
+pub(crate) fn visit_refs(group: &GroupRef<'_>, f: &mut dyn FnMut(&EntryRef<'_>)) {
+    for entry in group.entries() {
+        f(&entry);
+    }
+    for child in group.groups() {
+        visit_refs(&child, f);
+    }
+}
+
 fn count_matching(
     group: &GroupRef<'_>,
     skip: Option<db::GroupId>,

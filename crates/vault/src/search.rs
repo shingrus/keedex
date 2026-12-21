@@ -27,7 +27,7 @@
 //! is not normalised to NFC: that needs a normalisation crate, which `vault` does not depend on,
 //! so a precomposed `é` and `e` plus a combining accent do not match each other.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use kdbx::db::{Entry, EntryRef, GroupRef, fields};
 
@@ -46,7 +46,12 @@ const SEPARATOR: char = '\n';
 /// `OnceLock` is `Send + Sync`, so `Vault` stays `Send` (and `Sync`), and `search(&self)` can
 /// build the index without a lock of our own. Dropping the vault drops the index with it.
 #[derive(Default)]
-pub(crate) struct SearchCache(OnceLock<Index>);
+pub(crate) struct SearchCache {
+    index: OnceLock<Index>,
+    /// The index of the one scope the user explicitly chose to look into although a plain search
+    /// leaves it out (the recycle bin, a group with searching off): the last one asked for.
+    scoped: Mutex<Option<(GroupId, bool, Arc<Index>)>>,
+}
 
 /// Lowercased searchable text of every entry that is in scope.
 struct Index {
@@ -236,22 +241,38 @@ impl Vault {
     /// and everything below; `Tag` keeps the entries with the tag; `HasTotp` those with a
     /// one-time password configuration.
     ///
-    /// A search never looks into the recycle bin or into groups where searching is off, so
-    /// `InGroupDeep` of the recycle bin (or of a group with searching off) finds nothing here
-    /// even though `entries` lists its content. A group that does not exist matches nothing.
+    /// `Filter::All`, `Tag` and `HasTotp` leave out the recycle bin and the groups where
+    /// searching is off, as `search` does. A group scope is different: when the group is the
+    /// recycle bin or inside it, or is itself a group where searching is off (its own setting or
+    /// the one it inherits), the user chose to look there, so its own entries are searched with
+    /// the same matching and order (for `InGroupDeep`, everything below it as well, the way
+    /// `entries` lists it). The index for such a scope is built on its first use and kept for
+    /// the next keystrokes. A group that does not exist matches nothing.
     pub fn search_in(&self, query: &str, scope: &Filter) -> Vec<EntrySummary> {
         let terms = query_terms(query);
         if terms.is_empty() {
             return Vec::new();
         }
-        let index = self.search.0.get_or_init(|| self.build_search_index());
-        index
-            .find(&terms)
-            .into_iter()
+        if let Some((group, deep)) = self.explicit_scope(scope) {
+            let index = self.scoped_index(group, deep);
+            return self.summaries(index.find(&terms), |_, _| true);
+        }
+        let index = self.search.index.get_or_init(|| self.build_search_index());
+        self.summaries(index.find(&terms), |entry, group| {
+            in_scope(entry, group, scope)
+        })
+    }
+
+    fn summaries(
+        &self,
+        ids: Vec<EntryId>,
+        keep: impl Fn(&Entry, &GroupRef<'_>) -> bool,
+    ) -> Vec<EntrySummary> {
+        ids.into_iter()
             .filter_map(|id| {
                 let entry = self.db().entry(id.to_kdbx())?;
                 let group = entry.parent();
-                if !in_scope(&entry, &group, scope) {
+                if !keep(&entry, &group) {
                     return None;
                 }
                 Some(summarize(
@@ -261,6 +282,53 @@ impl Vault {
                 ))
             })
             .collect()
+    }
+
+    /// The group (and whether it is searched deep) when `scope` names a group a plain search
+    /// leaves out: the recycle bin or something in it, or a group with searching off.
+    fn explicit_scope(&self, scope: &Filter) -> Option<(GroupId, bool)> {
+        let (id, deep) = match scope {
+            Filter::InGroup(id) => (*id, false),
+            Filter::InGroupDeep(id) => (*id, true),
+            _ => return None,
+        };
+        let group = self.db().group(id.to_kdbx())?;
+        let bin = self.bin_id();
+        let mut in_bin = false;
+        let mut current = Some(group.clone());
+        while let Some(g) = current {
+            if Some(g.id()) == bin {
+                in_bin = true;
+                break;
+            }
+            current = g.parent().and_then(|p| self.db().group(p.id()));
+        }
+        (in_bin || !crate::read::searchable(&group)).then_some((id, deep))
+    }
+
+    fn scoped_index(&self, id: GroupId, deep: bool) -> Arc<Index> {
+        let mut cached = self
+            .search
+            .scoped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((cached_id, cached_deep, index)) = cached.as_ref()
+            && *cached_id == id
+            && *cached_deep == deep
+        {
+            return Arc::clone(index);
+        }
+        let mut entries = Vec::new();
+        if let Some(group) = self.db().group(id.to_kdbx()) {
+            if deep {
+                crate::read::visit_refs(&group, &mut |entry| entries.push(index_entry(entry)));
+            } else {
+                entries.extend(group.entries().map(|entry| index_entry(&entry)));
+            }
+        }
+        let index = Arc::new(Index { entries });
+        *cached = Some((id, deep, Arc::clone(&index)));
+        index
     }
 
     /// Drop the search index; the next search rebuilds it. Every operation that changes what a
@@ -407,15 +475,15 @@ mod tests {
 
         let credentials = kdbx::Credentials::password("x");
         let mut vault = Vault::create(&credentials, "Db").unwrap();
-        assert!(vault.search.0.get().is_none());
+        assert!(vault.search.index.get().is_none());
         vault.add_test_entry("One", "u", "p");
         assert_eq!(vault.search("one").len(), 1);
-        assert!(vault.search.0.get().is_some());
+        assert!(vault.search.index.get().is_some());
         vault.add_test_entry("Two one", "u", "p");
-        assert!(vault.search.0.get().is_none(), "add_entry invalidates");
+        assert!(vault.search.index.get().is_none(), "add_entry invalidates");
         assert_eq!(vault.search("one").len(), 2);
         vault.invalidate_search();
-        assert!(vault.search.0.get().is_none());
+        assert!(vault.search.index.get().is_none());
     }
 
     #[test]
@@ -428,10 +496,10 @@ mod tests {
         let mut vault = Vault::from_bytes(&bytes, &credentials).unwrap();
         assert!(!vault.is_dirty());
         assert!(vault.search("x").is_empty());
-        assert!(vault.search.0.get().is_some());
+        assert!(vault.search.index.get().is_some());
         let _ = vault.db_mut();
         assert!(vault.is_dirty());
-        assert!(vault.search.0.get().is_none());
+        assert!(vault.search.index.get().is_none());
     }
 
     #[test]
@@ -443,12 +511,12 @@ mod tests {
             .unwrap();
         let mut vault = Vault::from_bytes(&bytes, &credentials).unwrap();
         let _ = vault.search("anything");
-        assert!(vault.search.0.get().is_some());
+        assert!(vault.search.index.get().is_some());
         let changes = vault.change_count();
         let _ = vault.db_mut_ui();
         assert!(!vault.is_dirty());
         assert_eq!(vault.change_count(), changes);
-        assert!(vault.search.0.get().is_some());
+        assert!(vault.search.index.get().is_some());
     }
 
     #[test]
@@ -457,7 +525,7 @@ mod tests {
         let mut vault = Vault::create(&credentials, "Db").unwrap();
         vault.add_test_entry("Title", "user", "hunter2-secret");
         assert!(vault.search("hunter2").is_empty());
-        let index = vault.search.0.get().expect("built by the search");
+        let index = vault.search.index.get().expect("built by the search");
         assert!(index.entries.iter().all(|e| !e.text.contains("hunter2")));
         // The empty URL and notes of the new entry are indexed as empty parts.
         assert_eq!(index.entries[0].text.trim_end(), "title\nuser");

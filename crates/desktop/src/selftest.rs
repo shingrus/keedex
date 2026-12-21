@@ -669,6 +669,47 @@ impl Runner {
             ui.get_screen() == Screen::Create && !ui.get_error().is_empty() && !new_path.exists(),
         );
         self.snap("02-create-mismatch").await;
+        // A name without a folder is refused, and so is a name that is taken: nothing is
+        // written, no key is derived.
+        ui.set_new_path("Created.kdbx".into());
+        ui.invoke_create("a master password".into(), "a master password".into());
+        self.settle().await;
+        self.check(
+            "create refuses a path without a folder",
+            ui.get_screen() == Screen::Create
+                && ui.get_error().starts_with("Choose a folder")
+                && !std::path::Path::new("Created.kdbx").exists(),
+        );
+        let taken = dir.join("Taken.kdbx");
+        std::fs::write(&taken, b"not a database").expect("a scratch file can be written");
+        ui.set_new_path(taken.to_string_lossy().as_ref().into());
+        ui.invoke_create("a master password".into(), "a master password".into());
+        let refused = self
+            .observed(Duration::from_secs(10), |o| {
+                matches!(o, Observed::UnlockFailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "create refuses a name that is taken, before deriving a key",
+            refused.is_some()
+                && ui.get_screen() == Screen::Create
+                && ui
+                    .get_error()
+                    .starts_with("A file with this name already exists")
+                && std::fs::read(&taken).is_ok_and(|b| b == b"not a database"),
+        );
+        // Given up while it works: the file is not left behind.
+        let abandoned = dir.join("Abandoned.kdbx");
+        ui.set_new_path(abandoned.to_string_lossy().as_ref().into());
+        ui.invoke_create("a master password".into(), "a master password".into());
+        ui.invoke_cancel_unlock();
+        sleep(Duration::from_millis(3000)).await;
+        self.check(
+            "a create that was given up leaves no file",
+            !abandoned.exists() && ui.get_screen() == Screen::Create,
+        );
+        ui.set_new_path(new_path.to_string_lossy().as_ref().into());
         // Same password twice: the fields still hold what was typed; retype in the second one.
         ui.invoke_create("a master password".into(), "a master password".into());
         let opened = self

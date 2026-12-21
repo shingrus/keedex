@@ -144,8 +144,15 @@ pub enum Command {
         group: GroupId,
         expanded: bool,
     },
-    /// Has the file changed or gone away since it was opened?
+    /// Has the file changed or gone away since it was opened? Answered by [`Event::FileState`],
+    /// from a thread of its own: looking at a file on a network mount that does not answer must
+    /// not hold up locking, copying or the clipboard's clearing.
     CheckFile,
+    /// The answer of a file check, from the thread that made it (not sent by the UI).
+    FileChecked {
+        path: PathBuf,
+        state: FileState,
+    },
     /// Stop the thread (after clearing the clipboard if it is ours).
     Shutdown,
 }
@@ -297,7 +304,30 @@ impl Default for Session {
 struct Open {
     id: u64,
     vault: Vault,
+    /// The file as it was when it was read (or written, for a new database).
     stamp: Option<Stamp>,
+    /// For a database written by this very attempt: how its file looked right after. The file is
+    /// removed again only if it still looks like that when the attempt is abandoned.
+    created_stamp: Option<Stamp>,
+}
+
+/// Where the file is and how it looked when the database was opened: what a file check needs,
+/// away from the worker thread.
+#[derive(Debug, Clone)]
+pub struct FileProbe {
+    path: PathBuf,
+    opened_as: Option<Stamp>,
+}
+
+impl FileProbe {
+    /// Look at the file now. This can block for as long as the file system does.
+    pub fn state(&self) -> FileState {
+        match (stamp_of(&self.path), self.opened_as) {
+            (None, _) => FileState::Missing,
+            (Some(now), Some(then)) if now != then => FileState::Changed,
+            _ => FileState::Same,
+        }
+    }
 }
 
 /// What identifies a file's content cheaply: when it was written and how long it is.
@@ -347,14 +377,14 @@ impl Session {
             Command::Lock => {
                 // Dropping wipes the master password and the protected values.
                 self.open = None;
-                if self.clip.is_holding() {
-                    emit(Event::ClipboardCleared(self.clip.clear_if_ours()));
-                }
+                self.clear_clipboard_now(emit);
                 emit(Event::Locked);
             }
             Command::Discard(id) => {
-                if self.open.as_ref().is_some_and(|open| open.id == id) {
-                    self.open = None;
+                if self.open.as_ref().is_some_and(|open| open.id == id)
+                    && let Some(open) = self.open.take()
+                {
+                    open.remove_if_created_here();
                 }
             }
             Command::Browse(view) => {
@@ -387,18 +417,41 @@ impl Session {
                     let _ = open.vault.set_group_expanded(group, expanded);
                 }
             }
-            Command::CheckFile => {
-                if let Some(open) = &self.open {
-                    emit(Event::FileState(open.file_state()));
+            // Looked at by the thread loop, which does not wait for the file (see `spawn_with`).
+            Command::CheckFile => {}
+            Command::FileChecked { path, state } => {
+                // Only for the database that is open now: a check that outlived a lock says nothing.
+                let is_open_file = self
+                    .open
+                    .as_ref()
+                    .and_then(|open| open.vault.path())
+                    .is_some_and(|open_path| open_path == path);
+                if is_open_file {
+                    emit(Event::FileState(state));
                 }
             }
             Command::Shutdown => {
                 self.open = None;
-                if self.clip.is_holding() {
-                    emit(Event::ClipboardCleared(self.clip.clear_if_ours()));
-                }
+                self.clear_clipboard_now(emit);
             }
         }
+    }
+
+    /// On lock and on quit: our text comes off the clipboard now, even when it cannot be read to
+    /// compare (see the clipboard module).
+    fn clear_clipboard_now(&mut self, emit: &mut dyn FnMut(Event)) {
+        if self.clip.is_holding() {
+            emit(Event::ClipboardCleared(self.clip.clear_now()));
+        }
+    }
+
+    /// What to compare the file on disk with, to be used away from this thread.
+    pub fn file_probe(&self) -> Option<FileProbe> {
+        let open = self.open.as_ref()?;
+        Some(FileProbe {
+            path: open.vault.path()?.to_path_buf(),
+            opened_as: open.stamp,
+        })
     }
 
     fn copy(&mut self, entry: EntryId, field: Field, emit: &mut dyn FnMut(Event)) {
@@ -426,9 +479,12 @@ impl Session {
         let id = request.id;
         let started = Instant::now();
         let cancel = request.cancel.clone();
+        // The file's stamp is taken before it is read: a change between the two is then seen
+        // as a change, not hidden.
+        let stamp = stamp_of(&request.path);
         match open_vault(request) {
             _ if cancel.load(Ordering::SeqCst) => {} // nobody is waiting; the vault drops here
-            Ok(vault) => self.announce(id, vault, started, emit),
+            Ok(vault) => self.announce(id, vault, started, false, stamp, emit),
             Err(failure) => emit(Event::UnlockFailed { id, failure }),
         }
     }
@@ -444,6 +500,19 @@ impl Session {
             mut password,
             cancel,
         } = request;
+        // A file with this name is never replaced from here, whatever the save dialog asked:
+        // checked before any key derivation runs, and here, not on the UI thread.
+        if path.symlink_metadata().is_ok() {
+            emit(Event::UnlockFailed {
+                id,
+                failure: Failure {
+                    wrong_credentials: false,
+                    message: "A file with this name already exists. Choose another name.".into(),
+                    kdf: None,
+                },
+            });
+            return;
+        }
         let credentials = Credentials::password(std::mem::take(&mut *password));
         let name = path
             .file_stem()
@@ -451,12 +520,24 @@ impl Session {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "Database".into());
         let made = Vault::create(&credentials, &name).and_then(|mut vault| {
+            // Given up while the key was being derived: nothing is written.
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            // `save_as` refuses a file that exists, so a file it wrote is ours.
             vault.save_as(&path)?;
-            Ok(vault)
+            Ok(Some(vault))
         });
         match made {
-            _ if cancel.load(Ordering::SeqCst) => {}
-            Ok(vault) => self.announce(id, vault, started, emit),
+            Ok(Some(vault)) if cancel.load(Ordering::SeqCst) => {
+                // Given up while it was written: the file this attempt made goes again.
+                if stamp_of(&path).is_some() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                drop(vault);
+            }
+            Ok(Some(vault)) => self.announce(id, vault, started, true, None, emit),
+            Ok(None) => {}
             Err(error) => emit(Event::UnlockFailed {
                 id,
                 failure: failure(error),
@@ -464,16 +545,28 @@ impl Session {
         }
     }
 
-    fn announce(&mut self, id: u64, vault: Vault, started: Instant, emit: &mut dyn FnMut(Event)) {
+    /// `created` is set for a database this attempt has just written; `stamp` is the file's
+    /// stamp from before it was read (taken now for a created file, which nobody else knows yet).
+    fn announce(
+        &mut self,
+        id: u64,
+        vault: Vault,
+        started: Instant,
+        created: bool,
+        stamp: Option<Stamp>,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let open_time = started.elapsed();
         let path = vault.path().map(Path::to_path_buf).unwrap_or_default();
         let file_name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let stamp = if created { stamp_of(&path) } else { stamp };
         let open = Open {
             id,
-            stamp: stamp_of(&path),
+            stamp,
+            created_stamp: created.then_some(stamp).flatten(),
             vault,
         };
         let sidebar = open.sidebar();
@@ -643,14 +736,13 @@ impl Open {
         })
     }
 
-    fn file_state(&self) -> FileState {
-        let Some(path) = self.vault.path() else {
-            return FileState::Same;
+    /// An abandoned create: the file this attempt wrote goes, unless it has been touched since.
+    fn remove_if_created_here(&self) {
+        let (Some(path), Some(made)) = (self.vault.path(), self.created_stamp) else {
+            return;
         };
-        match (stamp_of(path), self.stamp) {
-            (None, _) => FileState::Missing,
-            (Some(now), Some(then)) if now != then => FileState::Changed,
-            _ => FileState::Same,
+        if stamp_of(path) == Some(made) {
+            let _ = std::fs::remove_file(path);
         }
     }
 }
@@ -789,6 +881,7 @@ pub fn spawn_with(
     make: impl FnOnce() -> Session + Send + 'static,
 ) -> Worker {
     let (tx, rx) = mpsc::channel::<Command>();
+    let answer = tx.clone();
     let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let signal = done.clone();
     thread::Builder::new()
@@ -796,6 +889,9 @@ pub fn spawn_with(
         .spawn(move || {
             let mut session = make();
             let mut emit = |event| sink(event);
+            // At most one file check is in flight: a mount that does not answer costs one
+            // short-lived thread, not one every few seconds.
+            let checking = Arc::new(AtomicBool::new(false));
             'run: loop {
                 // Sleep until a command comes, or until the clipboard is due to be cleared.
                 let first = match session.deadline() {
@@ -816,6 +912,10 @@ pub fn spawn_with(
                 let mut batch = vec![first];
                 batch.extend(rx.try_iter());
                 for command in coalesce(batch) {
+                    if matches!(command, Command::CheckFile) {
+                        start_file_check(&session, &checking, &answer);
+                        continue;
+                    }
                     let shutdown = matches!(command, Command::Shutdown);
                     session.handle(command, &mut emit);
                     if shutdown {
@@ -832,6 +932,33 @@ pub fn spawn_with(
         })
         .expect("the worker thread starts");
     Worker { tx, done }
+}
+
+/// Look at the open database's file on a thread of its own and send the answer back to the
+/// worker as [`Command::FileChecked`]. Does nothing while the previous check is still running.
+fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Sender<Command>) {
+    let Some(probe) = session.file_probe() else {
+        return;
+    };
+    if checking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let checking = checking.clone();
+    let answer = answer.clone();
+    let started = thread::Builder::new().name("file-check".into()).spawn({
+        let checking = checking.clone();
+        move || {
+            let state = probe.state();
+            let _ = answer.send(Command::FileChecked {
+                path: probe.path,
+                state,
+            });
+            checking.store(false, Ordering::SeqCst);
+        }
+    });
+    if started.is_err() {
+        checking.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Drop the commands that a later one in the batch makes pointless.
@@ -1572,19 +1699,344 @@ mod tests {
     fn the_file_changing_or_going_away_is_noticed() {
         let dir = temp_dir("file");
         let (mut session, _, f) = unlocked(&dir);
-        let state = |session: &mut Session| match &run(session, Command::CheckFile)[..] {
-            [Event::FileState(state)] => *state,
-            other => panic!("{other:?}"),
-        };
-        assert_eq!(state(&mut session), FileState::Same);
+        // A check is a probe that is run away from the worker thread; the session only hands
+        // out what to compare and takes the answer back.
+        let state = |session: &Session| session.file_probe().expect("a database is open").state();
+        assert_eq!(state(&session), FileState::Same);
         let mut bytes = std::fs::read(&f.path).unwrap();
         bytes.push(0);
         std::fs::write(&f.path, bytes).unwrap();
-        assert_eq!(state(&mut session), FileState::Changed);
+        assert_eq!(state(&session), FileState::Changed);
         std::fs::remove_file(&f.path).unwrap();
-        assert_eq!(state(&mut session), FileState::Missing);
+        assert_eq!(state(&session), FileState::Missing);
         // The vault is still open and usable: nothing crashes.
         assert!(!run(&mut session, view(Scope::All, "", false)).is_empty());
+    }
+
+    #[test]
+    fn the_answer_of_a_file_check_counts_only_for_the_database_that_is_open() {
+        let dir = temp_dir("filecheck");
+        let (mut session, _, f) = unlocked(&dir);
+        let answer = |path: &Path, state| Command::FileChecked {
+            path: path.to_path_buf(),
+            state,
+        };
+        assert!(matches!(
+            &run(&mut session, answer(&f.path, FileState::Changed))[..],
+            [Event::FileState(FileState::Changed)]
+        ));
+        // Another file's answer, or one that arrives after a lock, says nothing.
+        assert!(
+            run(
+                &mut session,
+                answer(&dir.join("other.kdbx"), FileState::Missing)
+            )
+            .is_empty()
+        );
+        run(&mut session, Command::Lock);
+        assert!(run(&mut session, answer(&f.path, FileState::Missing)).is_empty());
+        assert!(session.file_probe().is_none());
+    }
+
+    #[test]
+    fn the_file_is_stamped_before_it_is_read() {
+        // A change that lands between the stamp and the read must show up as a change.
+        let dir = temp_dir("stamp");
+        let f = database(&dir);
+        let before = stamp_of(&f.path).unwrap();
+        let mut bytes = std::fs::read(&f.path).unwrap();
+        bytes.push(0);
+        std::fs::write(&f.path, bytes).unwrap();
+        // Stamp taken first (as `unlock` does), file replaced, then opened: the probe sees it.
+        let probe = FileProbe {
+            path: f.path.clone(),
+            opened_as: Some(before),
+        };
+        assert_eq!(probe.state(), FileState::Changed);
+    }
+
+    #[test]
+    fn a_create_that_would_replace_a_file_is_refused_before_any_key_derivation() {
+        let dir = temp_dir("exists");
+        let path = dir.join("mine.kdbx");
+        std::fs::write(&path, b"not to be touched").unwrap();
+        let (mut session, _) = session();
+        let started = Instant::now();
+        let events = run(&mut session, create_request(&path, 1, false));
+        match &events[..] {
+            [Event::UnlockFailed { id: 1, failure }] => assert_eq!(
+                failure.message,
+                "A file with this name already exists. Choose another name."
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), b"not to be touched");
+        assert!(!session.is_open());
+        // No key was derived (that takes far longer than a stat).
+        assert!(started.elapsed() < Duration::from_millis(300));
+        // A symbolic link counts as a file with that name, whatever it points at.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.kdbx");
+            std::os::unix::fs::symlink(dir.join("nowhere"), &link).unwrap();
+            let events = run(&mut session, create_request(&link, 2, false));
+            assert!(matches!(&events[..], [Event::UnlockFailed { id: 2, .. }]));
+        }
+    }
+
+    fn create_request(path: &Path, id: u64, cancelled: bool) -> Command {
+        Command::Create(CreateRequest {
+            id,
+            path: path.to_path_buf(),
+            password: Zeroizing::new("a new password".into()),
+            cancel: Arc::new(AtomicBool::new(cancelled)),
+        })
+    }
+
+    #[test]
+    fn a_create_that_is_given_up_leaves_no_file_and_the_name_can_be_used_again() {
+        let dir = temp_dir("cancelcreate");
+        let path = dir.join("new.kdbx");
+        let (mut session, _) = session();
+        // Cancelled while the key was being derived: nothing is written, nothing is announced.
+        assert!(run(&mut session, create_request(&path, 1, true)).is_empty());
+        assert!(!path.exists());
+        assert!(!session.is_open());
+        // The retry works.
+        let events = run(&mut session, create_request(&path, 2, false));
+        assert!(matches!(&events[0], Event::Unlocked(u) if u.id == 2));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn a_create_whose_answer_nobody_wants_removes_the_file_it_wrote() {
+        let dir = temp_dir("discardcreate");
+        let path = dir.join("new.kdbx");
+        let (mut session, _) = session();
+        let events = run(&mut session, create_request(&path, 7, false));
+        assert!(matches!(&events[0], Event::Unlocked(u) if u.id == 7));
+        assert!(path.exists());
+        // The UI had given up in the meantime and says so.
+        run(&mut session, Command::Discard(7));
+        assert!(!session.is_open());
+        assert!(!path.exists(), "the file this attempt made is gone again");
+    }
+
+    #[test]
+    fn an_abandoned_create_does_not_remove_a_file_that_was_changed_since() {
+        let dir = temp_dir("discardchanged");
+        let path = dir.join("new.kdbx");
+        let (mut session, _) = session();
+        run(&mut session, create_request(&path, 7, false));
+        // Somebody else wrote to it: not certain to be ours any more.
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"more");
+        std::fs::write(&path, bytes).unwrap();
+        run(&mut session, Command::Discard(7));
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn locking_a_created_database_keeps_its_file() {
+        let dir = temp_dir("lockcreated");
+        let path = dir.join("new.kdbx");
+        let (mut session, _) = session();
+        run(&mut session, create_request(&path, 1, false));
+        run(&mut session, Command::Lock);
+        assert!(path.exists());
+        // Discard of a database that was opened (not created) never removes anything.
+        let f = database(&dir);
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        run(&mut session, Command::Discard(1));
+        assert!(f.path.exists());
+    }
+
+    /// The header of a database file with its Argon2 parallelism set to `lanes` (and the memory
+    /// and passes small), the hash of the header made right. The HMAC after it is then stale, so
+    /// the file can only ever fail the key check: it is for testing what happens before that.
+    fn with_argon2_lanes(path: &Path, lanes: u32) {
+        use sha2::Digest as _;
+        let mut data = std::fs::read(path).unwrap();
+        let mut pos = 12;
+        let (start, _len) = loop {
+            let kind = data[pos];
+            let len = u32::from_le_bytes(data[pos + 1..pos + 5].try_into().unwrap()) as usize;
+            if kind == 11 {
+                break (pos + 5, len);
+            }
+            assert_ne!(kind, 0, "no KDF parameters");
+            pos += 5 + len;
+        };
+        // The variant dictionary: version (2 bytes), then type, name length, name, value length,
+        // value, ... and a zero type at the end.
+        let mut at = start + 2;
+        while data[at] != 0 {
+            let kind = data[at];
+            let name_len = u32::from_le_bytes(data[at + 1..at + 5].try_into().unwrap()) as usize;
+            let name = data[at + 5..at + 5 + name_len].to_vec();
+            let value_at = at + 5 + name_len + 4;
+            let value_len = u32::from_le_bytes(
+                data[at + 5 + name_len..at + 9 + name_len]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            match (name.as_slice(), kind) {
+                (b"P", 4) => data[value_at..value_at + 4].copy_from_slice(&lanes.to_le_bytes()),
+                (b"M", 5) => {
+                    let bytes = 8u64 * 1024 * u64::from(lanes.max(1));
+                    data[value_at..value_at + 8].copy_from_slice(&bytes.to_le_bytes());
+                }
+                (b"I", 5) => data[value_at..value_at + 8].copy_from_slice(&1u64.to_le_bytes()),
+                _ => {}
+            }
+            at = value_at + value_len;
+        }
+        // End of the header: the field type 0 and its data, then the SHA-256 of all that.
+        let mut end = 12;
+        loop {
+            let kind = data[end];
+            let len = u32::from_le_bytes(data[end + 1..end + 5].try_into().unwrap()) as usize;
+            end += 5 + len;
+            if kind == 0 {
+                break;
+            }
+        }
+        let hash = sha2::Sha256::digest(&data[..end]);
+        data[end..end + 32].copy_from_slice(&hash);
+        std::fs::write(path, data).unwrap();
+    }
+
+    #[test]
+    fn a_key_derivation_over_the_limit_is_refused_until_it_is_allowed_for_that_request() {
+        let dir = temp_dir("kdf");
+        let f = database(&dir);
+        with_argon2_lanes(&f.path, 65); // the limit is 64 lanes
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let request_over = match &events[..] {
+            [Event::UnlockFailed { failure, .. }] => {
+                assert!(!failure.wrong_credentials);
+                assert!(
+                    failure.message.contains("65 lanes") || failure.message.contains("limit"),
+                    "{}",
+                    failure.message
+                );
+                failure
+                    .kdf
+                    .expect("the request that was refused is handed back")
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!session.is_open());
+        // Allowed for that request (and only that): the derivation runs, and the stale HMAC
+        // of the doctored header makes the key wrong. That is past the limit, which is the point.
+        let mut allowed = request(&f.path, PASSWORD);
+        allowed.allow_kdf = Some(request_over);
+        let events = run(&mut session, Command::Unlock(allowed));
+        match &events[..] {
+            [Event::UnlockFailed { failure, .. }] => {
+                assert!(failure.wrong_credentials, "{}", failure.message);
+                assert!(failure.kdf.is_none());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_clipboard_that_cannot_be_read_at_the_deadline_is_retried_and_then_reported() {
+        let dir = temp_dir("clipretry");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        board.0.borrow_mut().busy_reads = u32::MAX;
+        let mut now = session.deadline().expect("a deadline is set");
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            session.tick(now, &mut |e| events.push(e));
+            if !events.is_empty() {
+                break;
+            }
+            // The worker would sleep until the next try.
+            now = session.deadline().expect("the retry is scheduled");
+        }
+        assert!(
+            matches!(&events[..], [Event::ClipboardCleared(Cleared::GaveUp)]),
+            "{events:?}"
+        );
+        assert!(board.0.borrow().reads > 2, "it tried more than once");
+        assert!(session.deadline().is_none());
+    }
+
+    #[test]
+    fn locking_clears_the_clipboard_even_when_it_cannot_be_read() {
+        let dir = temp_dir("lockunreadable");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        board.0.borrow_mut().busy_reads = 1;
+        let events = run(&mut session, Command::Lock);
+        assert!(
+            matches!(
+                &events[..],
+                [Event::ClipboardCleared(Cleared::Yes), Event::Locked]
+            ),
+            "{events:?}"
+        );
+        assert_eq!(board.0.borrow().text, None);
+    }
+
+    #[test]
+    fn a_key_file_must_be_a_regular_file_of_a_sane_size() {
+        let dir = temp_dir("keyfile-limits");
+        // A folder is not a key file.
+        let failure = read_key_file(&dir).unwrap_err();
+        assert!(
+            failure.message.contains("not a regular file"),
+            "{}",
+            failure.message
+        );
+        assert!(!failure.wrong_credentials);
+        // A missing one is a plain read error, naming the file.
+        let failure = read_key_file(&dir.join("missing.key")).unwrap_err();
+        assert!(
+            failure.message.contains("cannot read the key file"),
+            "{}",
+            failure.message
+        );
+        // A file over the limit is refused without reading it.
+        let big = dir.join("big.key");
+        let file = std::fs::File::create(&big).unwrap();
+        file.set_len(MAX_KEY_FILE + 1).unwrap();
+        drop(file);
+        let failure = read_key_file(&big).unwrap_err();
+        assert!(
+            failure.message.contains("larger than 16 MiB"),
+            "{}",
+            failure.message
+        );
+        // At the limit it is read, and what is read is the content.
+        let ok = dir.join("ok.key");
+        std::fs::write(&ok, b"key file bytes").unwrap();
+        assert_eq!(&**read_key_file(&ok).unwrap(), b"key file bytes");
+        // Through the unlock request the same refusals arrive as a failure, not a crash.
+        let f = database(&dir);
+        let (mut session, _) = session();
+        let mut with_key = request(&f.path, PASSWORD);
+        with_key.key_file = Some(big);
+        let events = run(&mut session, Command::Unlock(with_key));
+        assert!(
+            matches!(&events[..], [Event::UnlockFailed { failure, .. }] if !failure.wrong_credentials)
+        );
     }
 
     #[test]

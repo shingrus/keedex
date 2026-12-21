@@ -10,6 +10,8 @@ export { DetailData, EntryRow, FieldItem, AttachItem, RecentItem, SideRow, Theme
 
 /// Which screen is shown.
 export enum Screen {
+    /// Before the list of recent databases is known: nothing is drawn.
+    starting,
     first-run,
     unlock,
     create,
@@ -25,7 +27,7 @@ export component MainWindow inherits Window {
     background: Theme.surface;
 
     // ---- what the Rust side sets
-    in property <Screen> screen: Screen.first-run;
+    in property <Screen> screen: Screen.starting;
     in property <bool> busy;
     in property <string> error;
     in property <bool> kdf-prompt;

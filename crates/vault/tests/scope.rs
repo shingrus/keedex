@@ -213,18 +213,21 @@ fn searching_within_a_tag_or_the_code_list() {
 }
 
 #[test]
-fn a_search_never_looks_into_the_bin_nor_into_a_group_with_searching_off() {
+fn a_plain_search_never_looks_into_the_bin_nor_into_a_group_with_searching_off() {
     let f = fixture();
-    let bin = f.vault.recycle_bin().unwrap();
+    // The search without a group scope, and the tag scope, leave both out.
+    assert!(f.vault.search("old").is_empty());
+    assert!(f.vault.search_in("old", &Filter::All).is_empty());
+    assert!(f.vault.search("diary").is_empty());
+    assert!(f.vault.search_in("diary", &Filter::All).is_empty());
     assert!(
         f.vault
-            .search_in("old", &Filter::InGroupDeep(bin))
+            .search_in("old", &Filter::Tag("work".into()))
             .is_empty()
     );
-    assert!(f.vault.search_in("old", &Filter::All).is_empty());
     assert!(
         f.vault
-            .search_in("diary", &Filter::InGroup(f.private))
+            .search_in("diary", &Filter::Tag("work".into()))
             .is_empty()
     );
     // A group that is not there matches nothing, and an empty query finds nothing.
@@ -235,6 +238,100 @@ fn a_search_never_looks_into_the_bin_nor_into_a_group_with_searching_off() {
             .is_empty()
     );
     assert!(f.vault.search_in("  ", &Filter::All).is_empty());
+}
+
+#[test]
+fn a_group_scope_the_user_chose_is_searched_even_in_the_bin_or_with_searching_off() {
+    let mut f = fixture();
+    let bin = f.vault.recycle_bin().unwrap();
+    let titles = |hits: Vec<vault::EntrySummary>| -> Vec<String> {
+        hits.into_iter().map(|e| e.title).collect()
+    };
+    // The recycle bin itself, deep or not.
+    assert_eq!(
+        titles(f.vault.search_in("old", &Filter::InGroupDeep(bin))),
+        ["Old"]
+    );
+    assert_eq!(
+        titles(f.vault.search_in("OLD", &Filter::InGroup(bin))),
+        ["Old"]
+    );
+    // The listing and the search agree on what is there.
+    assert_eq!(f.vault.entries(Filter::InGroupDeep(bin)).len(), 1);
+    // A group with searching off, direct and deep.
+    assert_eq!(
+        titles(f.vault.search_in("diary", &Filter::InGroup(f.private))),
+        ["Diary"]
+    );
+    assert_eq!(
+        titles(f.vault.search_in("diary", &Filter::InGroupDeep(f.private))),
+        ["Diary"]
+    );
+    // Only what is in the chosen scope: other groups' entries do not leak in.
+    assert!(
+        f.vault
+            .search_in("git", &Filter::InGroup(f.private))
+            .is_empty()
+    );
+    assert!(
+        f.vault
+            .search_in("old", &Filter::InGroup(f.private))
+            .is_empty()
+    );
+    // A folder inside the bin, and an entry in a subgroup of the bin, are found too.
+    let folder = f.vault.add_group(bin, NewGroup::new("Old folder")).unwrap();
+    f.vault
+        .add_entry(
+            folder,
+            NewEntry::new("Buried").with_url("https://x.example"),
+        )
+        .unwrap();
+    assert_eq!(
+        titles(f.vault.search_in("buried", &Filter::InGroupDeep(folder))),
+        ["Buried"]
+    );
+    assert_eq!(
+        titles(f.vault.search_in("buried", &Filter::InGroupDeep(bin))),
+        ["Buried"]
+    );
+    assert!(
+        f.vault
+            .search_in("buried", &Filter::InGroup(bin))
+            .is_empty()
+    );
+    // Same order and matching as `search`: title hits first, then by title; several terms.
+    f.vault
+        .add_entry(f.private, NewEntry::new("Alpha diary note"))
+        .unwrap();
+    f.vault
+        .add_entry(f.private, NewEntry::new("Zed").with_notes("my diary"))
+        .unwrap();
+    assert_eq!(
+        titles(f.vault.search_in("diary", &Filter::InGroup(f.private))),
+        ["Alpha diary note", "Diary", "Zed"]
+    );
+    assert_eq!(
+        titles(f.vault.search_in("diary note", &Filter::InGroup(f.private))),
+        ["Alpha diary note"]
+    );
+    // The kept index follows changes to the database.
+    f.vault
+        .add_entry(f.private, NewEntry::new("Diary two"))
+        .unwrap();
+    assert_eq!(
+        f.vault
+            .search_in("diary", &Filter::InGroup(f.private))
+            .len(),
+        4
+    );
+    // Searching turned back on: the plain search sees the group again.
+    f.vault
+        .update_group(
+            f.private,
+            GroupChanges::new().with_searching(GroupSetting::Enabled),
+        )
+        .unwrap();
+    assert_eq!(f.vault.search("diary").len(), 4);
 }
 
 #[test]

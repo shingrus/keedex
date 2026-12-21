@@ -103,14 +103,41 @@ pub fn format_code(code: &str) -> String {
     }
 }
 
+/// Characters that are not spaces or controls but still make an address look other than it is, or
+/// split it: no-break and other Unicode spaces and separators, the line and paragraph
+/// separators, the zero-width and direction marks, the bidirectional embeddings, overrides and
+/// isolates, and the byte order mark.
+fn is_spoofing_char(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00A0}'
+                | '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{206F}'
+                | '\u{3000}'
+                | '\u{FEFF}'
+        )
+}
+
 /// Only a web address is opened by the app; anything else (`file:`, `ssh:`, a command, a bare
-/// host name) is shown but never handed to the system.
+/// host name) is shown but never handed to the system. An address with a space, a control
+/// character or an invisible or direction-changing character in it is not opened either: what
+/// is shown could then differ from what is opened.
 pub fn is_web_url(url: &str) -> bool {
     let url = url.trim();
     let lower = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     (lower.starts_with("http://") || lower.starts_with("https://"))
-        && url.chars().all(|c| !c.is_control() && c != ' ')
-        && url.find("://").is_some_and(|i| url.len() > i + 3)
+        && url.chars().all(|c| !c.is_control() && !is_spoofing_char(c))
+        // A host follows the two slashes: not another slash, a query, a fragment or nothing.
+        && url
+            .find("://")
+            .and_then(|i| url[i + 3..].chars().next())
+            .is_some_and(|c| !matches!(c, '/' | '?' | '#' | '\\'))
 }
 
 /// Which cloud folder a path lives in, if it is recognisable by its folder names.
@@ -248,6 +275,7 @@ mod tests {
         assert!(!is_web_url("example.com"));
         assert!(!is_web_url("https://"));
         assert!(!is_web_url("https://exa mple.com"));
+        assert!(!is_web_url("https:///"));
         assert!(!is_web_url("https://example.com\n--flag"));
         assert!(!is_web_url(""));
     }
@@ -315,5 +343,32 @@ mod tests {
         assert!(label.ends_with("down/here"));
         assert!(label.starts_with("…/"), "{label}");
         assert!(label.chars().count() <= 24);
+    }
+
+    #[test]
+    fn an_address_that_could_be_shown_as_something_else_is_not_opened() {
+        for (url, what) in [
+            ("https://exa\u{00A0}mple.com", "no-break space"),
+            ("https://example.com\u{2028}evil", "line separator"),
+            ("https://example.com\u{2029}evil", "paragraph separator"),
+            ("https://example.com/\u{202A}x", "embedding"),
+            (
+                "https://example.com/\u{202E}moc.live",
+                "right-to-left override",
+            ),
+            ("https://example.com/\u{2066}x", "isolate"),
+            ("https://example.com/\u{2069}x", "pop isolate"),
+            ("https://\u{200B}example.com", "zero-width space"),
+            ("https://exa\u{200C}mple.com", "zero-width non-joiner"),
+            ("https://exa\u{200E}mple.com", "left-to-right mark"),
+            ("https://exa\u{200F}mple.com", "right-to-left mark"),
+            ("https://example.com/\u{FEFF}", "byte order mark"),
+            ("https://example\u{3000}.com", "ideographic space"),
+        ] {
+            assert!(!is_web_url(url), "{what}");
+        }
+        // Ordinary non-ASCII addresses are fine.
+        assert!(is_web_url("https://bücher.example/é"));
+        assert!(is_web_url("https://例え.jp/"));
     }
 }

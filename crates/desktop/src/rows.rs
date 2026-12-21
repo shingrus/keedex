@@ -41,10 +41,12 @@ impl EntryRows {
         self.entries.borrow().iter().position(|e| e.id == id)
     }
 
+    #[cfg(feature = "selftest")]
     pub fn len(&self) -> usize {
         self.entries.borrow().len()
     }
 
+    #[cfg(feature = "selftest")]
     pub fn is_empty(&self) -> bool {
         self.entries.borrow().is_empty()
     }
