@@ -81,25 +81,28 @@
 //!
 //! * **The unit is the entry, not the field.** An entry that both sides changed (even different
 //!   fields) keeps the version with the newer modification time; the other version is filed in
-//!   its history, and the entry is in [`MergeSummary::conflicts`]. **The version that lost is
-//!   in the history right after that merge, and in the file the merging save writes**: that
-//!   merge does not trim it (older versions are trimmed to make room, and with a limit of 0
-//!   versions or a size limit it alone exceeds, the history is over the limit after it). From
-//!   then on the history limit applies to it like to any version: the next edit of the entry or
-//!   a later merge may remove it. The vault also remembers the state of every entry in the file
+//!   its history, and the entry is in [`MergeSummary::conflicts`]. **The version that lost stays
+//!   in the history of the merged database and of the next file written, for every history
+//!   limit except 0**: that merge does not trim it (older versions are trimmed to make room, and
+//!   with a size limit it alone exceeds, or several versions that lost, the history is over the
+//!   limit after it). From then on the history limit applies to it like to any version: the next
+//!   edit of the entry or a later merge may remove it. The vault also remembers the state of every entry in the file
 //!   it read or wrote last (the base). **The times always decide which version is the entry; the
 //!   base decides only how the loser is treated.** When the loser's side did not change the entry
 //!   since the base and the winner is strictly newer (another program edited it, the vault only
-//!   reloads), there is no conflict: the loser is put in the history like an ordinary edit
-//!   puts it, not protected, so with a history limit of 0 it is not kept, and with another limit
-//!   a stale device's later edit still leaves the version the vault saved in the history. **A
+//!   reloads), there is no conflict reported, but the loser is filed and protected the same way
+//!   (it may be a version that the winner never saw, say a stale device's several later edits
+//!   of an older version); with a history limit of 0 it is not kept. **A
 //!   file that is older than what the vault last read cannot roll an entry back**: the newer
 //!   version stays, and the older is filed (and reported) only if the history does not hold it.
 //! * **Times have a resolution of one second, and clocks differ.** An edit made a second apart on
 //!   two machines, or on a machine whose clock is wrong, can make the earlier change win. The
 //!   other one is then in the history (see above). With equal times and different content, the
-//!   vault's version stays and the file's is filed. A time of the file more than 24 hours in the
-//!   future is taken as now ([`MergeSummary::clamped_times`]).
+//!   vault's version stays and the file's is filed. A time more than 24 hours in the future, on
+//!   either side, is not believed and never rewritten: it counts as older than every real time,
+//!   so a real edit beats a version dated in the year 3000 in both directions, and a deletion is
+//!   never believed against an entry (or the entry against it) when either time is implausible
+//!   ([`MergeSummary::implausible_times`] counts the file's).
 //! * A move bumps the modification time of an entry (as in KeePassXC): a move later than an edit
 //!   on the other side wins by time and puts the edit in the history (a conflict); a move older
 //!   than the edit leaves the edit the entry, in the place the move gave it.
@@ -136,7 +139,12 @@
 //! something, the earlier deletion time is kept; history versions that one side trimmed by hand
 //! come back from the other (so a clean vault can be dirty after a reload); the order of what
 //! both sides have is memory's (reordering is not merged); an entry added to a group the other
-//! side recycled lands in the bin with it; edits of the same second keep the version in memory.
+//! side recycled lands in the bin with it; edits of the same second keep the version in memory;
+//! a move or recycle later than an edit on the other side wins, and the edit is in the history
+//! as a conflict; an edit made on a device whose clock is behind loses to a newer-dated version
+//! and is in the history; a deletion dated after an edit it never saw removes the entry; a stale
+//! device's later edit replaces a version it never saw, which is then in the history (no
+//! conflict is reported when this vault had not changed the entry).
 //!
 //! [`Vault::merge_from_file`] and [`Vault::merge_bytes`] merge without writing, for a shell that
 //! reloads when the window gets the focus or has no file system.

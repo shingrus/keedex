@@ -15,14 +15,16 @@
 //!   history, not in the entry, and the entry is listed in [`MergeSummary::conflicts`].
 //!
 //!   **What survives of the version that lost.** The merge that files it does not trim it: the
-//!   older versions are trimmed to make room, and when the limit leaves none (a limit of 0
-//!   versions, or a size limit that the version alone exceeds) the history is over the limit
-//!   after that merge. So the loser is in the history right after the merge, and in the file
-//!   that a merging save writes. From then on the history limit applies to it like to any
-//!   version: the next ordinary edit of the entry, or a later merge (here or in another program
-//!   that has the file), trims the history to the limit and may remove it. A history that is
-//!   over the limits when a merge adds nothing to it has them applied too, so that the two
-//!   sides of a merge end with the same history.
+//!   older versions are trimmed to make room, and when the limit leaves none (a size limit that
+//!   the version alone exceeds, or several versions that lost) the history is over the limit
+//!   after that merge. So the loser is in the history of the merged database right after the
+//!   merge, and in the next file written, **for every history limit except 0** (with a limit of
+//!   0 versions there is no room for any version, and it is not kept). That holds for a
+//!   conflict and for an ordinary reload alike (see below). From then on the history limit
+//!   applies to it like to any version: the next ordinary edit of the entry, or a later merge
+//!   (here or in another program that has the file), trims the history to the limit and may
+//!   remove it. A history that is over the limits when a merge adds nothing to it has them
+//!   applied too, so that the two sides of a merge end with the same history.
 //!
 //!   **The times decide who wins; the base decides only how the loser is treated.** The vault
 //!   remembers the state of every entry (its contents and expiry, not times, place or history) in
@@ -32,12 +34,17 @@
 //!   newer modification time (with equal times and different contents the one in memory stays),
 //!   whatever the base says. When the loser's side did not change the entry since the base and
 //!   the winner is strictly newer, that is the ordinary case of another program having edited
-//!   it: no conflict is reported, the event is an update, the loser's version is put in the
-//!   history like an ordinary edit does (unless the winner's history holds it already), and it
-//!   is **not** protected: the history limits apply to it at once, so with a limit of 0
-//!   versions a clean reload leaves no version over the limit and nothing to save, and with
-//!   any other limit a stale device's later edit still leaves the version the vault saved in the
-//!   history. Every other difference is a conflict, as above, with a protected loser: both sides
+//!   it: no conflict is reported, the event is an update, and the loser's version is put in the
+//!   history (unless the winner's history holds it already) **and, when the winner's history
+//!   does not hold it, protected from this merge's trimming exactly like a conflict's loser**:
+//!   it may be a version that the winner never saw
+//!   (a stale device that edited an older version several times, later than this vault's
+//!   edit), and a version that nobody has seen must not be trimmed on the spot. Only with a
+//!   history limit of 0 is it not kept, so a clean reload then leaves no version over the limit
+//!   and nothing to save. With another limit a reload of a file that was edited more than the
+//!   limit times may leave a version over the limit in memory; the vault stays clean (the
+//!   file already has what is needed), the next save writes it, and the next ordinary edit
+//!   applies the limit. Every other difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a
 //!   stale device, a restored backup, a sync conflict resolved the wrong way round) as well as a
@@ -49,6 +56,12 @@
 //!   vault is opened, and set to the file's state by a merge, and to the state of the bytes by
 //!   a save (the bytes are read back to verify them, which gives it). It is not kept as a second
 //!   copy of the database: one digest per entry.
+//!
+//!   **A reload can replace what this vault had, with no conflict reported**, when this vault
+//!   had not changed the entry and the file's version is newer: a stale device whose edit of an
+//!   older version is dated later than this vault's version replaces it (the password goes back
+//!   to the stale device's), and the version that was replaced is in the history (except with a
+//!   limit of 0). That is what every KeePass merge does; the times decide.
 //!
 //! * An object on one side only stays, unless the other side's records of deletions hold it with
 //!   a deletion time not earlier than its last change or move (**a tie goes to the deletion**).
@@ -64,14 +77,19 @@
 //! * Times have a resolution of one second, and the clocks of two machines may disagree: a
 //!   change that was really earlier can win, and then the loser is in the history. With equal
 //!   times and different content the version in memory stays and the one on disk is filed.
-//!   **A time of the file that is later than 24 hours from now is taken as now** (the
+//!   **A time that is later than 24 hours from now is not believed, on either side** (the
 //!   modification and location times of the current entries and groups, deletion records, the
-//!   times of the settings, custom icons; counted in [`MergeSummary::clamped_times`]): a file
-//!   cannot win every comparison for ever by a date in the year 3000. A time that the vault holds
-//!   just so for the same entry, group, deletion record or setting is neither counted nor taken
-//!   as now, so a file re-saved by another program without a change merges as nothing, whatever
-//!   its dates are, and a group that is newer but does not differ is not updated by every merge.
-//!   The times of history versions are never changed.
+//!   times of the settings, custom icons), and **no time is ever rewritten by a merge**. In
+//!   every comparison an implausible time counts as older than every plausible one (like an
+//!   unknown time), and two implausible times are equal (the version in memory stays, the
+//!   file's is filed). So a real edit beats a version dated in the year 3000 in both
+//!   directions, whichever side holds it, and the far-future version is the loser, in the
+//!   history, protected like any loser. A deletion is never believed against an entry, or an
+//!   entry against a deletion, when either time is implausible: the entry stays. The number of
+//!   implausible times of the file that took part in a comparison and that the vault does not
+//!   hold just so is [`MergeSummary::implausible_times`]; a file re-saved by another program
+//!   without a change merges as nothing, whatever its dates are. The times of history versions
+//!   are not compared.
 //! * A move bumps the modification time of an entry (as in KeePassXC). A move on one side later
 //!   than an edit on the other therefore wins the entry by time, and the edit is filed in the
 //!   history as the loser of a conflict (the side that edited did change the entry); a move that
@@ -130,8 +148,9 @@ use crate::vault::Vault;
 /// version is the entry, the other one is filed in its history and stays there (see the module
 /// documentation), and its id is in [`MergeSummary::conflicts`] so that a shell can show it. It is
 /// an ordinary reload, which is no conflict, when the side that has the older version did not
-/// change the entry since the version both started from. A file older than what the vault last
-/// read cannot roll an entry back: the newer version stays.
+/// change the entry since the version both started from; the older version is filed and protected
+/// then too (except with a history limit of 0). A file older than what the vault last read cannot
+/// roll an entry back: the newer version stays.
 #[derive(Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MergeSummary {
@@ -157,9 +176,11 @@ pub struct MergeSummary {
     /// history limits and the other settings that go with the time of the settings, recycle bin,
     /// custom data) and to custom icons.
     pub settings_changed: usize,
-    /// How many times of the file were later than 24 hours from now and were taken as now: a
-    /// clock that is wrong, or a file that was made to win every comparison. Not a change.
-    pub clamped_times: usize,
+    /// How many times of the file lay more than 24 hours in the future and were not trusted (they
+    /// count as older than every real time in every comparison, and are never rewritten): a clock
+    /// that is wrong, or a file that was made to win every comparison. Only the times that the
+    /// vault does not hold just so are counted. Not a change.
+    pub implausible_times: usize,
     /// The key derivation, the cipher or the compression of the file on disk were not what the
     /// vault had, and the vault now has the file's (see the module documentation). Another
     /// program changed them; a weaker setting is kept too. Not a change that is counted.
@@ -190,7 +211,7 @@ impl MergeSummary {
     pub fn is_empty(&self) -> bool {
         self.changes() == 0
             && self.conflicts.is_empty()
-            && self.clamped_times == 0
+            && self.implausible_times == 0
             && !self.protection_adopted
     }
 
@@ -207,7 +228,7 @@ impl MergeSummary {
             )));
         }
         let mut summary = MergeSummary {
-            clamped_times: log.clamped_times,
+            implausible_times: log.implausible_times,
             warnings: log.warnings.len(),
             ..MergeSummary::default()
         };
@@ -263,7 +284,7 @@ impl fmt::Debug for MergeSummary {
             .field("conflicts", &self.conflicts)
             .field("settings_changed", &self.settings_changed)
             .field("protection_adopted", &self.protection_adopted)
-            .field("clamped_times", &self.clamped_times)
+            .field("implausible_times", &self.implausible_times)
             .field("warnings", &self.warnings)
             .finish()
     }

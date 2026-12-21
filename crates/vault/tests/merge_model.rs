@@ -42,9 +42,13 @@
 //! decides only how the loser is treated. No conflict is reported for an entry whose loser side
 //! did not change it since the base when the winner is strictly newer (checked, with the loser
 //! worked out from the two sides' own times and contents); every other difference is a conflict
-//! with a protected loser (the "protected" set below: both sides changed the contents, or the
-//! newer side did not and the older did, as with a move that bumped the time), and the side that
-//! saved first and picks the file up never finds one. The histories are then the same
+//! (both sides changed the contents, or the newer side did not and the older did, as with a move
+//! that bumped the time), and an entry whose contents both sides changed, with different times,
+//! whose loser the winner's history does not hold, MUST be reported as one (checked the other
+//! way round too). Every loser is protected from the limits of the merge that files it, a
+//! conflict's and an ordinary reload's alike (the "protected" set below), except with a history
+//! limit of 0 and, for an ordinary reload, when the winner's history holds the loser already.
+//! The side that saved first and picks the file up never finds a conflict. The histories are then the same
 //! everywhere, limits or not, with these exceptions, which are all of the tolerance:
 //!
 //! * **An entry with a protected loser (the "both" entries).** The merge that files
@@ -1129,29 +1133,40 @@ fn run_order(
             .cloned()
             .collect();
     }
-    // The entries whose two current versions differ and that the merging save does not treat as
-    // an ordinary reload (rule B): the times say which side wins (the newer one; when they are
-    // equal the destination's stays), and the loser is a plain update, with no conflict and no
-    // protection, only when its side did not change the entry since the base and the winner is
-    // strictly newer. Every other difference is a conflict, whose loser is filed and protected
-    // from the limits of that merge.
-    let protected_loser: BTreeSet<String> = snap_own[0]
-        .entries
-        .iter()
-        .filter_map(|(uid, a)| snap_own[1].entries.get(uid).map(|b| (uid, a, b)))
-        .filter(|(uid, a, b)| {
-            if a.content == b.content {
-                return false;
+    // The entries whose two current versions differ: the times say which side wins (the newer one;
+    // when they are equal the destination's stays). The loser is filed, and protected from the
+    // limits of that merge, in every case but one: an ordinary reload (rule B1: its side did not
+    // change the entry since the base and the winner is strictly newer) is no conflict, and its
+    // loser is protected too unless the history limit is 0 or the winner's history holds the
+    // loser already. `plain_update` is the set of the ordinary reloads (no conflict may be
+    // reported for them), `protected_loser` the set of the entries with a protected loser.
+    let mut plain_update: BTreeSet<String> = BTreeSet::new();
+    let mut protected_loser: BTreeSet<String> = BTreeSet::new();
+    for (uid, a) in &snap_own[0].entries {
+        let Some(b) = snap_own[1].entries.get(uid) else {
+            continue;
+        };
+        if a.content == b.content {
+            continue;
+        }
+        let (winner, loser, loser_side) = match a.modified.cmp(&b.modified) {
+            std::cmp::Ordering::Less => (b, a, Some(0)),
+            std::cmp::Ordering::Greater => (a, b, Some(1)),
+            std::cmp::Ordering::Equal => (a, b, None),
+        };
+        match loser_side {
+            Some(x) if !model.content_changed[x].contains(uid) => {
+                plain_update.insert(uid.clone());
+                let held = winner.history.iter().any(|(_, c)| *c == loser.content);
+                if base.limits.max_items != Some(0) && !held {
+                    protected_loser.insert(uid.clone());
+                }
             }
-            let loser = match a.modified.cmp(&b.modified) {
-                std::cmp::Ordering::Less => Some(0),
-                std::cmp::Ordering::Greater => Some(1),
-                std::cmp::Ordering::Equal => None,
-            };
-            !loser.is_some_and(|x| !model.content_changed[x].contains(*uid))
-        })
-        .map(|(uid, _, _)| uid.clone())
-        .collect();
+            _ => {
+                protected_loser.insert(uid.clone());
+            }
+        }
+    }
     let dirty_own = [sides[0].vault.is_dirty(), sides[1].vault.is_dirty()];
     run.log.push(format!(
         "before the saves: dirty {dirty_own:?}, A has {} entries, B has {}",
@@ -1211,7 +1226,7 @@ fn run_order(
                     &format!("a conflict on {id}, an entry nobody made"),
                 );
             };
-            if !protected_loser.contains(uid) {
+            if plain_update.contains(uid) {
                 run.fail(
                     "conflict",
                     &format!(
@@ -1220,6 +1235,45 @@ fn run_order(
                         model.content_changed[0].contains(uid),
                         snap_own[1].entries.get(uid).map(|e| e.modified),
                         model.content_changed[1].contains(uid)
+                    ),
+                );
+            }
+        }
+    }
+    // ... and the other way round: an entry whose contents both sides changed, with different
+    // times, whose loser the winner's history does not hold, MUST be reported as a conflict: the
+    // loser's side did change it, so it is no ordinary reload, and nothing the model knows makes
+    // it one.
+    if let Some(summary) = &merged {
+        let reported: BTreeSet<&String> = summary
+            .conflicts
+            .iter()
+            .filter_map(|id| model.uids.get(id))
+            .collect();
+        for (uid, a) in &snap_own[0].entries {
+            let Some(b) = snap_own[1].entries.get(uid) else {
+                continue;
+            };
+            if !(model.content_changed[0].contains(uid) && model.content_changed[1].contains(uid))
+                || a.content == b.content
+            {
+                continue;
+            }
+            let (Some(ma), Some(mb)) = (a.modified, b.modified) else {
+                continue;
+            };
+            if ma == mb {
+                continue;
+            }
+            let (winner, loser) = if ma > mb { (a, b) } else { (b, a) };
+            if winner.history.iter().any(|(_, c)| *c == loser.content) {
+                continue;
+            }
+            if !reported.contains(uid) {
+                run.fail(
+                    "conflict-missing",
+                    &format!(
+                        "{uid} was changed in its contents by both sides (A modified {ma}, B modified {mb}), the winner's history does not hold the loser, and the merge reports no conflict for it: {summary:?}"
                     ),
                 );
             }
@@ -1472,9 +1526,29 @@ fn run_order(
             else {
                 continue;
             };
-            let mut rest = in_file.history.iter();
-            let in_order = entry.history.iter().all(|v| rest.any(|w| w == v));
-            if !in_order || in_file.history.len() > entry.history.len() + 1 {
+            let within = |small: &[(Option<i64>, Content)], big: &[(Option<i64>, Content)]| {
+                let mut rest = big.iter();
+                small.iter().all(|v| rest.any(|w| w == v)) && big.len() <= small.len() + 1
+            };
+            // For an ordinary reload (no conflict) the loser that the merge protected takes its
+            // room in the side's memory, which is clean, and a version of the file's that did not
+            // fit is not in it, while the file (written by the other side, or by this one before)
+            // does not have the loser: so the side's history is the file's with at most one
+            // version of its own, in order, and the file has at most one more.
+            let plain_ok = plain_update.contains(uid) && {
+                let present: Vec<_> = entry
+                    .history
+                    .iter()
+                    .filter(|v| in_file.history.contains(v))
+                    .collect();
+                let mut rest = in_file.history.iter();
+                let ordered = present.iter().all(|v| rest.any(|w| w == *v));
+                entry.history.len() - present.len() <= 1
+                    && ordered
+                    && in_file.history.len() <= entry.history.len() + 1
+            };
+            let ok = within(&entry.history, &in_file.history) || plain_ok;
+            if !ok {
                 run.fail(
                     "convergence-history",
                     &format!("{what}: the history of the conflict {uid} is not the file's without at most one version:\n  {}", s.diff(&on_disk)),
@@ -1950,16 +2024,19 @@ fn merging_converges_and_loses_nothing_for_every_seed() {
 // * the entry is gone, which needs a deletion (an entry that was deleted by anyone, at a second
 //   that is not earlier than the second the vault last modified the entry at: an older deletion,
 //   say one by C, does not delete an entry a later edit has touched);
-// * the history limit of the database is smaller than the number of versions involved: with a
-//   limit of `n` versions, an entry is checked only when the versions it ever had, over the whole
-//   run (the current ones and the histories of every vault and every copy, a version that is the
+// * with a history limit of 0 versions nothing is kept over the limit by an ordinary reload, so
+//   the current version is not checked then;
+// * for the versions of the HISTORY (not the current version, which is always checked, with any
+//   limit on the count of versions, and with a size limit too): the history limit of the
+//   database is smaller than the number of versions involved. With a limit of `n` versions, a
+//   version of a history is checked only when the versions the entry ever had, over the whole run
+//   (the current ones and the histories of every vault and every copy, a version that is the
 //   entry in one place and in a history in another counted once, but its second copy in the
 //   history takes a place in the history all the same), are at most `n` in number: then all of
-//   them fit at once, even if the entry is one of them and the loser of a conflict (which a
-//   merge protects from its limits, at the cost of the older versions it trims to make room, or
-//   of a newer one: the protected version takes its room whatever its time) another. With a size limit on the history nothing is checked (which versions fit is
-//   not for the test to say). So the check bites with no limit, and with a limit for the
-//   entries that were edited rarely.
+//   them fit at once. With a size limit on the history the versions of a history are not checked
+//   (which versions fit is not for the test to say). So the check of the history bites with no
+//   limit, and with a limit for the entries that were edited rarely; the check of the current
+//   version bites always.
 //
 // And, once the writers have settled (each saves and picks the file up until nothing changes),
 // all three agree on what every entry is, whatever its history.
@@ -1976,6 +2053,11 @@ fn note_seen(seen: &mut Seen, snap: &Snapshot) {
         let versions = seen.entry(uid.clone()).or_default();
         versions.insert((e.modified, show(&e.content)));
         versions.extend(e.history.iter().map(|(m, c)| (*m, show(c))));
+        // the versions that were in a history somewhere (under another key: they are not
+        // counted among the versions involved)
+        seen.entry(format!("{uid}#history"))
+            .or_default()
+            .extend(e.history.iter().map(|(m, c)| (*m, show(c))));
     }
 }
 
@@ -2084,9 +2166,6 @@ fn check_nothing_lost(
     deleted_at: &BTreeMap<String, i64>,
     limits: &HistoryLimits,
 ) {
-    if limits.max_size_bytes.is_some() {
-        return;
-    }
     for (uid, entry) in &before.entries {
         let Some(now) = after.entries.get(uid) else {
             let legitimately = deleted_at
@@ -2105,7 +2184,49 @@ fn check_nothing_lost(
             continue;
         };
         let kept = versions_of(now);
-        for (modified, content) in versions_of(entry) {
+        // The version the vault had as the entry (hard): after the merge it is the entry or in its
+        // history, whatever the number of versions, and in the file that the vault's next save
+        // writes (this check is made on both). The exceptions: a limit of 0 versions (there is no
+        // room for any version: a conflict's loser is kept over it, an ordinary reload's is not);
+        // a limit on the size of the history (which versions fit is not for the test to say; with
+        // it the winner's history holds a version that the union cut to the size: seeds 80, 1,
+        // 33, 51, 61, 73 and 92 of the older copies are examples); and, with a limit of `n`
+        // versions, a version whose content a history somewhere held already (the winner's: the
+        // entry before it was moved, an attachment was added, ...): the merge does not file it
+        // again, and the union of the histories, cut to `n`, may take it out, while the file
+        // that the winner wrote keeps it. The test cannot see the winner's history, so it skips
+        // the versions whose content was in some history of the run when more than `n` versions
+        // are involved (seeds 701515, 708575, 711300 and 715989 of the older copies are
+        // examples). A version that no history ever held (a password nobody else had) is
+        // checked always.
+        let held_elsewhere = limits.max_items.is_some_and(|n| {
+            seen.get(uid).is_some_and(|set| set.len() > n as usize)
+                && seen
+                    .get(&format!("{uid}#history"))
+                    .is_some_and(|set| set.iter().any(|(_, c)| *c == show(&entry.content)))
+        });
+        if limits.max_items != Some(0)
+            && limits.max_size_bytes.is_none()
+            && !held_elsewhere
+            && !kept.iter().any(|(_, c)| **c == entry.content)
+        {
+            run.fail(
+                "stale-current-lost",
+                &format!(
+                    "{what}: the current version of {uid} (modified {:?}) was held before the merge and is neither the entry nor in its history after it (limits {limits:?})\n  the version: {}\n  now: {:?}: {}\n  history: {:?}",
+                    entry.modified,
+                    show(&entry.content),
+                    now.modified,
+                    show(&now.content),
+                    now.history.iter().map(|(m, c)| format!("{m:?} {}", show(c))).collect::<Vec<_>>(),
+                ),
+            );
+        }
+        // The versions of its history: the number of versions that the limits allow decides.
+        if limits.max_size_bytes.is_some() {
+            continue;
+        }
+        for (modified, content) in versions_of(entry).into_iter().skip(1) {
             if kept.iter().any(|(_, c)| *c == content) {
                 continue;
             }

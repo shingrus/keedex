@@ -1370,7 +1370,8 @@ fn an_entry_recycled_on_one_side_and_edited_later_on_the_other_is_recycled_and_e
 }
 
 /// Rule: an entry edited on one side and recycled later on the other: the move's version is the
-/// entry (the times decide), it is in the bin, and the edit is in its history.
+/// entry (the times decide: the move bumps the modification time), it is in the bin, the edit is
+/// in its history, and a conflict is reported (both sides changed the entry).
 #[test]
 fn an_entry_edited_and_then_recycled_on_the_other_side_is_recycled() {
     let (a_first, b_first) = both(
@@ -1391,7 +1392,22 @@ fn an_entry_edited_and_then_recycled_on_the_other_side_is_recycled() {
             "{:?} first",
             out.first
         );
+        // the current version is the recycled one, not the edit
+        assert_eq!(password(disk, "one"), "p0", "{:?} first", out.first);
         assert!(history_passwords(disk, "one").contains(&"edited".to_string()));
+        // the same in the vault that merged
+        assert_eq!(password(&out.merger, "one"), "p0", "{:?} first", out.first);
+        assert!(
+            history_passwords(&out.merger, "one").contains(&"edited".to_string()),
+            "{:?} first",
+            out.first
+        );
+        assert_eq!(
+            out.summary().conflicts,
+            [eid(&out.merger, "one")],
+            "{:?} first: both sides changed it",
+            out.first
+        );
     }
 }
 
@@ -3727,48 +3743,37 @@ fn merge_a_year_3000_deletion(edit_time: i64) -> (vault::MergeSummary, kdbx::Dat
     (summary, saved, a)
 }
 
-/// Rule: a deletion record dated the year 3000 counts as dated now (and is counted in
-/// `clamped_times`): it still deletes an entry that was edited before now, and the record that is
-/// stored is dated now, not the year 3000.
+/// Rule: a deletion record dated the year 3000 deletes nothing, whatever the entry was edited at:
+/// a deletion is never believed on the strength of a time that is not believed (it is counted in
+/// `implausible_times`), and no record for a living entry is kept.
 #[test]
-fn a_deletion_record_from_the_year_3000_deletes_what_was_edited_before_now_and_is_stored_as_now() {
-    let (summary, saved, a) = merge_a_year_3000_deletion(3000);
-    assert_eq!(summary.clamped_times, 1, "{summary:?}");
-    assert!(summary.warnings >= 1, "{summary:?}");
-    assert_eq!(summary.entries_deleted, 1, "{summary:?}");
-    assert!(!summary.is_empty());
-    assert_eq!(all_titles(&a), Vec::<String>::new());
-    assert_eq!(saved.iter_all_entries().count(), 0);
-    assert_no_future_deletion_records(&saved);
-    let stored: Vec<_> = saved.deleted_objects.values().collect();
-    assert_eq!(
-        stored,
-        [&Some(time(4000))],
-        "stored as the time of the merge"
-    );
+fn a_deletion_record_from_the_year_3000_deletes_nothing() {
+    for edit_time in [3000, 5000] {
+        let (summary, saved, a) = merge_a_year_3000_deletion(edit_time);
+        assert_eq!(
+            summary.implausible_times, 1,
+            "edit at {edit_time}: {summary:?}"
+        );
+        assert!(summary.warnings >= 1, "{summary:?}");
+        assert_eq!(
+            summary.entries_deleted, 0,
+            "edit at {edit_time}: {summary:?}"
+        );
+        assert_eq!(all_titles(&a), ["one"]);
+        assert_eq!(password(&a, "one"), "edited");
+        assert_eq!(
+            saved.iter_all_entries().count(),
+            1,
+            "the entry is in the file"
+        );
+        assert_no_future_deletion_records(&saved);
+    }
 }
 
-/// Rule: the same record cannot delete an entry that was edited after now (the clock of the merge):
-/// a file cannot win every comparison for ever by its dates.
+/// Rule: a merge whose only news is that a time of the file was not believed is not empty:
+/// `is_empty()` is false when `implausible_times > 0`, though nothing changed (`changes()` is 0).
 #[test]
-fn a_deletion_record_from_the_year_3000_does_not_delete_what_was_edited_later() {
-    let (summary, saved, a) = merge_a_year_3000_deletion(5000);
-    assert_eq!(summary.clamped_times, 1, "{summary:?}");
-    assert_eq!(summary.entries_deleted, 0, "{summary:?}");
-    assert_eq!(all_titles(&a), ["one"]);
-    assert_eq!(password(&a, "one"), "edited");
-    assert_eq!(
-        saved.iter_all_entries().count(),
-        1,
-        "the entry is in the file"
-    );
-    assert_no_future_deletion_records(&saved);
-}
-
-/// Rule: a merge whose only news is that a time of the file was clamped is not empty:
-/// `is_empty()` is false when `clamped_times > 0`, though nothing changed (`changes()` is 0).
-#[test]
-fn a_clamped_time_alone_makes_a_merge_not_empty() {
+fn an_implausible_time_alone_makes_a_merge_not_empty() {
     let Pair {
         dir: _dir,
         path,
@@ -3783,13 +3788,12 @@ fn a_clamped_time_alone_makes_a_merge_not_empty() {
     let summary = at(4000, || a.merge_from_file())
         .unwrap()
         .expect("the file changed");
-    assert_eq!(summary.clamped_times, 1);
+    assert_eq!(summary.implausible_times, 1);
     assert_eq!(summary.changes(), 0, "{summary:?}");
     assert!(summary.conflicts.is_empty());
     assert!(!summary.is_empty(), "{summary:?}");
-    // the vault holds the record with the time it was taken as, which the file does not: the next
-    // save writes it
-    assert!(a.is_dirty());
+    // the vault holds the record, which is not rewritten, and the file holds it too: a vault
+    // that merges the same time again counts nothing
     // without a far time, the same kind of merge is empty
     rewrite_file(&path, 3600, |db| {
         db.deleted_objects.clear();
@@ -3799,7 +3803,7 @@ fn a_clamped_time_alone_makes_a_merge_not_empty() {
     let summary = at(4001, || a.merge_from_file())
         .unwrap()
         .expect("the file changed");
-    assert_eq!(summary.clamped_times, 0);
+    assert_eq!(summary.implausible_times, 0);
     assert!(summary.is_empty(), "{summary:?}");
 }
 
@@ -3814,42 +3818,50 @@ fn pair_with_rewritten_file(
     (dir, a)
 }
 
-/// Rule: a last modification of the file in the year 3000 does not win a later local edit for ever:
-/// it counts as now (here second 4000), so an edit made at 5000 is newer and is the entry, with the
-/// file's version in its history; an edit made at 3000 is older and loses, as against any
-/// version of "now".
+/// Rule: a last modification of the file in the year 3000 loses to a local edit of ANY time (it
+/// counts as older than every real time): the vault's version is the entry, the file's is in its
+/// history as the loser of a conflict, and nothing is rewritten. It loses to the version the
+/// vault had before any edit too.
 #[test]
-fn a_far_future_modification_in_the_file_does_not_win_a_later_local_edit() {
-    for (edit_time, winner, loser) in [(5000, "mine", "theirs"), (3000, "theirs", "mine")] {
+fn a_far_future_modification_in_the_file_loses_to_a_local_edit_of_any_time() {
+    for edit_time in [Some(3000), Some(5000), None] {
         let (_dir, mut a) = pair_with_rewritten_file(one_entry, |db| {
             let id = db.iter_all_entries().next().unwrap().id();
             let mut entry = db.entry_mut(id).unwrap();
             entry.edit_tracking(|e| e.set_protected("Password", "theirs"));
             entry.times.last_modification = Some(year_3000());
         });
-        at(edit_time, || set_password(&mut a, "one", "mine"));
+        let (mine, other) = match edit_time {
+            Some(t) => {
+                at(t, || set_password(&mut a, "one", "mine"));
+                ("mine", "theirs")
+            }
+            None => ("p0", "theirs"),
+        };
         let summary = at(4000, || a.merge_from_file())
             .unwrap()
             .expect("the file changed");
-        assert_eq!(summary.clamped_times, 1, "edit at {edit_time}: {summary:?}");
-        assert_eq!(summary.conflicts, [eid(&a, "one")]);
-        assert_eq!(password(&a, "one"), winner, "edit at {edit_time}");
-        assert!(
-            history_passwords(&a, "one").contains(&loser.to_string()),
-            "edit at {edit_time}: the other version is filed"
+        assert_eq!(
+            summary.implausible_times, 1,
+            "edit at {edit_time:?}: {summary:?}"
         );
-        // the modification time that the vault holds is a real one
+        assert_eq!(summary.conflicts, [eid(&a, "one")], "edit at {edit_time:?}");
+        assert_eq!(password(&a, "one"), mine, "edit at {edit_time:?}");
+        assert!(
+            history_passwords(&a, "one").contains(&other.to_string()),
+            "edit at {edit_time:?}: the file's version is filed"
+        );
+        // the modification time that the vault holds is a real one, not the file's
         let modified = current(&a, eid(&a, "one")).modified.unwrap();
-        assert!(modified <= 5000, "edit at {edit_time}: {modified}");
+        assert!(modified <= 5000, "edit at {edit_time:?}: {modified}");
     }
 }
 
-/// Rule: the same for a location change: a move dated the year 3000 counts as made now (4000), so
-/// a move made at 5000 on this side is the later one and decides where the entry is, and a move
-/// made at 3000 is the earlier one.
+/// Rule: the same for a location change: a move dated the year 3000 loses to a local move of any
+/// time, and the entry keeps the real time of the move.
 #[test]
-fn a_far_future_move_in_the_file_does_not_win_a_later_local_move() {
-    for (move_time, group) in [(5000, "G2"), (3000, "G1")] {
+fn a_far_future_move_in_the_file_loses_to_a_local_move_of_any_time() {
+    for move_time in [3000, 5000] {
         let (_dir, mut a) = pair_with_rewritten_file(entry_and_two_groups, |db| {
             let id = db
                 .iter_all_entries()
@@ -3868,13 +3880,95 @@ fn a_far_future_move_in_the_file_does_not_win_a_later_local_move() {
         let summary = at(4000, || a.merge_from_file())
             .unwrap()
             .expect("the file changed");
-        assert_eq!(summary.clamped_times, 1, "move at {move_time}: {summary:?}");
+        assert_eq!(
+            summary.implausible_times, 1,
+            "move at {move_time}: {summary:?}"
+        );
         assert_eq!(
             group_of(&a, "one"),
-            gid(&a, group),
-            "move at {move_time}: the later move decides"
+            gid(&a, "G2"),
+            "move at {move_time}: the real move decides"
         );
     }
+}
+
+/// The reviewer's scenario at vault level: an entry dated the year 3000 that is held in MEMORY
+/// (the base file was written by a program with a wrong clock) loses to a real edit made
+/// elsewhere. B holds the far-future entry, A edits the password at a real time and saves; B
+/// merges (and saves what it must), A merges, B merges again: both end with the real edit as the
+/// entry and the far-future version in the history, and the third exchange writes nothing.
+#[test]
+fn a_far_future_entry_held_in_memory_loses_to_the_real_edit_made_elsewhere() {
+    let bytes = base_raw(|db| {
+        let root = db.root().id();
+        let mut g = db.group_mut(root).unwrap();
+        let mut e = g.add_entry();
+        e.set_unprotected("Title", "far");
+        e.set_protected("Password", "p0");
+        e.times.last_modification = Some(year_3000());
+    });
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair_from(&bytes);
+    assert_eq!(password(&b, "far"), "p0");
+    at(2000, || set_password(&mut a, "far", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+
+    // exchange 1: B (which has not changed anything) takes the real edit
+    let summary = at(SAVE_T + 1, || b.merge_from_file()).unwrap().unwrap();
+    assert_eq!(password(&b, "far"), "pa");
+    assert!(
+        history_passwords(&b, "far").contains(&"p0".to_string()),
+        "the far-future version is in the history: {:?}",
+        history_passwords(&b, "far")
+    );
+    assert!(summary.conflicts.is_empty(), "no conflict: {summary:?}");
+    if b.is_dirty() {
+        at(SAVE_T + 2, || b.save().unwrap());
+    }
+    assert!(!b.is_dirty());
+
+    // exchange 2: A merges what B wrote
+    at(SAVE_T + 3, || a.merge_from_file()).unwrap();
+    assert_eq!(password(&a, "far"), "pa");
+    assert!(history_passwords(&a, "far").contains(&"p0".to_string()));
+    if a.is_dirty() {
+        at(SAVE_T + 4, || a.save().unwrap());
+    }
+    assert!(!a.is_dirty());
+
+    // exchange 3: B merges again; nothing is written any more
+    let before = fs::read(&path).unwrap();
+    at(SAVE_T + 5, || b.merge_from_file()).unwrap();
+    if b.is_dirty() {
+        at(SAVE_T + 6, || b.save().unwrap());
+    }
+    assert!(!b.is_dirty());
+    at(SAVE_T + 7, || a.merge_from_file()).unwrap();
+    assert!(!a.is_dirty());
+    let after = fs::read(&path).unwrap();
+    assert_eq!(
+        kdbx::open(&before, &creds())
+            .unwrap()
+            .iter_all_entries()
+            .count(),
+        kdbx::open(&after, &creds())
+            .unwrap()
+            .iter_all_entries()
+            .count()
+    );
+    for v in [&a, &b] {
+        assert_eq!(password(v, "far"), "pa");
+        assert!(history_passwords(v, "far").contains(&"p0".to_string()));
+    }
+    assert_eq!(
+        state(&a).content(),
+        state(&b).content(),
+        "the two ended with the same content"
+    );
 }
 
 // ---- 19. what a merge costs ---------------------------------------------------------------------
@@ -5002,15 +5096,17 @@ fn an_identical_copy_with_a_far_future_entry_time_is_an_empty_merge() {
         rewrite_file(&path, written, |_db| {});
         let summary = at(merged_at, || a.merge_from_file()).unwrap().unwrap();
         assert!(summary.is_empty(), "{summary:?}");
-        assert_eq!(summary.clamped_times, 0);
+        assert_eq!(summary.implausible_times, 0);
         assert!(!a.is_dirty());
     }
 }
 
-/// A group that another program dated in the year 3000 and changed is updated once; the same file
-/// merged again (re-saved, no change) updates nothing, however the clock moves.
+/// A group that another program dated in the year 3000 and changed is never taken (a time that is
+/// not believed counts as older than every real time): the vault's group beats the file's, so the
+/// vault has something the file lacks and writes it, once. Then the file holds the real group, and
+/// merges of the file, re-saved without a change, update nothing and leave the vault clean.
 #[test]
-fn a_far_future_group_is_updated_once_and_not_by_every_merge() {
+fn a_far_future_group_is_never_taken_and_the_vault_repairs_the_file_once() {
     let Pair {
         dir: _d,
         path,
@@ -5026,14 +5122,229 @@ fn a_far_future_group_is_updated_once_and_not_by_every_merge() {
         g.times.last_modification = Some(year_3000());
     });
     let first = at(4000, || a.merge_from_file()).unwrap().unwrap();
-    assert_eq!(first.groups_updated, 1, "{first:?}");
-    for (written, merged_at) in [(3600, 4001), (3700, 4002), (3800, 9000)] {
+    assert_eq!(first.groups_updated, 0, "{first:?}");
+    assert_eq!(first.implausible_times, 1, "{first:?}");
+    assert!(
+        a.is_dirty(),
+        "the file has the group of the far future, the vault the real one"
+    );
+    at(4001, || a.save().unwrap());
+    let saved = kdbx::open(&fs::read(&path).unwrap(), &creds()).unwrap();
+    let group = saved.iter_all_groups().find(|g| g.name == "G").unwrap();
+    assert_eq!(group.notes, None, "the real group is in the file");
+    assert!(group.times.last_modification.unwrap() < time(4_102_444_800));
+    for (written, merged_at) in [(3600, 4002), (3700, 4003), (3800, 9000)] {
         rewrite_file(&path, written, |_db| {});
         let again = at(merged_at, || a.merge_from_file()).unwrap().unwrap();
-        // (the file's time is still in the year 3000, and the vault holds the time it took:
-        // that is counted and warned about, as it should be; but nothing is updated)
         assert_eq!(again.groups_updated, 0, "{again:?}");
+        assert_eq!(again.implausible_times, 0, "{again:?}");
         assert!(again.conflicts.is_empty(), "{again:?}");
         assert!(!a.is_dirty());
+    }
+}
+
+// ---- 24. the loser of an ordinary reload is kept too ------------------------------------------------
+
+fn set_notes(vault: &mut Vault, title: &str, notes: &str) {
+    let id = eid(vault, title);
+    assert!(
+        vault
+            .update_entry(id, EntryChanges::new().with_notes(notes))
+            .unwrap()
+    );
+}
+
+/// A saves a new password of "one". A stale device B, which never saw it, edits the notes of "one"
+/// `limit + 1` times at later times from the old version, and its bytes replace the file. A
+/// merges: the times say B's version is the entry, which is no conflict (A has not changed "one"
+/// since it saved), but A's password is a version that nobody else has seen: it is filed and kept
+/// from this merge's trimming, for every limit but 0. The vault stays clean (the file holds what
+/// the limit lets it hold), and nothing is written for ever after: the vaults do not ping-pong.
+/// The next save writes what memory has; the next ordinary edit applies the limit.
+#[test]
+fn a_stale_device_with_several_edits_does_not_drop_an_unseen_password_change() {
+    for limit in [1u32, 2, 3] {
+        let Pair {
+            dir: _d,
+            path,
+            mut a,
+            b: mut stale_device,
+        } = pair(|v| {
+            limited_entry(limit)(v);
+            v.add_simple("two", "user", "p0");
+        });
+        at(2000, || set_password(&mut a, "one", "pa"));
+        at(SAVE_T, || a.save().unwrap());
+        for k in 0..=limit {
+            at(3001 + 2 * i64::from(k), || {
+                set_notes(&mut stale_device, "one", &format!("nb{k}"))
+            });
+        }
+        let stale = at(3100, || stale_device.to_bytes().unwrap());
+        fs::write(&path, &stale).unwrap();
+
+        // exchange 1: A merges the stale file
+        let summary = at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+        assert_eq!(current(&a, eid(&a, "one")).notes, format!("nb{limit}"));
+        let history = history_passwords(&a, "one");
+        assert!(
+            history.contains(&"pa".to_string()),
+            "limit {limit}: A's saved password is gone: {history:?}"
+        );
+        assert!(
+            history.len() <= limit as usize + 1,
+            "limit {limit}: {history:?}"
+        );
+        assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
+        assert_eq!(summary.entries_updated, 1, "limit {limit}: {summary:?}");
+        assert!(
+            !a.is_dirty(),
+            "limit {limit}: the file holds what the limit allows"
+        );
+
+        // exchange 2: the stale device, opened from that file, merges it: nothing; exchange 3: A
+        // again: nothing. No write.
+        let mut b = Vault::open(&path, &creds()).unwrap();
+        assert!(at(SAVE_T + 3, || b.merge_from_file()).unwrap().is_none());
+        assert!(!b.is_dirty(), "limit {limit}");
+        assert!(at(SAVE_T + 4, || a.merge_from_file()).unwrap().is_none());
+        assert!(!a.is_dirty(), "limit {limit}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            stale,
+            "limit {limit}: nothing was written"
+        );
+
+        // the next save writes what memory has, `pa` in the history; B merges that: still clean
+        at(SAVE_T + 5, || set_password(&mut a, "two", "p1"));
+        at(SAVE_T + 6, || a.save().unwrap());
+        let disk = Vault::open(&path, &creds()).unwrap();
+        assert!(
+            history_passwords(&disk, "one").contains(&"pa".to_string()),
+            "limit {limit}: the saved file has the unseen version"
+        );
+        // The limit applies to every version alike when the two histories meet in B: B may hold a
+        // newer version that the file lacks (then it saves it, once) ...
+        let summary = at(SAVE_T + 7, || b.merge_from_file()).unwrap().unwrap();
+        assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
+        if b.is_dirty() {
+            at(SAVE_T + 8, || b.save().unwrap());
+        }
+        // ... and A merges that, and saves if it must; from then on nobody writes: three
+        // exchanges at most, then the files and the vaults are still
+        let summary = at(SAVE_T + 9, || a.merge_from_file()).unwrap();
+        assert!(
+            summary.as_ref().is_none_or(|s| s.conflicts.is_empty()),
+            "limit {limit}: {summary:?}"
+        );
+        if a.is_dirty() {
+            at(SAVE_T + 10, || a.save().unwrap());
+        }
+        let written = fs::read(&path).unwrap();
+        at(SAVE_T + 11, || b.merge_from_file()).unwrap();
+        assert!(!b.is_dirty(), "limit {limit}");
+        at(SAVE_T + 12, || a.merge_from_file()).unwrap();
+        assert!(!a.is_dirty(), "limit {limit}");
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            written,
+            "limit {limit}: no write ping-pong"
+        );
+
+        // the next ordinary edit of the entry applies the limit
+        at(SAVE_T + 9, || set_notes(&mut a, "one", "after"));
+        assert!(
+            history_passwords(&a, "one").len() <= limit as usize,
+            "limit {limit}: {:?}",
+            history_passwords(&a, "one")
+        );
+    }
+}
+
+/// With a history limit of 0 the unseen version is not kept (there is no room for any version), and
+/// a clean reload leaves nothing over the limit and nothing to save.
+#[test]
+fn a_stale_device_with_a_history_limit_of_zero_keeps_no_version() {
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair(|v| {
+        limited_entry(0)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+    at(3001, || set_notes(&mut b, "one", "nb"));
+    let stale = at(3100, || b.to_bytes().unwrap());
+    fs::write(&path, &stale).unwrap();
+    let summary = at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+    assert_eq!(history_passwords(&a, "one"), Vec::<String>::new());
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+    assert!(!a.is_dirty());
+}
+
+/// The same with no history limit that bites: the current password goes back to the stale device's
+/// (the times decide, as in every KeePass merge) and no conflict is reported, since this vault had
+/// not changed the entry since it saved. Accepted: the replaced version, `pa`, is in the history.
+#[test]
+fn a_stale_overwrite_reverts_a_password_with_no_conflict_and_files_the_replaced_one() {
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair(two_entries_for_a_stale_copy);
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+    at(3001, || set_notes(&mut b, "one", "nb"));
+    let stale = at(3100, || b.to_bytes().unwrap());
+    fs::write(&path, &stale).unwrap();
+    let summary = at(SAVE_T + 2, || a.merge_from_file()).unwrap().unwrap();
+    assert_eq!(
+        password(&a, "one"),
+        "p0",
+        "the stale device's version is the entry"
+    );
+    assert!(
+        history_passwords(&a, "one").contains(&"pa".to_string()),
+        "{:?}",
+        history_passwords(&a, "one")
+    );
+    assert!(summary.conflicts.is_empty(), "{summary:?}");
+}
+
+/// The loser is the file's version, which is the base's: A edits, the file only has a change of
+/// another entry. No conflict, no version filed, A stays dirty and saves the right thing, and B
+/// picks it up clean, with no conflict, with every history limit.
+#[test]
+fn the_unchanged_loser_in_the_file_is_no_conflict_and_nothing_is_filed() {
+    for limit in [0u32, 1, 10] {
+        let Pair {
+            dir: _d,
+            path,
+            mut a,
+            mut b,
+        } = pair(|v| {
+            limited_entry(limit)(v);
+            v.add_simple("two", "user", "p0");
+        });
+        at(2000, || set_password(&mut a, "one", "pa"));
+        at(2001, || set_password(&mut b, "two", "pb"));
+        at(SAVE_T, || b.save().unwrap());
+        let before = history_passwords(&a, "one");
+        let summary = at(SAVE_T + 1, || a.merge_from_file()).unwrap().unwrap();
+        assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
+        assert_eq!(history_passwords(&a, "one"), before, "limit {limit}");
+        assert!(a.is_dirty(), "limit {limit}");
+        at(SAVE_T + 2, || a.save().unwrap());
+        let disk = Vault::open(&path, &creds()).unwrap();
+        assert_eq!(password(&disk, "one"), "pa");
+        assert_eq!(password(&disk, "two"), "pb");
+        assert_eq!(history_passwords(&disk, "one"), before, "limit {limit}");
+        let summary = at(SAVE_T + 3, || b.merge_from_file()).unwrap().unwrap();
+        assert!(summary.conflicts.is_empty(), "limit {limit}: {summary:?}");
+        assert!(!b.is_dirty(), "limit {limit}");
     }
 }

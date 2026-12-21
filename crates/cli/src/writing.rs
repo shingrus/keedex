@@ -441,10 +441,10 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
 }
 
 /// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
-/// file on disk; 1 entry was changed on both sides, the other version was put in the history
-/// (the history limit applies to it from now on): <id>`. Ids only, nothing secret. Further
-/// lines say that the key derivation or cipher settings of the file were taken over, and how many
-/// times of the file were in the future.
+/// file on disk; 1 entry differed and the version that lost was put in the history (the history
+/// limit applies to it from now on): <id>`. Ids only, nothing secret. Further lines say that the
+/// key derivation or cipher settings of the file were taken over, and how many times of the file
+/// were in the future and were not trusted.
 fn merge_line(merge: &MergeSummary) -> String {
     let changes = merge.changes();
     let mut line = String::new();
@@ -457,9 +457,9 @@ fn merge_line(merge: &MergeSummary) -> String {
     if !merge.conflicts.is_empty() {
         let ids: Vec<String> = merge.conflicts.iter().map(ToString::to_string).collect();
         line.push_str(&format!(
-            "; {} entr{} changed on both sides, the other version was put in the history (the history limit applies to it from now on): {}",
+            "; {} entr{} differed and the version that lost was put in the history (the history limit applies to it from now on): {}",
             ids.len(),
-            if ids.len() == 1 { "y was" } else { "ies were" },
+            if ids.len() == 1 { "y" } else { "ies" },
             ids.join(", ")
         ));
     }
@@ -471,12 +471,10 @@ fn merge_line(merge: &MergeSummary) -> String {
             "keedex: the key derivation or cipher settings of the file on disk were changed by another program and are kept\n",
         );
     }
-    if merge.clamped_times > 0 {
+    if merge.implausible_times > 0 {
         line.push_str(&format!(
-            "keedex: warning: {} time{} of the file on disk lay more than a day in the future and {} taken as now\n",
-            merge.clamped_times,
-            if merge.clamped_times == 1 { "" } else { "s" },
-            if merge.clamped_times == 1 { "was" } else { "were" },
+            "keedex: warning: {} time(s) of the file on disk lie more than a day in the future and were not trusted\n",
+            merge.implausible_times,
         ));
     }
     line
