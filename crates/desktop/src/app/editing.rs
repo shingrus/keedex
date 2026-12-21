@@ -21,11 +21,35 @@ use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
 };
+use crate::worker::Recovered;
 use crate::worker::{
-    EntryAction, FailureKind, FormError, FormSeed, FormSpot, FormTarget, Intent, Rejection,
-    Resolution, SaveEvent, SaveFailure,
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent,
+    Rejection, Resolution, SaveEvent, SaveFailure,
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
+
+/// Copies that were dismissed in this run of the app.
+static DISMISSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// What the banner says about copies that an earlier session kept (the newest is named).
+fn recovery_message(found: &[Recovered]) -> String {
+    let Some(last) = found.last() else {
+        return String::new();
+    };
+    let place = if last.beside {
+        "next to the database"
+    } else {
+        "in Keedex's own folder"
+    };
+    let more = match found.len() {
+        1 => String::new(),
+        n => format!(" ({} more copies were kept earlier)", n - 1),
+    };
+    format!(
+        "Unsaved changes from an earlier session were kept in {}, {place}.{more}",
+        last.name
+    )
+}
 
 /// What the save line and the banner say.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -83,6 +107,13 @@ pub(super) struct Editing {
     /// the window for an earlier form (a value that was asked for, the size of a chosen file)
     /// is dropped when it comes back with another number.
     serial: u64,
+    /// Entry actions sent and not answered yet (every one is answered).
+    actions: u32,
+    /// A lock or quit that was asked for while the form's save was on its way: it goes on when
+    /// the answer is in (the form is then closed, or shows what was refused).
+    leave_after_save: Option<Intent>,
+    /// Copies of this database that an earlier session kept, and that were not dismissed.
+    recovered: Vec<Recovered>,
     generator: GeneratorSettings,
     reveals: Vec<(Reveal, Instant)>,
     /// The stored password, as it was fetched to be shown: to tell it from what was typed.
@@ -267,13 +298,33 @@ impl App {
             && e.opening.is_none()
             && e.confirm.is_none()
             && e.closing.is_none()
+            && e.actions == 0
     }
 
     /// A question is up, or a form or a lock/quit is on its way: what the entry actions and
     /// shortcuts do is held back until that is settled.
     fn is_busy(&self) -> bool {
         let e = self.editing.borrow();
-        e.confirm.is_some() || e.opening.is_some() || e.closing.is_some()
+        e.confirm.is_some() || e.opening.is_some() || e.closing.is_some() || e.actions > 0
+    }
+
+    /// Whether a question can be put to the person now: not while another is up, or a form is
+    /// open or on its way (what the worker asked about would be asked on top of it), or a lock
+    /// or quit is under way. The worker's question is then dropped, and nothing was done.
+    fn can_ask(&self) -> bool {
+        let e = self.editing.borrow();
+        e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && e.closing.is_none()
+    }
+
+    /// Send an entry action. The window counts it as under way until its answer comes.
+    fn send_action(&self, action: EntryAction) {
+        self.editing.borrow_mut().actions += 1;
+        self.worker.send(Command::Action(action));
+    }
+
+    fn action_answered(&self) {
+        let mut e = self.editing.borrow_mut();
+        e.actions = e.actions.saturating_sub(1);
     }
 
     fn request_id(&self) -> u64 {
@@ -317,9 +368,10 @@ impl App {
             return;
         }
         self.forget_revealed();
-        // A new entry arrives with a password made by the generator (default settings, or the
-        // ones last used): masked, and part of what the form starts from, so an untouched form is
-        // not a change. The person can clear it or make another.
+        // A new entry arrives with a password made by the generator (with its default settings:
+        // a form that closes takes its settings with it): masked, and part of what the form
+        // starts from, so an untouched form is not a change. The person can clear it or make
+        // another.
         let starting_password = if matches!(seed.target, FormTarget::New { .. }) {
             self.generated().ok()
         } else {
@@ -529,6 +581,15 @@ impl App {
         self.worker.send(Command::Select(Some(entry)));
         self.browse();
         self.observe(Observed::EntrySaved);
+        self.continue_leave();
+    }
+
+    /// A lock or quit that waited for the form's save goes on now.
+    fn continue_leave(&self) {
+        let waiting = self.editing.borrow_mut().leave_after_save.take();
+        if let Some(intent) = waiting {
+            self.leave(intent);
+        }
     }
 
     fn apply_entry_rejected(&self, ui: &MainWindow, request: u64, rejection: Rejection) {
@@ -578,6 +639,7 @@ impl App {
         ui.set_form(d);
         ui.set_form_busy(false);
         self.observe(Observed::EntryRejected);
+        self.continue_leave();
     }
 
     // ---- what the person types ---------------------------------------------------------------
@@ -773,6 +835,18 @@ impl App {
     fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !self.form_is_open() || self.editing.borrow().serial != serial {
+            return;
+        }
+        // The save that is on its way has the files the form had when it was sent: a file that
+        // came now would not be in it.
+        if self
+            .editing
+            .borrow()
+            .form
+            .as_ref()
+            .is_some_and(|f| f.saving.is_some())
+        {
+            self.toast("The entry is being saved");
             return;
         }
         let d = ui.get_form();
@@ -1231,7 +1305,7 @@ impl App {
             return;
         }
         if let Some(id) = self.shown_entry() {
-            self.worker.send(Command::Action(EntryAction::Delete(id)));
+            self.send_action(EntryAction::Delete(id));
         }
     }
 
@@ -1240,7 +1314,7 @@ impl App {
             return;
         }
         if let Some(id) = self.shown_entry() {
-            self.worker.send(Command::Action(EntryAction::Restore(id)));
+            self.send_action(EntryAction::Restore(id));
         }
     }
 
@@ -1385,6 +1459,12 @@ impl App {
                 action1: "Reload".into(),
                 action2: SharedString::new(),
             },
+            _ if !e.recovered.is_empty() => BannerData {
+                kind: 1,
+                message: recovery_message(&e.recovered).as_str().into(),
+                action1: "Dismiss".into(),
+                action2: SharedString::new(),
+            },
             _ => BannerData::default(),
         };
         drop(e);
@@ -1419,9 +1499,38 @@ impl App {
                             confirmed: false,
                         });
                     }
+                } else if which == 1 && !self.editing.borrow().recovered.is_empty() {
+                    self.dismiss_recovered();
                 }
             }
         }
+    }
+
+    // ---- copies that an earlier session kept -------------------------------------------------
+
+    /// The copies of this database that an earlier session kept: said in a banner (until it is
+    /// dismissed, which lasts until the app ends; no file is touched).
+    pub(super) fn set_recovered(&self, found: Vec<Recovered>) {
+        let dismissed = DISMISSED.lock().unwrap_or_else(|e| e.into_inner());
+        let shown: Vec<Recovered> = found
+            .into_iter()
+            .filter(|r| !dismissed.contains(&r.name))
+            .collect();
+        drop(dismissed);
+        self.editing.borrow_mut().recovered = shown;
+        self.refresh_chrome();
+    }
+
+    fn dismiss_recovered(&self) {
+        let names: Vec<String> = std::mem::take(&mut self.editing.borrow_mut().recovered)
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        DISMISSED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .extend(names);
+        self.refresh_chrome();
     }
 
     // ---- questions ---------------------------------------------------------------------------
@@ -1549,11 +1658,15 @@ impl App {
                 self.close_form(&ui);
                 self.begin_close(intent);
             }
-            Confirm::DeleteForever(id) | Confirm::DeleteNoBin(id) => {
-                self.worker
-                    .send(Command::Action(EntryAction::DeleteForever(id)));
-            }
-            Confirm::EmptyBin => self.worker.send(Command::Action(EntryAction::EmptyBin)),
+            Confirm::DeleteForever(entry) => self.send_action(EntryAction::DeleteForever {
+                entry,
+                why: ForeverWhy::InBin,
+            }),
+            Confirm::DeleteNoBin(entry) => self.send_action(EntryAction::DeleteForever {
+                entry,
+                why: ForeverWhy::NoBin,
+            }),
+            Confirm::EmptyBin => self.send_action(EntryAction::EmptyBin),
             Confirm::Reload => self.worker.send(Command::Resolve {
                 how: Resolution::Reload,
                 confirmed: true,
@@ -1596,6 +1709,18 @@ impl App {
                 return;
             }
         }
+        // The form's save is on its way: what it did is not known yet, so nothing is asked about
+        // discarding it. The lock or quit goes on when the answer is in.
+        if self
+            .editing
+            .borrow()
+            .form
+            .as_ref()
+            .is_some_and(|f| f.saving.is_some())
+        {
+            self.editing.borrow_mut().leave_after_save = Some(intent);
+            return;
+        }
         if self.form_is_changed() {
             self.ask(Confirm::DiscardForm(After::Leave(intent)));
         } else {
@@ -1605,6 +1730,10 @@ impl App {
 
     fn begin_close(&self, intent: Intent) {
         self.editing.borrow_mut().closing = Some(intent);
+        // A form that is still there (it had no changes) takes no more edits meanwhile.
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_form_busy(true);
+        }
         self.worker.send(Command::Close(intent));
     }
 
@@ -1680,8 +1809,18 @@ impl App {
                 }
                 self.toast(&message);
             }
-            Event::NoRecycleBin { entry } => self.ask(Confirm::DeleteNoBin(entry)),
-            Event::ReloadNeedsConfirm => self.ask(Confirm::Reload),
+            Event::NoRecycleBin { entry } => {
+                self.action_answered();
+                if self.can_ask() {
+                    self.ask(Confirm::DeleteNoBin(entry));
+                }
+            }
+            Event::ActionDone => self.action_answered(),
+            Event::ReloadNeedsConfirm => {
+                if self.can_ask() {
+                    self.ask(Confirm::Reload);
+                }
+            }
             Event::EntrySaved {
                 request,
                 entry,
@@ -1690,7 +1829,10 @@ impl App {
             Event::EntryRejected { request, rejection } => {
                 self.apply_entry_rejected(ui, request, rejection);
             }
-            Event::Mutated { sidebar, notice } => self.apply_mutated(sidebar, notice),
+            Event::Mutated { sidebar, notice } => {
+                self.action_answered();
+                self.apply_mutated(sidebar, notice);
+            }
             Event::Reloaded { sidebar } => {
                 self.editing.borrow_mut().clean_change = false;
                 if self.form_is_open() {
@@ -1702,11 +1844,15 @@ impl App {
                 self.toast("Reloaded from disk");
                 self.observe(Observed::Reloaded);
             }
-            Event::EditFailed(message) => self.toast(&message),
+            Event::EditFailed(message) => {
+                self.action_answered();
+                self.toast(&message);
+            }
             Event::Save(event) => self.apply_save(event),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
                 self.editing.borrow_mut().closing = None;
+                ui.set_form_busy(false);
                 let file_changed = failure.kind == FailureKind::FileChanged;
                 self.editing.borrow_mut().save = SaveStatus::Failed(failure);
                 self.refresh_chrome();

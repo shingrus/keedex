@@ -114,6 +114,7 @@ export component FormView inherits Rectangle {
                     placeholder: "Title";
                     label: "Title";
                     emphasis: true;
+                    enabled: !root.busy;
                     invalid: root.data.title-error != "";
                     edited(t) => {
                         root.typed(1);

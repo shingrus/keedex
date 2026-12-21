@@ -138,6 +138,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Mutated { .. }
         | Event::Reloaded { .. }
         | Event::EditFailed(_)
+        | Event::ActionDone
         | Event::FormFailed { .. }
         | Event::NoRecycleBin { .. }
         | Event::ReloadNeedsConfirm
@@ -1423,6 +1424,7 @@ impl App {
         ui.set_error(SharedString::new());
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
+        self.set_recovered(unlocked.recovered);
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {

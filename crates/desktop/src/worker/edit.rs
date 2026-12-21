@@ -22,7 +22,7 @@ use vault::{
     TotpChange, Vault,
 };
 
-use super::{Open, Session, stamp_of};
+use super::{Open, Session, recovery, stamp_of};
 use crate::worker::{Event, Field};
 
 // ---- the form's data ------------------------------------------------------------------------
@@ -275,16 +275,6 @@ pub fn plain_message(error: &Error) -> String {
     }
 }
 
-/// The copy of a database that could not be saved where it belongs: next to the file, named
-/// `<name>.recovered-<seconds>.kdbx`.
-fn recovery_path(path: &Path) -> Option<PathBuf> {
-    let stem = path.file_stem()?.to_string_lossy().into_owned();
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    Some(path.with_file_name(format!("{stem}.recovered-{seconds}.kdbx")))
-}
-
 impl Open {
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
     pub(super) fn save(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
@@ -428,6 +418,10 @@ impl Session {
         emit: &mut dyn FnMut(Event),
     ) {
         let Some(open) = self.open.as_ref() else {
+            emit(Event::FormFailed {
+                request,
+                message: "The database is not open.".into(),
+            });
             return;
         };
         match open.form_seed(target) {
@@ -493,7 +487,9 @@ impl Session {
     // ---- entry actions ------------------------------------------------------------------
 
     pub(super) fn entry_action(&mut self, action: EntryAction, emit: &mut dyn FnMut(Event)) {
+        // Every action is answered (the window counts it as under way until then).
         let Some(open) = self.open.as_mut() else {
+            emit(Event::EditFailed("The database is not open.".into()));
             return;
         };
         match open.run_action(action) {
@@ -505,7 +501,10 @@ impl Session {
                 });
             }
             // Already where it was asked to be (a second press of the same key): nothing to do.
-            Ok(Outcome::Nothing) => {}
+            Ok(Outcome::Nothing) => emit(Event::ActionDone),
+            Ok(Outcome::Moved) => emit(Event::EditFailed(
+                "The entry was not deleted: it has moved since you were asked.".into(),
+            )),
             Ok(Outcome::NoRecycleBin(entry)) => emit(Event::NoRecycleBin { entry }),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -519,8 +518,9 @@ impl Session {
     /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
     /// what is unsaved, even after an earlier failure of another kind. The vault's save never
     /// overwrites a file that changed, so that case (and any other failure) ends in a copy of
-    /// the database next to the file, `<name>.recovered-<seconds>.kdbx`, written with the vault's
-    /// own safe save; the path is the only thing said, on stderr.
+    /// the database (see the `recovery` module: next to the file, or in the app's own folder),
+    /// written with the vault's own safe save; the path is the only thing said, on stderr. The
+    /// next time the database is opened, the shell says that the copy is there.
     pub(super) fn save_on_the_way_out(&mut self) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -531,17 +531,9 @@ impl Session {
         if save_current(&mut open.vault).is_ok() {
             return;
         }
-        if let Some(copy) = open.vault.path().and_then(recovery_path) {
-            match open.vault.save_as(&copy) {
-                Ok(_) => eprintln!(
-                    "the unsaved changes were kept in {}, next to the database",
-                    copy.display()
-                ),
-                Err(error) => eprintln!(
-                    "the unsaved changes could not be kept: {}",
-                    plain_message(&error)
-                ),
-            }
+        match recovery::keep(&mut open.vault, recovery::app_folder().as_deref()) {
+            Ok(copy) => eprintln!("the unsaved changes were kept in {}", copy.display()),
+            Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
         }
     }
 }
@@ -552,8 +544,22 @@ pub enum EntryAction {
     /// Move to the recycle bin.
     Delete(EntryId),
     Restore(EntryId),
-    DeleteForever(EntryId),
+    /// Delete for good, after the person said yes to a question that was asked for `why`.
+    DeleteForever {
+        entry: EntryId,
+        why: ForeverWhy,
+    },
     EmptyBin,
+}
+
+/// Why the person was asked whether to delete for good; the worker looks again at command time
+/// that this is still so (the entry or the bin may have changed while the question was up).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForeverWhy {
+    /// The entry was in the Recycle Bin.
+    InBin,
+    /// The database has no recycle bin to move it to.
+    NoBin,
 }
 
 /// What an entry action did.
@@ -562,6 +568,8 @@ enum Outcome {
     Done(Option<String>),
     /// Nothing was changed (it was already so).
     Nothing,
+    /// Nothing was deleted: the question the person answered is about a state that is gone.
+    Moved,
     /// Deleting would have been for good: nothing was deleted, the person is to be asked.
     NoRecycleBin(EntryId),
 }
@@ -595,19 +603,33 @@ impl Open {
                 let name = self.vault.group(group).map(|g| g.name).unwrap_or_default();
                 Ok(Outcome::Done(Some(format!("“{title}” restored to {name}"))))
             }
-            EntryAction::DeleteForever(id) => {
+            EntryAction::DeleteForever { entry: id, why } => {
+                let in_bin = self.vault.is_in_recycle_bin(id).map_err(say)?;
+                let still = match why {
+                    ForeverWhy::InBin => in_bin,
+                    ForeverWhy::NoBin => !in_bin && !self.vault.recycle_bin_enabled(),
+                };
+                if !still {
+                    return Ok(Outcome::Moved);
+                }
                 let title = self.title_of(id);
                 self.vault.delete_entry_permanently(id).map_err(say)?;
                 Ok(Outcome::Done(Some(format!("“{title}” deleted for good"))))
             }
             EntryAction::EmptyBin => {
-                let had_groups = self
-                    .vault
-                    .groups()
-                    .root
-                    .children
-                    .iter()
-                    .any(|bin| bin.is_recycle_bin && !bin.children.is_empty());
+                // Groups in the bin are emptied too, and not counted: say so.
+                let had_groups = self.vault.recycle_bin().is_some_and(|bin| {
+                    fn find(
+                        node: &vault::GroupNode,
+                        id: vault::GroupId,
+                    ) -> Option<&vault::GroupNode> {
+                        if node.id == id {
+                            return Some(node);
+                        }
+                        node.children.iter().find_map(|c| find(c, id))
+                    }
+                    find(&self.vault.groups().root, bin).is_some_and(|b| !b.children.is_empty())
+                });
                 let count = self.vault.empty_recycle_bin();
                 Ok(Outcome::Done(Some(match count {
                     _ if had_groups => "The Recycle Bin was emptied".to_owned(),

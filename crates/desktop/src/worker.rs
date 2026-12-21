@@ -16,7 +16,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -31,10 +31,13 @@ use crate::clipboard::{self, Cleared, Clip, SystemBoard};
 use crate::present;
 
 mod edit;
+mod recovery;
 pub use edit::{
-    EntryAction, FailureKind, FormError, FormSeed, FormSpot, FormTarget, GroupChoice, Intent,
-    Rejection, Resolution, SaveEvent, SaveFailure, Submit, SubmitField, TotpEdit, capitalised,
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
+    Intent, Rejection, Resolution, SaveEvent, SaveFailure, Submit, SubmitField, TotpEdit,
+    capitalised,
 };
+pub use recovery::Recovered;
 
 // The whole design rests on this: the vault is moved to the worker thread and stays there.
 const _: fn() = || {
@@ -261,6 +264,10 @@ pub enum Event {
     },
     /// Something the user asked for did not work (not a save: see [`Event::Save`]).
     EditFailed(String),
+    /// An entry action found nothing to do (the answer to a [`Command::Action`] that changed
+    /// nothing: every action is answered, by this, by [`Event::Mutated`], by
+    /// [`Event::NoRecycleBin`] or by [`Event::EditFailed`]).
+    ActionDone,
     /// A form could not be opened (the answer to [`Command::OpenForm`]).
     FormFailed {
         request: u64,
@@ -301,6 +308,8 @@ pub struct Failure {
 #[derive(Debug)]
 pub struct Unlocked {
     pub id: u64,
+    /// Copies of this database that an earlier session kept (see the `recovery` module).
+    pub recovered: Vec<Recovered>,
     pub path: PathBuf,
     pub file_name: String,
     pub sidebar: Sidebar,
@@ -722,8 +731,10 @@ impl Session {
             query: String::new(),
             everywhere: false,
         });
+        let recovered = recovery::find(&path, recovery::app_folder().as_deref());
         emit(Event::Unlocked(Unlocked {
             id,
+            recovered,
             path,
             file_name,
             sidebar,
@@ -997,28 +1008,32 @@ pub const SAVE_WAIT: Duration = Duration::from_secs(15);
 pub struct Worker {
     tx: Sender<Command>,
     done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
-    /// The open vault holds changes that are not saved (as of the end of the last batch).
-    unsaved: Arc<AtomicBool>,
+    /// Commands that change the vault, sent and not yet finished (their batch is saved and over).
+    queued: Arc<AtomicUsize>,
+    /// The vault held unsaved changes at the end of the thread's last batch.
+    dirty: Arc<AtomicBool>,
 }
 
 impl Worker {
     pub fn send(&self, command: Command) {
-        // A command that will change the vault: until the thread has looked again, assume there
-        // is something to save (so that the way out waits long enough for it).
-        if matches!(
-            command,
-            Command::SaveEntry { .. } | Command::Action(_) | Command::Resolve { .. }
-        ) {
-            self.unsaved.store(true, Ordering::SeqCst);
+        // A command that will change the vault is counted from here until the thread has run it
+        // and saved after it, so that something queued is never missed by `has_unsaved`.
+        let changes = changes_vault(&command);
+        if changes {
+            self.queued.fetch_add(1, Ordering::SeqCst);
         }
         // The thread only ends when every sender is gone, so a failed send means the process is
         // shutting down.
-        let _ = self.tx.send(command);
+        if self.tx.send(command).is_err() && changes {
+            self.queued.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
-    /// Whether something is waiting to be saved: on the way out, the worker is given time for it.
+    /// Whether something is waiting to be saved: a command that changes the vault is queued or
+    /// running, or the vault holds changes that are not saved. On the way out the worker is given
+    /// time for it.
     pub fn has_unsaved(&self) -> bool {
-        self.unsaved.load(Ordering::SeqCst)
+        self.queued.load(Ordering::SeqCst) > 0 || self.dirty.load(Ordering::SeqCst)
     }
 
     /// Ask the thread to finish (clearing the clipboard if it is still ours, and saving what is
@@ -1058,8 +1073,10 @@ pub fn spawn_with(
     let answer = tx.clone();
     let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let signal = done.clone();
-    let unsaved = Arc::new(AtomicBool::new(false));
-    let unsaved_flag = unsaved.clone();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let queued_count = queued.clone();
+    let dirty = Arc::new(AtomicBool::new(false));
+    let dirty_flag = dirty.clone();
     thread::Builder::new()
         .name("vault-worker".into())
         .spawn(move || {
@@ -1087,6 +1104,7 @@ pub fn spawn_with(
                 };
                 let mut batch = vec![first];
                 batch.extend(rx.try_iter());
+                let changing = batch.iter().filter(|c| changes_vault(c)).count();
                 for command in coalesce(batch) {
                     if matches!(command, Command::CheckFile) {
                         start_file_check(&session, &checking, &answer);
@@ -1100,7 +1118,9 @@ pub fn spawn_with(
                 }
                 // What this batch changed is saved once, after all of it.
                 session.flush(&mut emit);
-                unsaved_flag.store(session.has_unsaved(), Ordering::SeqCst);
+                // The flag first, then the count: there is no moment when neither says so.
+                dirty_flag.store(session.has_unsaved(), Ordering::SeqCst);
+                queued_count.fetch_sub(changing, Ordering::SeqCst);
                 session.tick(Instant::now(), &mut emit);
             }
             // Whatever the way out, a secret of ours does not outlive the thread.
@@ -1110,7 +1130,12 @@ pub fn spawn_with(
             condvar.notify_all();
         })
         .expect("the worker thread starts");
-    Worker { tx, done, unsaved }
+    Worker {
+        tx,
+        done,
+        queued,
+        dirty,
+    }
 }
 
 /// Look at the open database's file on a thread of its own and send the answer back to the
@@ -1142,6 +1167,14 @@ fn start_file_check(session: &Session, checking: &Arc<AtomicBool>, answer: &Send
 }
 
 /// Drop the commands that a later one in the batch makes pointless.
+/// Whether a command can change the vault (and so leave something to save).
+fn changes_vault(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::SaveEntry { .. } | Command::Action(_) | Command::Resolve { .. }
+    )
+}
+
 fn coalesce(batch: Vec<Command>) -> Vec<Command> {
     #[derive(PartialEq)]
     enum Kind {
@@ -2737,7 +2770,10 @@ mod tests {
         run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         run(
             &mut session,
-            Command::Action(EntryAction::DeleteForever(f.wiki)),
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
         );
         flushed(&mut session);
         assert!(reopened(&f.path).entry(f.wiki).is_err());
@@ -3114,8 +3150,9 @@ mod tests {
                 break;
             }
         }
-        // Nothing more comes: that was the only save.
-        while let Ok(event) = rx.recv_timeout(Duration::from_millis(500)) {
+        // Whatever else the thread says in the next second is looked at too: a second save would
+        // show up here.
+        while let Ok(event) = rx.recv_timeout(Duration::from_secs(1)) {
             seen.push(event);
         }
         let started = seen
@@ -3130,7 +3167,15 @@ mod tests {
             .iter()
             .filter(|e| matches!(e, Event::Mutated { .. }))
             .count();
-        assert_eq!((mutated, started, saved), (2, 1, 1), "{seen:?}");
+        let failed = seen
+            .iter()
+            .filter(|e| matches!(e, Event::Save(SaveEvent::Failed(_))))
+            .count();
+        assert_eq!(
+            (mutated, started, saved, failed),
+            (2, 1, 1, 0),
+            "two changes, one save: {seen:?}"
+        );
         assert!(!worker.has_unsaved());
         assert!(worker.shutdown(Duration::from_secs(10)));
         let file = reopened(&fixture.path);
@@ -3152,7 +3197,10 @@ mod tests {
             "{events:?}"
         );
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
-        assert!(events.is_empty(), "the second says nothing: {events:?}");
+        assert!(
+            matches!(&events[..], [Event::ActionDone]),
+            "the second changes nothing and is answered: {events:?}"
+        );
         let open = session.open.as_ref().unwrap();
         assert!(open.vault.entry(f.wiki).is_ok(), "still there");
         assert!(open.vault.is_in_recycle_bin(f.wiki).unwrap());
@@ -3165,12 +3213,15 @@ mod tests {
             .unwrap()
             .id;
         let events = run(&mut session, Command::Action(EntryAction::Delete(old)));
-        assert!(events.is_empty(), "{events:?}");
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
         assert!(session.open.as_ref().unwrap().vault.entry(old).is_ok());
         // Only the question for good deletes it.
         let events = run(
             &mut session,
-            Command::Action(EntryAction::DeleteForever(old)),
+            Command::Action(EntryAction::DeleteForever {
+                entry: old,
+                why: ForeverWhy::InBin,
+            }),
         );
         assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
         assert!(session.open.as_ref().unwrap().vault.entry(old).is_err());
@@ -3186,7 +3237,10 @@ mod tests {
             .unwrap()
             .vault
             .set_recycle_bin_enabled(false);
-        let before_dirty = session.open.as_ref().unwrap().vault.is_dirty();
+        // The switch itself is a change of the vault; saved, so that what follows starts clean.
+        session.open.as_mut().unwrap().wants_save = true;
+        flushed(&mut session);
+        assert!(!session.has_unsaved());
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         assert!(
             matches!(&events[..], [Event::NoRecycleBin { entry }] if *entry == f.wiki),
@@ -3194,12 +3248,16 @@ mod tests {
         );
         let open = session.open.as_ref().unwrap();
         assert!(open.vault.entry(f.wiki).is_ok(), "nothing was deleted");
-        assert_eq!(open.vault.is_dirty(), before_dirty);
-        assert!(flushed(&mut session).is_empty() || before_dirty);
+        assert!(!open.vault.is_dirty(), "nothing was changed");
+        assert!(!open.wants_save, "no save is asked for");
+        assert!(flushed(&mut session).is_empty(), "no save was started");
         // The person said yes.
         let events = run(
             &mut session,
-            Command::Action(EntryAction::DeleteForever(f.wiki)),
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::NoBin,
+            }),
         );
         assert!(matches!(&events[..], [Event::Mutated { .. }]));
         assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_err());
@@ -3230,7 +3288,10 @@ mod tests {
         // And the entry that is not there at all.
         run(
             &mut session,
-            Command::Action(EntryAction::DeleteForever(old)),
+            Command::Action(EntryAction::DeleteForever {
+                entry: old,
+                why: ForeverWhy::InBin,
+            }),
         );
         let events = run(
             &mut session,
@@ -3612,5 +3673,210 @@ mod tests {
         assert_eq!(view.summary.group, f.deep);
         assert!(view.attachments.iter().any(|a| a.name == "late.txt"));
         assert_eq!(view.history.len(), versions + 1);
+    }
+
+    #[test]
+    fn a_delete_for_good_is_checked_again_when_it_arrives() {
+        let dir = temp_dir("forever-recheck");
+        let (mut session, _, f) = unlocked(&dir);
+        // Asked as "in the bin", but the entry is not there (it was restored meanwhile).
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not deleted")),
+            "{events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+        // Asked as "no bin", but there is one.
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::NoBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not deleted")),
+            "{events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        // Asked as "no bin" and the bin is off, but the entry is in a bin that was there: still
+        // not deleted (the entry has to be outside any bin; with the switch off the vault does
+        // not count one).
+        let open = session.open.as_mut().unwrap();
+        open.vault.delete_entry(f.wiki).unwrap();
+        open.vault.set_recycle_bin_enabled(false);
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::EditFailed(_)]),
+            "with the bin off, nothing is 'in the bin': {events:?}"
+        );
+        assert!(session.open.as_ref().unwrap().vault.entry(f.wiki).is_ok());
+    }
+
+    #[test]
+    fn every_entry_action_is_answered_even_with_no_vault() {
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 5,
+                target: FormTarget::New { group: None },
+            },
+        );
+        assert!(
+            matches!(&events[..], [Event::FormFailed { request: 5, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_kept_copy_is_found_by_name_beside_the_database_and_in_the_apps_folder() {
+        let dir = temp_dir("recovery-find");
+        let f = database(&dir);
+        let app = dir.join("app").join("recovered");
+        std::fs::create_dir_all(&app).unwrap();
+        for name in [
+            "test.recovered-100.kdbx",
+            "test.recovered-300.kdbx",
+            "test.recovered-200.kdbx.lock",
+            "test.recovered-abc.kdbx",
+            "other.recovered-150.kdbx",
+            ".test.recovered-300.kdbx.lock",
+        ] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        std::fs::write(app.join("test.recovered-200.kdbx"), b"x").unwrap();
+        let found = recovery::find(&f.path, Some(&app));
+        let names: Vec<_> = found.iter().map(|r| (r.name.as_str(), r.beside)).collect();
+        assert_eq!(
+            names,
+            [
+                ("test.recovered-100.kdbx", true),
+                ("test.recovered-200.kdbx", false),
+                ("test.recovered-300.kdbx", true),
+            ]
+        );
+        // And an unlock says so.
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let Some(Event::Unlocked(unlocked)) = events.first() else {
+            panic!("{events:?}")
+        };
+        assert!(
+            unlocked
+                .recovered
+                .iter()
+                .any(|r| r.name == "test.recovered-300.kdbx" && r.beside),
+            "{:?}",
+            unlocked.recovered
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_go_beside_the_database_goes_to_the_apps_folder() {
+        let dir = temp_dir("recovery-fallback");
+        let (mut session, _, f) = unlocked(&dir);
+        let other = temp_dir("recovery-app-folder");
+        let app = other.join("recovered");
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        let kept = recovery::keep(&mut session.open.as_mut().unwrap().vault, Some(&app));
+        read_only(&dir, false);
+        let kept = kept.expect("the copy went to the fallback");
+        assert!(kept.starts_with(&app), "{kept:?}");
+        assert_eq!(reopened(&kept).entry(f.wiki).unwrap().summary.title, "Mine");
+        assert!(
+            recovered_copies(&dir).is_empty(),
+            "nothing beside the database"
+        );
+        let found = recovery::find(&f.path, Some(&app));
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].beside);
+    }
+
+    /// The thread says "something is unsaved" for as long as a changing command is queued or
+    /// running, also in the moment between two batches, when the vault is clean.
+    #[test]
+    fn something_queued_is_unsaved_even_between_two_batches() {
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, channel, sync_channel};
+        let dir = temp_dir("unsaved-queued");
+        let fixture = database(&dir);
+        let (tx, rx) = channel::<Event>();
+        // The sink holds the thread inside a batch until the test lets it go.
+        let (gate_tx, gate_rx) = sync_channel::<()>(0);
+        let gate: Mutex<Receiver<()>> = Mutex::new(gate_rx);
+        let worker = spawn_with(
+            move |event| {
+                let hold = matches!(event, Event::List(_) | Event::Mutated { .. });
+                let _ = tx.send(event);
+                if hold {
+                    let _ = gate.lock().unwrap().recv();
+                }
+            },
+            || Session::with_board(Box::new(FakeBoard::default())),
+        );
+        assert!(!worker.has_unsaved());
+        worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
+        // Held in the first batch (the list of the unlock was said, the batch is not over).
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::List(_)
+            ) {
+                break;
+            }
+        }
+        worker.send(Command::Action(EntryAction::Delete(fixture.wiki)));
+        assert!(worker.has_unsaved(), "queued behind the running batch");
+        gate_tx.send(()).unwrap();
+        // The second batch runs: held when it says what it did, before the save.
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::Mutated { .. }
+            ) {
+                break;
+            }
+        }
+        assert!(worker.has_unsaved(), "running, not saved yet");
+        gate_tx.send(()).unwrap();
+        // Saved, and the thread idle: nothing is unsaved any more.
+        loop {
+            if matches!(
+                rx.recv_timeout(Duration::from_secs(60)).unwrap(),
+                Event::Save(SaveEvent::Saved { .. })
+            ) {
+                break;
+            }
+        }
+        let started = Instant::now();
+        while worker.has_unsaved() {
+            assert!(started.elapsed() < Duration::from_secs(10), "stays unsaved");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.shutdown(Duration::from_secs(10)));
     }
 }

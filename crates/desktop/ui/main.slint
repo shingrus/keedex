@@ -24,8 +24,11 @@ export component MainWindow inherits Window {
     icon: @image-url("icons/keedex-mark.svg");
     // The application menu's Quit is ours, so that Cmd+Q goes the way closing the window goes
     // (unsaved changes are saved first, or asked about) and not straight to the end of the
-    // process. The rest of the application menu is the system's.
-    MenuBar {
+    // process. The rest of the application menu is the system's. Only on macOS: in Slint 1.19 a
+    // menu bar that is not there (the condition is false) gets no native menu on Windows and no
+    // in-window bar anywhere else (`lower_menus.rs`: the in-window bar is `!native && condition`,
+    // and `MenuFromItemTree` with a false condition has no entries, so muda makes no menu).
+    if Platform.os == OperatingSystemType.macos: MenuBar {
         Menu {
             title: "Keedex";
             MenuItem {
