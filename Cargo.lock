@@ -2824,6 +2824,7 @@ dependencies = [
  "getrandom 0.4.4",
  "libc",
  "open",
+ "resvg",
  "rfd",
  "sha2",
  "signal-hook",
