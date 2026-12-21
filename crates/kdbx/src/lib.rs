@@ -8,13 +8,16 @@ use std::io::Cursor;
 
 mod limits;
 
-pub use keepass::config::DatabaseConfig;
 use keepass::config::KdfConfig;
+pub use keepass::config::{CompressionConfig, DatabaseConfig};
 pub use keepass::db;
 use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
 use zeroize::Zeroizing;
 
+pub use keepass::db::merge::{
+    EntryVersions, MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MergeOptions, MetaField,
+};
 pub use limits::{KdfLimit, KdfRequest, OpenLimits, format_bytes};
 
 /// What unlocks a database: a password, a key file, or both.
@@ -53,6 +56,12 @@ impl Credentials {
     pub fn with_key_file(mut self, key_file: Vec<u8>) -> Self {
         self.key_file = Some(Zeroizing::new(key_file));
         self
+    }
+
+    /// Whether `other` holds the same password and the same key file.
+    pub fn is_same_as(&self, other: &Credentials) -> bool {
+        self.password.as_deref() == other.password.as_deref()
+            && self.key_file.as_deref() == other.key_file.as_deref()
     }
 
     /// Whether there is a password (an empty string counts).
@@ -201,6 +210,10 @@ pub enum Error {
     Save(keepass::db::DatabaseSaveError),
     #[error("{0} files can be read but not written")]
     CannotWrite(DatabaseVersion),
+    /// Two databases could not be merged: they are not versions of one database (their root
+    /// groups differ), or the merge failed. The destination may be half merged: merge into a copy.
+    #[error("cannot merge: {0}")]
+    Merge(keepass::db::merge::MergeError),
 }
 
 impl Error {
@@ -430,6 +443,50 @@ fn open_once(
 ) -> Result<Database, Error> {
     Database::parse_with_limits(data, credentials.key()?, &limits.to_fork())
         .map_err(Error::from_open)
+}
+
+/// Merge `source` (another version of the same database) into `destination`: see
+/// [`keepass::Database::merge`] for the rules and [`MergeOptions`] for what a caller that knows
+/// the version both started from can say. The credentials of `destination` are never changed,
+/// and neither is its configuration (key derivation, cipher, compression): a caller that adopts
+/// the source's sets `destination.config` itself. On an error `destination` may be half merged:
+/// merge into a copy and keep it only on success.
+pub fn merge(
+    destination: &mut Database,
+    source: &Database,
+    options: &MergeOptions,
+) -> Result<MergeLog, Error> {
+    destination
+        .merge_with(source, options)
+        .map_err(Error::Merge)
+}
+
+/// A digest of the state of every entry (contents and expiry, not times, place or history): the
+/// same for two versions of an entry exactly when they hold the same. A caller that keeps these
+/// for the file it read or wrote last can tell which entries it has not changed since, and say so
+/// to [`merge`].
+pub fn state_digests(db: &Database) -> std::collections::HashMap<db::EntryId, [u8; 32]> {
+    db.current_state_digests()
+}
+
+/// Whether two configurations agree in what protects the file: the key derivation, the outer
+/// and inner cipher and the compression (not the format version, nor custom data).
+pub fn same_protection(a: &DatabaseConfig, b: &DatabaseConfig) -> bool {
+    a.kdf_config == b.kdf_config
+        && a.outer_cipher_config == b.outer_cipher_config
+        && a.inner_cipher_config == b.inner_cipher_config
+        && a.compression_config == b.compression_config
+}
+
+/// Fix the clock of the current thread (Unix seconds; `None`: the system clock again), for tests
+/// that need to say which of two changes is the newer one. Everything that stamps a time in
+/// `keepass` reads it. Needs the feature `test-clock`.
+#[cfg(feature = "test-clock")]
+pub fn set_test_clock(unix_seconds: Option<i64>) {
+    let time = unix_seconds
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|time| time.naive_utc());
+    db::Times::set_test_clock(time);
 }
 
 /// A new, empty KDBX 4.1 database whose root group is called `name`.
