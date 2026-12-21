@@ -294,8 +294,11 @@ fn indented(name: &str, depth: u32) -> SharedString {
     format!("{}{name}", "    ".repeat(depth as usize)).into()
 }
 
-/// The full path of each group of a depth-first list: "Work / Email" for the group Email inside
-/// Work. Two groups of the same name are told apart by it.
+/// The full path of each group of a depth-first list, as the worker lists them: the root group
+/// at depth 0 (named like the database), the groups the person made from depth 1. The path is
+/// "Work / Email" for the group Email inside Work: the root is left out (the database is not a
+/// part of where an entry is), and the root itself is just its own name. Two groups of the same
+/// name are told apart by it.
 fn group_paths<'a>(groups: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<String> {
     let mut stack: Vec<&str> = Vec::new();
     groups
@@ -303,7 +306,11 @@ fn group_paths<'a>(groups: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<Stri
         .map(|(name, depth)| {
             stack.truncate(depth as usize);
             stack.push(name);
-            stack.join(" / ")
+            if depth == 0 {
+                name.to_owned()
+            } else {
+                stack[1..].join(" / ")
+            }
         })
         .collect()
 }
@@ -2380,14 +2387,15 @@ mod tests {
     }
 
     #[test]
-    fn a_group_path_names_the_groups_above_it() {
+    fn a_group_path_names_the_groups_above_it_without_the_root() {
+        // The depths the worker gives: the root at 0, the groups of the person from 1.
         let groups = [
             ("Vault", 0),
-            ("Work", 0),
-            ("Email", 1),
-            ("Archive", 2),
-            ("Personal", 0),
-            ("Email", 1),
+            ("Work", 1),
+            ("Email", 2),
+            ("Archive", 3),
+            ("Personal", 1),
+            ("Email", 2),
         ];
         assert_eq!(
             group_paths(groups),

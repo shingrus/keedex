@@ -38,6 +38,7 @@ fn the_window_passes_its_own_selftest() {
     }
     vault.save_as(&path).unwrap();
 
+    wake_display();
     let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "1")
@@ -92,6 +93,7 @@ fn the_window_at_its_minimum_size_with_many_groups_and_a_long_note() {
         .unwrap();
     vault.save_as(&path).unwrap();
 
+    wake_display();
     let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "minsize")
@@ -112,6 +114,19 @@ fn the_window_at_its_minimum_size_with_many_groups_and_a_long_note() {
         "the group list was too short to scroll:\n{log}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Wake the display for a few seconds (macOS): a window the system does not draw lays out less than
+/// the checks look at. The self-test says so itself when no frame is drawn.
+fn wake_display() {
+    #[cfg(target_os = "macos")]
+    if Command::new("caffeinate")
+        .args(["-u", "-t", "5"])
+        .spawn()
+        .is_ok()
+    {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
@@ -146,6 +161,7 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     }
     vault.save_as(&path).unwrap();
 
+    wake_display();
     let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "edit")

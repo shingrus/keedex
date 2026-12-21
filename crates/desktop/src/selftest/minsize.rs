@@ -6,7 +6,7 @@
 //! box grow and scroll), and by hand on the demo database for the pictures.
 
 use super::*;
-use crate::{AreaProbe, SelectProbe};
+use crate::{AreaProbe, SelectProbe, Theme};
 
 /// The rows of the open list are this tall, with this much padding above the first.
 const ROW: f32 = 30.0;
@@ -22,8 +22,56 @@ impl Runner {
         top >= shown_from - 0.5 && top + ROW <= shown_from + probe.get_list_height() + 0.5
     }
 
+    /// The letter spacing of a masked field must not look at what is typed in it: a spacing that
+    /// follows the text (Rust is asked about every text, see `Theme.no-tracking`) would tell an
+    /// onlooker that the password has a non-Latin character, and where. Types a password with
+    /// Cyrillic and accented letters into the master password field of the unlock screen and
+    /// looks at every text Rust was asked about.
+    async fn masked_field_ignores_its_text(&self) {
+        let ui = self.ui();
+        let asked: Rc<RefCell<Vec<String>>> = Rc::default();
+        let log = asked.clone();
+        ui.global::<Theme>().on_no_tracking(move |text| {
+            log.borrow_mut().push(text.to_string());
+            crate::rows::no_tracking(text.as_str())
+        });
+        let typed = "sécret-ПАРОЛЬ-9x";
+        self.type_text(typed);
+        self.settle().await;
+        sleep(Duration::from_millis(300)).await;
+        self.check(
+            "the master password was typed into the masked field",
+            ui.get_unlock_typed() == typed.chars().count() as i32,
+        );
+        let (saw_other_texts, saw_the_password) = {
+            let asked = asked.borrow();
+            (
+                asked.iter().any(|t| t.contains("Unlock")),
+                asked
+                    .iter()
+                    .any(|t| t.contains("ПАРОЛЬ") || t.contains("ret-") || t.contains("9x")),
+            )
+        };
+        self.check(
+            "the screen asked about other texts (the check can see what is asked)",
+            saw_other_texts,
+        );
+        self.check(
+            "the spacing of a masked field never looks at its text",
+            !saw_the_password,
+        );
+        // Back to an empty field.
+        for _ in 0..typed.chars().count() {
+            self.press(Key::Backspace);
+        }
+        self.settle().await;
+        ui.global::<Theme>()
+            .on_no_tracking(|text| crate::rows::no_tracking(text.as_str()));
+    }
+
     pub(super) async fn minsize_scenario(self: &Rc<Self>) {
         let ui = self.ui();
+        self.masked_field_ignores_its_text().await;
         // The main window as small as it can be made: the list, an entry and the form.
         let opened = self.unlock_now().await;
         self.check("unlocks", opened);
@@ -83,6 +131,17 @@ impl Runner {
             scrolled = area.get_scroll();
             self.check("the wheel scrolls the notes", scrolled < -1.0);
             self.snap("27-form-long-notes-scrolled").await;
+            // After a large deletion the text must not stay scrolled into blank space.
+            let mut form = ui.get_form();
+            form.notes = "only line".into();
+            ui.set_form(form);
+            self.settle().await;
+            sleep(Duration::from_millis(300)).await;
+            self.check(
+                "the notes box shrinks back and shows the text from its start after a deletion",
+                area.get_scroll() > -0.5 && area.get_height() < 57.0,
+            );
+            self.snap("27-form-notes-shortened").await;
         }
         eprintln!("selftest: notes box is {height:.0} px tall, scrolled {scrolled:.0}");
     }
@@ -104,6 +163,16 @@ impl Runner {
             probe.get_open() && probe.get_highlight() == before,
         );
         self.snap("26-form-group-select-open").await;
+        // Holding the key that opened the list sends it again and again: that must not choose.
+        for _ in 0..3 {
+            ui.window()
+                .dispatch_event(WindowEvent::KeyPressRepeated { text: " ".into() });
+        }
+        self.settle().await;
+        self.check(
+            "holding Space after it opened the list does not choose from it",
+            probe.get_open() && ui.get_form().group_index == before,
+        );
         // Two steps in the direction that has room: the list itself must get the keys, the
         // choice in the form does not move until Return.
         let (key, step) = if before + 2 < count {
@@ -184,6 +253,16 @@ impl Runner {
         self.check(
             "Esc closes the list and chooses nothing",
             !probe.get_open() && ui.get_form().group_index == count - 1,
+        );
+        // Home and End on the closed select choose the first and the last.
+        self.press(Key::Home);
+        self.settle().await;
+        let first = ui.get_form().group_index == 0;
+        self.press(Key::End);
+        self.settle().await;
+        self.check(
+            "Home and End on the closed select choose the first and the last group",
+            first && ui.get_form().group_index == count - 1,
         );
     }
 }

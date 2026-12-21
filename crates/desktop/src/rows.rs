@@ -122,12 +122,17 @@ pub fn tile_icon_of(title: &str, url: &str) -> i32 {
             .collect()
     }
     // The host of an address: after the scheme and any user name, before the path, the query or
-    // the fragment. An address with no scheme has its host first.
+    // the fragment. "://" is a scheme's only when it comes before all of those; an address with
+    // no scheme has its host first.
     fn host_of(url: &str) -> &str {
         let url = url.trim();
-        let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
-        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-        let authority = &rest[..end];
+        let ends = |s: &str| s.find(['/', '?', '#']).unwrap_or(s.len());
+        let rest = match url.find("://") {
+            Some(at) if at < ends(url) => &url[at + 3..],
+            _ => url,
+        };
+        let authority = &rest[..ends(rest)];
+        // The user name and password come before the last '@' of the authority.
         authority
             .rsplit_once('@')
             .map_or(authority, |(_, host)| host)
@@ -163,10 +168,13 @@ pub fn no_tracking(text: &str) -> bool {
     !text.chars().all(|c| {
         matches!(u32::from(c),
             0x0000..=0x024F          // Latin, with the supplements and extensions A and B
+            | 0x02B0..=0x02FF        // modifier letters (the Ukrainian apostrophe U+02BC)
             | 0x0300..=0x036F        // combining accents
             | 0x0370..=0x03FF        // Greek
             | 0x0400..=0x052F        // Cyrillic with the supplement
-            | 0x1C80..=0x1C8F        // Cyrillic extended-C
+            | 0x0530..=0x058F        // Armenian
+            | 0x10A0..=0x10FF        // Georgian
+            | 0x1C80..=0x1CBF        // Cyrillic extended-C and Georgian extended
             | 0x1E00..=0x1EFF        // Latin extended additional (Vietnamese)
             | 0x1F00..=0x1FFF        // Greek extended
             | 0x2000..=0x200B        // spaces and the thin ones
@@ -303,6 +311,25 @@ mod tests {
         assert_eq!(tile_icon_of("Work", "https://example.com/#bank"), 11);
         // No scheme, no web address: the letter.
         assert_eq!(tile_icon_of("Work", "example.com/vpn"), 0);
+        // A "://" that comes after the path or the query is not a scheme: the host is the first part.
+        assert_eq!(
+            tile_icon_of("Work", "example.com/r?u=https://github.com"),
+            0
+        );
+        assert_eq!(tile_icon_of("Work", "example.com?u=https://github.com"), 0);
+        assert_eq!(
+            tile_icon_of("Work", "mail.example.com/r?u=https://github.com"),
+            4
+        );
+        // The user name may hold an '@'; the host is after the last one.
+        assert_eq!(
+            tile_icon_of("Work", "https://me@mail.example.com@github.com/x"),
+            1
+        );
+        assert_eq!(
+            tile_icon_of("Work", "https://github.com/x@mail.example.com"),
+            1
+        );
     }
 
     #[test]
@@ -314,6 +341,9 @@ mod tests {
             "Привет, мир",
             "Γειά σου",
             "Tiếng Việt",
+            "Україна: м\u{02BC}ясо, ʼn",
+            "Հայերեն",
+            "ქართული",
             "12:30 · 4 earlier versions",
         ] {
             assert!(!no_tracking(text), "{text}");

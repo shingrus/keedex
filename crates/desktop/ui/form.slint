@@ -587,11 +587,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        if field.protected: IconBtn {
-
+                        if field.protected: SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: field.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                             label: field.shown ? "Hide the value" : "Show the value";
                             clicked => {
@@ -599,11 +597,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        IconBtn {
-
+                        SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: @image-url("icons/x.svg");
                             label: "Remove this field";
                             clicked => {
