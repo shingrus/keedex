@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Glyph, Icon, IconBtn } from "components.slint";
+import { Btn, Glyph, Icon, IconBtn, LinkText } from "components.slint";
 import { DetailData } from "types.slint";
 
 /// A labelled value. Clicking the row copies it; the buttons at the right do the other things.
@@ -120,6 +120,10 @@ export component EntryView inherits Rectangle {
     /// Show or hide the password (what = 1) or a protected custom field (100 + n).
     callback toggle-reveal(what: int);
     callback open-url;
+    callback edit;
+    callback delete;
+    callback restore;
+    callback delete-forever;
 
     background: Theme.surface;
 
@@ -151,6 +155,46 @@ export component EntryView inherits Rectangle {
                         font-size: Theme.text-small;
                         color: Theme.text-2;
                         overflow: elide;
+                    }
+                }
+
+                // An entry in the recycle bin is restored or deleted for good; any other is
+                // edited or moved to the bin.
+                if !root.data.in-bin: IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    tab-stop: true;
+                    source: @image-url("icons/edit.svg");
+                    label: "Edit";
+                    clicked => {
+                        root.edit();
+                    }
+                }
+                if !root.data.in-bin: IconBtn {
+                    y: (parent.height - self.height) / 2;
+                    tab-stop: true;
+                    source: @image-url("icons/trash.svg");
+                    label: "Move to the Recycle Bin";
+                    clicked => {
+                        root.delete();
+                    }
+                }
+            }
+            if root.data.in-bin: HorizontalLayout {
+                spacing: 8px;
+                padding-bottom: 8px;
+                alignment: start;
+                Btn {
+                    text: "Restore";
+                    icon: @image-url("icons/refresh.svg");
+                    clicked => {
+                        root.restore();
+                    }
+                }
+
+                Btn {
+                    text: "Delete permanently";
+                    clicked => {
+                        root.delete-forever();
                     }
                 }
             }

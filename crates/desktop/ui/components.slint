@@ -25,6 +25,10 @@ export component Field inherits Rectangle {
     in property <string> label;
     /// The bigger field of the compact screens.
     in property <bool> large: false;
+    /// Typewriter letters (user names, addresses, passwords).
+    in property <bool> mono: false;
+    /// The larger, heavier text of an entry's title.
+    in property <bool> emphasis: false;
     callback accepted;
     callback edited(text: string);
     callback key-pressed(event: KeyEvent) -> EventResult;
@@ -69,7 +73,9 @@ export component Field inherits Rectangle {
             width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
             height: parent.height;
             vertical-alignment: center;
-            font-size: root.large ? Theme.text-body : Theme.text-normal;
+            font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
+            font-weight: root.emphasis ? 500 : 400;
+            font-family: root.mono ? Theme.mono : "";
             color: Theme.text;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
@@ -103,6 +109,7 @@ export component Btn inherits Rectangle {
     in property <bool> shrinkable: false;
     callback clicked;
 
+    forward-focus: key-focus;
     height: root.large ? Theme.control-large : 34px;
     min-width: root.shrinkable ? 0px : label.preferred-width + 28px;
     border-radius: Theme.radius;
@@ -365,6 +372,171 @@ export component Column inherits Rectangle {
             max-width: Theme.column-width;
             spacing: 0px;
             @children
+        }
+    }
+}
+
+/// A text field of several lines, scrolling inside its own frame when the text is longer.
+export component Area inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> invalid: false;
+    in property <bool> enabled: true;
+    out property <bool> has-focus <=> input.has-focus;
+    callback edited(text: string);
+
+    forward-focus: input;
+    height: 88px;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+    opacity: root.enabled ? 1 : 0.6;
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    if input.text == "": Text {
+        x: 10px;
+        y: 8px;
+        width: parent.width - 20px;
+        text: root.placeholder;
+        color: Theme.text-3;
+        font-size: Theme.text-normal;
+        overflow: elide;
+    }
+    flick := Flickable {
+        interactive: false;
+        content-width: self.width;
+        content-height: max(self.height, input.preferred-height + 16px);
+        input := TextInput {
+            x: 10px;
+            y: 8px;
+            width: flick.width - 20px;
+            wrap: word-wrap;
+            single-line: false;
+            font-size: Theme.text-normal;
+            color: Theme.text;
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.surface;
+            enabled: root.enabled;
+            accessible-placeholder-text: root.placeholder;
+            accessible-label: root.label;
+            edited => {
+                root.edited(self.text);
+            }
+            cursor-position-changed(position) => {
+                // Keep the line with the cursor in view.
+                if (position.y + flick.content-y < 0px) {
+                    flick.content-y = -position.y;
+                }
+                if (position.y + flick.content-y + 20px > flick.height - 8px) {
+                    flick.content-y = flick.height - 8px - position.y - 20px;
+                }
+            }
+        }
+    }
+}
+
+/// A square button with an icon, with a frame (the "new entry" button beside the search box).
+export component SquareBtn inherits Rectangle {
+    in property <image> source;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 30px;
+    height: 30px;
+    border-radius: Theme.radius;
+    border-width: key-focus.has-focus ? 2px : 1px;
+    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    Icon {
+        source: root.source;
+        tint: Theme.text-2;
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A small switch in the shape of a pill: on or off.
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    height: 26px;
+    width: label.preferred-width + 22px;
+    border-radius: 13px;
+    background: root.on ? Theme.primary : (touch.has-hover ? Theme.hover : Theme.surface);
+    border-width: key-focus.has-focus ? 2px : 1px;
+    border-color: key-focus.has-focus ? Theme.accent : (root.on ? Theme.primary : Theme.line-strong);
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+    label := Text {
+        text: root.text;
+        color: root.on ? Theme.on-primary : Theme.text;
+        font-size: Theme.text-small;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
         }
     }
 }

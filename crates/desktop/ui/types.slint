@@ -64,4 +64,109 @@ export struct DetailData {
     code-text: string,
     code-seconds: int,
     footer: string,
+    /// The entry is in the recycle bin: it can be restored or deleted for good, not edited.
+    in-bin: bool,
+}
+
+/// One custom field in the entry form.
+export struct FormFieldItem {
+    name: string,
+    value: string,
+    protected: bool,
+    /// The value is in `value`: typed, or fetched because the person asked to see it. A protected
+    /// value that was left alone is not in the form at all.
+    loaded: bool,
+    shown: bool,
+    /// The name it had when the form opened ("" for a new one). Kept for the Rust side.
+    original-name: string,
+    was-protected: bool,
+    error: string,
+}
+
+/// One attachment in the entry form.
+export struct FormAttachItem {
+    name: string,
+    size: string,
+    /// A file that will be attached when the form is saved.
+    added: bool,
+    /// An attachment of the entry that will be removed when the form is saved.
+    removed: bool,
+    /// Where the file is (for an added one); not shown.
+    source: string,
+}
+
+/// The entry form: what the person sees and types, and nothing else.
+export struct FormData {
+    is-new: bool,
+    /// The first letter of the title, for the mark beside it.
+    letter: string,
+    title: string,
+    username: string,
+    /// The password as typed or fetched; empty when the form did not load the stored one.
+    password: string,
+    /// The password field holds the password (typed, generated or fetched), not just a stored one.
+    password-loaded: bool,
+    /// The entry has a stored password the form did not load.
+    password-stored: bool,
+    password-shown: bool,
+    url: string,
+    notes: string,
+    tags: [string],
+    tag-draft: string,
+    groups: [string],
+    group-index: int,
+    /// 0 no code, 1 a code that stays, 2 entering a new one, 3 the code will be removed.
+    otp-state: int,
+    otp-text: string,
+    otp-shown: bool,
+    fields: [FormFieldItem],
+    attachments: [FormAttachItem],
+    /// 0 nothing to say, 1 weak … 4 strong.
+    strength-level: int,
+    strength-text: string,
+    // the generator's panel
+    gen-open: bool,
+    gen-length: int,
+    gen-lower: bool,
+    gen-upper: bool,
+    gen-digits: bool,
+    gen-symbols: bool,
+    gen-avoid: bool,
+    gen-preview: string,
+    gen-info: string,
+    // errors, each shown at its place (the vault's own words)
+    title-error: string,
+    username-error: string,
+    password-error: string,
+    url-error: string,
+    notes-error: string,
+    tags-error: string,
+    otp-error: string,
+    fields-error: string,
+    attachments-error: string,
+    group-error: string,
+    general-error: string,
+}
+
+/// A bar over the main window: something that stays until it is dealt with.
+export struct BannerData {
+    /// 0 none, 1 notice, 2 problem.
+    kind: int,
+    message: string,
+    /// Labels of the buttons; "" for none.
+    action1: string,
+    action2: string,
+}
+
+/// A question that has to be answered before anything else.
+export struct ConfirmData {
+    title: string,
+    message: string,
+    /// The button that does it.
+    primary: string,
+    /// A second way forward, "" for none.
+    secondary: string,
+    cancel: string,
+    /// The primary button is for something that cannot be undone.
+    danger: bool,
 }

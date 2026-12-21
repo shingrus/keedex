@@ -7,6 +7,7 @@
 
 mod app;
 mod clipboard;
+mod form;
 mod panel;
 mod present;
 mod recent;
