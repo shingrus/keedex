@@ -20,10 +20,16 @@ export enum Screen {
 
 export component MainWindow inherits Window {
     title: "Keedex";
-    min-width: 860px;
-    min-height: 520px;
-    preferred-width: 1180px;
-    preferred-height: 720px;
+    // Two kinds of window: a small fixed one for the screens before a database is open, and the
+    // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
+    // step, size and position and these limits together; the limits here say the same thing, so
+    // that the window starts right and so that anything that re-reads them agrees.
+    min-width: root.compact ? Theme.compact-width : Theme.main-min-width;
+    max-width: root.compact ? Theme.compact-width : Theme.unbounded;
+    min-height: root.compact ? Theme.compact-height : Theme.main-min-height;
+    max-height: root.compact ? Theme.compact-height : Theme.unbounded;
+    preferred-width: Theme.compact-width;
+    preferred-height: Theme.compact-height;
     background: Theme.surface;
 
     // ---- what the Rust side sets
@@ -59,6 +65,13 @@ export component MainWindow inherits Window {
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
 
+    /// The screens before a database is open live in the small window.
+    out property <bool> compact: root.screen != Screen.main;
+    /// A screen is drawn only in a window of its own kind: for the moment in which the screen has
+    /// changed but the window has not yet been resized (or the other way round), nothing is
+    /// drawn but the background, never one layout in the other one's size.
+    property <bool> compact-size: root.width < Theme.compact-limit;
+
     // ---- what the user does
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
@@ -88,7 +101,7 @@ export component MainWindow inherits Window {
     }
 
     // Each screen exists only while it is shown: locking drops the whole entry tree.
-    if root.screen == Screen.first-run: FirstRunView {
+    if root.screen == Screen.first-run && root.compact-size: FirstRunView {
         has-recents: root.has-recents;
         drag-over: root.drag-over;
         open-database => {
@@ -101,7 +114,7 @@ export component MainWindow inherits Window {
             root.back();
         }
     }
-    if root.screen == Screen.unlock: UnlockView {
+    if root.screen == Screen.unlock && root.compact-size: UnlockView {
         file-name: root.file-name;
         where-line: root.where-line;
         key-file-name: root.key-file-name;
@@ -125,6 +138,9 @@ export component MainWindow inherits Window {
         choose-another => {
             root.choose-another();
         }
+        create-database => {
+            root.create-database();
+        }
         pick-recent(index) => {
             root.pick-recent(index);
         }
@@ -132,7 +148,7 @@ export component MainWindow inherits Window {
             root.unlock-typed = length;
         }
     }
-    if root.screen == Screen.create: CreateView {
+    if root.screen == Screen.create && root.compact-size: CreateView {
         path <=> root.new-path;
         error: root.error;
         busy: root.busy;
@@ -146,7 +162,7 @@ export component MainWindow inherits Window {
             root.back();
         }
     }
-    if root.screen == Screen.main: BrowserView {
+    if root.screen == Screen.main && !root.compact-size: BrowserView {
         file-name: root.file-name;
         side: root.side;
         status-text: root.status-text;

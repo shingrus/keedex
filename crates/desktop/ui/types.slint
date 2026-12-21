@@ -37,7 +37,12 @@ export struct AttachItem {
 /// A database the user opened before.
 export struct RecentItem {
     name: string,
+    /// Where it is: a cloud service, or the folder.
     folder: string,
+    /// When it was opened last: "2 hours ago".
+    when: string,
+    /// It is the database the unlock screen is for.
+    current: bool,
 }
 
 /// The selected entry, as the entry view shows it.

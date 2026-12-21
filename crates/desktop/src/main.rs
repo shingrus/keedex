@@ -14,6 +14,7 @@ mod rows;
 #[cfg(feature = "selftest")]
 mod selftest;
 mod shutdown;
+mod window_mode;
 mod worker;
 
 use std::process::ExitCode;

@@ -23,6 +23,8 @@ export component Field inherits Rectangle {
     /// Space at the right for a button laid over the field.
     in property <length> right-inset: 0px;
     in property <string> label;
+    /// The bigger field of the compact screens.
+    in property <bool> large: false;
     callback accepted;
     callback edited(text: string);
     callback key-pressed(event: KeyEvent) -> EventResult;
@@ -33,10 +35,10 @@ export component Field inherits Rectangle {
         input.select-all();
     }
 
-    height: 36px;
+    height: root.large ? Theme.control-large : 36px;
     background: Theme.surface;
     border-radius: Theme.radius;
-    border-width: 1px;
+    border-width: root.large && input.has-focus ? 2px : 1px;
     border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
 
@@ -54,20 +56,20 @@ export component Field inherits Rectangle {
         }
 
         if input.text == "": Text {
-            x: 10px;
-            width: parent.width - 20px - root.right-inset;
+            x: root.large ? 14px : 10px;
+            width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
             text: root.placeholder;
             color: Theme.text-3;
-            font-size: Theme.text-normal;
+            font-size: root.large ? Theme.text-body : Theme.text-normal;
             vertical-alignment: center;
             overflow: elide;
         }
         input := TextInput {
-            x: 10px;
-            width: parent.width - 20px - root.right-inset;
+            x: root.large ? 14px : 10px;
+            width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
             height: parent.height;
             vertical-alignment: center;
-            font-size: Theme.text-normal;
+            font-size: root.large ? Theme.text-body : Theme.text-normal;
             color: Theme.text;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
@@ -95,14 +97,16 @@ export component Btn inherits Rectangle {
     in property <bool> primary: false;
     in property <bool> enabled: true;
     in property <image> icon;
+    /// The bigger button of the compact screens.
+    in property <bool> large: false;
     callback clicked;
 
-    height: 34px;
+    height: root.large ? Theme.control-large : 34px;
     min-width: label.preferred-width + 28px;
     border-radius: Theme.radius;
     background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
-    border-width: root.primary ? 0px : 1px;
-    border-color: Theme.line-strong;
+    border-width: key-focus.has-focus ? 2px : (root.primary ? 0px : 1px);
+    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.text;
@@ -126,9 +130,22 @@ export component Btn inherits Rectangle {
         label := Text {
             text: root.text;
             color: root.primary ? Theme.on-primary : Theme.text;
-            font-size: Theme.text-normal;
+            font-size: root.large ? Theme.text-body : Theme.text-normal;
             font-weight: root.primary ? 500 : 400;
             vertical-alignment: center;
+        }
+    }
+
+    // Reached with Tab; Space or Return press it.
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
         }
     }
 
@@ -195,8 +212,10 @@ export component LinkText inherits Rectangle {
     in property <image> icon;
     in property <bool> enabled: true;
     in property <color> tint: Theme.text-2;
+    in property <length> font-size: Theme.text-small;
+    in property <length> icon-size: 14px;
     callback clicked;
-    height: 24px;
+    height: root.font-size + 12px;
     width: row.preferred-width;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: button;
@@ -206,14 +225,27 @@ export component LinkText inherits Rectangle {
         if root.icon.width > 0: Icon {
             source: root.icon;
             tint: root.tint;
-            size: 14px;
+            size: root.icon-size;
             y: (parent.height - self.height) / 2;
         }
         Text {
             text: root.text;
-            color: touch.has-hover ? Theme.text : root.tint;
-            font-size: Theme.text-small;
+            color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
+            font-size: root.font-size;
+            font-weight: key-focus.has-focus ? 500 : 400;
             vertical-alignment: center;
+        }
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
         }
     }
 
@@ -222,6 +254,62 @@ export component LinkText inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.clicked();
+        }
+    }
+}
+
+/// The Keedex mark: a rounded square with a keyhole cut out of it, drawn in the accent colour (a
+/// placeholder until there is a real logo).
+export component AppMark inherits Image {
+    in property <length> size: 28px;
+    source: @image-url("icons/keedex-mark.svg");
+    width: size;
+    height: size;
+    colorize: Theme.accent;
+    accessible-role: image;
+    accessible-label: "Keedex";
+}
+
+/// The name of the app with its mark: the top of a compact screen. `hero` makes it the big,
+/// stacked one of the first-run screen.
+export component Brand inherits Rectangle {
+    in property <bool> hero: false;
+    height: root.hero ? 64px + 12px + 36px : Theme.control-large - 12px;
+    accessible-role: groupbox;
+    accessible-label: "Keedex";
+
+    if !root.hero: HorizontalLayout {
+        alignment: center;
+        spacing: 10px;
+        AppMark {
+            size: 28px;
+            y: (parent.height - self.height) / 2;
+        }
+
+        Text {
+            text: "Keedex";
+            color: Theme.text;
+            font-size: 17px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    if root.hero: VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        HorizontalLayout {
+            alignment: center;
+            AppMark {
+                size: 64px;
+            }
+        }
+
+        Text {
+            text: "Keedex";
+            color: Theme.text;
+            font-size: Theme.text-display;
+            font-weight: 600;
+            horizontal-alignment: center;
         }
     }
 }

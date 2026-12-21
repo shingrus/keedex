@@ -38,6 +38,28 @@ export global Theme {
     out property <length> text-title: 16px;
     out property <length> text-large: 18px;
 
+    // The compact screens (first run, create, unlock) live in a small window of their own;
+    // the main window is bigger. The Rust side reads these to size the window.
+    out property <length> compact-width: 440px;
+    out property <length> compact-height: 620px;
+    out property <length> main-width: 1180px;
+    out property <length> main-height: 720px;
+    out property <length> main-min-width: 860px;
+    out property <length> main-min-height: 520px;
+    /// A window narrower than this is the compact one: used to show a screen only in a window of
+    /// its own kind, so that a resize never draws one layout in the other's size.
+    out property <length> compact-limit: 600px;
+    out property <length> unbounded: 16384px;
+
+    // the compact screens
+    out property <length> screen-margin: 32px;
+    out property <length> control-large: 44px;
+    out property <length> radius-large: 12px;
+    out property <length> text-body: 15px;
+    out property <length> text-secondary: 13px;
+    out property <length> text-heading: 22px;
+    out property <length> text-display: 28px;
+
     out property <string> mono: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
 }
 

@@ -27,7 +27,8 @@ use zeroize::Zeroizing;
 use crate::clipboard;
 use crate::panel::Panel;
 use crate::present;
-use crate::recent::{self, Recents};
+use crate::recent::{self, Recent, Recents};
+use crate::window_mode::{self, Mode};
 use crate::worker::{
     self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Listing,
     Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
@@ -157,6 +158,9 @@ pub struct App {
     side: Rc<VecModel<SideRow>>,
     recents_model: Rc<VecModel<RecentItem>>,
     phase: RefCell<Phase>,
+    /// Which of the two windows is up (see `window_mode`), and the size the main one had last.
+    window_mode: Cell<Mode>,
+    main_size: Cell<(f64, f64)>,
     next_attempt: Cell<u64>,
     /// The database the unlock screen is for.
     path: RefCell<Option<PathBuf>>,
@@ -228,6 +232,8 @@ impl App {
             side: side.clone(),
             recents_model: recents_model.clone(),
             phase: RefCell::new(Phase::Closed),
+            window_mode: Cell::new(Mode::Compact),
+            main_size: Cell::new(window_mode::main_default_size(ui)),
             next_attempt: Cell::new(1),
             path: RefCell::new(None),
             launch_path: RefCell::new(path.clone()),
@@ -400,6 +406,16 @@ impl App {
         }
     }
 
+    /// Note databases as opened before, with the times (Unix seconds) they were opened, oldest
+    /// first, in memory only (the self-test: to look at the list of recent databases).
+    #[cfg(feature = "selftest")]
+    pub fn seed_recents(&self, opened: &[(PathBuf, i64)]) {
+        let mut recents = self.recents.borrow_mut();
+        for (path, when) in opened {
+            recents.touch(path, *when);
+        }
+    }
+
     /// Look at the file on disk now, instead of at the next tick (the self-test).
     #[cfg(feature = "selftest")]
     pub fn check_file(&self) {
@@ -447,6 +463,27 @@ impl App {
 
     // ---- screens -----------------------------------------------------------------------
 
+    /// Show a screen, in the window that belongs to it: the small one before a database is open,
+    /// the main one after. The window is changed first and the screen after, in one step (see
+    /// `window_mode` for why, and for what keeps the wrong layout from being drawn in between).
+    fn set_screen(&self, ui: &MainWindow, screen: Screen) {
+        let mode = if screen == Screen::Main {
+            Mode::Main
+        } else {
+            Mode::Compact
+        };
+        let before = self.window_mode.replace(mode);
+        if before != mode {
+            if before == Mode::Main
+                && let Some(size) = window_mode::current_main_size(ui)
+            {
+                self.main_size.set(size);
+            }
+            window_mode::switch(ui, mode, self.main_size.get());
+        }
+        ui.set_screen(screen);
+    }
+
     pub fn show_first_run(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         *self.phase.borrow_mut() = Phase::Closed;
@@ -454,7 +491,7 @@ impl App {
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_drag_over(false);
-        ui.set_screen(Screen::FirstRun);
+        self.set_screen(&ui, Screen::FirstRun);
     }
 
     /// The unlock screen for a database file.
@@ -479,7 +516,7 @@ impl App {
         self.pending_kdf.set(None);
         self.fill_recents(&path, home.as_deref());
         *self.path.borrow_mut() = Some(path);
-        ui.set_screen(Screen::Unlock);
+        self.set_screen(&ui, Screen::Unlock);
         bump_focus(&ui);
     }
 
@@ -516,17 +553,7 @@ impl App {
     }
 
     fn fill_recents(&self, current: &Path, home: Option<&Path>) {
-        let items: Vec<RecentItem> = self
-            .recents
-            .borrow()
-            .items()
-            .iter()
-            .filter(|r| r.path != current)
-            .map(|r| RecentItem {
-                name: file_name_of(&r.path).as_str().into(),
-                folder: present::folder_label(&r.path, home).as_str().into(),
-            })
-            .collect();
+        let items = recent_items(self.recents.borrow().items(), current, home, now_unix());
         self.recents_model.set_vec(items);
     }
 
@@ -535,7 +562,7 @@ impl App {
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_new_path(SharedString::new());
-        ui.set_screen(Screen::Create);
+        self.set_screen(&ui, Screen::Create);
     }
 
     fn back(&self) {
@@ -579,16 +606,16 @@ impl App {
         }
     }
 
+    /// A row of the list of recent databases was clicked (the rows are `recent_items`, in the
+    /// order of the list). The row of the database that is shown already does nothing.
     fn pick_recent(&self, index: i32) {
         let path = usize::try_from(index).ok().and_then(|i| {
-            let current = self.path.borrow().clone();
             self.recents
                 .borrow()
                 .items()
-                .iter()
-                .filter(|r| Some(&r.path) != current.as_ref())
-                .nth(i)
+                .get(i)
                 .map(|r| r.path.clone())
+                .filter(|path| self.path.borrow().as_ref() != Some(path))
         });
         if let Some(path) = path {
             self.open_path(path);
@@ -1164,7 +1191,7 @@ impl App {
         ui.set_busy(false);
         ui.set_error(SharedString::new());
         ui.set_status_text("File unchanged".into());
-        ui.set_screen(Screen::Main);
+        self.set_screen(ui, Screen::Main);
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {
@@ -1578,6 +1605,29 @@ fn file_name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// The rows of the list of recent databases on the unlock screen: all of them, the one the screen
+/// is for marked. The list is for switching, so it is empty when there is no other database to
+/// switch to.
+fn recent_items(
+    recents: &[Recent],
+    current: &Path,
+    home: Option<&Path>,
+    now: i64,
+) -> Vec<RecentItem> {
+    if !recents.iter().any(|r| r.path != current) {
+        return Vec::new();
+    }
+    recents
+        .iter()
+        .map(|r| RecentItem {
+            name: file_name_of(&r.path).as_str().into(),
+            folder: present::place_label(&r.path, home).as_str().into(),
+            when: present::relative_time(now, r.last_opened).as_str().into(),
+            current: r.path == current,
+        })
+        .collect()
+}
+
 /// Ask the unlock view to put the cursor in the password field and select what is there.
 fn bump_focus(ui: &MainWindow) {
     ui.set_focus_password_ticket(ui.get_focus_password_ticket().wrapping_add(1));
@@ -1588,6 +1638,55 @@ mod tests {
     use super::*;
     use crate::worker::{GroupItem, View};
     use vault::TagCount;
+
+    fn recent(path: &str, last_opened: i64) -> Recent {
+        Recent {
+            path: PathBuf::from(path),
+            last_opened,
+        }
+    }
+
+    #[test]
+    fn the_recent_list_marks_the_current_database_and_needs_another_one() {
+        let home = Path::new("/Users/a");
+        let now = 1_000_000;
+        let known = [
+            recent("/Users/a/Dropbox/Work.kdbx", now - 7_200),
+            recent("/Users/a/Documents/Family.kdbx", now - 3 * 86_400),
+        ];
+        let rows = recent_items(
+            &known,
+            Path::new("/Users/a/Documents/Family.kdbx"),
+            Some(home),
+            now,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name.as_str(), "Work.kdbx");
+        assert_eq!(rows[0].folder.as_str(), "Dropbox");
+        assert_eq!(rows[0].when.as_str(), "2 hours ago");
+        assert!(!rows[0].current);
+        assert_eq!(rows[1].folder.as_str(), "~/Documents");
+        assert_eq!(rows[1].when.as_str(), "3 days ago");
+        assert!(rows[1].current);
+
+        // A database that is not in the list yet: the others are offered, none is marked.
+        let rows = recent_items(&known, Path::new("/tmp/New.kdbx"), Some(home), now);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| !r.current));
+
+        // Nothing to switch to: no list.
+        let only = [recent("/Users/a/Dropbox/Work.kdbx", now)];
+        assert!(
+            recent_items(
+                &only,
+                Path::new("/Users/a/Dropbox/Work.kdbx"),
+                Some(home),
+                now
+            )
+            .is_empty()
+        );
+        assert!(recent_items(&[], Path::new("/tmp/New.kdbx"), Some(home), now).is_empty());
+    }
 
     fn group(i: u8, name: &str, depth: u32, has_children: bool) -> GroupItem {
         GroupItem {

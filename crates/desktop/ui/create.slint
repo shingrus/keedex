@@ -1,6 +1,6 @@
 import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, Field, Icon, LinkText } from "components.slint";
+import { Brand, Btn, Field } from "components.slint";
 
 /// Create a database: a place and a master password, twice.
 export component CreateView inherits Rectangle {
@@ -24,119 +24,161 @@ export component CreateView inherits Rectangle {
     background: Theme.surface;
 
     VerticalLayout {
-        alignment: center;
+        padding-left: Theme.screen-margin;
+        padding-right: Theme.screen-margin;
+        padding-top: 24px;
+        padding-bottom: 24px;
+        spacing: 0px;
+        Brand { }
+
+        Rectangle {
+            height: 22px;
+        }
+
+        Text {
+            text: "Create a database";
+            font-size: Theme.text-heading;
+            font-weight: 600;
+            color: Theme.text;
+        }
+
+        Rectangle {
+            height: 6px;
+        }
+
+        Text {
+            text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
+            font-size: Theme.text-secondary;
+            color: Theme.text-2;
+            wrap: word-wrap;
+        }
+
+        Rectangle {
+            height: 20px;
+        }
+
+        Text {
+            text: "Where";
+            font-size: Theme.text-secondary;
+            font-weight: 500;
+            color: Theme.text;
+        }
+
+        Rectangle {
+            height: 6px;
+        }
+
         HorizontalLayout {
-            alignment: center;
-            VerticalLayout {
-                width: 340px;
-                spacing: 6px;
-                Text {
-                    text: "Create a database";
-                    font-size: Theme.text-title;
-                    font-weight: 500;
-                    color: Theme.text;
+            spacing: 8px;
+            Field {
+                large: true;
+                text <=> root.path;
+                placeholder: "/path/to/new.kdbx";
+                enabled: !root.busy;
+                label: "Where to keep the new database";
+            }
+
+            Btn {
+                large: true;
+                text: "Choose…";
+                enabled: !root.busy;
+                clicked => {
+                    root.choose-place();
                 }
+            }
+        }
 
-                Text {
-                    text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                    wrap: word-wrap;
+        Rectangle {
+            height: 16px;
+        }
+
+        Text {
+            text: "Master password";
+            font-size: Theme.text-secondary;
+            font-weight: 500;
+            color: Theme.text;
+        }
+
+        Rectangle {
+            height: 6px;
+        }
+
+        pw := Field {
+            large: true;
+            password: true;
+            placeholder: "Master password";
+            label: "Master password";
+            enabled: !root.busy;
+            accepted => {
+                again.focus();
+            }
+        }
+
+        Rectangle {
+            height: 16px;
+        }
+
+        Text {
+            text: "Again";
+            font-size: Theme.text-secondary;
+            font-weight: 500;
+            color: Theme.text;
+        }
+
+        Rectangle {
+            height: 6px;
+        }
+
+        again := Field {
+            large: true;
+            password: true;
+            placeholder: "Repeat the master password";
+            label: "Master password, again";
+            enabled: !root.busy;
+            accepted => {
+                root.submit();
+            }
+        }
+
+        if root.error != "": Text {
+            text: root.error;
+            color: Theme.danger;
+            font-size: Theme.text-secondary;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 16px;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            if root.busy: Spinner {
+                indeterminate: true;
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+            }
+            Btn {
+                large: true;
+                text: "Back";
+                enabled: !root.busy;
+                horizontal-stretch: 0;
+                clicked => {
+                    root.back();
                 }
+            }
 
-                Rectangle {
-                    height: 8px;
-                }
-
-                Text {
-                    text: "Where";
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    Field {
-                        text <=> root.path;
-                        placeholder: "/path/to/new.kdbx";
-                        enabled: !root.busy;
-                    }
-
-                    Btn {
-                        text: "Choose…";
-                        enabled: !root.busy;
-                        clicked => {
-                            root.choose-place();
-                        }
-                    }
-                }
-
-                Text {
-                    text: "Master password";
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                }
-
-                pw := Field {
-                    password: true;
-                    placeholder: "Master password";
-                    enabled: !root.busy;
-                    accepted => {
-                        again.focus();
-                    }
-                }
-
-                Text {
-                    text: "Again";
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                }
-
-                again := Field {
-                    password: true;
-                    placeholder: "Repeat the master password";
-                    enabled: !root.busy;
-                    accepted => {
-                        root.submit();
-                    }
-                }
-
-                if root.error != "": Text {
-                    text: root.error;
-                    color: Theme.danger;
-                    font-size: Theme.text-small;
-                    wrap: word-wrap;
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    alignment: end;
-                    if root.busy: Spinner {
-                        indeterminate: true;
-                        width: 20px;
-                        height: 20px;
-                        y: 7px;
-                    }
-                    Btn {
-                        text: "Back";
-                        enabled: !root.busy;
-                        clicked => {
-                            root.back();
-                        }
-                    }
-
-                    Btn {
-                        text: "Create and open";
-                        primary: true;
-                        enabled: !root.busy;
-                        clicked => {
-                            root.submit();
-                        }
-                    }
+            Btn {
+                large: true;
+                text: "Create and open";
+                primary: true;
+                enabled: !root.busy;
+                horizontal-stretch: 1;
+                clicked => {
+                    root.submit();
                 }
             }
         }

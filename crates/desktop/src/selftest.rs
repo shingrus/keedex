@@ -31,6 +31,7 @@ use slint::{ComponentHandle, Model, Timer};
 use zeroize::Zeroizing;
 
 use crate::app::{App, Observed};
+use crate::window_mode;
 use crate::{MainWindow, Screen};
 
 pub struct Plan {
@@ -89,6 +90,9 @@ thread_local! {
     static FRAMES: Frames = const {
         Frames { count: Cell::new(0), last: Cell::new(None), available: Cell::new(false) }
     };
+    /// The size the window had (in logical points) at each frame, each size noted when it
+    /// changes: to see that a switch between the two windows draws nothing in between.
+    static SIZES: RefCell<Vec<(i32, i32)>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Frames {
@@ -100,8 +104,18 @@ struct Frames {
 
 /// Count the frames the window draws and print when the first one is done.
 pub fn report_first_frame(ui: &MainWindow, started: Instant) {
+    let weak = ui.as_weak();
     let result = ui.window().set_rendering_notifier(move |state, _| {
         if matches!(state, slint::RenderingState::AfterRendering) {
+            if let Some(ui) = weak.upgrade() {
+                let size = ui.window().size().to_logical(ui.window().scale_factor());
+                let size = (size.width.round() as i32, size.height.round() as i32);
+                SIZES.with_borrow_mut(|sizes| {
+                    if sizes.last() != Some(&size) {
+                        sizes.push(size);
+                    }
+                });
+            }
             FRAMES.with(|frames| {
                 if frames.count.get() == 0 {
                     eprintln!(
@@ -318,6 +332,46 @@ impl Runner {
             .await
             .is_some()
         {}
+    }
+
+    /// The window's inner size in logical points, as Slint knows it (it is told by the window
+    /// system's resize event, so this is what the layout is drawn at).
+    fn window_size(&self) -> (f64, f64) {
+        let ui = self.ui();
+        let size = ui.window().size().to_logical(ui.window().scale_factor());
+        (f64::from(size.width), f64::from(size.height))
+    }
+
+    /// How many sizes the frames have shown so far; see [`Self::only_sizes_since`].
+    fn size_mark(&self) -> usize {
+        SIZES.with_borrow(|sizes| sizes.len())
+    }
+
+    /// Whether every frame drawn since `mark` had one of the two window sizes: the switch from
+    /// one window to the other is one step, with no size in between laid out.
+    fn only_sizes_since(&self, mark: usize, allowed: [(f64, f64); 2]) -> bool {
+        let near = |a: i32, b: f64| (f64::from(a) - b).abs() <= 1.0;
+        let seen = SIZES.with_borrow(|sizes| sizes[mark.min(sizes.len())..].to_vec());
+        if seen.len() > 2 {
+            eprintln!("selftest: frame sizes seen: {seen:?}");
+        }
+        seen.iter()
+            .all(|&(w, h)| allowed.iter().any(|&(aw, ah)| near(w, aw) && near(h, ah)))
+    }
+
+    /// Wait for the window to have the given inner size (within a point), for up to two seconds.
+    async fn window_is(&self, want: (f64, f64)) -> bool {
+        let started = Instant::now();
+        loop {
+            let (w, h) = self.window_size();
+            if (w - want.0).abs() <= 1.0 && (h - want.1).abs() <= 1.0 {
+                return true;
+            }
+            if started.elapsed() > Duration::from_secs(2) {
+                return false;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 
     async fn settle(&self) {
@@ -626,6 +680,25 @@ impl Runner {
     // ---- first run, create, unlock ------------------------------------------------------
 
     /// The screens before a database is open. Creates a database of its own in a scratch folder.
+    /// The window grew to the main size and lies inside its screen. (On a screen too small for
+    /// the main size the window is cut to the screen, which this does not allow for: the
+    /// self-test is run on a normal desktop.)
+    async fn check_main_window(&self, ui: &MainWindow) {
+        let main = window_mode::main_default_size(ui);
+        self.check(
+            &format!(
+                "the window grows to the main size when a database is open ({}×{} points, is {:?})",
+                main.0,
+                main.1,
+                self.window_size()
+            ),
+            self.window_is(main).await,
+        );
+        if let Some(inside) = window_mode::inside_screen(ui) {
+            self.check("the main window is inside its screen", inside);
+        }
+    }
+
     async fn screens(self: &Rc<Self>) {
         let ui = self.ui();
         self.settle().await;
@@ -634,6 +707,16 @@ impl Runner {
             "starts on the unlock screen for the given file",
             ui.get_screen() == Screen::Unlock,
         );
+        let compact = window_mode::compact_size(&ui);
+        self.check(
+            &format!(
+                "the window is the compact one before a database is open ({}×{} points, is {:?})",
+                compact.0,
+                compact.1,
+                self.window_size()
+            ),
+            self.window_is(compact).await,
+        );
 
         self.app.show_first_run();
         self.snap("01-first-run").await;
@@ -641,9 +724,26 @@ impl Runner {
             "first run shows its screen",
             ui.get_screen() == Screen::FirstRun,
         );
+        self.check(
+            "first run keeps the compact window",
+            self.window_is(compact).await,
+        );
         self.app.set_drag_over(true);
         self.snap("01-first-run-drag").await;
         self.app.set_drag_over(false);
+        // With databases known there is a way back to the last one; with the one made below, the
+        // unlock screen has a list of three to show.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let home = dirs::home_dir().unwrap_or_default();
+        let current = self.app.current_path().unwrap_or_default();
+        self.app.seed_recents(&[
+            (home.join("Dropbox").join("Work.kdbx"), now - 6 * 86_400),
+            (current, now - 2 * 3_600),
+        ]);
+        self.app.show_first_run();
+        self.snap("01-first-run-with-recents").await;
         self.app.dropped("/tmp/not-a-database.txt".into());
         self.settle().await;
         self.check(
@@ -669,6 +769,10 @@ impl Runner {
             ui.get_screen() == Screen::Create && !ui.get_error().is_empty() && !new_path.exists(),
         );
         self.snap("02-create-mismatch").await;
+        self.check(
+            "create keeps the compact window",
+            self.window_is(compact).await,
+        );
         // A name without a folder is refused, and so is a name that is taken: nothing is
         // written, no key is derived.
         ui.set_new_path("Created.kdbx".into());
@@ -699,6 +803,7 @@ impl Runner {
                     .starts_with("A file with this name already exists")
                 && std::fs::read(&taken).is_ok_and(|b| b == b"not a database"),
         );
+        self.snap("02-create-taken").await;
         // Given up while it works: the file is not left behind.
         let abandoned = dir.join("Abandoned.kdbx");
         ui.set_new_path(abandoned.to_string_lossy().as_ref().into());
@@ -711,6 +816,7 @@ impl Runner {
         );
         ui.set_new_path(new_path.to_string_lossy().as_ref().into());
         // Same password twice: the fields still hold what was typed; retype in the second one.
+        let open_mark = self.size_mark();
         ui.invoke_create("a master password".into(), "a master password".into());
         let opened = self
             .observed(Duration::from_secs(60), |o| {
@@ -726,6 +832,11 @@ impl Runner {
             "an empty database opens on the main screen",
             ui.get_screen() == Screen::Main,
         );
+        self.check_main_window(&ui).await;
+        self.check(
+            "opening drew no window size between the compact and the main one",
+            self.only_sizes_since(open_mark, [compact, window_mode::main_default_size(&ui)]),
+        );
         self.check(
             "an empty database says so",
             ui.get_empty_text().contains("No entries"),
@@ -733,6 +844,7 @@ impl Runner {
         self.snap("03-main-empty-database").await;
 
         // Lock with Cmd+L; the unlock screen is for the same file, and keeps no text.
+        let size_mark = self.size_mark();
         self.chord("l");
         let locked = self
             .observed(Duration::from_secs(5), |o| {
@@ -744,6 +856,17 @@ impl Runner {
             "Cmd+L locks",
             locked.is_some() && ui.get_screen() == Screen::Unlock,
         );
+        self.check(
+            "locking brings the compact window back",
+            self.window_is(compact).await,
+        );
+        self.check(
+            "locking drew no window size between the main and the compact one",
+            self.only_sizes_since(size_mark, [compact, window_mode::main_default_size(&ui)]),
+        );
+        if let Some(inside) = window_mode::inside_screen(&ui) {
+            self.check("the compact window is inside its screen", inside);
+        }
         self.check(
             "the unlock field is empty after a lock",
             ui.get_unlock_typed() == 0,
@@ -769,6 +892,32 @@ impl Runner {
             !ui.get_where_line().is_empty(),
         );
         self.snap("04-unlock").await;
+        // The states of the unlock screen that need no worker: a long name, a key file, the
+        // longest message with everything else shown, and the busy state held still.
+        let (name, place) = (ui.get_file_name(), ui.get_where_line());
+        ui.set_file_name(
+            "A database with a very long file name, longer than the window.kdbx".into(),
+        );
+        ui.set_where_line(
+            "~/Library/Mobile Documents/com~apple~CloudDocs/Work and family · changed 3 days ago"
+                .into(),
+        );
+        self.snap("04-unlock-long-names").await;
+        ui.set_file_name(name);
+        ui.set_where_line(place);
+        ui.set_key_file_name("work-passwords.key".into());
+        ui.set_error("Wrong password or key file. Try again.".into());
+        self.snap("04-unlock-key-file-wrong").await;
+        ui.set_kdf_prompt(true);
+        ui.set_error(
+            "This file asks for a lot of memory to open (4 GiB). Opening it can take a long time and use a lot of memory."
+                .into(),
+        );
+        self.snap("04-unlock-largest").await;
+        ui.set_kdf_prompt(false);
+        ui.set_error(slint::SharedString::new());
+        ui.set_key_file_name(slint::SharedString::new());
+        self.settle().await;
 
         // The focus is in the password field: type a wrong password and press Return.
         self.type_text("not-the-password");
@@ -780,8 +929,10 @@ impl Runner {
         if let Some(key_file) = &self.plan.key_file {
             self.app.set_key_file(key_file.clone());
         }
-        self.press(Key::Return);
+        ui.set_busy(true);
         self.snap("04-unlock-busy").await;
+        ui.set_busy(false);
+        self.press(Key::Return);
         let failed = self
             .observed(Duration::from_secs(60), |o| {
                 matches!(o, Observed::UnlockFailed).then_some(())
@@ -818,6 +969,7 @@ impl Runner {
         eprintln!("timing: open took {:.0} ms", ms(open_time));
         self.settle().await;
         self.check("the main screen is shown", ui.get_screen() == Screen::Main);
+        self.check_main_window(&ui).await;
         let rows = self.app.rows().len();
         if rows == 0 {
             // A database with nothing in it (outside the recycle bin).
@@ -1452,6 +1604,10 @@ impl Runner {
         self.check(
             "locking returns to the unlock screen",
             ui.get_screen() == Screen::Unlock,
+        );
+        self.check(
+            "locking brings the compact window back",
+            self.window_is(window_mode::compact_size(&ui)).await,
         );
         if had {
             self.check(
