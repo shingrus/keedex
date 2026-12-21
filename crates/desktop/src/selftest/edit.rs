@@ -1248,6 +1248,20 @@ impl Runner {
                 && form.title == "Mailbox 11 (typed)",
         );
         self.snap("53-form-stale-changed").await;
+        // The same, in the smallest the main window can be: the banner, the title row and the
+        // group select must all still be there.
+        let normal = ui.window().size();
+        ui.window().set_size(slint::LogicalSize::new(860.0, 520.0));
+        let small = self.window_is((860.0, 520.0)).await;
+        self.settle().await;
+        sleep(Duration::from_millis(300)).await;
+        self.snap("53-form-stale-changed-at-minimum-size").await;
+        ui.window().set_size(normal);
+        self.settle().await;
+        self.check(
+            "the question about a changed entry fits the smallest main window",
+            small && ui.get_editing() && ui.get_form().stale_choice,
+        );
         // The form takes no Save until it is answered.
         self.forget_seen();
         ui.invoke_form_save();
