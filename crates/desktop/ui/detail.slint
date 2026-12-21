@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, Glyph, Icon, IconBtn, LinkText } from "components.slint";
+import { Btn, Glyph, Icon, IconBtn, LinkText, Label } from "components.slint";
 import { DetailData } from "types.slint";
 
 /// A labelled value. Clicking the row copies it; the buttons at the right do the other things.
@@ -47,7 +47,7 @@ component FieldRow inherits Rectangle {
             padding-bottom: 9px;
             spacing: 1px;
             horizontal-stretch: 1;
-            Text {
+            Label {
                 text: root.label;
                 font-size: Theme.text-small;
                 color: Theme.text-2;
@@ -56,7 +56,7 @@ component FieldRow inherits Rectangle {
             HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
-                Text {
+                Label {
                     text: root.value;
                     font-family: root.mono ? Theme.mono : "";
                     font-size: Theme.text-normal;
@@ -66,7 +66,7 @@ component FieldRow inherits Rectangle {
                     horizontal-stretch: 0;
                 }
 
-                if root.suffix != "": Text {
+                if root.suffix != "": Label {
                     text: root.suffix;
                     font-size: Theme.text-small;
                     color: Theme.text-3;
@@ -137,12 +137,13 @@ export component EntryView inherits Rectangle {
                 padding-bottom: 8px;
                 Glyph {
                     letter: root.data.letter;
+                    icon: root.data.icon;
                     size: 36px;
                 }
 
                 VerticalLayout {
                     alignment: center;
-                    Text {
+                    Label {
                         text: root.data.title;
                         font-size: Theme.text-title;
                         font-weight: 500;
@@ -150,7 +151,7 @@ export component EntryView inherits Rectangle {
                         overflow: elide;
                     }
 
-                    Text {
+                    Label {
                         text: root.data.group-path;
                         font-size: Theme.text-small;
                         color: Theme.text-2;
@@ -280,7 +281,7 @@ export component EntryView inherits Rectangle {
                     width: tag-text.preferred-width + 16px;
                     border-radius: 8px;
                     background: Theme.neutral;
-                    tag-text := Text {
+                    tag-text := Label {
                         text: tag;
                         font-size: Theme.text-small;
                         color: Theme.text-2;
@@ -292,7 +293,7 @@ export component EntryView inherits Rectangle {
             HorizontalLayout {
                 padding-top: 8px;
                 padding-left: 8px;
-                Text {
+                Label {
                     text: root.data.footer;
                     font-size: Theme.text-small;
                     color: Theme.text-2;

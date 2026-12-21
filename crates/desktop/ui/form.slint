@@ -1,16 +1,16 @@
-import { ScrollView, ComboBox } from "std-widgets.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Area, Btn, Field, Glyph, Icon, IconBtn, LinkText, Pill } from "components.slint";
+import { Area, Btn, Field, Glyph, Icon, IconBtn, LinkText, Pill, Label, Select, SquareBtn } from "components.slint";
 import { FormData } from "types.slint";
 import { Banner } from "overlays.slint";
 
-component Caption inherits Text {
+component Caption inherits Label {
     font-size: Theme.text-small;
     color: Theme.text-2;
 }
 
 /// The vault's words about one field, under it.
-component Problem inherits Text {
+component Problem inherits Label {
     color: Theme.danger;
     font-size: Theme.text-small;
     wrap: word-wrap;
@@ -114,9 +114,9 @@ export component FormView inherits Rectangle {
         width: root.width;
         height: root.height - bar.height - stale-banner.height;
         VerticalLayout {
-            // A column of its own width in a wide window.
-            padding-left: max(16px, (root.width - 600px) / 2);
-            padding-right: max(16px, (root.width - 600px) / 2);
+            // A column of its own width (the mockup's 440 px less its 18 px sides) in a wide window.
+            padding-left: max(16px, (root.width - Theme.form-width) / 2);
+            padding-right: max(16px, (root.width - Theme.form-width) / 2);
             padding-top: 14px;
             padding-bottom: 16px;
             spacing: 0px;
@@ -126,7 +126,9 @@ export component FormView inherits Rectangle {
                 spacing: 8px;
                 Glyph {
                     size: 36px;
+                    radius: 8px;
                     letter: root.data.letter;
+                    icon: root.data.icon;
                     y: 0px;
                 }
 
@@ -141,19 +143,25 @@ export component FormView inherits Rectangle {
                         root.typed(1);
                     }
                 }
+
+                // The group, on the title's row (the mockup's 120 px select).
+                Select {
+                    width: 120px;
+                    enabled: !root.busy;
+                    model: root.data.groups;
+                    short-labels: root.data.group-names;
+                    full-labels: root.data.group-paths;
+                    list-width: Theme.form-width;
+                    current-index <=> root.data.group-index;
+                    label: "Group";
+                    invalid: root.data.group-error != "";
+                }
             }
             if root.data.title-error != "": Problem {
                 text: root.data.title-error;
             }
-            Row {
-                caption: "Group";
-                problem: root.data.group-error;
-                ComboBox {
-                    enabled: !root.busy;
-                    model: root.data.groups;
-                    current-index <=> root.data.group-index;
-                    accessible-label: "Group";
-                }
+            if root.data.group-error != "": Problem {
+                text: root.data.group-error;
             }
             Row {
                 caption: "Username";
@@ -175,7 +183,7 @@ export component FormView inherits Rectangle {
                 caption: "Password";
                 problem: root.data.password-error;
                 HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 8px;
                     Field {
                         enabled: !root.busy;
                         text <=> root.data.password;
@@ -189,9 +197,8 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-                        y: (parent.height - self.height) / 2 + 3px;
-                        tab-stop: true;
+                    SquareBtn {
+                        size: 36px;
                         source: root.data.password-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                         label: root.data.password-shown ? "Hide the password" : "Show the password";
                         enabled: (root.data.password-loaded || root.data.password-stored) && !root.busy;
@@ -200,11 +207,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2 + 3px;
-                        tab-stop: true;
                         source: @image-url("icons/refresh.svg");
                         label: "Generate a new password";
                         clicked => {
@@ -212,11 +217,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2 + 3px;
-                        tab-stop: true;
                         source: @image-url("icons/sliders.svg");
                         label: "Generator settings";
                         clicked => {
@@ -238,11 +241,11 @@ export component FormView inherits Rectangle {
                         x: 0px;
                         width: parent.width * root.data.strength-level / 4;
                         border-radius: 2px;
-                        background: root.data.strength-level >= 4 ? Theme.ok : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
+                        background: root.data.strength-level >= 4 ? Theme.ok-fill : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
                     }
                 }
 
-                Text {
+                Label {
                     text: root.data.strength-text;
                     font-size: Theme.text-small;
                     color: root.data.strength-level >= 4 ? Theme.ok : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
@@ -262,7 +265,7 @@ export component FormView inherits Rectangle {
                 gen := VerticalLayout {
                     padding: 12px;
                     spacing: 8px;
-                    Text {
+                    Label {
                         text: root.data.gen-preview == "" ? " " : root.data.gen-preview;
                         font-family: Theme.mono;
                         font-size: Theme.text-normal;
@@ -273,7 +276,7 @@ export component FormView inherits Rectangle {
                         accessible-label: "Preview of the generated password";
                     }
 
-                    Text {
+                    Label {
                         text: root.data.gen-info;
                         font-size: Theme.text-small;
                         color: Theme.text-2;
@@ -284,7 +287,7 @@ export component FormView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
-                        Text {
+                        Label {
                             text: "Length " + root.data.gen-length;
                             font-size: Theme.text-small;
                             color: Theme.text-2;
@@ -409,7 +412,7 @@ export component FormView inherits Rectangle {
                 if root.data.otp-state != 2: HorizontalLayout {
                     spacing: 12px;
                     height: 28px;
-                    Text {
+                    Label {
                         text: root.data.otp-state == 1 ? "Set up" : (root.data.otp-state == 3 ? "Will be removed" : "None");
                         font-size: Theme.text-normal;
                         color: root.data.otp-state == 3 ? Theme.danger : Theme.text;
@@ -451,7 +454,7 @@ export component FormView inherits Rectangle {
                     }
                 }
                 if root.data.otp-state == 2: HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 8px;
                     Field {
                         enabled: !root.busy;
                         text <=> root.data.otp-text;
@@ -465,11 +468,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2;
-                        tab-stop: true;
                         source: root.data.otp-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                         label: root.data.otp-shown ? "Hide the secret" : "Show the secret";
                         clicked => {
@@ -477,11 +478,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2;
-                        tab-stop: true;
                         source: @image-url("icons/x.svg");
                         label: "Stop entering a one-time code";
                         clicked => {
@@ -522,7 +521,7 @@ export component FormView inherits Rectangle {
                             padding-left: 8px;
                             padding-right: 2px;
                             spacing: 2px;
-                            Text {
+                            Label {
                                 text: tag;
                                 font-size: Theme.text-small;
                                 color: Theme.text-2;
@@ -565,7 +564,7 @@ export component FormView inherits Rectangle {
                     spacing: 6px;
                     padding-top: 4px;
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         Field {
                             enabled: !root.busy;
                             text <=> field.name;
@@ -577,11 +576,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        IconBtn {
-
+                        SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: @image-url("icons/lock.svg");
                             tint: field.protected ? Theme.accent : Theme.text-3;
                             label: field.protected ? "Protected: click to make it plain" : "Not protected: click to protect it";
@@ -590,11 +587,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        if field.protected: IconBtn {
-
+                        if field.protected: SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: field.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                             label: field.shown ? "Hide the value" : "Show the value";
                             clicked => {
@@ -602,11 +597,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        IconBtn {
-
+                        SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: @image-url("icons/x.svg");
                             label: "Remove this field";
                             clicked => {
@@ -652,7 +645,7 @@ export component FormView inherits Rectangle {
                     tint: file.removed ? Theme.text-3 : Theme.text-2;
                 }
 
-                Text {
+                Label {
                     text: file.name;
                     font-size: Theme.text-normal;
                     color: file.removed ? Theme.text-3 : Theme.text;
@@ -661,7 +654,7 @@ export component FormView inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
-                Text {
+                Label {
                     text: file.removed ? "will be removed" : (file.added ? "will be added · " + file.size : file.size);
                     font-size: Theme.text-small;
                     color: Theme.text-3;
@@ -733,8 +726,8 @@ export component FormView inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: max(16px, (root.width - 600px) / 2);
-            padding-right: max(16px, (root.width - 600px) / 2);
+            padding-left: max(16px, (root.width - Theme.form-width) / 2);
+            padding-right: max(16px, (root.width - Theme.form-width) / 2);
             padding-top: 12px;
             padding-bottom: 12px;
             spacing: 8px;

@@ -1,6 +1,6 @@
 import { ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, Glyph, Icon, IconBtn, LinkText, SquareBtn } from "components.slint";
+import { Btn, Field, Glyph, Icon, IconBtn, LinkText, SquareBtn, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
@@ -290,7 +290,7 @@ export component BrowserView inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                             }
 
-                            Text {
+                            Label {
                                 text: root.file-name;
                                 font-weight: 500;
                                 font-size: Theme.text-normal;
@@ -315,7 +315,7 @@ export component BrowserView inherits Rectangle {
                             vertical-stretch: 1;
                             for row[i] in root.side: Rectangle {
                                 height: Theme.side-row-height;
-                                if row.kind == 0: Text {
+                                if row.kind == 0: Label {
                                     x: 8px;
                                     text: row.label;
                                     font-size: Theme.text-small;
@@ -350,7 +350,7 @@ export component BrowserView inherits Rectangle {
                                             tint: row.quiet ? Theme.text-3 : Theme.text-2;
                                         }
 
-                                        Text {
+                                        Label {
                                             text: row.label;
                                             font-size: Theme.text-normal;
                                             color: row.quiet ? Theme.text-2 : Theme.text;
@@ -359,7 +359,7 @@ export component BrowserView inherits Rectangle {
                                             horizontal-stretch: 1;
                                         }
 
-                                        Text {
+                                        Label {
                                             text: row.count;
                                             font-size: Theme.text-small;
                                             color: Theme.text-3;
@@ -385,7 +385,7 @@ export component BrowserView inherits Rectangle {
                             spacing: 6px;
                             height: 18px;
                             // Whether the changes are on disk, and whether the file changed.
-                            Text {
+                            Label {
                                 text: root.save-text != "" ? root.save-text : root.status-text;
                                 font-size: Theme.text-small;
                                 color: root.save-problem ? Theme.danger : Theme.text-3;
@@ -482,6 +482,7 @@ export component BrowserView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         search := Field {
+                            height: 30px;
                             enabled: !root.editing;
                             placeholder: "Search";
                             label: "Search entries";
@@ -504,7 +505,7 @@ export component BrowserView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
                         height: 20px;
-                        Text {
+                        Label {
                             text: root.count-text;
                             font-size: Theme.text-small;
                             color: Theme.text-2;
@@ -550,12 +551,13 @@ export component BrowserView inherits Rectangle {
                                 spacing: 10px;
                                 Glyph {
                                     letter: row.letter;
+                                    icon: row.icon;
                                     y: (parent.height - self.height) / 2;
                                 }
 
                                 VerticalLayout {
                                     alignment: center;
-                                    Text {
+                                    Label {
                                         text: row.title;
                                         font-weight: 500;
                                         font-size: Theme.text-normal;
@@ -563,7 +565,7 @@ export component BrowserView inherits Rectangle {
                                         overflow: elide;
                                     }
 
-                                    Text {
+                                    Label {
                                         text: row.user;
                                         font-size: Theme.text-small;
                                         color: Theme.text-2;
@@ -587,7 +589,7 @@ export component BrowserView inherits Rectangle {
                         }
                     }
 
-                    if root.entries.length == 0: Text {
+                    if root.entries.length == 0: Label {
                         x: 20px;
                         width: parent.width - 40px;
                         text: root.empty-text;
@@ -632,7 +634,7 @@ export component BrowserView inherits Rectangle {
                         root.open-url();
                     }
                 }
-                if !root.has-detail: Text {
+                if !root.has-detail: Label {
                     text: "Select an entry";
                     color: Theme.text-3;
                     horizontal-alignment: center;

@@ -24,6 +24,8 @@ export global Theme {
     // colours with a meaning
     out property <color> accent: dark ? #85b7eb : #185fa5;
     out property <color> ok: dark ? #97c459 : #3b6d11;
+    /// The fill of the strength bar (the mockup's `--okfill`, the same in both looks).
+    out property <color> ok-fill: #639922;
     out property <color> danger: dark ? #f09595 : #a32d2d;
     out property <color> warn: dark ? #e5b85c : #8a5a00;
     out property <color> danger-fill: dark ? #3a1f1f : #fbeaea;
@@ -34,7 +36,7 @@ export global Theme {
     // sizes
     out property <length> radius: 8px;
     out property <length> radius-small: 6px;
-    out property <length> row-height: 54px;
+    out property <length> row-height: 52px;
     out property <length> side-row-height: 28px;
     out property <length> text-small: 12px;
     out property <length> text-normal: 13px;
@@ -58,14 +60,58 @@ export global Theme {
     out property <length> screen-margin: 32px;
     /// The widest the content of a compact screen gets (the compact width less its margins).
     out property <length> column-width: 376px;
-    out property <length> control-large: 44px;
+    /// The unlock screen's narrower column (the mockup's 280 px, a little wider for the window).
+    out property <length> unlock-width: 320px;
+    out property <length> control-large: 36px;
     out property <length> radius-large: 12px;
-    out property <length> text-body: 15px;
+    out property <length> text-body: 13px;
     out property <length> text-secondary: 13px;
     out property <length> text-heading: 22px;
     out property <length> text-display: 28px;
+    /// The edit form's column: the mockup's 440 px less 18 px at each side.
+    out property <length> form-width: 404px;
 
     out property <string> mono: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
+
+    /// Letter spacing for a font size. The mockups were drawn in a browser, which sets the system
+    /// font at its text size (looser, with tracking); Slint sets the same face at its display size,
+    /// which is about 9 % narrower at 12 to 13 px and 5 % at 16 px. The numbers were measured on
+    /// the same strings in both (see the fidelity notes).
+    pure public function tracking(size: length) -> length {
+        if (size <= 0px) {
+            return 0.5px;
+        }
+        if (size <= 12px) {
+            return 0.6px;
+        }
+        if (size <= 13px) {
+            return 0.5px;
+        }
+        if (size <= 15px) {
+            return 0.45px;
+        }
+        if (size <= 16px) {
+            return 0.4px;
+        }
+        if (size <= 18px) {
+            return 0.3px;
+        }
+        if (size <= 22px) {
+            return 0.2px;
+        }
+        return 0px;
+    }
+
+    /// True for a text the tracking must not touch: joined or complex scripts (Arabic, Hebrew,
+    /// the Indic scripts, Thai, CJK and the like), where letter spacing breaks the joins or
+    /// spaces what should not be. Rust answers (`rows::no_tracking`); until it does, every text
+    /// is tracked.
+    pure callback no-tracking(text: string) -> bool;
+
+    /// The letter spacing of a text of this size.
+    pure public function tracking-for(size: length, text: string) -> length {
+        return no-tracking(text) ? 0px : tracking(size);
+    }
 }
 
 /// Icons by number, so that Rust can name one (the sidebar is built there).
@@ -82,5 +128,22 @@ export global Icons {
         if id == 9 { return @image-url("icons/refresh.svg"); }
         if id == 10 { return @image-url("icons/sliders.svg"); }
         return @image-url("icons/folder.svg");
+    }
+}
+
+/// The pictures an entry's tile can show; the number comes from `rows::tile_icon_of`.
+export global Tiles {
+    pure public function by-id(id: int) -> image {
+        if id == 1 { return @image-url("icons/github.svg"); }
+        if id == 2 { return @image-url("icons/server.svg"); }
+        if id == 3 { return @image-url("icons/cloud.svg"); }
+        if id == 4 { return @image-url("icons/mail.svg"); }
+        if id == 5 { return @image-url("icons/credit-card.svg"); }
+        if id == 6 { return @image-url("icons/key.svg"); }
+        if id == 7 { return @image-url("icons/wifi.svg"); }
+        if id == 8 { return @image-url("icons/building-bank.svg"); }
+        if id == 9 { return @image-url("icons/shield-lock.svg"); }
+        if id == 10 { return @image-url("icons/terminal.svg"); }
+        return @image-url("icons/world.svg");
     }
 }

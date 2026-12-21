@@ -13,7 +13,7 @@ const LONG: &str = "A very long title that goes on and on, to see how the form a
     with a value that does not fit in one line of the window, whatever size the window has";
 
 impl Runner {
-    async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
+    pub(super) async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
         let started = Instant::now();
         while !ok() {
             if started.elapsed() > limit {
@@ -1248,6 +1248,24 @@ impl Runner {
                 && form.title == "Mailbox 11 (typed)",
         );
         self.snap("53-form-stale-changed").await;
+        // The same, in the smallest the main window can be, for a picture (the banner above the
+        // form with the title row and the group select under it, all in the window): the layout
+        // is looked at in that picture, not here. What is checked is that the window can be made
+        // that small with the question up, and that the question and the form are still there.
+        let normal = ui.window().size();
+        ui.window().set_size(slint::LogicalSize::new(860.0, 520.0));
+        let small = self.window_is((860.0, 520.0)).await;
+        self.settle().await;
+        sleep(Duration::from_millis(300)).await;
+        self.snap("53-form-stale-changed-at-minimum-size").await;
+        let still_asked = ui.get_editing() && ui.get_form().stale_choice;
+        ui.window().set_size(normal);
+        self.settle().await;
+        self.check(
+            "with the question about a changed entry up, the main window can be made as small as \
+             its minimum, and the form and the question are still there",
+            small && still_asked,
+        );
         // The form takes no Save until it is answered.
         self.forget_seen();
         ui.invoke_form_save();
