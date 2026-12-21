@@ -46,6 +46,8 @@ pub(super) enum Confirm {
     /// The form has changes; then do `After`.
     DiscardForm(After),
     DeleteForever(EntryId),
+    /// "Move to the Recycle Bin" in a database that has none: deleting would be for good.
+    DeleteNoBin(EntryId),
     EmptyBin,
     Reload,
     Overwrite,
@@ -77,6 +79,10 @@ pub(super) struct Editing {
     /// The request for a form that has not come yet.
     opening: Option<u64>,
     next_request: u64,
+    /// Which form the window has: counted up for every form that opens. What is on its way to
+    /// the window for an earlier form (a value that was asked for, the size of a chosen file)
+    /// is dropped when it comes back with another number.
+    serial: u64,
     generator: GeneratorSettings,
     reveals: Vec<(Reveal, Instant)>,
     /// The stored password, as it was fetched to be shown: to tell it from what was typed.
@@ -100,7 +106,11 @@ fn read_values(d: &FormData, had_totp: bool) -> FormValues {
         username: Wiped::new(&d.username),
         url: Wiped::new(&d.url),
         notes: Wiped::new(&d.notes),
-        tags: d.tags.iter().map(|t| t.to_string()).collect(),
+        // A tag typed and not confirmed with Return is a tag all the same.
+        tags: with_tag(
+            &d.tags.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+            &d.tag_draft,
+        ),
         group: usize::try_from(d.group_index).unwrap_or(0),
         password: if d.password_loaded {
             PasswordEdit::Value(Wiped::new(&d.password))
@@ -259,6 +269,13 @@ impl App {
             && e.closing.is_none()
     }
 
+    /// A question is up, or a form or a lock/quit is on its way: what the entry actions and
+    /// shortcuts do is held back until that is settled.
+    fn is_busy(&self) -> bool {
+        let e = self.editing.borrow();
+        e.confirm.is_some() || e.opening.is_some() || e.closing.is_some()
+    }
+
     fn request_id(&self) -> u64 {
         let mut e = self.editing.borrow_mut();
         e.next_request += 1;
@@ -300,10 +317,26 @@ impl App {
             return;
         }
         self.forget_revealed();
+        // A new entry arrives with a password made by the generator (default settings, or the
+        // ones last used): masked, and part of what the form starts from, so an untouched form is
+        // not a change. The person can clear it or make another.
+        let starting_password = if matches!(seed.target, FormTarget::New { .. }) {
+            self.generated().ok()
+        } else {
+            None
+        };
         let data = {
             let mut e = self.editing.borrow_mut();
             e.opening = None;
-            let data = form_data(&seed, &e.generator);
+            e.serial += 1;
+            let mut data = form_data(&seed, &e.generator);
+            if let Some(password) = &starting_password {
+                data.password = password.expose().into();
+                data.password_loaded = true;
+                let (level, words) = strength_of(password.expose());
+                data.strength_level = level;
+                data.strength_text = words.as_str().into();
+            }
             let had_totp = seed.has_totp;
             e.form = Some(FormState {
                 target: seed.target.clone(),
@@ -404,8 +437,12 @@ impl App {
 
     pub(super) fn form_save(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.editing.borrow().confirm.is_some() {
-            return;
+        {
+            // A question is up, or a lock or quit is on its way: the form takes no Save.
+            let e = self.editing.borrow();
+            if e.confirm.is_some() || e.closing.is_some() {
+                return;
+            }
         }
         let Some((values, changed)) = self.current_values(&ui) else {
             return;
@@ -504,25 +541,10 @@ impl App {
         if !ours {
             return;
         }
-        if let Some(sidebar) = rejection.sidebar {
-            self.apply_sidebar(sidebar);
-            self.browse();
-        }
-        {
-            let mut e = self.editing.borrow_mut();
-            if let Some(form) = e.form.as_mut() {
-                form.saving = None;
-                // The entry was made although something after it was refused: this form is for
-                // that entry from now on, and what it holds is what to compare with.
-                if let Some(id) = rejection.created {
-                    form.target = FormTarget::Edit(id);
-                }
-            }
+        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
+            form.saving = None;
         }
         let mut d = ui.get_form();
-        if rejection.created.is_some() {
-            d.is_new = false;
-        }
         for FormError { spot, message } in rejection.errors {
             let message: SharedString = message.as_str().into();
             match spot {
@@ -729,38 +751,36 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let serial = self.editing.borrow().serial;
         let _ = slint::spawn_local(async move {
             let dialog = rfd::AsyncFileDialog::new().set_title("Attach a file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
-                app.attachment_chosen(file.path().to_path_buf());
+                // For the form that was open when the dialog was asked for.
+                app.attachment_chosen_for(serial, file.path().to_path_buf());
             }
         });
     }
 
-    /// A file was chosen to be attached. Its size is asked on a helper thread (a file on a network
-    /// mount can take its time); the row appears when it is known.
+    /// A file was chosen to be attached. The row is in the form at once (the worker reads the
+    /// file itself when the form is saved, so Save never leaves it out); its size is asked on a
+    /// helper thread (a file on a network mount can take its time) and put in the row when known.
+    /// A choice made for another form than the one open now is dropped.
+    #[cfg(feature = "selftest")]
     pub fn attachment_chosen(&self, path: PathBuf) {
-        if !self.form_is_open() {
-            return;
-        }
-        let _ = std::thread::Builder::new()
-            .name("attachment-size".into())
-            .spawn(move || {
-                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(app) = current() {
-                        app.attachment_known(path, size);
-                    }
-                });
-            });
+        self.attachment_chosen_for(self.editing.borrow().serial, path);
     }
 
-    fn attachment_known(&self, path: PathBuf, size: Option<u64>) {
+    fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !self.form_is_open() {
+        if !self.form_is_open() || self.editing.borrow().serial != serial {
             return;
         }
         let d = ui.get_form();
+        let source: SharedString = path.to_string_lossy().as_ref().into();
+        // The same file twice is one attachment.
+        if d.attachments.iter().any(|a| a.added && a.source == source) {
+            return;
+        }
         let name = path
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -771,14 +791,44 @@ impl App {
         {
             model.push(FormAttachItem {
                 name: name.as_str().into(),
-                size: size
-                    .map_or_else(String::new, present::format_size)
-                    .as_str()
-                    .into(),
+                size: SharedString::new(),
                 added: true,
                 removed: false,
-                source: path.to_string_lossy().as_ref().into(),
+                source,
             });
+        }
+        let _ = std::thread::Builder::new()
+            .name("attachment-size".into())
+            .spawn(move || {
+                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = current() {
+                        app.attachment_known(serial, path, size);
+                    }
+                });
+            });
+    }
+
+    fn attachment_known(&self, serial: u64, path: PathBuf, size: Option<u64>) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.form_is_open() || self.editing.borrow().serial != serial {
+            return;
+        }
+        let d = ui.get_form();
+        let source: SharedString = path.to_string_lossy().as_ref().into();
+        let text: SharedString = size
+            .map_or_else(String::new, present::format_size)
+            .as_str()
+            .into();
+        for i in 0..d.attachments.row_count() {
+            if let Some(mut item) = d.attachments.row_data(i)
+                && item.added
+                && item.source == source
+            {
+                item.size = text;
+                d.attachments.set_row_data(i, item);
+                break;
+            }
         }
     }
 
@@ -810,13 +860,15 @@ impl App {
     // ---- showing secrets in the form -----------------------------------------------------------
 
     fn fetch_field(&self, field: Field) {
-        let entry = self
-            .editing
-            .borrow()
-            .form
-            .as_ref()
-            .and_then(FormState::entry);
-        self.worker.send(Command::ReadFormField { entry, field });
+        let (serial, entry) = {
+            let e = self.editing.borrow();
+            (e.serial, e.form.as_ref().and_then(FormState::entry))
+        };
+        self.worker.send(Command::ReadFormField {
+            serial,
+            entry,
+            field,
+        });
     }
 
     pub(super) fn form_toggle_reveal(&self, what: i32) {
@@ -875,13 +927,15 @@ impl App {
     fn apply_form_value(
         &self,
         ui: &MainWindow,
-        entry: Option<EntryId>,
+        serial: u64,
         field: Field,
         secret: Option<vault::Secret>,
     ) {
-        let asked_for = self.editing.borrow().form.as_ref().map(FormState::entry);
-        if asked_for != Some(entry) {
-            return;
+        {
+            let e = self.editing.borrow();
+            if e.form.is_none() || e.serial != serial {
+                return;
+            }
         }
         let Some(secret) = secret else {
             self.toast("Cannot read that value");
@@ -1173,7 +1227,7 @@ impl App {
 
     pub(super) fn delete_entry(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.form_is_open() || !ui.get_has_detail() || ui.get_detail().in_bin {
+        if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || ui.get_detail().in_bin {
             return;
         }
         if let Some(id) = self.shown_entry() {
@@ -1182,7 +1236,7 @@ impl App {
     }
 
     pub(super) fn restore_entry(&self) {
-        if self.form_is_open() {
+        if self.is_busy() || self.form_is_open() {
             return;
         }
         if let Some(id) = self.shown_entry() {
@@ -1192,7 +1246,8 @@ impl App {
 
     pub(super) fn delete_forever(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.form_is_open() || !ui.get_has_detail() || !ui.get_detail().in_bin {
+        if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || !ui.get_detail().in_bin
+        {
             return;
         }
         if let Some(id) = self.shown_entry() {
@@ -1201,7 +1256,7 @@ impl App {
     }
 
     pub(super) fn empty_bin(&self) {
-        if self.form_is_open() || self.browsing.borrow().sidebar.bin.is_none() {
+        if self.is_busy() || self.form_is_open() || self.browsing.borrow().sidebar.bin.is_none() {
             return;
         }
         self.ask(Confirm::EmptyBin);
@@ -1339,6 +1394,9 @@ impl App {
     }
 
     pub(super) fn banner_action(&self, which: i32) {
+        if self.is_busy() {
+            return;
+        }
         let status = self.editing.borrow().save.clone();
         match status {
             SaveStatus::Failed(f) if f.kind == FailureKind::FileChanged => match which {
@@ -1356,7 +1414,10 @@ impl App {
                     if self.form_is_changed() {
                         self.ask(Confirm::Reload);
                     } else {
-                        self.worker.send(Command::Resolve(Resolution::Reload));
+                        self.worker.send(Command::Resolve {
+                            how: Resolution::Reload,
+                            confirmed: false,
+                        });
                     }
                 }
             }
@@ -1393,6 +1454,17 @@ impl App {
             Confirm::DeleteForever(_) => ConfirmData {
                 title: "Delete this entry for good?".into(),
                 message: "It is removed from the Recycle Bin and cannot be brought back.".into(),
+                primary: "Delete permanently".into(),
+                secondary: SharedString::new(),
+                cancel: "Cancel".into(),
+                danger: true,
+            },
+            Confirm::DeleteNoBin(_) => ConfirmData {
+                title: "Delete this entry for good?".into(),
+                message:
+                    "This database has no recycle bin, so the entry would be deleted for good \
+                          and cannot be brought back."
+                        .into(),
                 primary: "Delete permanently".into(),
                 secondary: SharedString::new(),
                 cancel: "Cancel".into(),
@@ -1477,20 +1549,29 @@ impl App {
                 self.close_form(&ui);
                 self.begin_close(intent);
             }
-            Confirm::DeleteForever(id) => {
+            Confirm::DeleteForever(id) | Confirm::DeleteNoBin(id) => {
                 self.worker
                     .send(Command::Action(EntryAction::DeleteForever(id)));
             }
             Confirm::EmptyBin => self.worker.send(Command::Action(EntryAction::EmptyBin)),
-            Confirm::Reload => self.worker.send(Command::Resolve(Resolution::Reload)),
-            Confirm::Overwrite => self.worker.send(Command::Resolve(Resolution::Overwrite)),
+            Confirm::Reload => self.worker.send(Command::Resolve {
+                how: Resolution::Reload,
+                confirmed: true,
+            }),
+            Confirm::Overwrite => self.worker.send(Command::Resolve {
+                how: Resolution::Overwrite,
+                confirmed: true,
+            }),
             Confirm::CloseBlocked {
                 intent,
                 file_changed,
             } => {
                 if which == 1 {
                     self.worker.send(if file_changed {
-                        Command::Resolve(Resolution::Overwrite)
+                        Command::Resolve {
+                            how: Resolution::Overwrite,
+                            confirmed: true,
+                        }
                     } else {
                         Command::Retry
                     });
@@ -1536,6 +1617,17 @@ impl App {
         slint::CloseRequestResponse::KeepWindowShown
     }
 
+    /// Quit from the application menu (Cmd+Q): as closing the window.
+    pub(super) fn quit_requested(&self) {
+        if !matches!(*self.phase.borrow(), Phase::Open) {
+            if let Some(ui) = self.ui.upgrade() {
+                let _ = ui.hide();
+            }
+            return;
+        }
+        self.leave(Intent::Quit);
+    }
+
     /// The vault is dropped (saved first if there was anything unsaved): the screen follows.
     fn finish_close(&self, ui: &MainWindow, intent: Intent) {
         self.editing.borrow_mut().closing = None;
@@ -1578,10 +1670,18 @@ impl App {
         match event {
             Event::FormOpened { request, seed } => self.apply_form_opened(ui, request, *seed),
             Event::FormValue {
-                entry,
+                serial,
                 field,
                 secret,
-            } => self.apply_form_value(ui, entry, field, secret),
+            } => self.apply_form_value(ui, serial, field, secret),
+            Event::FormFailed { request, message } => {
+                if self.editing.borrow().opening == Some(request) {
+                    self.editing.borrow_mut().opening = None;
+                }
+                self.toast(&message);
+            }
+            Event::NoRecycleBin { entry } => self.ask(Confirm::DeleteNoBin(entry)),
+            Event::ReloadNeedsConfirm => self.ask(Confirm::Reload),
             Event::EntrySaved {
                 request,
                 entry,

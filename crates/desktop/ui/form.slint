@@ -88,6 +88,10 @@ export component FormView inherits Rectangle {
     }
 
     ScrollView {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height - bar.height;
         VerticalLayout {
             // A column of its own width in a wide window.
             padding-left: max(16px, (root.width - 600px) / 2);
@@ -123,6 +127,7 @@ export component FormView inherits Rectangle {
                 caption: "Group";
                 problem: root.data.group-error;
                 ComboBox {
+                    enabled: !root.busy;
                     model: root.data.groups;
                     current-index <=> root.data.group-index;
                     accessible-label: "Group";
@@ -132,6 +137,7 @@ export component FormView inherits Rectangle {
                 caption: "Username";
                 problem: root.data.username-error;
                 Field {
+                    enabled: !root.busy;
                     text <=> root.data.username;
                     label: "Username";
                     mono: true;
@@ -149,6 +155,7 @@ export component FormView inherits Rectangle {
                 HorizontalLayout {
                     spacing: 6px;
                     Field {
+                        enabled: !root.busy;
                         text <=> root.data.password;
                         label: "Password";
                         mono: true;
@@ -165,13 +172,15 @@ export component FormView inherits Rectangle {
                         tab-stop: true;
                         source: root.data.password-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                         label: root.data.password-shown ? "Hide the password" : "Show the password";
-                        enabled: root.data.password-loaded || root.data.password-stored;
+                        enabled: (root.data.password-loaded || root.data.password-stored) && !root.busy;
                         clicked => {
                             root.toggle-reveal(1);
                         }
                     }
 
                     IconBtn {
+
+                        enabled: !root.busy;
                         y: (parent.height - self.height) / 2 + 3px;
                         tab-stop: true;
                         source: @image-url("icons/refresh.svg");
@@ -182,6 +191,8 @@ export component FormView inherits Rectangle {
                     }
 
                     IconBtn {
+
+                        enabled: !root.busy;
                         y: (parent.height - self.height) / 2 + 3px;
                         tab-stop: true;
                         source: @image-url("icons/sliders.svg");
@@ -280,6 +291,7 @@ export component FormView inherits Rectangle {
                         spacing: 6px;
                         alignment: start;
                         Pill {
+                            enabled: !root.busy;
                             text: "a–z";
                             on: root.data.gen-lower;
                             clicked => {
@@ -288,6 +300,8 @@ export component FormView inherits Rectangle {
                         }
 
                         Pill {
+
+                            enabled: !root.busy;
                             text: "A–Z";
                             on: root.data.gen-upper;
                             clicked => {
@@ -296,6 +310,8 @@ export component FormView inherits Rectangle {
                         }
 
                         Pill {
+
+                            enabled: !root.busy;
                             text: "0–9";
                             on: root.data.gen-digits;
                             clicked => {
@@ -304,6 +320,8 @@ export component FormView inherits Rectangle {
                         }
 
                         Pill {
+
+                            enabled: !root.busy;
                             text: "#$%";
                             on: root.data.gen-symbols;
                             clicked => {
@@ -316,6 +334,7 @@ export component FormView inherits Rectangle {
                         spacing: 6px;
                         alignment: start;
                         Pill {
+                            enabled: !root.busy;
                             text: "No look-alikes (0 O 1 l)";
                             on: root.data.gen-avoid;
                             clicked => {
@@ -350,6 +369,7 @@ export component FormView inherits Rectangle {
                 caption: "Address";
                 problem: root.data.url-error;
                 Field {
+                    enabled: !root.busy;
                     text <=> root.data.url;
                     label: "Address";
                     mono: true;
@@ -376,6 +396,8 @@ export component FormView inherits Rectangle {
                     }
 
                     if root.data.otp-state == 0: LinkText {
+
+                        enabled: !root.busy;
                         text: "Set up";
                         icon: @image-url("icons/plus.svg");
                         clicked => {
@@ -383,6 +405,7 @@ export component FormView inherits Rectangle {
                         }
                     }
                     if root.data.otp-state == 1: LinkText {
+                        enabled: !root.busy;
                         text: "Replace";
                         icon: @image-url("icons/edit.svg");
                         clicked => {
@@ -390,6 +413,7 @@ export component FormView inherits Rectangle {
                         }
                     }
                     if root.data.otp-state == 1: LinkText {
+                        enabled: !root.busy;
                         text: "Remove";
                         icon: @image-url("icons/trash.svg");
                         clicked => {
@@ -397,6 +421,7 @@ export component FormView inherits Rectangle {
                         }
                     }
                     if root.data.otp-state == 3: LinkText {
+                        enabled: !root.busy;
                         text: "Undo";
                         clicked => {
                             root.otp-action(3);
@@ -406,6 +431,7 @@ export component FormView inherits Rectangle {
                 if root.data.otp-state == 2: HorizontalLayout {
                     spacing: 6px;
                     Field {
+                        enabled: !root.busy;
                         text <=> root.data.otp-text;
                         label: "One-time code secret";
                         placeholder: "otpauth:// address or secret key";
@@ -418,6 +444,8 @@ export component FormView inherits Rectangle {
                     }
 
                     IconBtn {
+
+                        enabled: !root.busy;
                         y: (parent.height - self.height) / 2;
                         tab-stop: true;
                         source: root.data.otp-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
@@ -428,6 +456,8 @@ export component FormView inherits Rectangle {
                     }
 
                     IconBtn {
+
+                        enabled: !root.busy;
                         y: (parent.height - self.height) / 2;
                         tab-stop: true;
                         source: @image-url("icons/x.svg");
@@ -443,6 +473,7 @@ export component FormView inherits Rectangle {
                 caption: "Notes";
                 problem: root.data.notes-error;
                 Area {
+                    enabled: !root.busy;
                     text <=> root.data.notes;
                     label: "Notes";
                     invalid: root.data.notes-error != "";
@@ -477,6 +508,8 @@ export component FormView inherits Rectangle {
                             }
 
                             IconBtn {
+
+                                enabled: !root.busy;
                                 width: 20px;
                                 height: 20px;
                                 y: (parent.height - self.height) / 2;
@@ -491,6 +524,7 @@ export component FormView inherits Rectangle {
                     }
                 }
                 Field {
+                    enabled: !root.busy;
                     text <=> root.data.tag-draft;
                     placeholder: "Add a tag, then Return";
                     label: "Add a tag";
@@ -501,6 +535,9 @@ export component FormView inherits Rectangle {
             }
 
             // Custom fields.
+            if root.data.fields.length > 0: Row {
+                caption: "Custom fields";
+            }
             for field[i] in root.data.fields: Row {
                 VerticalLayout {
                     spacing: 6px;
@@ -508,6 +545,7 @@ export component FormView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 6px;
                         Field {
+                            enabled: !root.busy;
                             text <=> field.name;
                             placeholder: "Field name";
                             label: "Name of custom field " + (i + 1);
@@ -518,6 +556,8 @@ export component FormView inherits Rectangle {
                         }
 
                         IconBtn {
+
+                            enabled: !root.busy;
                             y: (parent.height - self.height) / 2;
                             tab-stop: true;
                             source: @image-url("icons/lock.svg");
@@ -529,6 +569,8 @@ export component FormView inherits Rectangle {
                         }
 
                         if field.protected: IconBtn {
+
+                            enabled: !root.busy;
                             y: (parent.height - self.height) / 2;
                             tab-stop: true;
                             source: field.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
@@ -539,6 +581,8 @@ export component FormView inherits Rectangle {
                         }
 
                         IconBtn {
+
+                            enabled: !root.busy;
                             y: (parent.height - self.height) / 2;
                             tab-stop: true;
                             source: @image-url("icons/x.svg");
@@ -550,6 +594,8 @@ export component FormView inherits Rectangle {
                     }
 
                     Field {
+
+                        enabled: !root.busy;
                         text <=> field.value;
                         placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
                         label: "Value of custom field " + (i + 1);
@@ -571,6 +617,9 @@ export component FormView inherits Rectangle {
             }
 
             // Attachments.
+            if root.data.attachments.length > 0: Row {
+                caption: "Attachments";
+            }
             for file[i] in root.data.attachments: HorizontalLayout {
                 spacing: 8px;
                 padding-top: 8px;
@@ -598,6 +647,8 @@ export component FormView inherits Rectangle {
                 }
 
                 IconBtn {
+
+                    enabled: !root.busy;
                     tab-stop: true;
                     source: file.removed ? @image-url("icons/refresh.svg") : @image-url("icons/x.svg");
                     label: file.removed ? "Keep " + file.name : "Remove " + file.name;
@@ -625,6 +676,7 @@ export component FormView inherits Rectangle {
                 padding-top: 8px;
                 alignment: start;
                 LinkText {
+                    enabled: !root.busy;
                     text: "Add field";
                     icon: @image-url("icons/plus.svg");
                     clicked => {
@@ -633,6 +685,8 @@ export component FormView inherits Rectangle {
                 }
 
                 LinkText {
+
+                    enabled: !root.busy;
                     text: "Attach file";
                     icon: @image-url("icons/paperclip.svg");
                     clicked => {
@@ -640,28 +694,49 @@ export component FormView inherits Rectangle {
                     }
                 }
             }
-            if root.data.general-error != "": Problem {
+        }
+    }
+    // Save and Cancel stay where they are, whatever the length of the form: a bar of their own
+    // under the scrolling part, with the problem that is not about one field next to them.
+    bar := Rectangle {
+        x: 0px;
+        y: root.height - self.height;
+        width: root.width;
+        height: 64px;
+        background: Theme.surface;
+        Rectangle {
+            y: 0px;
+            height: 1px;
+            background: Theme.line;
+        }
+
+        HorizontalLayout {
+            padding-left: max(16px, (root.width - 600px) / 2);
+            padding-right: max(16px, (root.width - 600px) / 2);
+            padding-top: 12px;
+            padding-bottom: 12px;
+            spacing: 8px;
+            Problem {
                 text: root.data.general-error;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
             }
 
-            HorizontalLayout {
-                padding-top: 14px;
-                spacing: 8px;
-                alignment: end;
-                Btn {
-                    text: "Cancel";
-                    clicked => {
-                        root.cancel();
-                    }
+            Btn {
+                text: "Cancel";
+                enabled: !root.busy;
+                clicked => {
+                    root.cancel();
                 }
+            }
 
-                Btn {
-                    text: root.busy ? "Saving…" : "Save";
-                    primary: true;
-                    enabled: !root.busy;
-                    clicked => {
-                        root.save();
-                    }
+            Btn {
+                text: root.busy ? "Saving…" : "Save";
+                primary: true;
+                enabled: !root.busy;
+                clicked => {
+                    root.save();
                 }
             }
         }

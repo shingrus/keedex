@@ -138,6 +138,9 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Mutated { .. }
         | Event::Reloaded { .. }
         | Event::EditFailed(_)
+        | Event::FormFailed { .. }
+        | Event::NoRecycleBin { .. }
+        | Event::ReloadNeedsConfirm
         | Event::FileChangedClean
         | Event::List(_)
         | Event::Detail(_)
@@ -463,6 +466,7 @@ impl App {
         wire!(on_form_attach, form_attach);
         wire!(on_form_attachment_action, form_attachment_action, 1);
         wire!(on_form_typed, form_typed, 1);
+        wire!(on_quit_requested, quit_requested);
         ui.window().on_close_requested({
             let app = app.clone();
             move || app.close_requested()

@@ -32,6 +32,8 @@ export component BrowserView inherits Rectangle {
     in property <int> form-focus-ticket;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
+    /// A question is up: the focus is the question's, and is not taken from it.
+    in property <bool> has-confirm;
     in property <BannerData> banner;
     /// What the sidebar's footer says about saving.
     in property <string> save-text;
@@ -100,6 +102,7 @@ export component BrowserView inherits Rectangle {
     }
 
     function select-row(index: int) {
+        root.refocus-pending = false;
         if (index >= 0 && index < root.entries.length) {
             root.current-row = index;
             list.ensure-row-visible(index, ScrollBehavior.instant);
@@ -109,20 +112,26 @@ export component BrowserView inherits Rectangle {
 
     background: Theme.surface;
     // The focus is given back from a timer, not from the `changed` handler (a focus set while a
-    // change is being handled does not stay), and again and again until a key reaches this
-    // screen (which says that something has the focus), because the elements that come and go
-    // while the form closes (the form, the entry view) can take it away again, late.
+    // change is being handled does not stay): every 50 ms, for at most 2 s, because the elements
+    // that come and go while the form closes (the form, the entry view) can take it away again,
+    // late. It stops as soon as it has done its work or a person has taken over: the search
+    // field has the focus once, a key arrives, a row, a sidebar entry or a button was pressed,
+    // or something else (the sidebar) has the focus. It does not run while the form or a question
+    // is up.
     property <bool> refocus-pending: false;
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing;
+        running: root.refocus-pending && !root.editing && !root.has-confirm;
         triggered => {
-            if (!search.has-focus) {
-                search.focus();
+            if (search.has-focus || sidebar.has-focus) {
+                root.refocus-pending = false;
+                root.refocus-tries = 0;
+                return;
             }
+            search.focus();
             root.refocus-tries += 1;
-            if (root.refocus-tries >= 40) {
+            if (search.has-focus || root.refocus-tries >= 40) {
                 root.refocus-pending = false;
                 root.refocus-tries = 0;
             }
@@ -295,6 +304,7 @@ export component BrowserView inherits Rectangle {
                                 source: @image-url("icons/lock.svg");
                                 label: "Lock";
                                 clicked => {
+                                    root.refocus-pending = false;
                                     root.lock();
                                 }
                             }
@@ -360,6 +370,7 @@ export component BrowserView inherits Rectangle {
                                         z: -1;
                                         mouse-cursor: MouseCursor.pointer;
                                         clicked => {
+                                            root.refocus-pending = false;
                                             sidebar.focus();
                                             root.side-clicked(i);
                                         }

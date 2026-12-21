@@ -22,7 +22,7 @@ use vault::{
     TotpChange, Vault,
 };
 
-use super::{Open, Session, Sidebar, stamp_of};
+use super::{Open, Session, stamp_of};
 use crate::worker::{Event, Field};
 
 // ---- the form's data ------------------------------------------------------------------------
@@ -140,15 +140,12 @@ pub struct FormError {
     pub message: String,
 }
 
-/// The form's Save was not (completely) taken.
+/// The form's Save was not taken. The vault checks the whole form before it changes anything, so
+/// a refusal changes nothing: the lists are as they were and the form can be fixed and saved
+/// again, or discarded.
 #[derive(Debug)]
 pub struct Rejection {
     pub errors: Vec<FormError>,
-    /// A new entry that was made before something after it failed: the form is for it from now on.
-    pub created: Option<EntryId>,
-    /// Something in the vault was changed before the failure (so the lists are out of date): the
-    /// sidebar as it is now.
-    pub sidebar: Option<Sidebar>,
 }
 
 /// Where an error of the vault belongs on the form.
@@ -254,8 +251,38 @@ pub fn save_current(vault: &mut Vault) -> Result<vault::SaveOutcome, SaveFailure
             Error::FileChanged => FailureKind::FileChanged,
             _ => FailureKind::Other,
         },
-        message: capitalised(&error.to_string()),
+        message: plain_message(&error),
     })
+}
+
+/// What a failed save says, in plain words. The vault's own text names the temporary file it
+/// could not make (`.keedex-<hex>.tmp`), which says nothing to a person: that is the folder.
+pub fn plain_message(error: &Error) -> String {
+    match error {
+        Error::Io { path, source } => {
+            let what = source.kind().to_string();
+            let is_scratch = path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".keedex-"));
+            match (is_scratch, path.parent()) {
+                (true, Some(folder)) => {
+                    format!("Cannot write to the folder {}: {what}", folder.display())
+                }
+                _ => format!("Cannot write {}: {what}", path.display()),
+            }
+        }
+        other => capitalised(&other.to_string()),
+    }
+}
+
+/// The copy of a database that could not be saved where it belongs: next to the file, named
+/// `<name>.recovered-<seconds>.kdbx`.
+fn recovery_path(path: &Path) -> Option<PathBuf> {
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    Some(path.with_file_name(format!("{stem}.recovered-{seconds}.kdbx")))
 }
 
 impl Open {
@@ -331,16 +358,26 @@ impl Session {
     }
 
     /// The user's answer to a file changed by another program.
-    pub(super) fn resolve(&mut self, how: Resolution, emit: &mut dyn FnMut(Event)) {
+    pub(super) fn resolve(
+        &mut self,
+        how: Resolution,
+        confirmed: bool,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let Some(open) = self.open.as_mut() else {
             return;
         };
+        // Reading the file again drops what is unsaved: only after the person said so.
+        if how == Resolution::Reload && !confirmed && open.vault.is_dirty() {
+            emit(Event::ReloadNeedsConfirm);
+            return;
+        }
         match how {
             Resolution::Overwrite => {
                 emit(Event::Save(SaveEvent::Saving));
                 let result = open.vault.save_overwriting().map_err(|error| SaveFailure {
                     kind: FailureKind::Other,
-                    message: capitalised(&error.to_string()),
+                    message: plain_message(&error),
                 });
                 open.after_save(result, emit);
             }
@@ -398,7 +435,7 @@ impl Session {
                 request,
                 seed: Box::new(seed),
             }),
-            Err(message) => emit(Event::EditFailed(message)),
+            Err(message) => emit(Event::FormFailed { request, message }),
         }
     }
 
@@ -410,39 +447,44 @@ impl Session {
         emit: &mut dyn FnMut(Event),
     ) {
         let Some(open) = self.open.as_mut() else {
+            // The vault is gone (locked meanwhile): say so, so that nothing waits for an answer.
+            emit(Event::EntryRejected {
+                request,
+                rejection: Rejection {
+                    errors: vec![FormError {
+                        spot: FormSpot::Form,
+                        message: "The database is not open.".into(),
+                    }],
+                },
+            });
             return;
         };
-        let result = open.apply_form(target, submit);
-        open.wants_save |= result.is_ok()
-            || result
-                .as_ref()
-                .is_err_and(|r| r.created.is_some() || r.sidebar.is_some());
-        match result {
-            Ok(entry) => emit(Event::EntrySaved {
-                request,
-                entry,
-                sidebar: open.sidebar(),
-            }),
-            Err(rejection) => {
-                let mut rejection = *rejection;
-                // Refused before anything changed: the lists are as they were.
-                if rejection.created.is_some() || rejection.sidebar.is_some() {
-                    rejection.sidebar = Some(open.sidebar());
-                }
-                emit(Event::EntryRejected { request, rejection });
+        match open.apply_form(target, submit) {
+            Ok(entry) => {
+                open.wants_save = true;
+                emit(Event::EntrySaved {
+                    request,
+                    entry,
+                    sidebar: open.sidebar(),
+                });
             }
+            Err(rejection) => emit(Event::EntryRejected {
+                request,
+                rejection: *rejection,
+            }),
         }
     }
 
     pub(super) fn read_form_field(
         &self,
+        serial: u64,
         entry: Option<EntryId>,
         field: Field,
         emit: &mut dyn FnMut(Event),
     ) {
         let secret = entry.and_then(|entry| self.open.as_ref()?.read(entry, &field));
         emit(Event::FormValue {
-            entry,
+            serial,
             field,
             secret,
         });
@@ -454,14 +496,52 @@ impl Session {
         let Some(open) = self.open.as_mut() else {
             return;
         };
-        let result = open.run_action(action);
-        open.wants_save |= result.is_ok();
-        match result {
-            Ok(notice) => emit(Event::Mutated {
-                sidebar: open.sidebar(),
-                notice,
-            }),
+        match open.run_action(action) {
+            Ok(Outcome::Done(notice)) => {
+                open.wants_save = true;
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice,
+                });
+            }
+            // Already where it was asked to be (a second press of the same key): nothing to do.
+            Ok(Outcome::Nothing) => {}
+            Ok(Outcome::NoRecycleBin(entry)) => emit(Event::NoRecycleBin { entry }),
             Err(message) => emit(Event::EditFailed(message)),
+        }
+    }
+
+    /// Whether the open vault holds changes that are not saved.
+    pub fn has_unsaved(&self) -> bool {
+        self.open.as_ref().is_some_and(|o| o.vault.is_dirty())
+    }
+
+    /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
+    /// what is unsaved, even after an earlier failure of another kind. The vault's save never
+    /// overwrites a file that changed, so that case (and any other failure) ends in a copy of
+    /// the database next to the file, `<name>.recovered-<seconds>.kdbx`, written with the vault's
+    /// own safe save; the path is the only thing said, on stderr.
+    pub(super) fn save_on_the_way_out(&mut self) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        if !open.vault.is_dirty() {
+            return;
+        }
+        if save_current(&mut open.vault).is_ok() {
+            return;
+        }
+        if let Some(copy) = open.vault.path().and_then(recovery_path) {
+            match open.vault.save_as(&copy) {
+                Ok(_) => eprintln!(
+                    "the unsaved changes were kept in {}, next to the database",
+                    copy.display()
+                ),
+                Err(error) => eprintln!(
+                    "the unsaved changes could not be kept: {}",
+                    plain_message(&error)
+                ),
+            }
         }
     }
 }
@@ -476,37 +556,65 @@ pub enum EntryAction {
     EmptyBin,
 }
 
+/// What an entry action did.
+enum Outcome {
+    /// It was done; the notice is for the person.
+    Done(Option<String>),
+    /// Nothing was changed (it was already so).
+    Nothing,
+    /// Deleting would have been for good: nothing was deleted, the person is to be asked.
+    NoRecycleBin(EntryId),
+}
+
 impl Open {
-    fn run_action(&mut self, action: EntryAction) -> Result<Option<String>, String> {
+    fn run_action(&mut self, action: EntryAction) -> Result<Outcome, String> {
         let say = |error: Error| capitalised(&error.to_string());
         match action {
+            // Strictly "to the bin": decided here, at the moment of the command, by the vault.
+            // The vault's own delete is for good when the entry is in the bin already or the bin
+            // is off, and a second press of the key (the window has not caught up yet) must never
+            // be that.
             EntryAction::Delete(id) => {
+                if self.vault.is_in_recycle_bin(id).map_err(say)? {
+                    return Ok(Outcome::Nothing);
+                }
+                if !self.vault.recycle_bin_enabled() {
+                    return Ok(Outcome::NoRecycleBin(id));
+                }
                 let title = self.title_of(id);
                 match self.vault.delete_entry(id).map_err(say)? {
-                    vault::Deletion::Recycled => {
-                        Ok(Some(format!("“{title}” moved to the Recycle Bin")))
-                    }
-                    _ => Ok(Some(format!("“{title}” deleted"))),
+                    vault::Deletion::Recycled => Ok(Outcome::Done(Some(format!(
+                        "“{title}” moved to the Recycle Bin"
+                    )))),
+                    _ => Ok(Outcome::Done(Some(format!("“{title}” deleted")))),
                 }
             }
             EntryAction::Restore(id) => {
                 let title = self.title_of(id);
                 let group = self.vault.restore_entry(id).map_err(say)?;
                 let name = self.vault.group(group).map(|g| g.name).unwrap_or_default();
-                Ok(Some(format!("“{title}” restored to {name}")))
+                Ok(Outcome::Done(Some(format!("“{title}” restored to {name}"))))
             }
             EntryAction::DeleteForever(id) => {
                 let title = self.title_of(id);
                 self.vault.delete_entry_permanently(id).map_err(say)?;
-                Ok(Some(format!("“{title}” deleted for good")))
+                Ok(Outcome::Done(Some(format!("“{title}” deleted for good"))))
             }
             EntryAction::EmptyBin => {
+                let had_groups = self
+                    .vault
+                    .groups()
+                    .root
+                    .children
+                    .iter()
+                    .any(|bin| bin.is_recycle_bin && !bin.children.is_empty());
                 let count = self.vault.empty_recycle_bin();
-                Ok(Some(match count {
+                Ok(Outcome::Done(Some(match count {
+                    _ if had_groups => "The Recycle Bin was emptied".to_owned(),
                     0 => "The Recycle Bin is empty".to_owned(),
                     1 => "1 entry deleted for good".to_owned(),
                     n => format!("{n} entries deleted for good"),
-                }))
+                })))
             }
         }
     }
@@ -564,6 +672,11 @@ impl Open {
                     .vault
                     .entry(id)
                     .map_err(|e| capitalised(&e.to_string()))?;
+                if self.vault.is_in_recycle_bin(id).unwrap_or(false) {
+                    return Err(
+                        "An entry in the Recycle Bin cannot be edited: restore it first".into(),
+                    );
+                }
                 // The standard text fields are shown as they are, even where the file marks one
                 // as protected: the person opened the form to edit them.
                 let text = |field: FieldRef| {
@@ -610,25 +723,24 @@ impl Open {
 
     // ---- save of the form ------------------------------------------------------------------
 
-    /// Hand the form's values to the vault. The vault checks everything before it changes
-    /// anything, so a refusal changes nothing; the steps after the entry itself (attachments, the
-    /// move) can in principle refuse after it was changed, which the answer then says.
+    /// Hand the form's values to the vault, in one call. The vault checks the whole request
+    /// (text, fields, attachment names, the group) before it changes anything, and files one
+    /// history version for it: a refusal changes nothing, and nothing is half done. The files to
+    /// attach are read first, here, so one that cannot be read refuses the save as well.
     fn apply_form(
         &mut self,
         target: FormTarget,
         submit: Submit,
     ) -> Result<EntryId, Box<Rejection>> {
-        let reject = |errors: Vec<FormError>, created: Option<EntryId>| {
+        let reject = |error: FormError| {
             Box::new(Rejection {
-                errors,
-                created,
-                sidebar: None,
+                errors: vec![error],
             })
         };
         let attachments = self
             .read_attachments(&submit.added_attachments)
-            .map_err(|e| reject(vec![e], None))?;
-        let id = match &target {
+            .map_err(reject)?;
+        match &target {
             FormTarget::New { .. } => {
                 let mut new = NewEntry::new(submit.title.clone())
                     .with_user_name(submit.username.clone())
@@ -648,48 +760,38 @@ impl Open {
                         field.protected,
                     ));
                 }
-                // The form's group select starts at `group` and the person may have changed it.
+                for (name, data) in attachments {
+                    new = new.with_attachment(name, data);
+                }
+                // The form's group select starts at the group asked for, and the person may have
+                // changed it.
                 self.vault
                     .add_entry(submit.group, new)
-                    .map_err(|e| reject(vec![error_at(&e, &submit.fields)], None))?
+                    .map_err(|e| reject(error_at(&e, &submit.fields)))
             }
             FormTarget::Edit(id) => {
-                let changes = self.changes_for(*id, &submit);
+                let mut changes = self.changes_for(*id, &submit);
+                for name in &submit.removed_attachments {
+                    changes = changes.remove_attachment(name.clone());
+                }
+                for (name, data) in attachments {
+                    changes = changes.add_attachment(name, data);
+                }
+                changes = changes.with_group(submit.group);
                 self.vault
                     .update_entry(*id, changes)
-                    .map_err(|e| reject(vec![error_at(&e, &submit.fields)], None))?;
-                *id
+                    .map_err(|e| reject(error_at(&e, &submit.fields)))?;
+                Ok(*id)
             }
-        };
-        let created = matches!(target, FormTarget::New { .. }).then_some(id);
-        let mut errors = Vec::new();
-        // Attachments, then the move: failures here are reported at their places.
-        for name in &submit.removed_attachments {
-            match self.vault.remove_attachment(id, name) {
-                Ok(()) | Err(Error::AttachmentNotFound(_)) => {}
-                Err(e) => errors.push(error_at(&e, &submit.fields)),
-            }
-        }
-        for (name, data) in &attachments {
-            if let Err(e) = self.vault.add_attachment(id, name, data.expose()) {
-                errors.push(error_at(&e, &submit.fields));
-            }
-        }
-        if matches!(target, FormTarget::Edit(_))
-            && let Err(e) = self.vault.move_entry(id, submit.group)
-        {
-            errors.push(error_at(&e, &submit.fields));
-        }
-        if errors.is_empty() {
-            Ok(id)
-        } else {
-            // The entry itself was taken: the lists are out of date, whatever failed after it.
-            let mut rejection = reject(errors, created);
-            rejection.sidebar = Some(Sidebar::default());
-            Err(rejection)
         }
     }
 
+    /// The field changes of a form, worked out to the final set of fields: every name the form
+    /// has is set to what the form says (a renamed field takes its value along, one that was not
+    /// loaded is read from the vault here, so it never has to be in the form), and a name the
+    /// entry had that no field of the form has any more is removed. A name that is both gone
+    /// from one field and taken by another (a swap of two names, a deleted field and a new one
+    /// of that name, a rename onto a deleted name) is set, never removed.
     fn changes_for(&self, id: EntryId, submit: &Submit) -> EntryChanges {
         let mut changes = EntryChanges::new()
             .with_title(submit.title.clone())
@@ -705,8 +807,25 @@ impl Open {
             TotpEdit::Set(otp) => changes = changes.with_totp(TotpChange::Set(otp.clone())),
             TotpEdit::Clear => changes = changes.with_totp(TotpChange::Clear),
         }
-        for name in &submit.removed_fields {
-            changes = changes.remove_field(name.clone());
+        let final_names: Vec<&str> = submit.fields.iter().map(|f| f.name.as_str()).collect();
+        // Names the entry had that may be gone: those no field keeps, and the old names of
+        // renamed ones.
+        let mut gone: Vec<&str> = submit.removed_fields.iter().map(String::as_str).collect();
+        for field in &submit.fields {
+            if let Some(original) = &field.original
+                && *original != field.name
+            {
+                gone.push(original.as_str());
+            }
+        }
+        let mut removed: Vec<&str> = Vec::new();
+        for name in gone {
+            if !final_names.contains(&name) && !removed.contains(&name) {
+                removed.push(name);
+            }
+        }
+        for name in removed {
+            changes = changes.remove_field(name.to_owned());
         }
         for field in &submit.fields {
             match &field.original {
@@ -723,20 +842,16 @@ impl Open {
                     }
                 }
                 Some(original) => {
-                    // Renamed: the value moves to the new name. One that was not loaded is read
-                    // from the vault here, so it never has to be in the form.
                     let value = field.value.clone().or_else(|| {
                         self.vault
                             .reveal(id, &FieldRef::Custom(original.clone()))
                             .ok()
                     });
-                    changes = changes
-                        .remove_field(original.clone())
-                        .set_field(NewField::new(
-                            field.name.clone(),
-                            value.unwrap_or_default(),
-                            field.protected,
-                        ));
+                    changes = changes.set_field(NewField::new(
+                        field.name.clone(),
+                        value.unwrap_or_default(),
+                        field.protected,
+                    ));
                 }
                 None => {
                     changes = changes.set_field(NewField::new(

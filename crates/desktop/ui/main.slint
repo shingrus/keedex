@@ -22,6 +22,21 @@ export enum Screen {
 export component MainWindow inherits Window {
     title: "Keedex";
     icon: @image-url("icons/keedex-mark.svg");
+    // The application menu's Quit is ours, so that Cmd+Q goes the way closing the window goes
+    // (unsaved changes are saved first, or asked about) and not straight to the end of the
+    // process. The rest of the application menu is the system's.
+    MenuBar {
+        Menu {
+            title: "Keedex";
+            MenuItem {
+                title: "Quit Keedex";
+                role: quit;
+                activated => {
+                    root.quit-requested();
+                }
+            }
+        }
+    }
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
     // step, size and position and these limits together; the limits here say the same thing, so
@@ -109,6 +124,8 @@ export component MainWindow inherits Window {
     // ---- what the user does
     /// The window's size changed.
     callback window-resized;
+    /// Quit from the application menu (Cmd+Q): the same as closing the window.
+    callback quit-requested;
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -255,6 +272,7 @@ export component MainWindow inherits Window {
         form-busy: root.form-busy;
         form-focus-ticket: root.form-focus-ticket;
         refocus-ticket: root.refocus-ticket;
+        has-confirm: root.has-confirm;
         banner: root.banner;
         save-text: root.save-text;
         save-problem: root.save-problem;

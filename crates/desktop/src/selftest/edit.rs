@@ -201,13 +201,23 @@ impl Runner {
             self.open_new().await,
         );
         self.check(
-            "the form starts empty, with no password and no code, and the title has the focus",
+            "the form starts with a generated password (masked), no code, and an empty title",
             self.form().title.is_empty()
-                && !self.form().password_loaded
+                && self.form().password_loaded
+                && !self.form().password_shown
+                && self.form().password.chars().count() == 20
                 && self.form().otp_state == 0
                 && self.form().is_new,
         );
         self.snap("31-form-new-empty").await;
+        // Nothing was touched: Esc closes it without asking.
+        self.press(Key::Escape);
+        self.settle().await;
+        self.check(
+            "Esc on a new form that was not touched closes it without a question",
+            !ui.get_has_confirm() && !ui.get_editing() && self.form_is_empty(),
+        );
+        self.check("Cmd+N opens it again", self.open_new().await);
         // The keys go where the focus is: the title.
         self.type_text("Router login");
         self.check(
@@ -551,6 +561,9 @@ impl Runner {
             self.select_title("A very long title").await,
         );
         self.forget_seen();
+        // Two presses before the window has seen the answer to the first: the second must not
+        // delete what the first put in the bin.
+        self.chord_backspace();
         self.chord_backspace();
         let moved = self
             .saw(Duration::from_secs(5), |o| matches!(o, Observed::Mutated))
@@ -569,7 +582,7 @@ impl Runner {
         let bin = self.click_side("Recycle Bin").await;
         self.check("opens the Recycle Bin", bin);
         self.check(
-            "the bin lists it and offers to empty it",
+            "the bin lists it (the second Cmd+Backspace did not delete it for good) and offers to empty it",
             self.titles().iter().any(|t| t.starts_with("A very long"))
                 && ui.get_in_bin_list()
                 && ui.get_bin_has_entries(),
@@ -668,17 +681,251 @@ impl Runner {
         ui.invoke_query_edited("".into());
         self.click_side("All entries").await;
 
+        // ---- typing, as a person does -------------------------------------------------------------------
+        self.typing_checks().await;
+
         // ---- saving that fails -------------------------------------------------------------------------
         #[cfg(unix)]
         {
             self.save_failure_checks().await;
         }
         self.file_changed_checks().await;
+        self.no_recycle_bin_checks().await;
         #[cfg(unix)]
         {
             self.close_blocked_checks().await;
         }
         self.lock_now().await;
+    }
+
+    /// The character that is typed to see where the focus is.
+    const PROBE: char = '\u{b7}';
+
+    /// Press Tab, like a person, until what is typed next lands in the field that `lands` looks
+    /// at; the probe is taken out again. Returns how many presses it took (None if never).
+    fn tab_until(&self, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
+        for n in 1..=60 {
+            self.press(Key::Tab);
+            self.type_text(&Self::PROBE.to_string());
+            let found = lands(&self.form());
+            self.press(Key::Backspace);
+            if found {
+                return Some(n);
+            }
+        }
+        None
+    }
+
+    fn field_value_has_probe(d: &FormData, row: usize) -> bool {
+        d.fields
+            .row_data(row)
+            .is_some_and(|f| f.value.contains(Self::PROBE))
+    }
+
+    fn field_name_has_probe(d: &FormData, row: usize) -> bool {
+        d.fields
+            .row_data(row)
+            .is_some_and(|f| f.name.contains(Self::PROBE))
+    }
+
+    /// Typing with real key events into every kind of field of the form: the password, a custom
+    /// field's name and value (a new one, and a protected one that is already there), the
+    /// one-time code and the tag box, with the focus moved by Tab. What is typed must be in the
+    /// file (looked at from outside, in `tests/selftest.rs`): this is what proves the bindings
+    /// between the text boxes and the form, and the form and the vault.
+    async fn typing_checks(self: &Rc<Self>) {
+        let ui = self.ui();
+        ui.invoke_query_edited("".into());
+        self.lists().await;
+        self.check("Cmd+N opens the form for typing", self.open_new().await);
+        self.type_text("Typed entry");
+        self.check(
+            "the title takes the keys",
+            self.form().title == "Typed entry",
+        );
+        self.check(
+            "Tab reaches the username",
+            self.tab_until(|d| d.username.contains(Self::PROBE))
+                .is_some(),
+        );
+        self.type_text("typed-user");
+        self.check(
+            "Tab reaches the password; select all and typing replaces the generated one",
+            {
+                let found = self
+                    .tab_until(|d| d.password.contains(Self::PROBE))
+                    .is_some();
+                self.chord("a");
+                self.type_text("typed-secret-2");
+                found
+                    && self.form().password == "typed-secret-2"
+                    && self.form().password_loaded
+                    && self.form().strength_level > 0
+            },
+        );
+        ui.invoke_form_otp_action(1);
+        self.settle().await;
+        self.check("Tab reaches the one-time code, and typing goes into it", {
+            let found = self
+                .tab_until(|d| d.otp_text.contains(Self::PROBE))
+                .is_some();
+            self.type_text("JBSWY3DPEHPK3PXP");
+            found && self.form().otp_text == "JBSWY3DPEHPK3PXP"
+        });
+        self.check(
+            "Tab reaches the tag box; Return adds the tag, and a second one stays unconfirmed",
+            {
+                let found = self
+                    .tab_until(|d| d.tag_draft.contains(Self::PROBE))
+                    .is_some();
+                self.type_text("typed-tag");
+                self.press(Key::Return);
+                self.type_text("unconfirmed");
+                found
+                    && self
+                        .form()
+                        .tags
+                        .iter()
+                        .map(|t| t.to_string())
+                        .collect::<Vec<_>>()
+                        == ["typed-tag"]
+                    && self.form().tag_draft == "unconfirmed"
+            },
+        );
+        ui.invoke_form_add_field();
+        ui.invoke_form_add_field();
+        ui.invoke_form_field_protect(1);
+        self.settle().await;
+        self.check(
+            "Tab reaches the name and the value of a new custom field, and typing goes into them",
+            {
+                let a = self
+                    .tab_until(|d| Self::field_name_has_probe(d, 0))
+                    .is_some();
+                self.type_text("Kind");
+                let b = self
+                    .tab_until(|d| Self::field_value_has_probe(d, 0))
+                    .is_some();
+                self.type_text("plain-value");
+                let c = self
+                    .tab_until(|d| Self::field_name_has_probe(d, 1))
+                    .is_some();
+                self.type_text("Token");
+                let d = self
+                    .tab_until(|d| Self::field_value_has_probe(d, 1))
+                    .is_some();
+                self.type_text("tok-123");
+                let form = self.form();
+                let f0 = form.fields.row_data(0).unwrap();
+                let f1 = form.fields.row_data(1).unwrap();
+                a && b
+                    && c
+                    && d
+                    && f0.name == "Kind"
+                    && f0.value == "plain-value"
+                    && !f0.protected
+                    && f1.name == "Token"
+                    && f1.value == "tok-123"
+                    && f1.protected
+            },
+        );
+        self.snap("37-form-typed").await;
+        self.check(
+            "the typed form is saved (the tag that was not confirmed with Return too)",
+            self.save_form().await && !ui.get_editing(),
+        );
+
+        // ---- a protected value that is already there, typed over
+        self.check(
+            "selects the typed entry",
+            self.select_title("Typed entry").await,
+        );
+        self.check("opens it for editing", self.open_edit().await);
+        // First find out how many presses of Tab the value of "Token" is away (the probes that
+        // land in the wrong places are thrown away with this form), then do it again for real.
+        let presses = self.tab_until(|d| Self::field_value_has_probe(d, 1));
+        self.check(
+            "Tab reaches the protected value that was saved",
+            presses.is_some(),
+        );
+        self.press(Key::Escape);
+        self.settle().await;
+        if ui.get_has_confirm() {
+            ui.invoke_confirm_answer(1);
+            self.settle().await;
+        }
+        self.check("opens it for editing again", self.open_edit().await);
+        for _ in 0..presses.unwrap_or(0) {
+            self.press(Key::Tab);
+        }
+        self.type_text("tok-456");
+        self.check(
+            "typing over the protected value that was saved makes it the value",
+            {
+                let f = self.form().fields.row_data(1).unwrap();
+                f.value == "tok-456" && f.loaded && f.protected
+            },
+        );
+        self.check("it is saved", self.save_form().await && !ui.get_editing());
+    }
+
+    /// The database has no recycle bin: Delete asks, and deletes nothing until it is answered.
+    async fn no_recycle_bin_checks(self: &Rc<Self>) {
+        let ui = self.ui();
+        // Another program switches the bin off.
+        {
+            let path = self.app.current_path().expect("a database is open");
+            let mut other = vault::Vault::open(
+                &path,
+                &vault::Credentials::password(self.plan.password.as_str()),
+            )
+            .expect("the file opens in the test");
+            other.set_recycle_bin_enabled(false);
+            other.save().expect("the other program saves");
+        }
+        self.forget_seen();
+        self.app.check_file();
+        let _ = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::FileState(_))
+            })
+            .await;
+        self.settle().await;
+        self.forget_seen();
+        ui.invoke_banner_action(1);
+        let reloaded = self
+            .saw(Duration::from_secs(10), |o| matches!(o, Observed::Reloaded))
+            .await;
+        self.lists().await;
+        self.settle().await;
+        self.check("the file without a recycle bin is read", reloaded);
+        self.check("an entry is selected", self.select_title("Mailbox 5").await);
+        self.forget_seen();
+        self.chord_backspace();
+        self.chord_backspace();
+        let asked = self
+            .until(Duration::from_secs(5), || ui.get_has_confirm())
+            .await;
+        self.settle().await;
+        self.check(
+            "Delete in a database with no recycle bin asks first, and says so",
+            asked
+                && self
+                    .app
+                    .test_pending_confirm()
+                    .is_some_and(|c| c.contains("DeleteNoBin")),
+        );
+        self.snap("43b-confirm-no-recycle-bin").await;
+        ui.invoke_confirm_answer(0);
+        self.settle().await;
+        ui.invoke_query_edited("Mailbox 5".into());
+        self.lists().await;
+        self.check(
+            "Cancel deletes nothing",
+            !ui.get_has_confirm() && self.titles().iter().any(|t| t == "Mailbox 5"),
+        );
+        ui.invoke_query_edited("".into());
+        self.lists().await;
     }
 
     fn chord_backspace(&self) {
@@ -717,8 +964,10 @@ impl Runner {
         if std::fs::File::create(&probe).is_ok() {
             let _ = std::fs::remove_file(&probe);
             self.make_read_only(false);
+            eprintln!("selftest: read-only steps skipped");
             return self.check("(the folder cannot be made read-only here: skipped)", true);
         }
+        eprintln!("selftest: read-only steps ran");
         let taken = self.rename("Mailbox 3", "Mailbox 3 (unsaved)").await;
         let failed = self
             .saw(Duration::from_secs(10), |o| {
@@ -740,6 +989,16 @@ impl Runner {
             ui.get_save_text() == "Not saved"
                 && ui.get_save_problem()
                 && self.titles().iter().any(|t| t.contains("(unsaved)")),
+        );
+        self.check(
+            "the failed-save banner says which folder, in plain words, and names no temporary file",
+            {
+                let message = ui.get_banner().message.to_string();
+                message.contains("Cannot write to the folder")
+                    && !message.contains(".keedex-")
+                    && !message.contains(".tmp")
+                    && !message.contains("os error")
+            },
         );
         self.snap("45-banner-save-failed").await;
         self.forget_seen();
@@ -884,6 +1143,7 @@ impl Runner {
         if std::fs::File::create(&probe).is_ok() {
             let _ = std::fs::remove_file(&probe);
             self.make_read_only(false);
+            eprintln!("selftest: read-only steps skipped");
             return;
         }
         let _ = self.rename("Mailbox 4", "Mailbox 4 (kept)").await;

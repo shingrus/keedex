@@ -136,11 +136,22 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
         by_title("Mailbox 1 (edited)").is_some(),
         "overwrite kept this version"
     );
-    assert!(by_title("Mailbox 3 (unsaved)").is_some(), "retry saved it");
-    assert!(
-        by_title("Mailbox 4 (kept)").is_some(),
-        "lock saved it when the folder worked"
-    );
+    // The steps that need a folder that cannot be written say whether they could run (not as root).
+    if log.contains("selftest: read-only steps ran") {
+        assert!(by_title("Mailbox 3 (unsaved)").is_some(), "retry saved it");
+        assert!(
+            by_title("Mailbox 4 (kept)").is_some(),
+            "lock saved it when the folder worked"
+        );
+    } else {
+        assert!(
+            log.contains("selftest: read-only steps skipped"),
+            "the scenario said nothing about the read-only steps:\n{log}"
+        );
+        assert!(
+            by_title("Mailbox 3 (unsaved)").is_none() && by_title("Mailbox 4 (kept)").is_none()
+        );
+    }
     assert!(
         by_title("Mailbox 2").is_some() && by_title("LOST").is_none(),
         "reload dropped it"
@@ -154,10 +165,32 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
         !all.iter().any(|e| e.title.starts_with("A very long")),
         "deleted for good"
     );
+    // What was typed with real keys, field by field.
+    let typed = by_title("Typed entry").expect("the typed entry was saved");
+    let tview = saved.entry(typed.id).unwrap();
+    let treveal = |field: FieldRef| saved.reveal(typed.id, &field).unwrap().expose().to_owned();
+    assert_eq!(treveal(FieldRef::UserName), "typed-user");
+    assert_eq!(treveal(FieldRef::Password), "typed-secret-2");
+    assert!(typed.has_totp, "the one-time code that was typed");
+    assert!(
+        typed.tags.iter().any(|t| t == "typed-tag")
+            && typed.tags.iter().any(|t| t == "unconfirmed"),
+        "the tag confirmed with Return and the one that was not: {:?}",
+        typed.tags
+    );
+    assert_eq!(treveal(FieldRef::Custom("Kind".into())), "plain-value");
+    assert_eq!(
+        treveal(FieldRef::Custom("Token".into())),
+        "tok-456",
+        "typed over the protected value"
+    );
+    let kind = tview.fields.iter().find(|f| f.name == "Kind").unwrap();
+    let token = tview.fields.iter().find(|f| f.name == "Token").unwrap();
+    assert!(!kind.protected && token.protected);
     assert_eq!(
         all.len(),
-        60 + 3,
-        "the 60, the new entry and the two external ones"
+        60 + 4,
+        "the 60, the two new entries and the two external ones"
     );
     if let Some(bin) = saved.recycle_bin() {
         assert!(
