@@ -29,6 +29,7 @@ const SLEEP_NOTE: &str = "Locked when the computer went to sleep";
 const SCREEN_NOTE: &str = "Locked when the screen was locked";
 const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
 const USER_NOTE: &str = "Locked when you switched user";
+const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. What you typed was kept as a separate draft entry.";
 const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
 
 impl Runner {
@@ -212,7 +213,7 @@ impl Runner {
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
         let applying = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockApplyingForm)
+                matches!(o, Observed::AutoLockFormTaken { draft: false })
             })
             .await;
         let locked = self.locks_within(Duration::from_secs(8)).await;
@@ -233,7 +234,7 @@ impl Runner {
         );
         self.lock_now().await;
 
-        // ---- a form the vault refuses is saved without what it refused ----------------------------
+        // ---- a form the vault refuses is kept as a draft, and the lock goes on ---------------------
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Refused one");
@@ -242,33 +243,62 @@ impl Runner {
         ui.invoke_form_otp_edited("not a valid code!!".into());
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
-        let retried = self
+        let kept = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockRetriedForm)
+                matches!(o, Observed::AutoLockFormTaken { draft: true })
             })
             .await;
         let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
         let note = ui.get_lock_note().to_string();
         self.check(
-            "the vault refused the code: the form went once more without it, and a second line says what was left out",
-            retried
-                && locked.is_some()
+            "the vault refused the code: what was typed became a draft, the lock went on, and the unlock screen says so with no title",
+            kept && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
-                && note
-                    == format!(
-                        "{SLEEP_NOTE}\nChanges to \"Refused one\" were saved, except: the one-time code."
-                    ),
+                && note == format!("{SLEEP_NOTE}\n{DRAFT_LINE}")
+                && !note.contains("Refused"),
         );
-        self.snap("46-unlock-form-left-out").await;
+        self.snap("59-unlock-draft").await;
+        {
+            let file = self.file_now();
+            let all = file.entries(vault::Filter::All);
+            self.check(
+                "the file has the draft, and no entry of the plain title",
+                all.iter().any(|e| e.title == "Refused one (unsaved draft)")
+                    && !all.iter().any(|e| e.title == "Refused one"),
+            );
+        }
         self.check("unlocks", self.open_database().await);
+        // (Said by the app after the unlock, when the worker has found the draft: the list may
+        // have been rebuilt since, so this waits for what is on the screen, not for the news.)
+        let told = self
+            .until(Duration::from_secs(15), || {
+                ui.get_has_detail() && ui.get_detail().title == "Refused one (unsaved draft)"
+            })
+            .await;
+        self.settle().await;
+        let banner = ui.get_banner();
         self.check(
-            "the line is gone, and the entry is in the list",
-            ui.get_lock_note().is_empty() && self.select_title("Refused one").await,
+            "after the unlock the draft is chosen in All entries and a banner names it and says why",
+            told && ui.get_lock_note().is_empty()
+                && ui.get_has_detail()
+                && ui.get_detail().title == "Refused one (unsaved draft)"
+                && banner.kind == 1
+                && banner.message.contains("Refused one (unsaved draft)")
+                && banner.message.contains("one-time code")
+                && banner.action1 == "Show"
+                && banner.action2 == "Dismiss",
+        );
+        self.snap("60-draft-announced").await;
+        ui.invoke_banner_action(2);
+        self.settle().await;
+        self.check(
+            "Dismiss takes the banner away",
+            ui.get_banner().message.is_empty(),
         );
         self.lock_now().await;
 
-        // ---- a form the vault refuses again is dropped, and the unlock screen says so ---------------
+        // ---- a text with a character that cannot be stored: the character goes, the rest is kept ---
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Refused twice");
@@ -276,29 +306,47 @@ impl Runner {
         ui.invoke_form_typed(2);
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
-        let dropped = self
+        let kept = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockDroppedForm)
+                matches!(o, Observed::AutoLockFormTaken { draft: true })
             })
             .await;
         let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
-        let note = ui.get_lock_note().to_string();
         self.check(
-            "the vault refused the form again: it was dropped, the lock went on, a second line says so",
-            dropped
-                && locked.is_some()
+            "a user name with a character that cannot be stored: a draft, the lock went on, one line",
+            kept && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
-                && note
-                    == format!(
-                        "{SLEEP_NOTE}\nUnsaved changes to \"Refused twice\" were not valid and were not kept."
-                    ),
+                && ui.get_lock_note() == format!("{SLEEP_NOTE}\n{DRAFT_LINE}"),
         );
-        self.snap("41-unlock-form-not-kept").await;
+        {
+            let file = self.file_now();
+            let id = file
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Refused twice (unsaved draft)")
+                .map(|e| e.id);
+            let user = id
+                .and_then(|id| file.reveal(id, &vault::FieldRef::UserName).ok())
+                .map(|u| u.expose().to_owned());
+            self.check(
+                "the draft has the user name without the character",
+                user.as_deref() == Some("badname"),
+            );
+        }
         self.check("unlocks", self.open_database().await);
+        // (Said by the app after the unlock, when the worker has found the draft: the list may
+        // have been rebuilt since, so this waits for what is on the screen, not for the news.)
+        let told = self
+            .until(Duration::from_secs(15), || {
+                ui.get_has_detail() && ui.get_detail().title == "Refused twice (unsaved draft)"
+            })
+            .await;
+        self.settle().await;
         self.check(
-            "the line is gone, and the refused entry is not in the list",
-            ui.get_lock_note().is_empty() && !self.select_title("Refused twice").await,
+            "the banner says the user name had characters that cannot be stored",
+            told && ui.get_banner().message.contains("user name")
+                && ui.get_detail().title == "Refused twice (unsaved draft)",
         );
         self.lock_now().await;
 
@@ -431,7 +479,7 @@ impl Runner {
             recovered_copies(&folder).is_empty(),
         );
 
-        // ---- a form whose entry another program changed is not applied over it: the lock waits ------
+        // ---- a form whose entry another program changed: not applied over it, kept as a draft ------
         self.app.test_set_idle(None);
         self.check("unlocks", self.open_database().await);
         let opened = self.select_title("Mailbox 6").await && self.open_edit().await;
@@ -455,55 +503,50 @@ impl Runner {
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
-        let stale = self
+        let kept = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockStaleForm)
+                matches!(o, Observed::AutoLockFormTaken { draft: true })
             })
             .await;
-        let blocked = self
-            .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockBlocked)
-            })
-            .await;
+        let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
-        let form = ui.get_form();
         self.check(
-            "the lock did not apply the form over the other program's change and did not drop it: the vault stays open, the form asks",
-            stale
-                && blocked
-                && ui.get_screen() == Screen::Main
-                && ui.get_editing()
-                && form.title == "Mailbox 6 (typed)"
-                && form.stale.starts_with("This entry was changed by another program")
-                && form.stale_choice
-                && !ui.get_has_detail(),
+            "a system event with a form that asks about a changed entry locks at once and keeps the form as a draft",
+            kept && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && !ui.get_editing()
+                && ui.get_lock_note() == format!("{SLEEP_NOTE}\n{DRAFT_LINE}"),
         );
-        self.snap("58-autolock-stale-form").await;
+        self.snap("61-unlock-draft-after-stale").await;
         self.check(
-            "the file has the other program's version and nothing of what was typed",
+            "the file has the other program's version, and the typed one as a draft",
             {
                 let all = self.file_now().entries(vault::Filter::All);
                 all.iter().any(|e| e.title == "Mailbox 6 (theirs)")
-                    && !all.iter().any(|e| e.title.contains("(typed)"))
+                    && all
+                        .iter()
+                        .any(|e| e.title == "Mailbox 6 (typed) (unsaved draft)")
+                    && !all.iter().any(|e| e.title == "Mailbox 6 (typed)")
             },
         );
-        // The person is back and answers: their changes go. Then the lock is a plain one.
-        self.press(Key::Shift);
-        self.settle().await;
-        ui.invoke_form_stale_answer(2);
-        self.settle().await;
-        self.forget_seen();
-        self.app.test_set_idle(Some(IDLE));
-        self.press(Key::Shift);
-        let locked = self.locks_within(LOCKED_BY).await;
+        self.check("unlocks", self.open_database().await);
+        // (Said by the app after the unlock, when the worker has found the draft: the list may
+        // have been rebuilt since, so this waits for what is on the screen, not for the news.)
+        let told = self
+            .until(Duration::from_secs(15), || {
+                ui.get_has_detail() && ui.get_detail().title == "Mailbox 6 (typed) (unsaved draft)"
+            })
+            .await;
         self.settle().await;
         self.check(
-            "after the answer the lock goes through, with one line",
-            locked.is_some() && ui.get_lock_note() == IDLE_NOTE,
+            "after the unlock the draft is chosen and the banner says the entry was changed by another program",
+            told && ui.get_detail().title == "Mailbox 6 (typed) (unsaved draft)"
+                && ui.get_banner().message.contains("changed by another program"),
         );
+        self.snap("62-draft-after-stale").await;
+        self.lock_now().await;
 
         // ---- an entry that another program deleted: the same ----------------------------------------
-        self.app.test_set_idle(None);
         self.check("unlocks", self.open_database().await);
         let opened = self.select_title("Mailbox 7").await && self.open_edit().await;
         self.set_form(|d| d.title = "Mailbox 7 (typed)".into());
@@ -529,27 +572,34 @@ impl Runner {
         self.settle().await;
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
-        let stale = self
+        let kept = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockStaleForm)
+                matches!(o, Observed::AutoLockFormTaken { draft: true })
+            })
+            .await;
+        let locked = self.locks_within(Duration::from_secs(8)).await;
+        self.settle().await;
+        self.check(
+            "an entry deleted elsewhere: the form is kept as a draft and the lock goes on",
+            opened && told && kept && locked.is_some() && ui.get_screen() == Screen::Unlock,
+        );
+        self.check("unlocks", self.open_database().await);
+        // (Said by the app after the unlock, when the worker has found the draft: the list may
+        // have been rebuilt since, so this waits for what is on the screen, not for the news.)
+        let told = self
+            .until(Duration::from_secs(15), || {
+                ui.get_has_detail() && ui.get_detail().title == "Mailbox 7 (typed) (unsaved draft)"
             })
             .await;
         self.settle().await;
         self.check(
-            "an entry deleted elsewhere: the form is kept with its question, the vault stays open",
-            opened
-                && told
-                && stale
-                && ui.get_screen() == Screen::Main
-                && ui.get_editing()
-                && ui.get_form().title == "Mailbox 7 (typed)"
-                && !ui.get_form().stale.is_empty()
-                && !ui.get_form().stale_choice,
+            "the banner says the entry was deleted by another program",
+            told && ui.get_detail().title == "Mailbox 7 (typed) (unsaved draft)"
+                && ui
+                    .get_banner()
+                    .message
+                    .contains("deleted by another program"),
         );
-        self.press(Key::Shift);
-        self.settle().await;
-        ui.invoke_form_stale_answer(2);
-        self.settle().await;
         self.lock_now().await;
 
         // ---- a master key changed by another program: a copy is kept, the file is left alone ------
@@ -661,14 +711,17 @@ impl Runner {
         let blocked = self
             .saw(LOCKED_BY, |o| matches!(o, Observed::AutoLockBlocked))
             .await;
+        let blocked_at = Instant::now();
         self.settle().await;
         let banner = ui.get_banner();
         self.check(
-            "no copy either: the vault stays open, the question was dismissed, the banner stays",
+            "no copy either: the vault stays open, the question was dismissed, the banner says the database could not be locked and why",
             blocked
                 && ui.get_screen() == Screen::Main
                 && !ui.get_has_confirm()
                 && banner.kind == 2
+                && banner.message.starts_with("Keedex could not lock the database.")
+                && !self.app.test_auto_masked()
                 && banner.action1 == "Save a copy…"
                 && banner.action2 == "Try again",
         );
@@ -698,9 +751,11 @@ impl Runner {
         let again = self
             .saw(LOCKED_BY, |o| matches!(o, Observed::AutoLockBlocked))
             .await;
+        let waited = blocked_at.elapsed();
         self.check(
-            "it tries again one idle interval later, and the file is still not overwritten",
+            "it tries again one idle interval later (not at once), and the file is still not overwritten",
             again
+                && waited >= IDLE.saturating_sub(Duration::from_millis(1000))
                 && ui.get_screen() == Screen::Main
                 && std::fs::read(&path).is_ok_and(|now| now == theirs),
         );
@@ -773,6 +828,24 @@ impl Runner {
             locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && ui.get_lock_note() == IDLE_NOTE,
+        );
+
+        // ---- a quit asked for while the lock is on its way is carried out when the lock succeeds ---
+        self.app.test_set_idle(None);
+        self.check("unlocks", self.open_database().await);
+        self.app.test_keep_window_on_quit();
+        self.forget_seen();
+        self.app.system_event(Reason::Sleep);
+        self.app.test_quit();
+        let quit = self
+            .saw(Duration::from_secs(15), |o| {
+                matches!(o, Observed::QuitCarriedOut)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the quit that came during the lock was not lost: the lock succeeded, and then the quit was carried out",
+            quit && ui.get_screen() == Screen::Unlock && ui.get_lock_note() == SLEEP_NOTE,
         );
     }
 

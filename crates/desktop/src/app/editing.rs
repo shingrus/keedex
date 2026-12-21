@@ -22,11 +22,11 @@ use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
 };
+use crate::worker::{AutoForm, Draft, DraftReason, DraftSpot, MergeNotice, Recovered};
 use crate::worker::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent, Kept,
     Rejection, SaveEvent, SaveFailure, Stale,
 };
-use crate::worker::{MergeNotice, Recovered};
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
 /// Copies that were dismissed in this run of the app.
@@ -175,6 +175,9 @@ enum BannerAct {
     ShowConflicts,
     DismissMerge,
     DismissRecovered,
+    /// Go to the draft that the automatic lock made.
+    ShowDraft,
+    DismissDraft,
 }
 
 /// What to do once the form's changes have been given up.
@@ -234,6 +237,61 @@ pub(super) struct Editing {
     confirm: Option<Confirm>,
     /// A lock or quit has been asked of the worker and is not answered yet.
     closing: Option<Intent>,
+    /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
+    /// says so, until a save works.
+    lock_blocked: bool,
+    /// A draft that the automatic lock made of a form that could not be applied, said in a banner
+    /// until it is dismissed.
+    draft: Option<DraftNotice>,
+}
+
+/// A draft entry that the automatic lock made, as the banner tells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DraftNotice {
+    draft: Draft,
+    title: String,
+}
+
+/// Why a form was kept as a draft, in words (for the banner).
+fn draft_why(reason: &DraftReason) -> String {
+    let spot = |spot: &DraftSpot| match spot {
+        DraftSpot::Title => "the title had characters that cannot be stored",
+        DraftSpot::UserName => "the user name had characters that cannot be stored",
+        DraftSpot::Password => "the password had characters that cannot be stored",
+        DraftSpot::Url => "the address had characters that cannot be stored",
+        DraftSpot::Notes => "the notes had characters that cannot be stored",
+        DraftSpot::Tags => "a tag had characters that cannot be stored",
+        DraftSpot::Code => "the one-time code was not valid",
+        DraftSpot::Fields => "a field had a name or characters that cannot be stored",
+        DraftSpot::Attachments => "a file could not be attached",
+        DraftSpot::Group => "the group could not be used",
+        DraftSpot::Other => "the database did not accept it",
+    };
+    match reason {
+        DraftReason::Changed => "the entry was changed by another program".into(),
+        DraftReason::Binned => "the entry was moved to the Recycle Bin by another program".into(),
+        DraftReason::Deleted => "the entry was deleted by another program".into(),
+        DraftReason::Adjusted(spots) => spots.iter().map(spot).collect::<Vec<_>>().join("; "),
+    }
+}
+
+/// The banner's words for a draft.
+fn draft_message(notice: &DraftNotice) -> String {
+    let mut text = format!(
+        "What you were editing could not be saved as it was: {}. It was kept as a new entry, \
+         “{}”.",
+        draft_why(&notice.draft.reason),
+        notice.title
+    );
+    let skipped = notice.draft.skipped_attachments;
+    if skipped > 0 {
+        text.push_str(&format!(
+            " {skipped} {} could not be read and {} left out.",
+            if skipped == 1 { "file" } else { "files" },
+            if skipped == 1 { "was" } else { "were" }
+        ));
+    }
+    text
 }
 
 /// The values the form holds, read from the window.
@@ -609,8 +667,6 @@ impl App {
             e.generator = GeneratorSettings::default();
         }
         self.form_reveal_timer.stop();
-        // A form that is gone is no longer being applied for a lock.
-        self.auto_apply.set(None);
         ui.set_editing(false);
         // A new, empty form: the models and the strings the old one held are dropped.
         ui.set_form(FormData::default());
@@ -738,9 +794,6 @@ impl App {
         if !ours {
             return;
         }
-        if self.auto_apply.get() == Some(request) {
-            self.auto_apply.set(None);
-        }
         self.close_form(ui);
         self.apply_sidebar(sidebar);
         // The saved entry is the one shown (a new entry too, if the list has it).
@@ -768,35 +821,6 @@ impl App {
             .as_ref()
             .is_some_and(|f| f.saving == Some(request));
         if !ours {
-            return;
-        }
-        if self.auto_apply.get() == Some(request) {
-            // The form was being applied for an automatic lock and the vault refuses it: it is
-            // sent once more without what was refused. If that is refused too (or there is
-            // nothing to leave out), its changes are dropped. The unlock screen says which (see
-            // `autolocking`).
-            self.auto_apply.set(None);
-            if let Some(stale) = rejection.stale {
-                // Nothing was tried: the entry is not what the form started from. The form is
-                // not applied over what another program did, and not dropped: the lock does
-                // not happen, the form asks (as it would at its Save), and the lock is tried
-                // again later (see `autolocking`).
-                if let Some(form) = self.editing.borrow_mut().form.as_mut() {
-                    form.saving = None;
-                }
-                ui.set_form_busy(false);
-                self.set_stale(ui, stale);
-                self.auto_blocked_by_form(ui);
-                self.continue_leave();
-                return;
-            }
-            let first_try = self.auto_left_out.borrow().is_none();
-            if first_try && self.auto_retry_form(ui, &rejection) {
-                return;
-            }
-            self.auto_drop_form(ui);
-            // A quit that waited for this form's answer goes on.
-            self.continue_leave();
             return;
         }
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
@@ -1714,7 +1738,10 @@ impl App {
     fn apply_save(&self, event: SaveEvent) {
         let status = match event {
             SaveEvent::Saving => SaveStatus::Saving,
-            SaveEvent::Saved { without_backup } => SaveStatus::Saved { without_backup },
+            SaveEvent::Saved { without_backup } => {
+                self.editing.borrow_mut().lock_blocked = false;
+                SaveStatus::Saved { without_backup }
+            }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
         let observed = match &status {
@@ -1775,18 +1802,25 @@ impl App {
             )
         };
         if let SaveStatus::Failed(f) = &e.save {
+            // An automatic lock that could not drop the vault says so first: the person must see
+            // that the database is still open.
+            let lead = if e.lock_blocked {
+                "Keedex could not lock the database. "
+            } else {
+                ""
+            };
             return if f.kind == FailureKind::KeyChanged {
                 // The key may be put back: trying again is offered next to the copy.
                 plan(
                     2,
-                    &f.message,
+                    &format!("{lead}{}", f.message),
                     Some(("Save a copy…", BannerAct::SaveCopy)),
                     Some(("Try again", BannerAct::Retry)),
                 )
             } else {
                 plan(
                     2,
-                    &format!("{} {}", not_saved(f.owed_only), f.message),
+                    &format!("{lead}{} {}", not_saved(f.owed_only), f.message),
                     Some(("Retry", BannerAct::Retry)),
                     None,
                 )
@@ -1794,6 +1828,14 @@ impl App {
         }
         if e.disk_key_changed {
             return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
+        }
+        if let Some(notice) = &e.draft {
+            return plan(
+                1,
+                &draft_message(notice),
+                Some(("Show", BannerAct::ShowDraft)),
+                Some(("Dismiss", BannerAct::DismissDraft)),
+            );
         }
         if let Some(notice) = &e.merge
             && let Some(message) = notice.banner()
@@ -1851,6 +1893,11 @@ impl App {
                 self.refresh_chrome();
             }
             Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
+            Some(BannerAct::ShowDraft) => self.show_draft(),
+            Some(BannerAct::DismissDraft) => {
+                self.editing.borrow_mut().draft = None;
+                self.refresh_chrome();
+            }
             None => {}
         }
     }
@@ -1885,6 +1932,78 @@ impl App {
         ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
         self.rebuild_side();
         self.set_selected(Some(id));
+        self.browse();
+    }
+
+    // ---- the draft that the automatic lock made ---------------------------------------------
+
+    /// The form that went with the automatic lock was taken by the worker: applied as it was, or
+    /// kept as a draft. The window lets go of it (nothing is asked), and what is needed to tell
+    /// the person after the next unlock is kept: an entry id and a reason, nothing of the vault.
+    fn auto_form_taken(&self, ui: &MainWindow, draft: Option<Draft>) {
+        if self.form_is_open() {
+            self.close_form(ui);
+        }
+        let made = draft.is_some();
+        if let Some(draft) = draft {
+            self.auto_draft.set(true);
+            *self.pending_draft.borrow_mut() = Some(PendingDraft {
+                path: self.path.borrow().clone(),
+                draft,
+            });
+        }
+        self.observe(Observed::AutoLockFormTaken { draft: made });
+    }
+
+    /// The database is open (again): ask the worker about the draft that the last automatic lock
+    /// made in it, if it was for this database.
+    pub(super) fn announce_pending_draft(&self) {
+        let pending = self.pending_draft.borrow().clone();
+        let Some(pending) = pending else { return };
+        if pending.path != *self.path.borrow() {
+            return;
+        }
+        self.worker.send(Command::FindDraft {
+            draft: pending.draft,
+        });
+    }
+
+    /// The worker found the draft in the open vault (`None`: it is not there, because the save
+    /// went to a copy): it is chosen in "All entries" and the banner says why it is there.
+    fn draft_found(&self, ui: &MainWindow, draft: Draft, title: Option<String>) {
+        *self.pending_draft.borrow_mut() = None;
+        let Some(title) = title else { return };
+        let entry = draft.entry;
+        self.editing.borrow_mut().draft = Some(DraftNotice { draft, title });
+        self.refresh_chrome();
+        self.select_in_all(ui, entry);
+        self.observe(Observed::DraftAnnounced);
+    }
+
+    /// "Show" on the banner of the draft.
+    fn show_draft(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.form_is_open() {
+            self.toast("Finish editing this entry first.");
+            return;
+        }
+        let entry = self.editing.borrow().draft.as_ref().map(|d| d.draft.entry);
+        if let Some(entry) = entry {
+            self.select_in_all(&ui, entry);
+        }
+    }
+
+    /// The list is "All entries" with no search, and `entry` is chosen.
+    fn select_in_all(&self, ui: &MainWindow, entry: EntryId) {
+        {
+            let mut b = self.browsing.borrow_mut();
+            b.scope_target = Some(Target::All);
+            b.query.clear();
+            b.everywhere = false;
+        }
+        ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
+        self.rebuild_side();
+        self.set_selected(Some(entry));
         self.browse();
     }
 
@@ -2113,12 +2232,12 @@ impl App {
     }
 
     /// The automatic lock goes to the worker (see `autolocking`).
-    pub(super) fn begin_auto_close(&self) {
+    pub(super) fn begin_auto_close(&self, form: Option<Box<AutoForm>>) {
         self.editing.borrow_mut().closing = Some(Intent::Lock);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_form_busy(true);
         }
-        self.worker.send(Command::AutoLock);
+        self.worker.send(Command::AutoLock { form });
     }
 
     /// The window was asked to close.
@@ -2146,40 +2265,18 @@ impl App {
         self.editing.borrow_mut().closing = None;
         match intent {
             Intent::Lock => {
+                // A quit that was asked for while the lock was on its way: taken before the
+                // screen is closed (which forgets what belongs to the lock).
+                let quit_after = self.quit_after_auto.take();
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 // What a merge told while the lock was on its way is not shown on the unlock
                 // screen (nothing about entries stays on view), except what was decided for the
                 // person: entries that were changed in both places (counted, no title).
                 let merged = self.editing.borrow_mut().held_merge.take();
+                let kept = self.auto_kept.take();
+                let draft = self.auto_draft.take();
                 let note = self.auto_closing.take().map(|reason| {
-                    let mut note = reason.note();
-                    if let Some(line) = merged.as_ref().and_then(MergeNotice::lock_note) {
-                        note.push('\n');
-                        note.push_str(&line);
-                    }
-                    if let Some(kept) = self.auto_kept.take() {
-                        let place = if kept.beside {
-                            ""
-                        } else {
-                            " in Keedex's own folder"
-                        };
-                        let what = if kept.owed_only {
-                            "Versions of entries from this device that the file lacks were"
-                        } else {
-                            "Unsaved changes were"
-                        };
-                        note.push_str(&format!("\n{what} kept in a copy{place}: {}", kept.name));
-                    }
-                    if let Some((title, left_out)) = self.auto_left_out.take() {
-                        note.push('\n');
-                        note.push_str(&crate::form::left_out_note(&title, &left_out));
-                    }
-                    if let Some(title) = self.auto_dropped.take() {
-                        note.push_str(&format!(
-                            "\nUnsaved changes to \"{title}\" were not valid and were not kept."
-                        ));
-                    }
-                    note
+                    super::autolocking::lock_note(reason, merged.as_ref(), kept, draft)
                 });
                 self.close_main(ui);
                 ui.set_lock_note(note.unwrap_or_default().as_str().into());
@@ -2190,8 +2287,8 @@ impl App {
                 }
                 self.observe(Observed::Locked);
                 // A quit that was asked for meanwhile: the vault is locked, so it is done.
-                if self.quit_after_auto.take() {
-                    let _ = ui.hide();
+                if quit_after {
+                    self.finish_quit(ui);
                 }
             }
             Intent::Quit => {
@@ -2201,10 +2298,19 @@ impl App {
         }
     }
 
+    /// The quit that was asked for during an automatic lock, once the lock is done.
+    fn finish_quit(&self, ui: &MainWindow) {
+        self.observe(Observed::QuitCarriedOut);
+        #[cfg(feature = "selftest")]
+        if self.keep_window_on_quit.get() {
+            return;
+        }
+        let _ = ui.hide();
+    }
+
     /// Everything of editing goes: the form, the question, the banner, the state of saving.
     pub(super) fn reset_editing(&self, ui: &MainWindow) {
         *self.editing.borrow_mut() = Editing::default();
-        self.auto_apply.set(None);
         self.form_reveal_timer.stop();
         ui.set_editing(false);
         ui.set_form(FormData::default());
@@ -2280,16 +2386,24 @@ impl App {
                     owed_only,
                 });
             }
+            Event::AutoLockForm(draft) => self.auto_form_taken(ui, draft),
+            Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
                 self.editing.borrow_mut().closing = None;
                 ui.set_form_busy(false);
                 // A lock by itself asks nobody: the banner says what is wrong (see `autolocking`).
                 if let Some(reason) = self.auto_closing.take() {
-                    self.editing.borrow_mut().save = SaveStatus::Failed(failure);
+                    {
+                        let mut e = self.editing.borrow_mut();
+                        e.save = SaveStatus::Failed(failure);
+                        e.lock_blocked = true;
+                    }
                     self.release_held_merge();
                     self.refresh_chrome();
                     self.auto_lock_blocked(ui, reason);
+                    // A draft that was made lives in the open vault: it is told now.
+                    self.announce_pending_draft();
                     // A quit that was asked for meanwhile takes the usual way (it asks).
                     if self.quit_after_auto.take() {
                         self.leave(Intent::Quit);
@@ -2322,7 +2436,7 @@ impl App {
     }
 
     /// What the form is, for the automatic lock's plan.
-    pub(super) fn auto_situation(&self, ui: &MainWindow, retry: bool) -> Situation {
+    pub(super) fn auto_situation(&self, ui: &MainWindow) -> Situation {
         let (form, question, form_requested, closing) = {
             let e = self.editing.borrow();
             let form = e.form.as_ref().map(|f| f.saving.is_some());
@@ -2345,7 +2459,6 @@ impl App {
             sheet: ui.get_has_settings(),
             form_requested,
             closing,
-            retry,
         }
     }
 
@@ -2367,136 +2480,27 @@ impl App {
         }
     }
 
-    /// Apply the form with its changes, as its Save does, so that the lock that follows saves
-    /// them with the rest. A form the vault refuses (or that cannot even be put together) is
-    /// dropped.
-    pub(super) fn auto_apply_form(&self, ui: &MainWindow, reason: Reason) {
-        let Some((values, _)) = self.current_values(ui) else {
-            return;
-        };
-        let (target, groups, original_fields, revision, asking) = {
-            let e = self.editing.borrow();
-            let Some(form) = e.form.as_ref() else { return };
-            (
-                form.target.clone(),
-                form.groups.clone(),
-                form.original_fields.clone(),
-                // As at the form's Save: the entry must still be what the form started from (or
-                // what the person was told about).
-                form.acknowledged.or(form.revision),
-                form.stale.is_some(),
-            )
-        };
-        self.auto_apply_reason.set(Some(reason));
-        if asking {
-            // The form is asking what to do about an entry that another program changed: the
-            // person has not answered, and no answer is made up for them.
-            self.auto_blocked_by_form(ui);
-            return;
-        }
-        let Some(mut submit) = values.submit(&groups, &original_fields) else {
-            self.auto_drop_form(ui);
-            return;
-        };
-        submit.revision = revision;
-        // Nothing of the form stays on view while it is on its way.
-        self.mask_form_secrets(ui);
-        *self.auto_left_out.borrow_mut() = None;
-        let request = self.request_id();
-        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
-            form.saving = Some(request);
-        }
-        self.auto_apply.set(Some(request));
-        self.clear_form_errors(ui);
-        ui.set_form_busy(true);
-        self.worker.send(Command::SaveEntry {
-            request,
-            target,
-            submit: Box::new(submit),
-        });
-        self.observe(Observed::AutoLockApplyingForm);
-    }
-
-    /// The vault refused the form that was applied for the lock: send it once more without what
-    /// was refused (see `form::leave_out_refused`). `false` when there is nothing to leave out or
-    /// the form cannot be put together, and the caller drops it.
-    fn auto_retry_form(&self, ui: &MainWindow, rejection: &Rejection) -> bool {
-        let Some((values, _)) = self.current_values(ui) else {
-            return false;
-        };
-        let (target, groups, original_fields, original_title, original_group, revision) = {
-            let e = self.editing.borrow();
-            let Some(form) = e.form.as_ref() else {
-                return false;
-            };
-            (
-                form.target.clone(),
-                form.groups.clone(),
-                form.original_fields.clone(),
-                form.original.title.as_str().to_owned(),
-                form.groups.get(form.original.group).map(|g| g.id),
-                form.acknowledged.or(form.revision),
-            )
-        };
-        let Some(mut submit) = values.submit(&groups, &original_fields) else {
-            return false;
-        };
-        submit.revision = revision;
-        // What the entry has now: the title it opened with (a new entry has none), the group it
-        // was in.
-        let title = if original_title.trim().is_empty() {
-            "Untitled".to_owned()
+    /// The form with changes, for the lock to take along (see `worker::draft`): it is applied as a
+    /// Save would, or kept as a draft entry; either way nothing that was typed is lost. `None`
+    /// when no form can be made of the window (no group at all).
+    pub(super) fn auto_form(&self, ui: &MainWindow) -> Option<Box<AutoForm>> {
+        let (values, _) = self.current_values(ui)?;
+        let e = self.editing.borrow();
+        let form = e.form.as_ref()?;
+        let mut submit = values.submit_for_lock(&form.groups, &form.original_fields)?;
+        // As at the form's Save: the entry must be what the form started from (or what the
+        // person was told about); if it is not, the worker makes a draft.
+        submit.revision = if form.stale.is_some() {
+            // The form is asking about an entry another program changed: not answered, so
+            // never applied over it.
+            Some(u64::MAX)
         } else {
-            original_title
+            form.acknowledged.or(form.revision)
         };
-        let group = original_group.unwrap_or(submit.group);
-        let left_out =
-            crate::form::leave_out_refused(&mut submit, &rejection.errors, &title, group);
-        if left_out.is_empty() {
-            return false;
-        }
-        *self.auto_left_out.borrow_mut() = Some((submit.title.clone(), left_out));
-        let request = self.request_id();
-        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
-            form.saving = Some(request);
-        }
-        self.auto_apply.set(Some(request));
-        self.clear_form_errors(ui);
-        ui.set_form_busy(true);
-        self.worker.send(Command::SaveEntry {
-            request,
-            target,
-            submit: Box::new(submit),
-        });
-        self.observe(Observed::AutoLockRetriedForm);
-        true
-    }
-
-    /// The form with changes cannot be applied for the lock (its entry is not what it started
-    /// from, and the person has not said what to do): the vault stays open, with the form. What
-    /// the person typed is neither saved over what another program did nor dropped. Everything
-    /// else is as for any lock that cannot happen (see `auto_lock_blocked`).
-    fn auto_blocked_by_form(&self, ui: &MainWindow) {
-        *self.auto_left_out.borrow_mut() = None;
-        let Some(reason) = self.auto_apply_reason.take() else {
-            return;
-        };
-        self.observe(Observed::AutoLockStaleForm);
-        self.auto_lock_blocked(ui, reason);
-    }
-
-    /// Drop the form that could not be applied; its title is for the unlock screen.
-    pub(super) fn auto_drop_form(&self, ui: &MainWindow) {
-        *self.auto_left_out.borrow_mut() = None;
-        let title = ui.get_form().title.to_string();
-        let title = if title.trim().is_empty() {
-            "the new entry".to_owned()
-        } else {
-            title
-        };
-        *self.auto_dropped.borrow_mut() = Some(title);
-        self.close_form(ui);
-        self.observe(Observed::AutoLockDroppedForm);
+        Some(Box::new(AutoForm {
+            target: form.target.clone(),
+            submit,
+        }))
     }
 
     /// Mask every secret the open form shows, and close the generator (its preview is a password).
@@ -2612,6 +2616,13 @@ impl App {
     }
 
     // ---- for the self-test ---------------------------------------------------------------------
+
+    /// A quit that an automatic lock carries out does not hide the window (so that the test goes
+    /// on to say what it saw).
+    #[cfg(feature = "selftest")]
+    pub fn test_keep_window_on_quit(&self) {
+        self.keep_window_on_quit.set(true);
+    }
 
     /// Quit from the menu (Cmd+Q).
     #[cfg(feature = "selftest")]

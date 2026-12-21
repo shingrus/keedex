@@ -63,7 +63,7 @@ impl App {
                 if !matches!(*self.phase.borrow(), Phase::Open)
                     || self.leaving_or_asking()
                     || matches!(
-                        self.auto_situation(&ui, false).form,
+                        self.auto_situation(&ui).form,
                         FormStatus::Changed | FormStatus::Saving
                     )
                 {

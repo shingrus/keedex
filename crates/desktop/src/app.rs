@@ -117,20 +117,18 @@ pub enum Observed {
     /// A lock or quit could not save first.
     CloseBlocked,
     // ---- the automatic lock
-    /// The automatic lock was due and a form with changes was sent to be applied first.
-    AutoLockApplyingForm,
-    /// The automatic lock was due, and the vault refused the form: it was sent once more without
-    /// what was refused.
-    AutoLockRetriedForm,
-    /// The automatic lock was due, and the vault refused the form (again): its changes were
-    /// dropped.
-    AutoLockDroppedForm,
-    /// The automatic lock was due, and the entry of the form with changes is not what the form
-    /// started from (another program changed, binned or deleted it): nothing was applied, the
-    /// vault stays open and the form asks what to do.
-    AutoLockStaleForm,
-    /// The automatic lock was due and could not drop the vault (it could not save first, or a
-    /// form of the person's could not be applied: see `AutoLockStaleForm`).
+    /// The worker took the form that went with the automatic lock: applied as it was, or kept as
+    /// a draft entry.
+    AutoLockFormTaken {
+        draft: bool,
+    },
+    /// A quit that was asked for while an automatic lock was on its way was carried out, the
+    /// lock being done.
+    QuitCarriedOut,
+    /// After an unlock: the draft that the automatic lock made was found, chosen, and told.
+    DraftAnnounced,
+    /// The automatic lock was due and could not drop the vault (not even a copy of what is
+    /// unsaved could be kept).
     AutoLockBlocked,
     // ---- the settings
     SettingsOpened,
@@ -165,6 +163,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         // A save and the closing of the vault matter on any screen where a vault is open.
         Event::Save(_)
         | Event::AutoLockCopy { .. }
+        | Event::AutoLockForm(_)
         | Event::Closed(_)
         | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
@@ -176,6 +175,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Mutated { .. }
         | Event::Merged { .. }
         | Event::FormChecked { .. }
+        | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
         | Event::CopySaved(_)
@@ -191,6 +191,13 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::CopyFailed(_)
         | Event::FileState(_) => matches!(phase, Phase::Open),
     }
+}
+
+/// A draft that an automatic lock made, and the database it was made in.
+#[derive(Debug, Clone)]
+struct PendingDraft {
+    path: Option<PathBuf>,
+    draft: crate::worker::Draft,
 }
 
 /// A copy that an automatic lock kept of what could not be saved.
@@ -282,21 +289,20 @@ pub struct App {
     auto_timer: Timer,
     /// The reason of an automatic lock that has been asked of the worker and not answered yet.
     auto_closing: Cell<Option<Reason>>,
-    /// The request of a form that is applied for an automatic lock.
-    auto_apply: Cell<Option<u64>>,
-    /// Why the lock that waits for that form is due (for a lock that the form blocks).
-    auto_apply_reason: Cell<Option<Reason>>,
+    /// The lock that is on its way made a draft of a form: the unlock screen says so.
+    auto_draft: Cell<bool>,
+    /// The draft that the last automatic lock made, for the person to be told after an unlock.
+    /// An entry id and a reason: nothing of the vault.
+    pending_draft: RefCell<Option<PendingDraft>>,
     /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
     /// the entry whose form was dropped, and what a merge decided.
     auto_kept: RefCell<Option<AutoKept>>,
-    auto_dropped: RefCell<Option<String>>,
-    /// A form that the vault refused was saved without some of its parts: the entry's title as
-    /// saved, and what was left out.
-    auto_left_out: RefCell<Option<(String, Vec<crate::form::LeftOut>)>>,
     /// A quit that was asked for while an automatic lock was on its way: done when it is over.
     quit_after_auto: Cell<bool>,
     /// The secrets were taken off the screen while a save is waited for (once).
     auto_masked: Cell<bool>,
+    #[cfg(feature = "selftest")]
+    keep_window_on_quit: Cell<bool>,
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
@@ -383,13 +389,13 @@ impl App {
             auto: RefCell::new(AutoLock::new(Settings::default().idle)),
             auto_timer: Timer::default(),
             auto_closing: Cell::new(None),
-            auto_apply: Cell::new(None),
-            auto_apply_reason: Cell::new(None),
+            auto_draft: Cell::new(false),
+            pending_draft: RefCell::new(None),
             auto_kept: RefCell::new(None),
-            auto_dropped: RefCell::new(None),
-            auto_left_out: RefCell::new(None),
             quit_after_auto: Cell::new(false),
             auto_masked: Cell::new(false),
+            #[cfg(feature = "selftest")]
+            keep_window_on_quit: Cell::new(false),
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
@@ -1547,6 +1553,8 @@ impl App {
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
         self.set_recovered(unlocked.recovered);
+        // The draft that an automatic lock made, if there is one for this database.
+        self.announce_pending_draft();
         self.start_file_timer();
         self.observe(Observed::Unlocked {
             open_time: unlocked.open_time,

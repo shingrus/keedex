@@ -19,9 +19,7 @@ use std::path::PathBuf;
 use vault::{GroupId, PasswordPolicy, Secret};
 use zeroize::Zeroizing;
 
-use crate::worker::{
-    FormError, FormSpot, FormTarget, GroupChoice, Stale, Submit, SubmitField, TotpEdit,
-};
+use crate::worker::{FormTarget, GroupChoice, Stale, Submit, SubmitField, TotpEdit};
 
 /// Text that is zeroed when dropped, compared by value, and never printed.
 #[derive(Clone, Default)]
@@ -127,6 +125,22 @@ impl FormValues {
     /// opened with: the ones that are no longer here are removed.
     pub fn submit(&self, groups: &[GroupChoice], original_fields: &[String]) -> Option<Submit> {
         let group = groups.get(self.group)?.id;
+        Some(self.submit_in(group, original_fields))
+    }
+
+    /// As [`FormValues::submit`] for the automatic lock, which must make something of a form
+    /// whatever its group is: a group that is not in the list is the first one (the worker
+    /// decides where a draft goes).
+    pub fn submit_for_lock(
+        &self,
+        groups: &[GroupChoice],
+        original_fields: &[String],
+    ) -> Option<Submit> {
+        let group = groups.get(self.group).or_else(|| groups.first())?.id;
+        Some(self.submit_in(group, original_fields))
+    }
+
+    fn submit_in(&self, group: GroupId, original_fields: &[String]) -> Submit {
         let fields: Vec<SubmitField> = self
             .fields
             .iter()
@@ -144,7 +158,7 @@ impl FormValues {
             .filter(|name| !fields.iter().any(|f| f.original.as_ref() == Some(*name)))
             .cloned()
             .collect();
-        Some(Submit {
+        Submit {
             title: self.title.as_str().to_owned(),
             username: self.username.as_str().to_owned(),
             url: self.url.as_str().to_owned(),
@@ -175,7 +189,7 @@ impl FormValues {
                 .collect(),
             // Set by the controller, which knows what the form started from.
             revision: None,
-        })
+        }
     }
 }
 
@@ -279,147 +293,6 @@ impl GeneratorSettings {
             .unwrap_or(0)
             .clamp(Self::MIN_LENGTH, Self::MAX_LENGTH)
     }
-}
-
-// ---- a form that the vault refused, when nobody is there to fix it -------------------------------
-
-/// A part of a form that the automatic lock left out because the vault refused it, so that the
-/// rest could be saved.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeftOut {
-    /// A file to attach that could not be read.
-    UnreadableAttachment,
-    /// An attachment (to add or to remove) that the vault refused.
-    Attachment,
-    /// A one-time code that is not valid: the entry keeps the one it had.
-    Totp,
-    /// A custom field with no name, a bad name or a name that is already there.
-    Field,
-    /// A title that is not valid: the entry keeps the one it had.
-    Title,
-    /// A group that cannot be used: the entry stays where it was.
-    Group,
-}
-
-impl LeftOut {
-    /// What the unlock screen says, by kind (never what was typed).
-    pub fn words(self) -> &'static str {
-        match self {
-            LeftOut::UnreadableAttachment => "an attachment that could not be read",
-            LeftOut::Attachment => "an attachment that was refused",
-            LeftOut::Totp => "the one-time code",
-            LeftOut::Field => "a custom field",
-            LeftOut::Title => "the title",
-            LeftOut::Group => "the group",
-        }
-    }
-}
-
-/// Take out of `submit` what the vault refused (`errors` say where), so that it can be tried once
-/// more: the password, user name, address, notes, tags, and every valid field and attachment stay.
-/// `title` and `group` are what the entry has now (or, for a new entry, a title to give it and the
-/// group it was made in). Returns what was left out, each kind once, in a fixed order. A refusal
-/// at a place that has no part to leave out (the password, the notes, ...) leaves the form as it
-/// is, and the retry is refused again.
-pub fn leave_out_refused(
-    submit: &mut Submit,
-    errors: &[FormError],
-    title: &str,
-    group: GroupId,
-) -> Vec<LeftOut> {
-    let mut out = Vec::new();
-    let mut add = |kind: LeftOut| {
-        if !out.contains(&kind) {
-            out.push(kind);
-        }
-    };
-    let at = |spot: &FormSpot| errors.iter().any(|e| &e.spot == spot);
-
-    if at(&FormSpot::Attachments) {
-        let before = submit.added_attachments.len();
-        submit
-            .added_attachments
-            .retain(|path| std::fs::File::open(path).is_ok());
-        if submit.added_attachments.len() < before {
-            add(LeftOut::UnreadableAttachment);
-        } else if before > 0 || !submit.removed_attachments.is_empty() {
-            // Every file can be read: the vault refused them for another reason (a name that is
-            // there already, a file too big), and which one is not said.
-            submit.added_attachments.clear();
-            submit.removed_attachments.clear();
-            add(LeftOut::Attachment);
-        }
-    }
-    if at(&FormSpot::Totp) && matches!(submit.totp, TotpEdit::Set(_)) {
-        submit.totp = TotpEdit::Keep;
-        add(LeftOut::Totp);
-    }
-    for error in errors {
-        if let FormSpot::Field(name) = &error.spot {
-            let before = submit.fields.len();
-            // A field that is new or renamed in the form goes; the entry's own field stays.
-            submit
-                .fields
-                .retain(|f| !(f.name == *name && f.original.as_deref() != Some(name.as_str())));
-            if submit.fields.len() == before {
-                // Two fields of the entry's own with one name: the first stays.
-                let mut seen = false;
-                submit.fields.retain(|f| {
-                    let same = f.name == *name;
-                    let keep = !same || !seen;
-                    seen |= same;
-                    keep
-                });
-            }
-            if submit.fields.len() < before {
-                add(LeftOut::Field);
-            }
-        }
-    }
-    if at(&FormSpot::Fields) {
-        // Which field is not said. A name or a value with a character that a file cannot store
-        // is found here; if none is, the fields that were added go, or else the ones typed.
-        let before = submit.fields.len();
-        let unstorable = |f: &SubmitField| {
-            has_unstorable(&f.name) || f.value.as_ref().is_some_and(|v| has_unstorable(v.expose()))
-        };
-        if submit.fields.iter().any(unstorable) {
-            submit.fields.retain(|f| !unstorable(f));
-        } else if submit.fields.iter().any(|f| f.original.is_none()) {
-            submit.fields.retain(|f| f.original.is_some());
-        } else {
-            submit.fields.retain(|f| f.value.is_none());
-        }
-        if submit.fields.len() < before {
-            add(LeftOut::Field);
-        }
-    }
-    if at(&FormSpot::Title) {
-        submit.title = title.to_owned();
-        add(LeftOut::Title);
-    }
-    if at(&FormSpot::Group) {
-        submit.group = group;
-        add(LeftOut::Group);
-    }
-    out
-}
-
-/// Whether `text` has a character that a database file cannot store (a control character other
-/// than tab and line breaks).
-fn has_unstorable(text: &str) -> bool {
-    text.chars().any(|c| {
-        (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{FFFE}' || c == '\u{FFFF}'
-    })
-}
-
-/// What the unlock screen says about the parts of a form that were saved without them.
-pub fn left_out_note(title: &str, left_out: &[LeftOut]) -> String {
-    let parts: Vec<&str> = left_out.iter().map(|l| l.words()).collect();
-    format!(
-        "Changes to \"{title}\" were saved, except: {}.",
-        parts.join(", ")
-    )
 }
 
 #[cfg(test)]
@@ -707,158 +580,5 @@ mod tests {
             stale: None,
         };
         assert!(state.entry().is_none());
-    }
-    // ---- leaving out what the vault refused -------------------------------------------------------
-
-    fn refused(spot: FormSpot) -> Vec<FormError> {
-        vec![FormError {
-            spot,
-            message: "refused".into(),
-        }]
-    }
-
-    fn typed_everything() -> Submit {
-        let mut v = values();
-        v.password = PasswordEdit::Value(Wiped::new("new password"));
-        v.otp = Otp::Entering(Wiped::new("not a code"));
-        v.fields.push(FieldValues {
-            original: None,
-            name: String::new(),
-            value: Some(Wiped::new("no name")),
-            protected: false,
-            was_protected: false,
-        });
-        v.fields.push(FieldValues {
-            original: None,
-            name: "Pin".into(),
-            value: Some(Wiped::new("again")),
-            protected: false,
-            was_protected: false,
-        });
-        v.attachments.push(AttachValues {
-            name: "gone.txt".into(),
-            size: String::new(),
-            source: Some(PathBuf::from("/nonexistent/keedex/gone.txt")),
-            removed: false,
-        });
-        v.submit(&groups(), &originals()).unwrap()
-    }
-
-    #[test]
-    fn what_the_vault_refused_is_left_out_and_the_rest_stays() {
-        let mut submit = typed_everything();
-        let mut errors = refused(FormSpot::Totp);
-        errors.extend(refused(FormSpot::Field(String::new())));
-        errors.extend(refused(FormSpot::Field("Pin".into())));
-        errors.extend(refused(FormSpot::Attachments));
-        let left = leave_out_refused(&mut submit, &errors, "Production database", gid(1));
-        assert_eq!(
-            left,
-            [LeftOut::UnreadableAttachment, LeftOut::Totp, LeftOut::Field]
-        );
-        assert!(matches!(submit.totp, TotpEdit::Keep));
-        assert!(submit.added_attachments.is_empty());
-        // The entry's own fields stay (and are not marked removed); the two new ones are gone.
-        let names: Vec<_> = submit.fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Pin", "Recovery"]);
-        assert!(submit.removed_fields.is_empty());
-        // Everything else is what was typed.
-        assert_eq!(submit.title, "Production database");
-        assert_eq!(submit.username, "admin");
-        assert_eq!(submit.url, "https://db.example.com");
-        assert_eq!(submit.notes, "Rotate every 90 days.");
-        assert_eq!(submit.tags, ["prod"]);
-        assert!(submit.password.is_some());
-    }
-
-    #[test]
-    fn a_field_with_a_character_that_cannot_be_stored_is_found_among_the_fields() {
-        let mut v = values();
-        for (name, value) in [
-            ("bad\u{1}name", "v"),
-            ("Fine", "fine"),
-            ("Other", "bad\u{2}"),
-        ] {
-            v.fields.push(FieldValues {
-                original: None,
-                name: name.into(),
-                value: Some(Wiped::new(value)),
-                protected: false,
-                was_protected: false,
-            });
-        }
-        let mut submit = v.submit(&groups(), &originals()).unwrap();
-        let left = leave_out_refused(
-            &mut submit,
-            &refused(FormSpot::Fields),
-            "Production database",
-            gid(1),
-        );
-        assert_eq!(left, [LeftOut::Field]);
-        let names: Vec<_> = submit.fields.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Pin", "Recovery", "Fine"]);
-    }
-
-    #[test]
-    fn a_title_or_group_that_is_refused_is_the_one_the_entry_has() {
-        let mut submit = typed_everything();
-        submit.title = "bad\u{1}title".into();
-        submit.group = gid(2);
-        let mut errors = refused(FormSpot::Title);
-        errors.extend(refused(FormSpot::Group));
-        let left = leave_out_refused(&mut submit, &errors, "Untitled", gid(1));
-        assert_eq!(left, [LeftOut::Title, LeftOut::Group]);
-        assert_eq!(submit.title, "Untitled");
-        assert_eq!(submit.group, gid(1));
-    }
-
-    #[test]
-    fn readable_attachments_that_the_vault_refused_all_the_same_are_left_out_as_refused() {
-        let file = std::env::temp_dir().join(format!("keedex-form-{}.txt", std::process::id()));
-        std::fs::write(&file, b"x").unwrap();
-        let mut v = values();
-        v.attachments.push(AttachValues {
-            name: "x.txt".into(),
-            size: String::new(),
-            source: Some(file.clone()),
-            removed: false,
-        });
-        let mut submit = v.submit(&groups(), &originals()).unwrap();
-        let left = leave_out_refused(
-            &mut submit,
-            &refused(FormSpot::Attachments),
-            "Production database",
-            gid(1),
-        );
-        let _ = std::fs::remove_file(&file);
-        assert_eq!(left, [LeftOut::Attachment]);
-        assert!(submit.added_attachments.is_empty());
-    }
-
-    #[test]
-    fn a_refusal_that_has_nothing_to_leave_out_changes_nothing() {
-        for spot in [
-            FormSpot::Password,
-            FormSpot::UserName,
-            FormSpot::Url,
-            FormSpot::Notes,
-            FormSpot::Tags,
-            FormSpot::Form,
-        ] {
-            let mut submit = typed_everything();
-            let before = format!("{submit:?}");
-            let left = leave_out_refused(&mut submit, &refused(spot), "Untitled", gid(1));
-            assert!(left.is_empty());
-            assert_eq!(format!("{submit:?}"), before);
-        }
-    }
-
-    #[test]
-    fn the_note_for_what_was_left_out_names_kinds_and_no_values() {
-        assert_eq!(
-            left_out_note("Router", &[LeftOut::UnreadableAttachment, LeftOut::Totp]),
-            "Changes to \"Router\" were saved, except: an attachment that could not be read, \
-             the one-time code."
-        );
     }
 }

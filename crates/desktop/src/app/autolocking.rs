@@ -8,32 +8,34 @@
 //!
 //! - A question that is up is answered "Cancel", the settings sheet is closed, a form that has
 //!   been asked for is given up, and a form without changes is closed.
-//! - A form with changes is applied first, through the same `SaveEntry` as its Save button (one
-//!   history version), and the lock follows. If the vault refuses the form it is sent once more
-//!   without what was refused (a file that cannot be read, a code that is not valid, a field
-//!   without a name, a title or group that cannot be used), and the unlock screen says in a
-//!   second line what was left out, by kind. If the vault refuses that too, the form is dropped,
-//!   and the line says so, with the entry's title.
+//! - A form with changes goes along with the lock (`Command::AutoLock { form }`), and the lock
+//!   always happens. The worker applies the form as its Save button would (one history version)
+//!   when it can be applied as it is. When it cannot, for any reason (another program changed,
+//!   binned or deleted the entry; a text the vault refuses; a bad code, group or field name; a
+//!   file that cannot be read), what was typed is saved as a new entry, a draft, with the lock
+//!   (see `worker::draft`); the entry itself is not touched. A form that is still asking about an
+//!   entry that another program changed is never applied over it. A form that is not even
+//!   a draft (nothing could be stored) keeps the lock from happening: the copy of the file that
+//!   a failed save makes is then the way, or the vault stays open with its banner.
 //! - A form whose save is already on its way is waited for; its secrets are masked and our text
 //!   taken off the clipboard meanwhile (once).
-//! - A form with changes is applied for an entry that exists as the form saw it. If the entry is
-//!   not that any more (another program changed, binned or deleted it, and the merge of its file
-//!   told the form, which asks what to do), the form is not applied over what the other program
-//!   did and is not dropped either: the lock does not happen, the vault stays open with the form
-//!   and its question, and the lock is tried again one idle interval later (a retry never
-//!   touches a form). The person answers when they are back.
+//! - The draft is told twice, and nothing of the entry is on the unlock screen: one line there
+//!   ("One entry you were editing could not be saved as it was. What you typed was kept as a
+//!   separate draft entry.") and, after the next unlock, a banner that names the draft and says
+//!   why, with the draft chosen in All entries. What is kept meanwhile is an entry id, a reason
+//!   and a count; nothing decrypted.
 //! - The save of the lock is the ordinary one: a file that another program changed is merged and
 //!   written, and the vault is locked; nothing about it stays on the unlock screen except one
 //!   line when entries were changed in both places (counted, with no title). If the changes
 //!   cannot be saved (the folder cannot be written, the master key was changed by another
-//!   program) the worker keeps a copy of them beside the file (or in the app's folder), drops the
-//!   vault all the same, and the unlock screen names the copy in a second line; the "kept copy"
-//!   banner follows at the next unlock. Only if not even the copy can be written does the vault
-//!   stay open: the banner says what is wrong (as for any failed save), the secrets are taken off
-//!   the screen (reveals, the entry view, our clipboard text) and the lock is tried again one
-//!   idle interval later, unless the person comes back first. A retry never touches a question, a
-//!   form or the sheet. What merges told meanwhile is said when the vault stays open, and not at
-//!   all on the unlock screen.
+//!   program) the worker keeps a copy of them (a draft included) beside the file (or in the app's
+//!   folder), drops the vault all the same, and the unlock screen names the copy in a second
+//!   line; the "kept copy" banner follows at the next unlock. Only if not even the copy can be
+//!   written does the vault stay open: the banner says that the database could not be locked and
+//!   why, the secrets are taken off the screen (reveals, the entry view, our clipboard text) and
+//!   the lock is tried again one idle interval later, unless the person comes back first. What
+//!   merges told meanwhile is said when the vault stays open, and not at all on the unlock
+//!   screen.
 //! - A quit that is asked for while the lock is on its way is done when the lock has answered
 //!   (locked: the window closes; blocked: the usual way out, which asks). The entry view, the
 //!   selection and the reveals are emptied the moment the lock is sent.
@@ -45,6 +47,7 @@ use super::*;
 use crate::autolock::{self, Decision, Reason, Step};
 use crate::settings::Settings;
 use crate::system_events;
+use crate::worker::{AutoForm, MergeNotice};
 
 /// Now, as the idle clock counts it: time since an arbitrary point, on a clock that keeps running
 /// while the computer sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux), so that a
@@ -139,8 +142,7 @@ impl App {
         let Decision::Lock(reason) = decision else {
             return;
         };
-        let retry = self.auto.borrow().retrying();
-        let situation = self.auto_situation(ui, retry);
+        let situation = self.auto_situation(ui);
         let plan = autolock::plan(situation);
         if plan.hide_secrets && !self.auto_masked.get() {
             self.auto_masked.set(true);
@@ -151,27 +153,28 @@ impl App {
             Step::Wait => {}
             Step::Lock => {
                 self.clear_for_auto_lock(ui, &plan, false);
-                self.auto_start_lock(ui, reason);
+                self.auto_start_lock(ui, reason, None);
             }
             Step::CloseFormThenLock => {
                 self.clear_for_auto_lock(ui, &plan, true);
-                self.auto_start_lock(ui, reason);
+                self.auto_start_lock(ui, reason, None);
             }
-            Step::ApplyFormThenLock => {
+            Step::LockWithForm => {
                 self.clear_for_auto_lock(ui, &plan, false);
-                // The answer of the vault ends in a tick that locks (see `editing`).
-                if self.auto_apply.get().is_none() {
-                    self.auto_apply_form(ui, reason);
-                }
+                // The form goes along with the lock: the worker applies it or keeps it as a draft
+                // (see `worker::draft`). Nothing typed is lost, and the lock always happens.
+                let form = self.auto_form(ui);
+                self.mask_form_secrets(ui);
+                self.auto_start_lock(ui, reason, form);
             }
         }
     }
 
-    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason) {
+    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason, form: Option<Box<AutoForm>>) {
         self.auto_closing.set(Some(reason));
         // No entry stays on view while the worker saves (which may take a while, or hang).
         self.auto_empty_entry_view(ui);
-        self.begin_auto_close();
+        self.begin_auto_close(form);
     }
 
     /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
@@ -192,6 +195,8 @@ impl App {
         // What is left on view: the lists and the banner that says what is wrong.
         self.auto_empty_entry_view(ui);
         self.worker.send(Command::ClearClipboard);
+        // The next lock (the retry) takes the secrets off the screen again, whatever is there.
+        self.auto_masked.set(false);
         self.auto.borrow_mut().blocked(clock(), reason);
         self.observe(Observed::AutoLockBlocked);
     }
@@ -209,13 +214,10 @@ impl App {
     pub(super) fn auto_closed(&self) {
         self.auto.borrow_mut().closed();
         self.auto_closing.set(None);
-        self.auto_apply.set(None);
-        self.auto_apply_reason.set(None);
         self.auto_masked.set(false);
         self.quit_after_auto.set(false);
+        self.auto_draft.set(false);
         *self.auto_kept.borrow_mut() = None;
-        *self.auto_dropped.borrow_mut() = None;
-        *self.auto_left_out.borrow_mut() = None;
         self.auto_timer.stop();
     }
 
@@ -271,6 +273,12 @@ impl App {
         self.set_idle(idle);
     }
 
+    /// Whether the secrets on the screen were masked for a lock that is on its way.
+    #[cfg(feature = "selftest")]
+    pub fn test_auto_masked(&self) -> bool {
+        self.auto_masked.get()
+    }
+
     /// What the unlock screen says about the last lock.
     #[cfg(feature = "selftest")]
     pub fn test_lock_note(&self) -> String {
@@ -281,9 +289,78 @@ impl App {
     }
 }
 
+/// The one line of the unlock screen about a draft: nothing of the entry in it.
+pub(super) const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. \
+                                     What you typed was kept as a separate draft entry.";
+
+/// What the unlock screen says about a lock that was not asked for. It is made of fixed words, a
+/// count and the name of a file of copies: no title, user name or any other text of the database
+/// goes into it (the unlock screen shows nothing of what is inside).
+pub(super) fn lock_note(
+    reason: Reason,
+    merged: Option<&MergeNotice>,
+    kept: Option<AutoKept>,
+    draft: bool,
+) -> String {
+    let mut note = reason.note();
+    if let Some(line) = merged.and_then(MergeNotice::lock_note) {
+        note.push('\n');
+        note.push_str(&line);
+    }
+    if let Some(kept) = kept {
+        let place = if kept.beside {
+            ""
+        } else {
+            " in Keedex's own folder"
+        };
+        let what = if kept.owed_only {
+            "Versions of entries from this device that the file lacks were"
+        } else {
+            "Unsaved changes were"
+        };
+        note.push_str(&format!("\n{what} kept in a copy{place}: {}", kept.name));
+    }
+    if draft {
+        note.push('\n');
+        note.push_str(DRAFT_LINE);
+    }
+    note
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_note_is_fixed_words_a_count_and_a_file_name_and_never_a_title() {
+        // Everything the note is made of is given to it here; titles are not among it. The test
+        // makes every part present and says what the whole note is.
+        let merged = MergeNotice {
+            conflict_ids: vec![vault::EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]))],
+            ..MergeNotice::default()
+        };
+        let kept = AutoKept {
+            name: "work.recovered-20260101-120000.kdbx".into(),
+            beside: false,
+            owed_only: false,
+        };
+        let note = lock_note(Reason::Sleep, Some(&merged), Some(kept), true);
+        assert_eq!(
+            note,
+            "Locked when the computer went to sleep\n\
+             Changes from another program were merged before locking; 1 entry was changed in \
+             both places. The newer version was kept; the other is in its history.\n\
+             Unsaved changes were kept in a copy in Keedex's own folder: \
+             work.recovered-20260101-120000.kdbx\n\
+             One entry you were editing could not be saved as it was. What you typed was kept \
+             as a separate draft entry."
+        );
+        // The draft line is the same whatever the draft was: it has no variable part.
+        assert_eq!(
+            lock_note(Reason::Sleep, None, None, true).lines().count(),
+            2
+        );
+    }
 
     #[test]
     fn the_clock_keeps_running_and_never_goes_back() {

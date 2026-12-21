@@ -54,6 +54,13 @@ pub(crate) fn is_xml_char(c: char) -> bool {
         | '\u{10000}'..='\u{10FFFF}')
 }
 
+/// `text` without the characters a database file cannot store (the ones [`Error::InvalidText`]
+/// is about): what a caller that must keep what a person typed, whatever it is, makes of it
+/// instead of refusing it. A text without such a character comes back as it was.
+pub fn strip_unstorable(text: &str) -> String {
+    text.chars().filter(|c| is_xml_char(*c)).collect()
+}
+
 /// Whether two of the names differ, but are the same once the characters XML 1.0 cannot hold are
 /// left out of them (the rule of the writer, which refuses to save such names).
 pub(crate) fn names_collide<'a>(names: impl Iterator<Item = &'a str> + Clone) -> bool {
@@ -123,6 +130,9 @@ mod tests {
             assert!(is_xml_char(allowed), "{allowed:?}");
         }
         assert!(check_text("", TextInput::Title).is_ok());
+        assert_eq!(strip_unstorable("a\u{1}b\u{FFFE}c\td\n😀"), "abc\td\n😀");
+        assert_eq!(strip_unstorable("plain"), "plain");
+        assert!(check_text(&strip_unstorable("x\u{0}y\u{1F}z"), TextInput::Notes).is_ok());
         assert!(check_text("Zażółć gęślą jaźń 日本語 😀\r\n\t", TextInput::Title).is_ok());
     }
 

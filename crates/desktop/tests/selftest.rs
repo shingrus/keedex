@@ -256,9 +256,11 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     assert!(log.contains("selftest: PASSED"), "{log}");
 
     // What is in the file: the other program's entry is there (merged by the lock, with no copy
-    // for it), and so are the entries of the forms that an automatic lock applied and the change
-    // that the "Try again" saved at the end; what could not be saved, the form the vault refused
-    // and the forms that asked about an entry that another program changed or deleted are not.
+    // for it), the entries of the forms that an automatic lock applied, the change that the "Try
+    // again" saved at the end, and a draft for every form that could not be applied as it was (the
+    // code the vault refused, the user name with a character that cannot be stored, the forms that
+    // asked about an entry that another program changed or deleted). What was typed over an entry
+    // that another program changed is not in that entry.
     let saved = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
     let all = saved.entries(Filter::All);
     let has = |title: &str| all.iter().any(|e| e.title == title);
@@ -267,14 +269,36 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     assert!(has("Mailbox 5 (theirs)") && !has("Mailbox 5 (mine)"));
     assert!(has("Mailbox 6 (theirs)") && !has("Mailbox 7"));
     assert!(has("Applied by the lock") && has("Idle with a form"));
-    assert!(!all.iter().any(|e| e.title.contains("(typed)")));
+    assert!(!has("Mailbox 6 (typed)") && !has("Mailbox 7 (typed)"));
     assert!(!all.iter().any(|e| e.title.contains("(kept)")));
-    assert!(!has("Refused twice") && !has("Half typed"));
-    // The form with the code that was refused was saved without the code.
-    assert!(has("Refused one"));
-    assert!(all.iter().any(|e| e.title == "Refused one" && !e.has_totp));
-    // 12 and "External one", "Applied by the lock", "Refused one", "Idle with a form", less "Mailbox 7".
-    assert_eq!(all.len(), 12 + 4 - 1);
+    assert!(!has("Refused one") && !has("Refused twice") && !has("Half typed"));
+    for draft in [
+        "Refused one (unsaved draft)",
+        "Refused twice (unsaved draft)",
+        "Mailbox 6 (typed) (unsaved draft)",
+        "Mailbox 7 (typed) (unsaved draft)",
+    ] {
+        assert!(has(draft), "{draft}");
+    }
+    // The code that was not valid is kept as typed, in a protected field of its own.
+    let refused = all
+        .iter()
+        .find(|e| e.title == "Refused one (unsaved draft)")
+        .unwrap();
+    assert!(!refused.has_totp);
+    assert_eq!(
+        saved
+            .reveal(
+                refused.id,
+                &vault::FieldRef::Custom("One-time code (as typed)".into())
+            )
+            .unwrap()
+            .expose(),
+        "not a valid code!!"
+    );
+    // 12 and "External one", "Applied by the lock", "Idle with a form", the four drafts, less
+    // "Mailbox 7".
+    assert_eq!(all.len(), 12 + 3 + 4 - 1);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()

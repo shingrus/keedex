@@ -222,11 +222,6 @@ impl AutoLock {
         }
     }
 
-    /// The last lock failed and this is a retry (or waits for one).
-    pub fn retrying(&self) -> bool {
-        self.blocked.is_some()
-    }
-
     fn retry_after(&self) -> Duration {
         self.idle.unwrap_or(DEFAULT_IDLE)
     }
@@ -273,8 +268,6 @@ pub struct Situation {
     pub form_requested: bool,
     /// A lock or quit has been asked of the worker and is not answered yet.
     pub closing: bool,
-    /// The lock is a retry of one that failed.
-    pub retry: bool,
 }
 
 /// What comes after the side effects of a [`Plan`].
@@ -286,9 +279,9 @@ pub enum Step {
     Lock,
     /// Close the (unchanged) form, then lock.
     CloseFormThenLock,
-    /// Apply the form with its changes as a Save would, then lock; if the vault refuses the
-    /// form, drop its changes (and say so on the unlock screen) and lock.
-    ApplyFormThenLock,
+    /// Lock, with the form that has changes: the worker applies it as a Save would, or, when it
+    /// cannot, keeps what was typed as a draft entry. The lock always happens.
+    LockWithForm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,14 +299,15 @@ pub struct Plan {
 }
 
 /// What an automatic lock that is due does, given what is on the screen. Nobody is asked
-/// anything, and nothing a person has typed is thrown away without being tried for saving first.
+/// anything, and nothing a person has typed is thrown away.
 ///
 /// - A lock or quit already on its way, or a form's save on its way: wait for the answer (the
 ///   next tick locks).
-/// - A retry of a failed lock does not touch a question, a form or the sheet: the person is
-///   probably there; it waits.
 /// - Otherwise the sheet is closed, a question is answered "Cancel", a pending form request is
-///   dropped, an unchanged form is closed, and a form with changes is applied first.
+///   dropped, an unchanged form is closed, and a form with changes goes along with the lock (the
+///   worker applies it or keeps it as a draft). A retry of a lock that failed is no different:
+///   a person who is there ends the retries by their first key or mouse move, so what is on the
+///   screen at a retry is what nobody is looking at.
 pub fn plan(s: Situation) -> Plan {
     let nothing = Plan {
         step: Step::Wait,
@@ -331,14 +325,11 @@ pub fn plan(s: Situation) -> Plan {
             ..nothing
         };
     }
-    if s.retry && (s.question || s.sheet || s.form != FormStatus::None || s.form_requested) {
-        return nothing;
-    }
     Plan {
         step: match s.form {
             FormStatus::None => Step::Lock,
             FormStatus::Unchanged => Step::CloseFormThenLock,
-            FormStatus::Changed => Step::ApplyFormThenLock,
+            FormStatus::Changed => Step::LockWithForm,
             FormStatus::Saving => Step::Wait,
         },
         dismiss_question: s.question,
@@ -524,7 +515,6 @@ mod tests {
         let at = t(1000 + 5 * MIN);
         assert_eq!(lock.tick(at), Decision::Lock(idle(5)));
         lock.blocked(at, idle(5));
-        assert!(lock.retrying());
         assert_eq!(lock.tick(at + t(5)), Decision::Wait);
         assert_eq!(lock.tick(at + t(5 * MIN - 1)), Decision::Wait);
         assert_eq!(lock.tick(at + t(5 * MIN)), Decision::Lock(idle(5)));
@@ -540,7 +530,6 @@ mod tests {
         let at = t(1000 + 5 * MIN);
         lock.blocked(at, idle(5));
         lock.activity(at + t(30));
-        assert!(!lock.retrying());
         assert_eq!(lock.tick(at + t(5 * MIN)), Decision::Wait);
         // ... and the idle clock runs from their activity again.
         assert_eq!(lock.tick(at + t(30 + 5 * MIN)), Decision::Lock(idle(5)));
@@ -655,7 +644,6 @@ mod tests {
         sheet: false,
         form_requested: false,
         closing: false,
-        retry: false,
     };
 
     fn plan_for(change: impl FnOnce(&mut Situation)) -> Plan {
@@ -679,7 +667,7 @@ mod tests {
         );
         assert_eq!(
             plan_for(|s| s.form = FormStatus::Changed).step,
-            Step::ApplyFormThenLock
+            Step::LockWithForm
         );
         let saving = plan_for(|s| s.form = FormStatus::Saving);
         assert_eq!(saving.step, Step::Wait);
@@ -700,7 +688,7 @@ mod tests {
             s.form = FormStatus::Changed;
             s.question = true;
         });
-        assert_eq!(p.step, Step::ApplyFormThenLock);
+        assert_eq!(p.step, Step::LockWithForm);
         assert!(p.dismiss_question);
     }
 
@@ -720,28 +708,6 @@ mod tests {
             });
             assert_eq!(p.step, Step::Wait, "{form:?}");
             assert!(!p.dismiss_question && !p.close_sheet && !p.hide_secrets);
-        }
-    }
-
-    #[test]
-    fn a_retry_leaves_questions_forms_and_the_sheet_alone() {
-        let retry = |change: fn(&mut Situation)| {
-            plan_for(|s| {
-                s.retry = true;
-                change(s);
-            })
-        };
-        assert_eq!(retry(|_| {}).step, Step::Lock);
-        for change in [
-            (|s: &mut Situation| s.question = true) as fn(&mut Situation),
-            |s| s.sheet = true,
-            |s| s.form = FormStatus::Unchanged,
-            |s| s.form = FormStatus::Changed,
-            |s| s.form_requested = true,
-        ] {
-            let p = retry(change);
-            assert_eq!(p.step, Step::Wait);
-            assert!(!p.dismiss_question && !p.close_sheet && !p.drop_form_request);
         }
     }
 }

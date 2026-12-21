@@ -37,6 +37,7 @@ use vault::{
     TotpChange, Vault,
 };
 
+use super::draft::AutoForm;
 use super::merge::MergeNotice;
 use super::{Open, Session, recovery, stamp_of};
 use crate::worker::{Event, Field};
@@ -583,21 +584,50 @@ impl Session {
     }
 
     /// The automatic lock (see `Command::AutoLock`).
-    pub(super) fn auto_lock(&mut self, emit: &mut dyn FnMut(Event)) {
-        self.auto_lock_with(recovery::app_folder().as_deref(), emit);
+    pub(super) fn auto_lock(&mut self, form: Option<Box<AutoForm>>, emit: &mut dyn FnMut(Event)) {
+        self.auto_lock_with(recovery::app_folder().as_deref(), form, emit);
     }
 
     /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file.
     ///
-    /// The save is the ordinary one: a file that another program changed is merged and written,
-    /// and the vault is dropped (what the merge told is the shell's to hold, see `Event::Merged`).
-    /// Only a save that really fails (a folder that cannot be written, a master key that another
-    /// program changed) keeps a copy; and only when not even that works does the vault stay open.
+    /// The form with changes, if there is one, is applied like a Save, or made into a draft entry
+    /// when it cannot be (see `draft`): what was typed is in the vault before the save, and so in
+    /// the file or, if the save fails, in the copy. The save is the ordinary one: a file that
+    /// another program changed is merged and written, and the vault is dropped (what the merge
+    /// told is the shell's to hold, see `Event::Merged`). Only a save that really fails (a folder
+    /// that cannot be written, a master key that another program changed) keeps a copy; and only
+    /// when not even that works does the vault stay open.
     pub(super) fn auto_lock_with(
         &mut self,
         fallback: Option<&std::path::Path>,
+        form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
+        if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
+            match open.apply_form(form.target.clone(), form.submit.clone()) {
+                Ok(_) => {
+                    open.wants_save = true;
+                    open.own_edits = true;
+                    emit(Event::AutoLockForm(None));
+                }
+                Err(rejection) => match open.make_draft(&form, &rejection) {
+                    Ok(draft) => emit(Event::AutoLockForm(Some(draft))),
+                    Err(why) => {
+                        // Not even a draft: nothing was changed, the form stays in the window,
+                        // and the vault stays open.
+                        emit(Event::CloseBlocked {
+                            intent: Intent::Lock,
+                            failure: SaveFailure {
+                                kind: FailureKind::Other,
+                                message: format!("What you typed could not be kept: {why}"),
+                                owed_only: false,
+                            },
+                        });
+                        return;
+                    }
+                },
+            }
+        }
         if let Some(open) = self.open.as_mut()
             && open.vault.is_dirty()
             && !open.save(emit)
@@ -636,6 +666,20 @@ impl Session {
         emit(Event::Locked);
         emit(Event::Closed(Intent::Lock));
         self.clear_clipboard_now(emit);
+    }
+
+    /// The answer to `Command::FindDraft`.
+    pub(super) fn find_draft(&self, draft: super::draft::Draft, emit: &mut dyn FnMut(Event)) {
+        let Some(open) = self.open.as_ref() else {
+            return;
+        };
+        let title = open
+            .vault
+            .reveal(draft.entry, &FieldRef::Title)
+            .ok()
+            .map(|t| t.expose().to_owned())
+            .filter(|_| !open.vault.is_in_recycle_bin(draft.entry).unwrap_or(true));
+        emit(Event::DraftFound { draft, title });
     }
 
     // ---- the form -----------------------------------------------------------------------
@@ -901,7 +945,7 @@ impl Open {
 
     // ---- seed ---------------------------------------------------------------------------
 
-    fn group_choices(&self) -> Vec<GroupChoice> {
+    pub(super) fn group_choices(&self) -> Vec<GroupChoice> {
         fn walk(node: &vault::GroupNode, depth: u32, out: &mut Vec<GroupChoice>) {
             out.push(GroupChoice {
                 id: node.id,
@@ -1095,7 +1139,7 @@ impl Open {
     /// (text, fields, attachment names, the group) before it changes anything, and files one
     /// history version for it: a refusal changes nothing, and nothing is half done. The files to
     /// attach are read first, here, so one that cannot be read refuses the save as well.
-    fn apply_form(
+    pub(super) fn apply_form(
         &mut self,
         target: FormTarget,
         submit: Submit,
@@ -1273,7 +1317,7 @@ impl Open {
 /// The name of the passkey's private key field: kept as it is, not shown in the form.
 const PASSKEY_FIELD: &str = "KPEX_PASSKEY_PRIVATE_KEY_PEM";
 
-fn read_file_limited(path: &Path, limit: u64) -> Result<vault::SecretBytes, String> {
+pub(super) fn read_file_limited(path: &Path, limit: u64) -> Result<vault::SecretBytes, String> {
     use std::io::Read;
     let cannot = |e: std::io::Error| format!("Cannot read {}: {e}", path.display());
     let file = std::fs::File::open(path).map_err(cannot)?;

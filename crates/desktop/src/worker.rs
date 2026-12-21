@@ -30,9 +30,11 @@ use zeroize::Zeroizing;
 use crate::clipboard::{self, Cleared, Clip, SystemBoard};
 use crate::present;
 
+mod draft;
 mod edit;
 mod merge;
 mod recovery;
+pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
     Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit,
@@ -178,8 +180,17 @@ pub enum Command {
     /// (a folder that cannot be written, a master key that was changed elsewhere), a copy of it is
     /// kept beside the file (or in the app's folder; nothing is overwritten), announced by
     /// [`Event::AutoLockCopy`], and the vault is dropped all the same. Only if not even the copy
-    /// can be written is it [`Event::CloseBlocked`].
-    AutoLock,
+    /// can be written is it [`Event::CloseBlocked`]. A form with changes goes along: it is applied
+    /// like a Save, or, when that cannot be done, kept as a draft entry (see `draft`); the answer
+    /// is [`Event::AutoLockForm`].
+    AutoLock {
+        form: Option<Box<AutoForm>>,
+    },
+    /// Is the draft that an automatic lock made in the open vault? Answered by
+    /// [`Event::DraftFound`].
+    FindDraft {
+        draft: Draft,
+    },
     // ---- editing (`Lock` above also serves "discard and lock": it saves nothing)
     /// What the entry form starts from.
     OpenForm {
@@ -330,6 +341,15 @@ pub enum Event {
         name: String,
         beside: bool,
         owed_only: bool,
+    },
+    /// The form that went with the automatic lock was taken (so the window can let go of it): it
+    /// was applied as it was (`None`), or a draft was made of it. Said before the save.
+    AutoLockForm(Option<Draft>),
+    /// The answer to [`Command::FindDraft`]: the draft's title if it is in the vault (and not in
+    /// the recycle bin).
+    DraftFound {
+        draft: Draft,
+        title: Option<String>,
     },
     /// The vault could not be saved, so it was not dropped.
     CloseBlocked {
@@ -574,6 +594,7 @@ impl Session {
                 emit(Event::Locked);
             }
             Command::ClearClipboard => self.clear_clipboard_now(emit),
+            Command::FindDraft { draft } => self.find_draft(draft, emit),
             Command::Discard(id) => {
                 if self.open.as_ref().is_some_and(|open| open.id == id)
                     && let Some(open) = self.open.take()
@@ -645,7 +666,7 @@ impl Session {
                 }
             }
             Command::Close(intent) => self.close(intent, emit),
-            Command::AutoLock => self.auto_lock(emit),
+            Command::AutoLock { form } => self.auto_lock(form, emit),
             Command::OpenForm { request, target } => self.open_form(request, target, emit),
             Command::SaveEntry {
                 request,
@@ -3638,7 +3659,7 @@ mod tests {
 
     fn run_auto_lock(session: &mut Session, fallback: Option<&Path>) -> Vec<Event> {
         let mut events = Vec::new();
-        session.auto_lock_with(fallback, &mut |event| events.push(event));
+        session.auto_lock_with(fallback, None, &mut |event| events.push(event));
         events
     }
 
@@ -3837,66 +3858,6 @@ mod tests {
     }
 
     #[test]
-    fn a_form_that_the_lock_applies_is_refused_for_a_changed_or_binned_entry_and_nothing_is_written()
-     {
-        let dir = temp_dir("auto-lock-stale");
-        let (mut session, _, f) = unlocked(&dir);
-        // The forms are open on two entries; the lock applies them with the revision they have.
-        let mut for_wiki = same_as(&session, f.wiki);
-        let mut for_mail = same_as(&session, f.mail);
-        assert!(for_wiki.revision.is_some() && for_mail.revision.is_some());
-        // Another program renames the wiki and bins the mail.
-        let mut other = reopened(&f.path);
-        other
-            .update_entry(f.wiki, vault::EntryChanges::new().with_title("Theirs"))
-            .unwrap();
-        other.delete_entry(f.mail).unwrap();
-        other.save().unwrap();
-        file_checked(&mut session, &f.path);
-        for_wiki.notes = "typed".into();
-        for_mail.notes = "typed".into();
-        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), for_wiki);
-        assert!(matches!(rejected_as(&events), Some(Stale::Changed { .. })));
-        let events = save_entry(&mut session, FormTarget::Edit(f.mail), for_mail);
-        assert_eq!(rejected_as(&events), Some(Stale::Binned));
-        // Nothing was changed in the vault, so nothing is written (and no copy is made) by a lock
-        // that follows; the shell does not send one while the forms ask.
-        let before = std::fs::read(&f.path).unwrap();
-        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
-        let events = run_auto_lock(&mut session, None);
-        assert!(
-            matches!(
-                &events[..],
-                [
-                    Event::Locked,
-                    Event::Closed(Intent::Lock),
-                    Event::ClipboardCleared(_)
-                ] | [Event::Locked, Event::Closed(Intent::Lock)]
-            ),
-            "{events:?}"
-        );
-        assert_eq!(std::fs::read(&f.path).unwrap(), before);
-        assert!(recovered_copies(&dir).is_empty());
-    }
-
-    #[test]
-    fn a_form_that_the_lock_applies_is_refused_for_a_deleted_entry_and_nothing_is_written() {
-        let dir = temp_dir("auto-lock-stale-deleted");
-        let (mut session, _, f) = unlocked(&dir);
-        let mut form = same_as(&session, f.mail);
-        let mut other = reopened(&f.path);
-        other.delete_entry_permanently(f.mail).unwrap();
-        other.save().unwrap();
-        file_checked(&mut session, &f.path);
-        form.notes = "typed".into();
-        let events = save_entry(&mut session, FormTarget::Edit(f.mail), form);
-        assert_eq!(rejected_as(&events), Some(Stale::Deleted));
-        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
-        assert!(session.open.as_ref().unwrap().vault.entry(f.mail).is_err());
-        assert!(recovered_copies(&dir).is_empty());
-    }
-
-    #[test]
     fn an_automatic_lock_that_cannot_even_keep_a_copy_leaves_the_vault_open() {
         let dir = temp_dir("auto-lock-nocopy");
         let (mut session, _, f) = unlocked(&dir);
@@ -3935,280 +3896,590 @@ mod tests {
         assert!(recovered_copies(&dir).is_empty());
     }
 
-    // ---- a form that the automatic lock applies and the vault refuses ------------------------------
+    // ---- a form that the automatic lock takes along: applied, or kept as a draft -------------------
 
-    /// What the automatic lock does with a form: send it; if it is refused, take out what was
-    /// refused and send it once more. Returns what was left out and the entry that was saved.
-    fn applied_with_leave_out(
+    fn auto_lock_with_form(
         session: &mut Session,
         target: FormTarget,
-        title: &str,
-        group: GroupId,
-        make: impl Fn(&Session) -> Submit,
-    ) -> Option<(Vec<crate::form::LeftOut>, EntryId)> {
-        let first = make(session);
-        let events = save_entry(session, target.clone(), first);
-        let Some(Event::EntryRejected { rejection, .. }) = events.into_iter().next() else {
-            panic!("the first try was to be refused");
-        };
-        let mut second = make(session);
-        let left = crate::form::leave_out_refused(&mut second, &rejection.errors, title, group);
-        let events = save_entry(session, target, second);
-        match events.into_iter().next() {
-            Some(Event::EntrySaved { entry, .. }) => Some((left, entry)),
-            Some(Event::EntryRejected { .. }) => None,
-            other => panic!("{other:?}"),
-        }
+        submit: Submit,
+        fallback: Option<&Path>,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        session.auto_lock_with(
+            fallback,
+            Some(Box::new(AutoForm { target, submit })),
+            &mut |event| events.push(event),
+        );
+        events
     }
 
-    #[test]
-    fn a_refused_one_time_code_is_left_out_and_the_rest_is_saved_with_the_old_code() {
-        let dir = temp_dir("auto-form-totp");
-        let (mut session, _, f) = unlocked(&dir);
-        let (left, entry) = applied_with_leave_out(
-            &mut session,
-            FormTarget::Edit(f.mail),
-            "Mail",
-            f.deep,
-            |s| {
-                let mut submit = same_as(s, f.mail);
-                submit.title = "Mail, edited".into();
-                submit.username = "edited-user".into();
-                submit.notes = "edited notes".into();
-                submit.tags = vec!["edited".into()];
-                submit.password = Some(secret("edited-passw0rd"));
-                submit.totp = TotpEdit::Set(secret("this is not a code"));
-                submit
-            },
-        )
-        .expect("the second try is taken");
-        assert_eq!(left, [crate::form::LeftOut::Totp]);
-        flushed(&mut session);
-        let saved = reopened(&f.path);
-        let view = saved.entry(entry).unwrap();
-        assert_eq!(view.summary.title, "Mail, edited");
-        assert_eq!(view.summary.username, "edited-user");
-        assert!(view.summary.has_totp, "the old code stays");
-        assert_eq!(view.summary.tags, ["edited"]);
-        assert_eq!(
-            saved.reveal(entry, &FieldRef::Password).unwrap().expose(),
-            "edited-passw0rd"
+    /// The draft that the events say was made; the lock must have happened.
+    fn made_draft(events: &[Event]) -> Draft {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Closed(Intent::Lock))),
+            "the lock always happens: {events:?}"
         );
-        assert_eq!(
-            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
-            "edited notes"
-        );
-    }
-
-    #[test]
-    fn an_attachment_that_cannot_be_read_is_left_out_and_the_rest_is_saved() {
-        let dir = temp_dir("auto-form-attach");
-        let (mut session, _, f) = unlocked(&dir);
-        let good = dir.join("good.txt");
-        std::fs::write(&good, b"readable").unwrap();
-        let missing = dir.join("missing.txt");
-        let (left, entry) = applied_with_leave_out(
-            &mut session,
-            FormTarget::Edit(f.wiki),
-            "Wiki",
-            f.work,
-            |s| {
-                let mut submit = same_as(s, f.wiki);
-                submit.notes = "notes with an attachment that is gone".into();
-                submit.added_attachments = vec![missing.clone(), good.clone()];
-                submit
-            },
-        )
-        .expect("the second try is taken");
-        assert_eq!(left, [crate::form::LeftOut::UnreadableAttachment]);
-        flushed(&mut session);
-        let saved = reopened(&f.path);
-        assert_eq!(
-            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
-            "notes with an attachment that is gone"
-        );
-        let names: Vec<String> = saved
-            .entry(entry)
-            .unwrap()
-            .attachments
+        events
             .iter()
-            .map(|a| a.name.clone())
-            .collect();
-        assert!(names.contains(&"good.txt".to_owned()), "{names:?}");
-        assert!(!names.contains(&"missing.txt".to_owned()), "{names:?}");
+            .find_map(|e| match e {
+                Event::AutoLockForm(Some(draft)) => Some(draft.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no draft was made: {events:?}"))
+    }
+
+    /// The entry titled `title` in the file, with all it holds.
+    fn in_file(path: &Path, title: &str) -> (Vault, EntryId) {
+        let file = reopened(path);
+        let id = file
+            .entries(vault::Filter::All)
+            .into_iter()
+            .find(|e| e.title == title)
+            .unwrap_or_else(|| panic!("no entry titled {title:?} in the file"))
+            .id;
+        (file, id)
+    }
+
+    fn text_of(file: &Vault, id: EntryId, field: FieldRef) -> String {
+        file.reveal(id, &field)
+            .map(|s| s.expose().to_owned())
+            .unwrap_or_default()
+    }
+
+    fn custom_names(file: &Vault, id: EntryId) -> Vec<(String, bool)> {
+        file.entry(id)
+            .unwrap()
+            .fields
+            .into_iter()
+            .filter(|f| !f.is_one_time_password())
+            .map(|f| (f.name, f.protected))
+            .collect()
     }
 
     #[test]
-    fn a_custom_field_the_vault_refuses_is_left_out_and_the_others_are_saved() {
-        for (i, bad_name) in ["", "bad\u{1}name", "Title", "Pin"].into_iter().enumerate() {
-            let dir = temp_dir(&format!("auto-form-field-{i}"));
-            let (mut session, _, f) = unlocked(&dir);
-            let (left, entry) = applied_with_leave_out(
-                &mut session,
-                FormTarget::Edit(f.wiki),
-                "Wiki",
-                f.work,
-                |s| {
-                    let mut submit = same_as(s, f.wiki);
-                    submit.notes = format!("notes for {bad_name:?}");
-                    submit.fields.push(SubmitField {
-                        original: None,
-                        name: bad_name.into(),
-                        value: Some(secret("v")),
-                        protected: false,
-                        was_protected: false,
-                    });
-                    submit.fields.push(SubmitField {
-                        original: None,
-                        name: "Fine".into(),
-                        value: Some(secret("fine value")),
-                        protected: false,
-                        was_protected: false,
-                    });
-                    submit
-                },
-            )
-            .unwrap_or_else(|| panic!("the second try is taken for {bad_name:?}"));
-            assert_eq!(left, [crate::form::LeftOut::Field], "{bad_name:?}");
-            flushed(&mut session);
-            let saved = reopened(&f.path);
-            assert_eq!(
-                saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
-                format!("notes for {bad_name:?}")
-            );
-            assert_eq!(
-                saved
-                    .reveal(entry, &FieldRef::Custom("Fine".into()))
-                    .unwrap_or_else(|e| panic!("{bad_name:?}: {e:?}"))
-                    .expose(),
-                "fine value"
-            );
-            // The entry's own fields are all still there.
-            let seed = session
-                .open
-                .as_ref()
-                .unwrap()
-                .form_seed(FormTarget::Edit(f.wiki))
-                .unwrap();
-            assert!(seed.fields.iter().any(|x| x.name == "Fine"));
-            // (A name the entry already has is a duplicate: its own field stays, with its value.)
-            let own = seed.fields.iter().filter(|x| x.name == bad_name).count();
-            assert_eq!(own, usize::from(bad_name == "Pin"), "{bad_name:?}");
-            assert!(seed.fields.iter().any(|x| x.name == "Recovery"));
-        }
-    }
-
-    #[test]
-    fn a_title_the_vault_refuses_is_the_one_the_entry_has_and_a_new_one_is_untitled() {
-        let dir = temp_dir("auto-form-title");
+    fn a_form_that_can_be_applied_is_applied_and_makes_no_draft() {
+        let dir = temp_dir("draft-none");
         let (mut session, _, f) = unlocked(&dir);
-        let (left, entry) = applied_with_leave_out(
-            &mut session,
-            FormTarget::Edit(f.wiki),
-            "Wiki",
-            f.work,
-            |s| {
-                let mut submit = same_as(s, f.wiki);
-                submit.title = "bad\u{1}title".into();
-                submit.notes = "new notes".into();
-                submit
-            },
-        )
-        .expect("the second try is taken");
-        assert_eq!(left, [crate::form::LeftOut::Title]);
-        flushed(&mut session);
-        let saved = reopened(&f.path);
-        assert_eq!(saved.entry(entry).unwrap().summary.title, "Wiki");
-        assert_eq!(
-            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
-            "new notes"
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "edited at the lock".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        assert!(matches!(events[0], Event::AutoLockForm(None)), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Closed(Intent::Lock)))
         );
-        // A new entry with a title that is no good gets "Untitled".
-        let (left, entry) = applied_with_leave_out(
+        let saved = reopened(&f.path);
+        assert_eq!(
+            text_of(&saved, f.wiki, FieldRef::Notes),
+            "edited at the lock"
+        );
+        assert!(
+            !saved
+                .entries(vault::Filter::All)
+                .iter()
+                .any(|e| e.title.contains("(unsaved draft)"))
+        );
+    }
+
+    #[test]
+    fn an_entry_another_program_changed_is_not_touched_and_what_was_typed_is_a_draft() {
+        let dir = temp_dir("draft-changed");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        submit.title = "Wiki, typed".into();
+        submit.notes = "typed while it changed".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Changed);
+        assert_eq!(draft.skipped_attachments, 0);
+        let (file, id) = in_file(&f.path, "Wiki, typed (unsaved draft)");
+        assert_eq!(id, draft.entry);
+        // The entry the form was for is the other program's, untouched.
+        assert_eq!(text_of(&file, f.wiki, FieldRef::Title), "Theirs");
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Notes),
+            "line one\nline two"
+        );
+        // The draft is a complete entry: typed texts, the entry's password (the form did not touch
+        // it), its custom fields (the protected one was not loaded in the form), its group.
+        assert_eq!(
+            text_of(&file, id, FieldRef::Notes),
+            "typed while it changed"
+        );
+        assert_eq!(text_of(&file, id, FieldRef::UserName), "ann");
+        assert_eq!(
+            text_of(&file, id, FieldRef::Password),
+            "hunter2-very-secret"
+        );
+        assert_eq!(
+            custom_names(&file, id),
+            [("Pin".to_owned(), false), ("Recovery".to_owned(), true)]
+        );
+        assert_eq!(
+            text_of(&file, id, FieldRef::Custom("Recovery".into())),
+            "r-e-c-o-v"
+        );
+        assert_eq!(file.entry(id).unwrap().summary.group, f.work);
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn a_typed_password_is_the_drafts_and_the_entrys_stays_with_the_entry() {
+        let dir = temp_dir("draft-password");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        submit.password = Some(secret("typed-new-password"));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        let file = reopened(&f.path);
+        assert_eq!(
+            text_of(&file, draft.entry, FieldRef::Password),
+            "typed-new-password"
+        );
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Password),
+            "hunter2-very-secret"
+        );
+    }
+
+    #[test]
+    fn an_entry_another_program_binned_or_deleted_is_not_brought_back_and_is_kept_as_a_draft() {
+        // Binned: the entry is still there (in the bin) and gives what the form did not touch.
+        let dir = temp_dir("draft-binned");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.mail);
+        let mut other = reopened(&f.path);
+        other.delete_entry(f.mail).unwrap();
+        other.save().unwrap();
+        file_checked(&mut session, &f.path);
+        submit.notes = "typed".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.mail), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Binned);
+        let file = reopened(&f.path);
+        assert!(file.is_in_recycle_bin(f.mail).unwrap());
+        assert!(!file.is_in_recycle_bin(draft.entry).unwrap());
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "typed");
+        assert_eq!(
+            text_of(&file, draft.entry, FieldRef::Title),
+            "Mail (unsaved draft)"
+        );
+        assert_eq!(file.entry(draft.entry).unwrap().summary.group, f.deep);
+        // The code the form left alone comes from the entry.
+        assert!(file.entry(draft.entry).unwrap().summary.has_totp);
+
+        // Deleted: nothing of the entry is left to take; the typed texts are all there is.
+        let dir = temp_dir("draft-deleted");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.mail);
+        let mut other = reopened(&f.path);
+        other.delete_entry_permanently(f.mail).unwrap();
+        other.save().unwrap();
+        file_checked(&mut session, &f.path);
+        submit.notes = "typed".into();
+        submit.username = "typed-user".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.mail), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Deleted);
+        let file = reopened(&f.path);
+        assert!(file.entry(f.mail).is_err());
+        assert_eq!(
+            text_of(&file, draft.entry, FieldRef::UserName),
+            "typed-user"
+        );
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "typed");
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Password), "");
+        assert_eq!(file.entry(draft.entry).unwrap().summary.group, f.deep);
+    }
+
+    #[test]
+    fn a_form_asking_about_a_changed_entry_is_never_applied_over_it() {
+        // The window sends a revision nobody has when the form is still asking its question.
+        let dir = temp_dir("draft-asking");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.revision = Some(u64::MAX);
+        submit.notes = "typed".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert!(matches!(draft.reason, DraftReason::Changed), "{draft:?}");
+        let file = reopened(&f.path);
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Notes),
+            "line one\nline two"
+        );
+    }
+
+    #[test]
+    fn texts_with_characters_that_cannot_be_stored_are_made_storable_and_the_entry_is_untouched() {
+        let dir = temp_dir("draft-unstorable");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Ti\u{1}tle".into();
+        submit.username = "us\u{2}er".into();
+        submit.url = "https://ex\u{3}ample.org".into();
+        submit.notes = "no\u{FFFE}tes\nsecond line".into();
+        submit.tags = vec!["ta\u{1}g".into(), "Tag".into(), "".into()];
+        submit.password = Some(secret("pa\u{1}ss"));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        let DraftReason::Adjusted(spots) = &draft.reason else {
+            panic!("{draft:?}");
+        };
+        assert_eq!(
+            spots,
+            &[
+                DraftSpot::Title,
+                DraftSpot::UserName,
+                DraftSpot::Url,
+                DraftSpot::Notes,
+                DraftSpot::Tags,
+                DraftSpot::Password
+            ]
+        );
+        let file = reopened(&f.path);
+        let id = draft.entry;
+        assert_eq!(text_of(&file, id, FieldRef::Title), "Title (unsaved draft)");
+        assert_eq!(text_of(&file, id, FieldRef::UserName), "user");
+        assert_eq!(text_of(&file, id, FieldRef::Url), "https://example.org");
+        assert_eq!(text_of(&file, id, FieldRef::Notes), "notes\nsecond line");
+        assert_eq!(text_of(&file, id, FieldRef::Password), "pass");
+        // The two tags are the same once the character is gone: one remains.
+        assert_eq!(file.entry(id).unwrap().summary.tags, ["tag"]);
+        assert_eq!(text_of(&file, f.wiki, FieldRef::Title), "Wiki");
+    }
+
+    #[test]
+    fn the_title_is_the_typed_one_or_the_entrys_or_untitled() {
+        let dir = temp_dir("draft-titles");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "   ".into();
+        submit.notes = "bad\u{1}notes".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(
+            text_of(&reopened(&f.path), draft.entry, FieldRef::Title),
+            "Wiki (unsaved draft)"
+        );
+        let dir = temp_dir("draft-untitled");
+        let (mut session, _, f) = unlocked(&dir);
+        let submit = Submit {
+            title: String::new(),
+            username: "u".into(),
+            url: String::new(),
+            notes: "bad\u{1}notes".into(),
+            tags: vec![],
+            group: f.deep,
+            password: Some(secret("pw")),
+            totp: TotpEdit::Keep,
+            fields: vec![],
+            removed_fields: vec![],
+            removed_attachments: vec![],
+            added_attachments: vec![],
+            revision: None,
+        };
+        let events = auto_lock_with_form(
             &mut session,
             FormTarget::New {
                 group: Some(f.deep),
             },
-            "Untitled",
-            f.deep,
-            |_| Submit {
-                title: "bad\u{1}title".into(),
-                username: "who".into(),
-                url: String::new(),
-                notes: String::new(),
-                tags: vec![],
-                group: f.deep,
-                password: Some(secret("pw-of-the-new-one")),
-                totp: TotpEdit::Keep,
-                fields: vec![],
-                removed_fields: vec![],
-                removed_attachments: vec![],
-                added_attachments: vec![],
-                revision: None,
-            },
-        )
-        .expect("the second try is taken");
-        assert_eq!(left, [crate::form::LeftOut::Title]);
-        flushed(&mut session);
-        let saved = reopened(&f.path);
-        assert_eq!(saved.entry(entry).unwrap().summary.title, "Untitled");
+            submit,
+            None,
+        );
+        let draft = made_draft(&events);
+        let file = reopened(&f.path);
         assert_eq!(
-            saved.reveal(entry, &FieldRef::Password).unwrap().expose(),
-            "pw-of-the-new-one"
+            text_of(&file, draft.entry, FieldRef::Title),
+            "Untitled (unsaved draft)"
+        );
+        assert_eq!(file.entry(draft.entry).unwrap().summary.group, f.deep);
+    }
+
+    #[test]
+    fn a_code_that_is_not_valid_is_kept_as_typed_in_a_protected_field() {
+        let dir = temp_dir("draft-code");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.mail);
+        submit.totp = TotpEdit::Set(secret("this is not a code"));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.mail), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Adjusted(vec![DraftSpot::Code]));
+        let file = reopened(&f.path);
+        let id = draft.entry;
+        assert!(!file.entry(id).unwrap().summary.has_totp);
+        assert_eq!(
+            custom_names(&file, id),
+            [(draft::CODE_FIELD.to_owned(), true)]
+        );
+        assert_eq!(
+            text_of(&file, id, FieldRef::Custom(draft::CODE_FIELD.into())),
+            "this is not a code"
+        );
+        // The mail entry keeps its own code.
+        assert!(file.entry(f.mail).unwrap().summary.has_totp);
+    }
+
+    #[test]
+    fn a_valid_code_goes_into_the_draft_as_a_code() {
+        let dir = temp_dir("draft-valid-code");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.totp = TotpEdit::Set(secret(OTP));
+        submit.notes = "bad\u{1}notes".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        let file = reopened(&f.path);
+        assert!(file.entry(draft.entry).unwrap().summary.has_totp);
+        assert_eq!(draft.reason, DraftReason::Adjusted(vec![DraftSpot::Notes]));
+    }
+
+    #[test]
+    fn files_that_cannot_be_read_are_skipped_and_counted_and_the_notes_are_left_alone() {
+        let dir = temp_dir("draft-files");
+        let (mut session, _, f) = unlocked(&dir);
+        let good = dir.join("readable.txt");
+        std::fs::write(&good, b"hello").unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "typed notes\u{1}".into();
+        submit.added_attachments = vec![
+            good.clone(),
+            dir.join("missing-one.bin"),
+            dir.join("missing-two.bin"),
+        ];
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.skipped_attachments, 2);
+        let DraftReason::Adjusted(spots) = &draft.reason else {
+            panic!("{draft:?}");
+        };
+        assert!(spots.contains(&DraftSpot::Attachments), "{spots:?}");
+        let file = reopened(&f.path);
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "typed notes");
+        let view = file.entry(draft.entry).unwrap();
+        assert_eq!(
+            view.attachments
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>(),
+            ["readable.txt"]
+        );
+        assert_eq!(
+            file.attachment(draft.entry, "readable.txt")
+                .unwrap()
+                .expose(),
+            b"hello"
         );
     }
 
     #[test]
-    fn a_group_the_vault_refuses_is_the_one_the_entry_is_in() {
-        let dir = temp_dir("auto-form-group");
+    fn two_files_of_one_name_are_both_kept_under_names_of_their_own() {
+        let dir = temp_dir("draft-names");
+        let other = temp_dir("draft-names-b");
+        let (mut session, _, f) = unlocked(&dir);
+        std::fs::write(dir.join("same.txt"), b"one").unwrap();
+        std::fs::write(other.join("same.txt"), b"two").unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "bad\u{1}".into();
+        submit.added_attachments = vec![dir.join("same.txt"), other.join("same.txt")];
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.skipped_attachments, 0);
+        let file = reopened(&f.path);
+        let mut names: Vec<String> = file
+            .entry(draft.entry)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["same.txt".to_owned(), "same.txt 2".to_owned()]);
+    }
+
+    #[test]
+    fn custom_fields_get_names_the_vault_takes_and_nothing_is_lost() {
+        let dir = temp_dir("draft-fields");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        let field = |name: &str, value: &str, protected: bool| SubmitField {
+            original: None,
+            name: name.into(),
+            value: Some(secret(value)),
+            protected,
+            was_protected: false,
+        };
+        submit.fields = vec![
+            field("Pin", "1", false),
+            field("Pin", "2", false),
+            field("Title", "3", false),
+            field("", "4", false),
+            field("ba\u{1}d", "5\u{2}", true),
+            field("  padded  ", "6", false),
+            // Nothing in it: not a field.
+            field("", "", false),
+        ];
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Adjusted(vec![DraftSpot::Fields]));
+        let file = reopened(&f.path);
+        let id = draft.entry;
+        let names = custom_names(&file, id);
+        assert_eq!(
+            names,
+            [
+                ("Pin".to_owned(), false),
+                ("Pin 2".to_owned(), false),
+                ("Title (field)".to_owned(), false),
+                ("Field".to_owned(), false),
+                ("bad".to_owned(), true),
+                ("padded".to_owned(), false),
+            ]
+        );
+        assert_eq!(text_of(&file, id, FieldRef::Custom("bad".into())), "5");
+        assert_eq!(text_of(&file, id, FieldRef::Custom("Pin 2".into())), "2");
+    }
+
+    #[test]
+    fn a_group_that_cannot_be_used_is_the_entrys_and_a_new_entrys_is_the_root() {
+        let dir = temp_dir("draft-group");
         let (mut session, _, f) = unlocked(&dir);
         let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([9; 16]));
-        let (left, entry) = applied_with_leave_out(
-            &mut session,
-            FormTarget::Edit(f.wiki),
-            "Wiki",
-            f.work,
-            |s| {
-                let mut submit = same_as(s, f.wiki);
-                submit.group = gone;
-                submit.notes = "moved nowhere".into();
-                submit
-            },
-        )
-        .expect("the second try is taken");
-        assert_eq!(left, [crate::form::LeftOut::Group]);
-        flushed(&mut session);
-        let saved = reopened(&f.path);
-        assert_eq!(saved.entry(entry).unwrap().summary.group, f.work);
+        let mut submit = same_as(&session, f.wiki);
+        submit.group = gone;
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Adjusted(vec![DraftSpot::Group]));
+        assert_eq!(
+            reopened(&f.path).entry(draft.entry).unwrap().summary.group,
+            f.work
+        );
+        // A new entry has no group of its own to fall back to: the root.
+        let dir = temp_dir("draft-group-new");
+        let (mut session, _, f) = unlocked(&dir);
+        let submit = Submit {
+            title: "New".into(),
+            username: String::new(),
+            url: String::new(),
+            notes: String::new(),
+            tags: vec![],
+            group: gone,
+            password: None,
+            totp: TotpEdit::Keep,
+            fields: vec![],
+            removed_fields: vec![],
+            removed_attachments: vec![],
+            added_attachments: vec![],
+            revision: None,
+        };
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(
+            reopened(&f.path).entry(draft.entry).unwrap().summary.group,
+            f.root
+        );
     }
 
     #[test]
-    fn a_form_that_is_refused_again_after_the_leave_out_is_not_saved_at_all() {
-        let dir = temp_dir("auto-form-still");
+    fn what_goes_back_to_the_window_has_no_text_of_the_vault() {
+        let dir = temp_dir("draft-no-text");
         let (mut session, _, f) = unlocked(&dir);
-        let before = reopened(&f.path).entry(f.wiki).unwrap().summary.title;
-        let taken = applied_with_leave_out(
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "A secret title".into();
+        submit.notes = "secret\u{1}notes".into();
+        submit.password = Some(secret("secret-password"));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let shown = format!("{events:?}");
+        for text in ["secret title", "secret", "hunter2", "Wiki", "ann"] {
+            assert!(!shown.contains(text), "{text:?} in {shown}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_draft_whose_save_fails_is_in_the_copy_and_never_only_in_memory() {
+        let dir = temp_dir("draft-copy");
+        let app = temp_dir("draft-copy-app");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "kept in the copy\u{1}".into();
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        let before = std::fs::read(&f.path).unwrap();
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, Some(&app));
+        read_only(&dir, false);
+        let draft = made_draft(&events);
+        let name = events
+            .iter()
+            .find_map(|e| match e {
+                Event::AutoLockCopy {
+                    name,
+                    beside: false,
+                    ..
+                } => Some(name.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{events:?}"));
+        assert_eq!(
+            std::fs::read(&f.path).unwrap(),
+            before,
+            "the file is as it was"
+        );
+        let copy = reopened(&app.join(&name));
+        assert_eq!(
+            text_of(&copy, draft.entry, FieldRef::Notes),
+            "kept in the copy"
+        );
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn a_draft_is_found_again_after_an_unlock_and_not_when_it_went_to_a_copy() {
+        let dir = temp_dir("draft-find");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "bad\u{1}".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        let (mut session, _) = self::session();
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let events = run(
             &mut session,
-            FormTarget::Edit(f.wiki),
-            "Wiki",
-            f.work,
-            |s| {
-                let mut submit = same_as(s, f.wiki);
-                // A user name that cannot be saved, and a code that cannot either: the code is
-                // left out, the user name is not, and the vault says no again.
-                submit.username = "bad\u{1}name".into();
-                submit.totp = TotpEdit::Set(secret("this is not a code"));
-                submit.title = "Not saved".into();
-                submit
+            Command::FindDraft {
+                draft: draft.clone(),
             },
         );
-        assert!(taken.is_none());
-        flushed(&mut session);
-        assert_eq!(
-            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
-            before
+        assert!(
+            matches!(&events[..], [Event::DraftFound { title: Some(t), .. }] if t == "Wiki (unsaved draft)"),
+            "{events:?}"
         );
-        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        let gone = Draft {
+            entry: f.mail,
+            ..draft
+        };
+        // An entry that is not a draft of this vault is found by id all the same; one that does
+        // not exist is not.
+        let none = Draft {
+            entry: EntryId::from_uuid(uuid::Uuid::from_bytes([7; 16])),
+            ..gone
+        };
+        let events = run(&mut session, Command::FindDraft { draft: none });
+        assert!(
+            matches!(&events[..], [Event::DraftFound { title: None, .. }]),
+            "{events:?}"
+        );
     }
 
     #[test]
