@@ -1,9 +1,132 @@
-import { Spinner } from "std-widgets.slint";
+import { ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, Field, Icon, IconBtn, LinkText } from "components.slint";
+import { Brand, Btn, Column, Field, Icon, IconBtn, LinkText } from "components.slint";
 import { RecentItem } from "types.slint";
 
-/// Screen 2: one database, one password field.
+/// One database of the recent list.
+component RecentRow inherits Rectangle {
+    in property <RecentItem> item;
+    callback clicked;
+    /// The row got the keyboard focus (so that the list can scroll it into view).
+    callback focused;
+    property <bool> has-focus: key-focus.has-focus;
+    changed has-focus => {
+        if (root.has-focus) {
+            root.focused();
+        }
+    }
+    height: 52px;
+    border-radius: Theme.radius;
+    border-width: key-focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    background: root.item.current ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: button;
+    accessible-label: root.item.name + ", " + root.item.folder + ", " + root.item.when + (root.item.current ? ", selected" : "");
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Icon {
+            source: @image-url("icons/database.svg");
+            size: 18px;
+            tint: root.item.current ? Theme.accent : Theme.text-2;
+            y: (parent.height - self.height) / 2;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            Text {
+                text: root.item.name;
+                color: Theme.text;
+                font-size: Theme.text-body;
+                font-weight: root.item.current ? 500 : 400;
+                overflow: elide;
+            }
+
+            Text {
+                text: root.item.folder + " · " + root.item.when;
+                color: Theme.text-2;
+                font-size: Theme.text-small;
+                overflow: elide;
+            }
+        }
+
+        if root.item.current: Icon {
+            source: @image-url("icons/check.svg");
+            size: 16px;
+            tint: Theme.accent;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    key-focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (!event.repeat && (event.text == " " || event.text == "\n")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.item.current ? MouseCursor.default : MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The list of recent databases: three rows and a half in view, scrolling for more, and the row
+/// that has the keyboard focus is scrolled into view.
+component RecentList inherits Rectangle {
+    in property <[RecentItem]> items;
+    in property <bool> enabled: true;
+    /// A row that is not the current database was chosen.
+    callback pick(index: int);
+    /// Where the list is scrolled to (a length of 0 or less).
+    callback scrolled(offset: length);
+    // Three rows are shown at once, and the half of a fourth when there are more, to show that
+    // the list scrolls; a short window shows fewer.
+    min-height: 52px;
+    preferred-height: min(root.items.length, 3) * 52px + (root.items.length > 3 ? 26px : 0px);
+
+    function show-row(index: int) {
+        if (index * 52px < -list.content-y) {
+            list.content-y = -index * 52px;
+        } else if ((index + 1) * 52px > -list.content-y + list.visible-height) {
+            list.content-y = list.visible-height - (index + 1) * 52px;
+        }
+    }
+    property <length> offset: list.content-y;
+    changed offset => {
+        root.scrolled(root.offset);
+    }
+
+    list := ScrollView {
+        enabled: root.enabled;
+        VerticalLayout {
+            for recent[i] in root.items: RecentRow {
+                item: recent;
+                focused => {
+                    root.show-row(i);
+                }
+                clicked => {
+                    if (!recent.current && root.enabled) {
+                        root.pick(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Screen 2: one database, one password field; the other databases below.
 export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
@@ -13,10 +136,13 @@ export component UnlockView inherits Rectangle {
     in property <string> error;
     /// The file needs a more expensive key derivation than allowed; offer to go on anyway.
     in property <bool> kdf-prompt;
+    /// The databases opened before, when there is another one to switch to; else empty.
     in property <[RecentItem]> recents;
     /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
-    in-out property <bool> others-open: false;
+    /// Changed by the owner when the screen is for another database now: the typed text goes, and
+    /// the field is hidden again.
+    in property <int> reset-ticket;
     in-out property <bool> reveal: false;
 
     callback unlock(password: string, allow-kdf: bool);
@@ -24,12 +150,24 @@ export component UnlockView inherits Rectangle {
     callback add-key-file;
     callback remove-key-file;
     callback choose-another;
+    callback create-database;
     callback pick-recent(index: int);
     /// How many characters are typed in the password field (for the self-test; never the text).
     callback typed-changed(length: int);
+    /// Whether the password is shown (for the self-test).
+    callback reveal-changed(shown: bool);
+    /// Where the list of databases is scrolled to (for the self-test).
+    callback list-scrolled(offset: length);
     property <int> typed: pw.text.character-count;
     changed typed => {
         root.typed-changed(root.typed);
+    }
+    changed reveal => {
+        root.reveal-changed(root.reveal);
+    }
+    changed reset-ticket => {
+        pw.text = "";
+        root.reveal = false;
     }
 
     changed focus-ticket => {
@@ -39,6 +177,7 @@ export component UnlockView inherits Rectangle {
     init => {
         pw.focus();
         root.typed-changed(root.typed);
+        root.reveal-changed(root.reveal);
     }
 
     function submit(allow-kdf: bool) {
@@ -49,222 +188,235 @@ export component UnlockView inherits Rectangle {
 
     background: Theme.surface;
 
-    VerticalLayout {
-        alignment: center;
-        HorizontalLayout {
-            alignment: center;
-            VerticalLayout {
-                width: 300px;
-                spacing: 0px;
-                HorizontalLayout {
-                    alignment: center;
+    Column {
+        space-top: 24px;
+        space-bottom: 20px;
+        Brand { }
+
+        Rectangle {
+            height: 18px;
+        }
+
+        // The database this screen opens: its name first, then where it is and when it changed.
+        Rectangle {
+            height: 76px;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.radius-large;
+            background: Theme.side;
+            accessible-role: groupbox;
+            accessible-label: root.file-name + ", " + root.where-line;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 14px;
+                Rectangle {
+                    width: 44px;
                     Rectangle {
-                        width: 48px;
-                        height: 48px;
-                        border-radius: 12px;
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 11px;
                         background: Theme.neutral;
                         Icon {
-                            source: @image-url("icons/lock.svg");
-                            size: 24px;
+                            source: @image-url("icons/database.svg");
+                            size: 22px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
                         }
                     }
                 }
 
-                Rectangle {
-                    height: 12px;
-                }
-
-                Text {
-                    text: root.file-name;
-                    font-size: Theme.text-title;
-                    font-weight: 500;
-                    color: Theme.text;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-
-                Text {
-                    text: root.where-line;
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-
-                Rectangle {
-                    height: 18px;
-                }
-
-                pw := Field {
-                    password: !root.reveal;
-                    placeholder: "Master password";
-                    enabled: !root.busy;
-                    invalid: root.error != "";
-                    right-inset: 30px;
-                    label: "Master password";
-                    accepted => {
-                        root.submit(false);
-                    }
-                    IconBtn {
-                        x: parent.width - self.width - 4px;
-                        y: (parent.height - self.height) / 2;
-                        source: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
-                        label: root.reveal ? "Hide the password" : "Show the password";
-                        enabled: !root.busy;
-                        clicked => {
-                            root.reveal = !root.reveal;
-                        }
-                    }
-                }
-
-                if root.error != "": Text {
-                    text: root.error;
-                    color: Theme.danger;
-                    font-size: Theme.text-small;
-                    wrap: word-wrap;
-                    accessible-role: text;
-                }
-
-                Rectangle {
-                    height: 8px;
-                }
-
-                if root.kdf-prompt: Btn {
-                    text: "Open anyway";
-                    enabled: !root.busy;
-                    clicked => {
-                        root.submit(true);
-                    }
-                }
-                if root.kdf-prompt: Rectangle {
-                    height: 8px;
-                }
-
-                if !root.busy: Btn {
-                    text: "Unlock";
-                    primary: true;
-                    clicked => {
-                        root.submit(false);
-                    }
-                }
-                if root.busy: HorizontalLayout {
-                    spacing: 8px;
+                VerticalLayout {
                     alignment: center;
-                    height: 34px;
-                    Spinner {
-                        indeterminate: true;
-                        width: 20px;
-                        height: 20px;
-                        y: 7px;
+                    spacing: 2px;
+                    Text {
+                        text: root.file-name;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
                     }
 
                     Text {
-                        text: "Unlocking…";
+                        text: root.where-line;
+                        font-size: Theme.text-secondary;
                         color: Theme.text-2;
-                        vertical-alignment: center;
-                    }
-
-                    Btn {
-                        text: "Cancel";
-                        clicked => {
-                            root.cancel();
-                        }
+                        overflow: elide;
                     }
                 }
+            }
+        }
 
-                Rectangle {
-                    height: 16px;
+        Rectangle {
+            height: 18px;
+        }
+
+        pw := Field {
+            large: true;
+            password: !root.reveal;
+            placeholder: "Master password";
+            enabled: !root.busy;
+            invalid: root.error != "";
+            right-inset: 36px;
+            label: "Master password";
+            accepted => {
+                root.submit(false);
+            }
+            IconBtn {
+                x: parent.width - self.width - 8px;
+                y: (parent.height - self.height) / 2;
+                source: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                label: root.reveal ? "Hide the password" : "Show the password";
+                enabled: !root.busy;
+                tab-stop: true;
+                clicked => {
+                    root.reveal = !root.reveal;
                 }
+            }
+        }
 
-                HorizontalLayout {
-                    alignment: space-between;
-                    if root.key-file-name == "": LinkText {
-                        text: "Add key file";
-                        icon: @image-url("icons/key.svg");
-                        enabled: !root.busy;
-                        clicked => {
-                            root.add-key-file();
-                        }
-                    }
-                    if root.key-file-name != "": LinkText {
-                        text: "Key file: " + root.key-file-name + "  ✕";
-                        icon: @image-url("icons/key.svg");
-                        enabled: !root.busy;
-                        clicked => {
-                            root.remove-key-file();
-                        }
-                    }
-                    LinkText {
-                        text: "Open another database";
-                        icon: @image-url("icons/chevron-down.svg");
-                        enabled: !root.busy;
-                        clicked => {
-                            root.others-open = !root.others-open;
-                        }
-                    }
+        if root.error != "": Text {
+            text: root.error;
+            color: Theme.danger;
+            font-size: Theme.text-secondary;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+
+        Rectangle {
+            height: 12px;
+        }
+
+        if root.kdf-prompt: Btn {
+            large: true;
+            text: "Open anyway";
+            enabled: !root.busy;
+            clicked => {
+                root.submit(true);
+            }
+        }
+        if root.kdf-prompt: Rectangle {
+            height: 8px;
+        }
+
+        if !root.busy: Btn {
+            large: true;
+            text: "Unlock";
+            primary: true;
+            clicked => {
+                root.submit(false);
+            }
+        }
+        if root.busy: HorizontalLayout {
+            spacing: 12px;
+            height: Theme.control-large;
+            Spinner {
+                indeterminate: true;
+                width: 24px;
+                height: 24px;
+                y: (parent.height - self.height) / 2;
+            }
+
+            Text {
+                text: "Unlocking…";
+                color: Theme.text-2;
+                font-size: Theme.text-body;
+                vertical-alignment: center;
+            }
+
+            Btn {
+                large: true;
+                text: "Cancel";
+                clicked => {
+                    root.cancel();
                 }
+            }
+        }
 
-                if root.others-open: Rectangle {
-                    border-width: 1px;
-                    border-color: Theme.line;
-                    border-radius: Theme.radius;
-                    background: Theme.side;
-                    VerticalLayout {
-                        padding: 4px;
-                        for recent[i] in root.recents: Rectangle {
-                            height: 40px;
-                            border-radius: Theme.radius-small;
-                            background: item-touch.has-hover ? Theme.hover : transparent;
-                            accessible-role: button;
-                            accessible-label: recent.name;
-                            VerticalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                alignment: center;
-                                Text {
-                                    text: recent.name;
-                                    color: Theme.text;
-                                    font-size: Theme.text-normal;
-                                    overflow: elide;
-                                }
+        Rectangle {
+            height: 10px;
+        }
 
-                                Text {
-                                    text: recent.folder;
-                                    color: Theme.text-3;
-                                    font-size: Theme.text-small;
-                                    overflow: elide;
-                                }
-                            }
+        HorizontalLayout {
+            alignment: start;
+            if root.key-file-name == "": LinkText {
+                text: "Add key file";
+                icon: @image-url("icons/key.svg");
+                font-size: Theme.text-secondary;
+                icon-size: 16px;
+                enabled: !root.busy;
+                clicked => {
+                    root.add-key-file();
+                }
+            }
+            if root.key-file-name != "": LinkText {
+                text: "Key file: " + root.key-file-name;
+                suffix: " · remove";
+                max-text-width: Theme.column-width;
+                icon: @image-url("icons/key.svg");
+                font-size: Theme.text-secondary;
+                icon-size: 16px;
+                enabled: !root.busy;
+                clicked => {
+                    root.remove-key-file();
+                }
+            }
+        }
 
-                            item-touch := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => {
-                                    root.pick-recent(i);
-                                }
-                            }
-                        }
-                        Rectangle {
-                            height: 32px;
-                            border-radius: Theme.radius-small;
-                            background: more-touch.has-hover ? Theme.hover : transparent;
-                            accessible-role: button;
-                            accessible-label: "Choose another file";
-                            Text {
-                                x: 8px;
-                                text: "Choose another file…";
-                                color: Theme.text-2;
-                                font-size: Theme.text-normal;
-                                vertical-alignment: center;
-                            }
+        Rectangle {
+            height: 14px;
+        }
 
-                            more-touch := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => {
-                                    root.choose-another();
-                                }
-                            }
-                        }
-                    }
+        if root.recents.length > 0: VerticalLayout {
+            spacing: 6px;
+            Rectangle {
+                height: 1px;
+                background: Theme.line;
+            }
+
+            Text {
+                text: "Recent databases";
+                color: Theme.text-2;
+                font-size: Theme.text-small;
+                font-weight: 500;
+            }
+
+            RecentList {
+                items: root.recents;
+                enabled: !root.busy;
+                pick(index) => {
+                    root.pick-recent(index);
+                }
+                scrolled(offset) => {
+                    root.list-scrolled(offset);
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 12px;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Btn {
+                large: true;
+                shrinkable: true;
+                text: "Open another file…";
+                enabled: !root.busy;
+                clicked => {
+                    root.choose-another();
+                }
+            }
+
+            Btn {
+                large: true;
+                shrinkable: true;
+                text: "Create a database";
+                enabled: !root.busy;
+                clicked => {
+                    root.create-database();
                 }
             }
         }

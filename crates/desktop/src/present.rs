@@ -191,12 +191,17 @@ fn shorten_start(text: &str, max: usize) -> String {
     }
 }
 
+/// Where a file is, for people: the cloud service it is in, else its folder.
+pub fn place_label(path: &Path, home: Option<&Path>) -> String {
+    storage_provider(path)
+        .map(str::to_owned)
+        .unwrap_or_else(|| folder_label(path, home))
+}
+
 /// The line under the file name on the unlock screen: "Dropbox · changed 2 hours ago", or the
 /// folder when it is not in a cloud folder; just the folder when the file's time is unknown.
 pub fn where_line(path: &Path, home: Option<&Path>, modified: Option<i64>, now: i64) -> String {
-    let place = storage_provider(path)
-        .map(str::to_owned)
-        .unwrap_or_else(|| folder_label(path, home));
+    let place = place_label(path, home);
     match modified {
         Some(then) => format!("{place} · changed {}", relative_time(now, then)),
         None => place,
@@ -300,6 +305,23 @@ mod tests {
         assert_eq!(p("/home/a/OneDrive/Work.kdbx"), Some("OneDrive"));
         assert_eq!(p("/Users/a/Documents/Work.kdbx"), None);
         assert_eq!(p("/Users/a/dropbox-backups-old/Work.kdbx"), None);
+    }
+
+    #[test]
+    fn a_place_is_the_cloud_service_or_the_folder() {
+        let home = Path::new("/Users/a");
+        assert_eq!(
+            place_label(Path::new("/Users/a/Dropbox/Work.kdbx"), Some(home)),
+            "Dropbox"
+        );
+        assert_eq!(
+            place_label(Path::new("/Users/a/Documents/Work.kdbx"), Some(home)),
+            "~/Documents"
+        );
+        assert_eq!(
+            place_label(Path::new("/mnt/usb/Work.kdbx"), Some(home)),
+            "/mnt/usb"
+        );
     }
 
     #[test]
