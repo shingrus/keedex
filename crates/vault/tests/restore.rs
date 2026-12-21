@@ -325,5 +325,9 @@ fn keepassxc_sees_restored_items_where_they_belong() {
         &Credentials::password(PASSWORD),
     )
     .unwrap();
-    assert_eq!(again.entries(Filter::All).len(), 2, "the bin is outside All");
+    assert_eq!(
+        again.entries(Filter::All).len(),
+        2,
+        "the bin is outside All"
+    );
 }
