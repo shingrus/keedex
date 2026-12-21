@@ -426,7 +426,7 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
     // The file had been changed by somebody else: say what was taken over from it, also when the
     // save failed after that (the merge stays in memory).
     if let Some(merge) = vault.last_merge().filter(|merge| !merge.is_empty()) {
-        note(&merge_line(merge));
+        note(&merge_line(merge, result.is_ok()));
     }
     match result.map_err(write_failure)? {
         SaveOutcome::SavedWithoutBackup => warn(
@@ -444,8 +444,10 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
 /// file on disk; 1 entry differed and the version that lost was put in the history (the history
 /// limit applies to it from now on): <id>`. Ids only, nothing secret. Further lines say that the
 /// key derivation or cipher settings of the file were taken over, and how many times of the file
-/// were in the future and were not trusted.
-fn merge_line(merge: &MergeSummary) -> String {
+/// were in the future and were not trusted. The versions of the vault's own that the file lacked
+/// are said apart from the conflicts the line already names, and the line says whether the save
+/// that followed wrote them (`saved`).
+fn merge_line(merge: &MergeSummary, saved: bool) -> String {
     let changes = merge.changes();
     let mut line = String::new();
     if changes > 0 || !merge.conflicts.is_empty() {
@@ -471,13 +473,24 @@ fn merge_line(merge: &MergeSummary) -> String {
             "keedex: the key derivation or cipher settings of the file on disk were changed by another program and are kept\n",
         );
     }
-    if merge.owed_versions > 0 {
-        line.push_str(&format!(
-            "keedex: {} version{} of your own that the file on disk lacked {} put in the history and saved\n",
-            merge.owed_versions,
-            if merge.owed_versions == 1 { "" } else { "s" },
-            if merge.owed_versions == 1 { "was" } else { "were" },
-        ));
+    // the versions of the entries named as conflicts are told about in the conflict line
+    let owed = merge.owed_versions.saturating_sub(merge.owed_in_conflicts);
+    if owed > 0 {
+        let (noun, verb) = if owed == 1 {
+            ("version", "was")
+        } else {
+            ("versions", "were")
+        };
+        if saved {
+            line.push_str(&format!(
+                "keedex: {owed} {noun} of your own that the file on disk lacked {verb} put in the history and saved\n"
+            ));
+        } else {
+            line.push_str(&format!(
+                "keedex: {owed} {noun} of your own that the file on disk lacked {verb} put in the history, but the save failed: {} not in the file\n",
+                if owed == 1 { "it is" } else { "they are" }
+            ));
+        }
     }
     if merge.implausible_times > 0 {
         line.push_str(&format!(
@@ -1547,16 +1560,48 @@ mod tests {
     #[test]
     fn the_merge_line_says_when_versions_of_ours_were_filed_and_saved() {
         let mut merge = MergeSummary::default();
-        assert_eq!(merge_line(&merge), "");
+        assert_eq!(merge_line(&merge, true), "");
         merge.owed_versions = 1;
         assert_eq!(
-            merge_line(&merge),
+            merge_line(&merge, true),
             "keedex: 1 version of your own that the file on disk lacked was put in the history and saved\n"
         );
         merge.owed_versions = 3;
         assert_eq!(
-            merge_line(&merge),
+            merge_line(&merge, true),
             "keedex: 3 versions of your own that the file on disk lacked were put in the history and saved\n"
+        );
+    }
+
+    #[test]
+    fn the_merge_line_does_not_say_saved_when_the_save_failed() {
+        let mut merge = MergeSummary::default();
+        merge.owed_versions = 1;
+        assert_eq!(
+            merge_line(&merge, false),
+            "keedex: 1 version of your own that the file on disk lacked was put in the history, but the save failed: it is not in the file\n"
+        );
+        merge.owed_versions = 2;
+        assert_eq!(
+            merge_line(&merge, false),
+            "keedex: 2 versions of your own that the file on disk lacked were put in the history, but the save failed: they are not in the file\n"
+        );
+    }
+
+    #[test]
+    fn the_merge_line_counts_only_the_owed_versions_the_conflict_line_does_not_cover() {
+        let mut merge = MergeSummary::default();
+        merge.conflicts = vec![vault::EntryId::from_uuid(uuid::Uuid::from_u128(1))];
+        merge.owed_versions = 1;
+        merge.owed_in_conflicts = 1;
+        let line = merge_line(&merge, true);
+        assert!(line.contains("1 entry differed"), "{line}");
+        assert!(!line.contains("of your own"), "{line}");
+        merge.owed_versions = 3;
+        let line = merge_line(&merge, true);
+        assert!(
+            line.contains("2 versions of your own that the file on disk lacked were put in the history and saved"),
+            "{line}"
         );
     }
 

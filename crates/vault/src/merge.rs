@@ -61,10 +61,11 @@
 //!   instance a stale device with at least as many later edits of the entry as the limit allows
 //!   versions trims it when it saves). **A shell is told:** [`MergeSummary::owed_versions`] is
 //!   the number of such versions after a merge and [`Vault::has_versions_owed_to_the_file`]
-//!   says it at any time; the shell should save at once and must not offer to discard. If a
-//!   save finds the version written by another digest than the one the vault had (the writer
-//!   changed it in a way that does not show), and the entry's history in the file has as many
-//!   versions as the vault's, it is no longer owed: nothing was dropped. Every other
+//!   says it at any time; the shell should save at once and must not offer to discard. A save
+//!   that verifies has written every version that memory holds, so the entry's history in the
+//!   re-read file has as many versions as the vault's, and every owed version is settled by it
+//!   (the count condition is true for every verified save); the test of the version's digest is
+//!   the exception path (a history of another length), not a guard the count condition needs. Every other
 //!   difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a
@@ -228,6 +229,10 @@ pub struct MergeSummary {
     /// quitting without the save loses those versions (see [`Vault::has_versions_owed_to_the_file`]).
     /// Counted in [`MergeSummary::is_empty`]. Not a change that is counted.
     pub owed_versions: usize,
+    /// How many of the `owed_versions` are versions of entries that are in `conflicts`: a shell
+    /// that names the conflicts already tells about them, and reports only the difference
+    /// (`owed_versions - owed_in_conflicts`) as versions of its own that were filed besides.
+    pub owed_in_conflicts: usize,
     /// The key derivation, the cipher or the compression of the file on disk were not what the
     /// vault had, and the vault now has the file's (see the module documentation). Another
     /// program changed them; a weaker setting is kept too. Not a change that is counted.
@@ -253,8 +258,10 @@ impl MergeSummary {
             + self.settings_changed
     }
 
-    /// Whether the file had nothing that the vault did not have (its bytes differed, its content
-    /// did not).
+    /// Whether the merge found nothing to tell: no change counted, no conflict, no time that was
+    /// not trusted, no version of the vault's own owed to the file and no setting of the key
+    /// derivation or cipher taken over (the file's bytes differed, its content did not, and the
+    /// vault has nothing that the file lacks). Warnings are not counted.
     pub fn is_empty(&self) -> bool {
         self.changes() == 0
             && self.conflicts.is_empty()
@@ -334,6 +341,7 @@ impl fmt::Debug for MergeSummary {
             .field("protection_adopted", &self.protection_adopted)
             .field("implausible_times", &self.implausible_times)
             .field("owed_versions", &self.owed_versions)
+            .field("owed_in_conflicts", &self.owed_in_conflicts)
             .field("warnings", &self.warnings)
             .finish()
     }
@@ -491,6 +499,8 @@ impl Vault {
         self.save.fingerprint = Some(Fingerprint::of(current));
         self.save.base = crate::save::BaseDigests::of(&disk);
         summary.owed_versions = owed.count_in(self.db());
+        let conflicts: Vec<_> = summary.conflicts.iter().map(|id| id.to_kdbx()).collect();
+        summary.owed_in_conflicts = owed.count_in_entries(self.db(), &conflicts);
         self.save.owed = owed;
         self.save.ours = false;
         self.save.file_credentials = Some(resolved);

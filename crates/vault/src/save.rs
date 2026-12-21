@@ -455,6 +455,23 @@ impl Owed {
     /// How many owed versions the history of `db` (the vault's database) still holds: the ones
     /// that an ordinary edit trimmed are not owed any more.
     pub(crate) fn count_in(&self, db: &kdbx::Database) -> usize {
+        self.count_where(db, |_| true)
+    }
+
+    /// How many of them are of the entries `among`.
+    pub(crate) fn count_in_entries(
+        &self,
+        db: &kdbx::Database,
+        among: &[kdbx::db::EntryId],
+    ) -> usize {
+        self.count_where(db, |id| among.contains(id))
+    }
+
+    fn count_where(
+        &self,
+        db: &kdbx::Database,
+        wanted: impl Fn(&kdbx::db::EntryId) -> bool,
+    ) -> usize {
         if self.0.is_empty() {
             return 0;
         }
@@ -462,6 +479,7 @@ impl Owed {
         let ours = db.entry_versions(&ids);
         self.0
             .iter()
+            .filter(|(id, _)| wanted(id))
             .map(|(id, digests)| {
                 ours.get(id).map_or(0, |ours| {
                     digests
@@ -473,11 +491,15 @@ impl Owed {
             .sum()
     }
 
-    /// The owed versions that a save settled: those that `file` (the saved bytes as they were
-    /// read back) holds, as the current version or in a history, **and** those it does not hold
-    /// by digest when the file's history of the entry has as many versions as `memory`'s (the
-    /// writer changed the version in some way that does not show in its digest, but nothing was
-    /// dropped: keeping it owed would make the vault dirty after every later merge).
+    /// The owed versions that a save settled. **A save that verifies has written every version
+    /// that memory holds** (the bytes are read back and compared with what was serialised), so
+    /// the count condition (the file's history of the entry has as many versions as `memory`'s)
+    /// is true for every verified save: every owed version is settled, however it shows in the
+    /// file. The digest test (the file holds the version as the current one or in a history) is
+    /// the exception path, for a history that is not the same length: it settles what the file
+    /// has and keeps the rest owed. It is not a guard that the count condition needs; it only
+    /// stops a version from staying owed when the writer changed it in a way that does not show
+    /// in its digest (the vault would be dirty after every later merge).
     pub(crate) fn settled_by(&self, file: &kdbx::Database, memory: &kdbx::Database) -> Self {
         if self.0.is_empty() {
             return Self::default();

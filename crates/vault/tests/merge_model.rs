@@ -2295,6 +2295,9 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
         Err(e) => run.fail("snapshot", &e),
     };
     note_seen(&mut seen, &snapshot(&run, &writers[0]));
+    // what each writer held when it last synced with the file (the start, a merge or a save):
+    // the entries that differ from it are the ones the writer changed since its base
+    let mut synced = [snapshot(&run, &writers[0]), snapshot(&run, &writers[1])];
 
     let next_t = |parity: i64, used: &mut BTreeSet<i64>, last_t: &mut i64| {
         let mut t = *last_t + 1;
@@ -2326,6 +2329,17 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
             }
             note_seen(&mut seen, &snapshot(&run, &writers[w]));
             let before = snapshot(&run, &writers[w]);
+            let changed_by_the_writer: BTreeSet<String> = before
+                .entries
+                .iter()
+                .filter(|(uid, entry)| {
+                    synced[w]
+                        .entries
+                        .get(*uid)
+                        .is_none_or(|old| old.content != entry.content)
+                })
+                .map(|(uid, _)| uid.clone())
+                .collect();
             last_t += 1;
             kdbx::set_test_clock(Some(last_t));
             let action = rng.below(3);
@@ -2353,6 +2367,10 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
             }
             let after = snapshot(&run, &writers[w]);
             note_seen(&mut seen, &after);
+            synced[w] = after.clone();
+            // at a limit of 0 only the loser of an ordinary reload is exempt: the entries that the
+            // writer changed since its base are checked as well as the reported conflicts
+            conflicts.extend(changed_by_the_writer);
             if merged || action == 2 {
                 check_nothing_lost(
                     &run,
