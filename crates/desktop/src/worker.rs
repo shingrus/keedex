@@ -293,9 +293,11 @@ pub enum Event {
     /// The vault was saved if it had to be, and dropped.
     Closed(Intent),
     /// An automatic lock could not save, and kept the unsaved changes in a copy of its own: the
-    /// file's name. The vault is dropped right after (`Locked`, `Closed`).
+    /// file's name, and whether it is beside the database (and not in the app's own folder). The
+    /// vault is dropped right after (`Locked`, `Closed`).
     CopyKept {
         name: String,
+        beside: bool,
     },
     /// The vault could not be saved, so it was not dropped.
     CloseBlocked {
@@ -3074,10 +3076,10 @@ mod tests {
         assert!(!session.is_open());
     }
 
-    // ---- the automatic lock asks the worker for what Cmd+L asks: `Close(Lock)` ------------------
+    // ---- Cmd+L (`Close(Lock)`) saves or stays open; the automatic lock (`AutoLock`) keeps a copy ----
 
     #[test]
-    fn an_automatic_lock_saves_what_is_unsaved_then_locks_and_clears_our_text_off_the_clipboard() {
+    fn a_manual_lock_saves_what_is_unsaved_then_locks_and_clears_our_text_off_the_clipboard() {
         let dir = temp_dir("auto-lock-saves");
         let (mut session, board, f) = unlocked(&dir);
         run(
@@ -3119,7 +3121,7 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_lock_over_a_file_changed_on_disk_keeps_the_vault_and_overwrites_nothing() {
+    fn a_manual_lock_over_a_file_changed_on_disk_keeps_the_vault_and_overwrites_nothing() {
         let dir = temp_dir("auto-lock-changed");
         let (mut session, board, f) = unlocked(&dir);
         run(
@@ -3212,7 +3214,7 @@ mod tests {
             [
                 Event::Save(SaveEvent::Saving),
                 Event::Save(SaveEvent::Failed(failure)),
-                Event::CopyKept { name },
+                Event::CopyKept { name, beside: true },
                 Event::Locked,
                 Event::Closed(Intent::Lock),
                 Event::ClipboardCleared(Cleared::Yes),
@@ -3232,6 +3234,50 @@ mod tests {
         // It is what the next unlock announces.
         let found = recovery::find(&f.path, Some(&app));
         assert!(found.iter().any(|r| r.name == name && r.beside));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cannot_go_beside_the_file_goes_to_the_app_folder_and_says_so() {
+        let dir = temp_dir("auto-lock-copy-far");
+        let app = temp_dir("auto-lock-copy-far-app");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Kept far away".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            // Running as a user for whom a read-only folder is no obstacle.
+            read_only(&dir, false);
+            return;
+        }
+        let events = run_auto_lock(&mut session, Some(&app));
+        read_only(&dir, false);
+        let name = match &events[..] {
+            [
+                Event::Save(SaveEvent::Saving),
+                Event::Save(SaveEvent::Failed(_)),
+                Event::CopyKept {
+                    name,
+                    beside: false,
+                },
+                Event::Locked,
+                Event::Closed(Intent::Lock),
+                ..,
+            ] => name.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(recovered_copies(&dir).is_empty(), "nothing beside the file");
+        assert_eq!(
+            reopened(&app.join(&name))
+                .entry(f.wiki)
+                .unwrap()
+                .summary
+                .title,
+            "Kept far away"
+        );
+        let found = recovery::find(&f.path, Some(&app));
+        assert!(found.iter().any(|r| r.name == name && !r.beside));
     }
 
     #[test]
@@ -3291,6 +3337,281 @@ mod tests {
             "nothing overwritten"
         );
         assert!(recovered_copies(&dir).is_empty());
+    }
+
+    // ---- a form that the automatic lock applies and the vault refuses ------------------------------
+
+    /// What the automatic lock does with a form: send it; if it is refused, take out what was
+    /// refused and send it once more. Returns what was left out and the entry that was saved.
+    fn applied_with_leave_out(
+        session: &mut Session,
+        target: FormTarget,
+        title: &str,
+        group: GroupId,
+        make: impl Fn(&Session) -> Submit,
+    ) -> Option<(Vec<crate::form::LeftOut>, EntryId)> {
+        let first = make(session);
+        let events = save_entry(session, target.clone(), first);
+        let Some(Event::EntryRejected { rejection, .. }) = events.into_iter().next() else {
+            panic!("the first try was to be refused");
+        };
+        let mut second = make(session);
+        let left = crate::form::leave_out_refused(&mut second, &rejection.errors, title, group);
+        let events = save_entry(session, target, second);
+        match events.into_iter().next() {
+            Some(Event::EntrySaved { entry, .. }) => Some((left, entry)),
+            Some(Event::EntryRejected { .. }) => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_refused_one_time_code_is_left_out_and_the_rest_is_saved_with_the_old_code() {
+        let dir = temp_dir("auto-form-totp");
+        let (mut session, _, f) = unlocked(&dir);
+        let (left, entry) = applied_with_leave_out(
+            &mut session,
+            FormTarget::Edit(f.mail),
+            "Mail",
+            f.deep,
+            |s| {
+                let mut submit = same_as(s, f.mail);
+                submit.title = "Mail, edited".into();
+                submit.username = "edited-user".into();
+                submit.notes = "edited notes".into();
+                submit.tags = vec!["edited".into()];
+                submit.password = Some(secret("edited-passw0rd"));
+                submit.totp = TotpEdit::Set(secret("this is not a code"));
+                submit
+            },
+        )
+        .expect("the second try is taken");
+        assert_eq!(left, [crate::form::LeftOut::Totp]);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        let view = saved.entry(entry).unwrap();
+        assert_eq!(view.summary.title, "Mail, edited");
+        assert_eq!(view.summary.username, "edited-user");
+        assert!(view.summary.has_totp, "the old code stays");
+        assert_eq!(view.summary.tags, ["edited"]);
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Password).unwrap().expose(),
+            "edited-passw0rd"
+        );
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
+            "edited notes"
+        );
+    }
+
+    #[test]
+    fn an_attachment_that_cannot_be_read_is_left_out_and_the_rest_is_saved() {
+        let dir = temp_dir("auto-form-attach");
+        let (mut session, _, f) = unlocked(&dir);
+        let good = dir.join("good.txt");
+        std::fs::write(&good, b"readable").unwrap();
+        let missing = dir.join("missing.txt");
+        let (left, entry) = applied_with_leave_out(
+            &mut session,
+            FormTarget::Edit(f.wiki),
+            "Wiki",
+            f.work,
+            |s| {
+                let mut submit = same_as(s, f.wiki);
+                submit.notes = "notes with an attachment that is gone".into();
+                submit.added_attachments = vec![missing.clone(), good.clone()];
+                submit
+            },
+        )
+        .expect("the second try is taken");
+        assert_eq!(left, [crate::form::LeftOut::UnreadableAttachment]);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
+            "notes with an attachment that is gone"
+        );
+        let names: Vec<String> = saved
+            .entry(entry)
+            .unwrap()
+            .attachments
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        assert!(names.contains(&"good.txt".to_owned()), "{names:?}");
+        assert!(!names.contains(&"missing.txt".to_owned()), "{names:?}");
+    }
+
+    #[test]
+    fn a_custom_field_the_vault_refuses_is_left_out_and_the_others_are_saved() {
+        for (i, bad_name) in ["", "bad\u{1}name", "Title", "Pin"].into_iter().enumerate() {
+            let dir = temp_dir(&format!("auto-form-field-{i}"));
+            let (mut session, _, f) = unlocked(&dir);
+            let (left, entry) = applied_with_leave_out(
+                &mut session,
+                FormTarget::Edit(f.wiki),
+                "Wiki",
+                f.work,
+                |s| {
+                    let mut submit = same_as(s, f.wiki);
+                    submit.notes = format!("notes for {bad_name:?}");
+                    submit.fields.push(SubmitField {
+                        original: None,
+                        name: bad_name.into(),
+                        value: Some(secret("v")),
+                        protected: false,
+                        was_protected: false,
+                    });
+                    submit.fields.push(SubmitField {
+                        original: None,
+                        name: "Fine".into(),
+                        value: Some(secret("fine value")),
+                        protected: false,
+                        was_protected: false,
+                    });
+                    submit
+                },
+            )
+            .unwrap_or_else(|| panic!("the second try is taken for {bad_name:?}"));
+            assert_eq!(left, [crate::form::LeftOut::Field], "{bad_name:?}");
+            flushed(&mut session);
+            let saved = reopened(&f.path);
+            assert_eq!(
+                saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
+                format!("notes for {bad_name:?}")
+            );
+            assert_eq!(
+                saved
+                    .reveal(entry, &FieldRef::Custom("Fine".into()))
+                    .unwrap_or_else(|e| panic!("{bad_name:?}: {e:?}"))
+                    .expose(),
+                "fine value"
+            );
+            // The entry's own fields are all still there.
+            let seed = session
+                .open
+                .as_ref()
+                .unwrap()
+                .form_seed(FormTarget::Edit(f.wiki))
+                .unwrap();
+            assert!(seed.fields.iter().any(|x| x.name == "Fine"));
+            // (A name the entry already has is a duplicate: its own field stays, with its value.)
+            let own = seed.fields.iter().filter(|x| x.name == bad_name).count();
+            assert_eq!(own, usize::from(bad_name == "Pin"), "{bad_name:?}");
+            assert!(seed.fields.iter().any(|x| x.name == "Recovery"));
+        }
+    }
+
+    #[test]
+    fn a_title_the_vault_refuses_is_the_one_the_entry_has_and_a_new_one_is_untitled() {
+        let dir = temp_dir("auto-form-title");
+        let (mut session, _, f) = unlocked(&dir);
+        let (left, entry) = applied_with_leave_out(
+            &mut session,
+            FormTarget::Edit(f.wiki),
+            "Wiki",
+            f.work,
+            |s| {
+                let mut submit = same_as(s, f.wiki);
+                submit.title = "bad\u{1}title".into();
+                submit.notes = "new notes".into();
+                submit
+            },
+        )
+        .expect("the second try is taken");
+        assert_eq!(left, [crate::form::LeftOut::Title]);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(entry).unwrap().summary.title, "Wiki");
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Notes).unwrap().expose(),
+            "new notes"
+        );
+        // A new entry with a title that is no good gets "Untitled".
+        let (left, entry) = applied_with_leave_out(
+            &mut session,
+            FormTarget::New {
+                group: Some(f.deep),
+            },
+            "Untitled",
+            f.deep,
+            |_| Submit {
+                title: "bad\u{1}title".into(),
+                username: "who".into(),
+                url: String::new(),
+                notes: String::new(),
+                tags: vec![],
+                group: f.deep,
+                password: Some(secret("pw-of-the-new-one")),
+                totp: TotpEdit::Keep,
+                fields: vec![],
+                removed_fields: vec![],
+                removed_attachments: vec![],
+                added_attachments: vec![],
+            },
+        )
+        .expect("the second try is taken");
+        assert_eq!(left, [crate::form::LeftOut::Title]);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(entry).unwrap().summary.title, "Untitled");
+        assert_eq!(
+            saved.reveal(entry, &FieldRef::Password).unwrap().expose(),
+            "pw-of-the-new-one"
+        );
+    }
+
+    #[test]
+    fn a_group_the_vault_refuses_is_the_one_the_entry_is_in() {
+        let dir = temp_dir("auto-form-group");
+        let (mut session, _, f) = unlocked(&dir);
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([9; 16]));
+        let (left, entry) = applied_with_leave_out(
+            &mut session,
+            FormTarget::Edit(f.wiki),
+            "Wiki",
+            f.work,
+            |s| {
+                let mut submit = same_as(s, f.wiki);
+                submit.group = gone;
+                submit.notes = "moved nowhere".into();
+                submit
+            },
+        )
+        .expect("the second try is taken");
+        assert_eq!(left, [crate::form::LeftOut::Group]);
+        flushed(&mut session);
+        let saved = reopened(&f.path);
+        assert_eq!(saved.entry(entry).unwrap().summary.group, f.work);
+    }
+
+    #[test]
+    fn a_form_that_is_refused_again_after_the_leave_out_is_not_saved_at_all() {
+        let dir = temp_dir("auto-form-still");
+        let (mut session, _, f) = unlocked(&dir);
+        let before = reopened(&f.path).entry(f.wiki).unwrap().summary.title;
+        let taken = applied_with_leave_out(
+            &mut session,
+            FormTarget::Edit(f.wiki),
+            "Wiki",
+            f.work,
+            |s| {
+                let mut submit = same_as(s, f.wiki);
+                // A user name that cannot be saved, and a code that cannot either: the code is
+                // left out, the user name is not, and the vault says no again.
+                submit.username = "bad\u{1}name".into();
+                submit.totp = TotpEdit::Set(secret("this is not a code"));
+                submit.title = "Not saved".into();
+                submit
+            },
+        );
+        assert!(taken.is_none());
+        flushed(&mut session);
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            before
+        );
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
     }
 
     #[test]

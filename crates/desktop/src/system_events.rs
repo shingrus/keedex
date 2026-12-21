@@ -17,8 +17,10 @@
 //!
 //! Notifications can still be missed (a program that was busy, a name the system changes). So the
 //! shell also asks [`session_state`] on every tick of the idle clock: the session's own
-//! description (`CGSessionCopyCurrentDictionary`) says whether the screen is locked now and
-//! whether this session is the one on the console.
+//! description (`CGSessionCopyCurrentDictionary`) says whether the screen is locked now. (Only
+//! that: whether the session is on the console is not asked, since the same words for it say
+//! "not on the console" for an ssh login too. A user switch is the workspace's resign-active
+//! notice above.)
 //!
 //! The observers stay for as long as the process runs. The callback is called on the main thread,
 //! and is to do no more than hand the event over (the shell posts it to the event loop). Other
@@ -56,8 +58,7 @@ pub fn watch_with(names: Names, on_event: impl Fn(Reason) + Send + Sync + 'stati
 #[cfg(not(target_os = "macos"))]
 pub fn watch_with(_names: Names, _on_event: impl Fn(Reason) + Send + Sync + 'static) {}
 
-/// Whether the session is locked, or not the one on the console, right now: the reason to lock,
-/// if there is one.
+/// Whether the screen of the session is locked right now: the reason to lock, if there is one.
 pub fn session_state() -> Option<Reason> {
     // A self-test is deaf to the real session (it may well be locked while a test runs): it has
     // the state that it says.
@@ -214,9 +215,6 @@ mod mac {
         if flag("CGSSessionScreenIsLocked") == Some(true) {
             return Some(Reason::ScreenLocked);
         }
-        if flag("kCGSSessionOnConsoleKey") == Some(false) {
-            return Some(Reason::UserSwitched);
-        }
         None
     }
 
@@ -274,16 +272,34 @@ pub fn post_for_test(what: Posted, names: Names) {
 #[cfg(all(feature = "selftest", not(target_os = "macos")))]
 pub fn post_for_test(_what: Posted, _names: Names) {}
 
+/// A window self-test is timed (the idle lock, the waits): macOS slows the timers of a program
+/// whose window is covered by others (App Nap), and a step then takes tens of seconds. This asks
+/// it not to, for as long as the process lives.
+#[cfg(all(feature = "selftest", target_os = "macos"))]
+pub fn stay_awake_for_selftest() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo};
+    let reason = objc2_foundation::NSString::from_str("a window self-test is timed");
+    let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+        NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+        &reason,
+    );
+    // The activity ends with the process.
+    std::mem::forget(token);
+}
+
+#[cfg(all(feature = "selftest", not(target_os = "macos")))]
+pub fn stay_awake_for_selftest() {}
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     #[test]
     fn the_session_can_be_asked_without_harm() {
         // Whatever the answer is (a test may well run on a locked screen), asking works and the
-        // answer is one of the reasons that a session can give.
+        // answer is the one reason that a session can give.
         use crate::autolock::Reason;
         assert!(matches!(
             super::session_state(),
-            None | Some(Reason::ScreenLocked | Reason::UserSwitched)
+            None | Some(Reason::ScreenLocked)
         ));
     }
 }

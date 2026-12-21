@@ -13,11 +13,124 @@ use vault::{Credentials, Filter, NewEntry, NewGroup, Vault};
 
 const PASSWORD: &str = "selftest-password";
 
+/// A folder that only this run uses: its name is new every time (not only the process id, which a
+/// killed run can leave behind), nothing of an earlier run is in it, and it is removed when the
+/// test ends, also when it fails, also when a scenario left a part of it read-only.
+struct TestDir(std::path::PathBuf);
+
+impl TestDir {
+    fn new(kind: &str) -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static COUNTER: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        let path = std::env::temp_dir().join(format!(
+            "keedex-desktop-{kind}-{}-{nanos:08x}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        assert!(!path.exists(), "{path:?} is not new");
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+}
+
+impl std::ops::Deref for TestDir {
+    type Target = std::path::Path;
+    fn deref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl AsRef<std::path::Path> for TestDir {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        make_writable(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Let every folder under `dir` (and `dir`) be written and read again, so that it can be removed.
+fn make_writable(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                make_writable(&entry.path());
+            }
+        }
+    }
+}
+
+/// Run the app to its end, its messages going to a file in `dir` as they come (so that a run
+/// that seems stuck can be read while it is), and return how it ended and what it said.
+fn run_app(command: &mut Command, dir: &std::path::Path) -> (std::process::ExitStatus, String) {
+    let file = dir.join("app-stderr.log");
+    let out = std::fs::File::create(&file).unwrap();
+    let status = command
+        .stdout(std::process::Stdio::null())
+        .stderr(out)
+        .status()
+        .expect("the app starts");
+    (status, std::fs::read_to_string(&file).unwrap_or_default())
+}
+
+/// The window self-tests of every checkout on this machine take turns: they use the one display and
+/// the one clipboard, and a second run at the same time (another worktree, another session) makes
+/// the first one fail in ways that look like bugs. The lock is a file in the temporary folder, and
+/// is let go when the test ends or the process dies.
+struct GuiTurn(std::fs::File);
+
+impl GuiTurn {
+    fn wait() -> Self {
+        let path = std::env::temp_dir().join("keedex-desktop-gui-selftest.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .expect("the turn file can be opened");
+        if file.try_lock().is_err() {
+            eprintln!("selftest: another run's window self-tests are going: waiting for its turn");
+            file.lock().expect("the turn can be waited for");
+        }
+        Self(file)
+    }
+}
+
+impl Drop for GuiTurn {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+/// What a run of a window self-test shares with the rest of the machine, said at the end of a
+/// failure: they use the one clipboard and the one display, and they are timed.
+fn crowded_note(log: &str) -> String {
+    if log.contains("selftest: note:") {
+        "see the 'selftest: note:' lines above: the machine was not quiet, and the failing checks \
+         are timed or use the shared clipboard"
+            .to_owned()
+    } else {
+        "the machine looked quiet".to_owned()
+    }
+}
+
 #[test]
 #[ignore = "needs a display"]
 fn the_window_passes_its_own_selftest() {
-    let dir = std::env::temp_dir().join(format!("keedex-desktop-selftest-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("selftest");
     let path = dir.join("selftest.kdbx");
 
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Selftest").unwrap();
@@ -38,19 +151,21 @@ fn the_window_passes_its_own_selftest() {
     }
     vault.save_as(&path).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "1")
         .env("KEEDEX_PASSWORD", PASSWORD)
         // The self-test writes the list of recent databases: into a folder of its own.
-        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"))
-        .output()
-        .expect("the app starts");
-    let log = String::from_utf8_lossy(&output.stderr);
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    let (status, log) = run_app(&mut command, &dir);
     eprintln!("{log}");
-    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
     assert!(log.contains("selftest: PASSED"), "{log}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The automatic lock in the real window: idle time from the settings file, a key press that
@@ -59,8 +174,8 @@ fn the_window_passes_its_own_selftest() {
 #[test]
 #[ignore = "needs a display; overwrites the system clipboard"]
 fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
-    let dir = std::env::temp_dir().join(format!("keedex-desktop-autolock-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("autolock");
     std::fs::create_dir_all(dir.join("config")).unwrap();
     // The setting is read from the settings file; the self-test then makes it a few seconds.
     std::fs::write(
@@ -93,10 +208,13 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
         command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
     }
-    let output = command.output().expect("the app starts");
-    let log = String::from_utf8_lossy(&output.stderr);
+    let (status, log) = run_app(&mut command, &dir);
     eprintln!("{log}");
-    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
     assert!(log.contains("selftest: PASSED"), "{log}");
 
     // What is in the file: the other program's entries are there, and so are the entries of the
@@ -110,8 +228,11 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     assert!(has("Applied by the lock") && has("Idle with a form"));
     assert!(!all.iter().any(|e| e.title.contains("(blocked)")));
     assert!(!all.iter().any(|e| e.title.contains("(kept)")));
-    assert!(!has("Refused one") && !has("Half typed"));
-    assert_eq!(all.len(), 12 + 4);
+    assert!(!has("Refused twice") && !has("Half typed"));
+    // The form with the code that was refused was saved without the code.
+    assert!(has("Refused one"));
+    assert!(all.iter().any(|e| e.title == "Refused one" && !e.has_totp));
+    assert_eq!(all.len(), 12 + 5);
     // The copy that the first blocked lock kept has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -129,7 +250,6 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
             .iter()
             .any(|e| e.title == "Mailbox 1 (kept)")
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The settings sheet in the real window: the keyboard, a choice that is applied and written to
@@ -138,8 +258,8 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
 #[test]
 #[ignore = "needs a display"]
 fn the_settings_sheet_changes_the_idle_time_and_writes_the_file() {
-    let dir = std::env::temp_dir().join(format!("keedex-desktop-settings-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("settings");
     std::fs::create_dir_all(dir.join("config")).unwrap();
     // A time that is none of the choices: shown as "Custom (20 minutes)".
     std::fs::write(
@@ -169,10 +289,13 @@ fn the_settings_sheet_changes_the_idle_time_and_writes_the_file() {
     if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
         command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
     }
-    let output = command.output().expect("the app starts");
-    let log = String::from_utf8_lossy(&output.stderr);
+    let (status, log) = run_app(&mut command, &dir);
     eprintln!("{log}");
-    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
     assert!(log.contains("selftest: PASSED"), "{log}");
     let file = dir.join("config").join("settings.txt");
     // (the scenario left a folder there to make a write fail, and removed it again)
@@ -180,7 +303,6 @@ fn the_settings_sheet_changes_the_idle_time_and_writes_the_file() {
         !file.is_dir(),
         "the folder that blocked the file was removed"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
@@ -190,12 +312,11 @@ const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassx
 #[test]
 #[ignore = "needs a display"]
 fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
+    let _turn = GuiTurn::wait();
     use std::io::Write;
     use std::process::Stdio;
 
-    let dir = std::env::temp_dir().join(format!("keedex-desktop-edit-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("edit");
     let path = dir.join("edit.kdbx");
 
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Edit").unwrap();
@@ -215,22 +336,19 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     }
     vault.save_as(&path).unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "edit")
         .env("KEEDEX_PASSWORD", PASSWORD)
-        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"))
-        .output()
-        .expect("the app starts");
-    let log = String::from_utf8_lossy(&output.stderr);
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    let (status, log) = run_app(&mut command, &dir);
     eprintln!("{log}");
-    // The scenario puts the folder back, whatever happened.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
-    }
-    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
     assert!(log.contains("selftest: PASSED"), "{log}");
 
     // ---- the file, read by a fresh vault
@@ -377,7 +495,6 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
             "KEEDEX_REQUIRE_KEEPASSXC=1, but {KEEPASSXC_CLI} is not installed"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The types on the macOS general pasteboard, and whether it holds a string: asked through a
@@ -402,12 +519,12 @@ fn pasteboard_has_text() -> bool {
 #[test]
 #[ignore = "needs a display; overwrites the system clipboard"]
 fn a_quit_signal_takes_the_copied_password_off_the_clipboard() {
+    let _turn = GuiTurn::wait();
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    let dir = std::env::temp_dir().join(format!("keedex-desktop-signal-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = TestDir::new("signal");
     let path = dir.join("signal.kdbx");
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Signal").unwrap();
     let root = vault.groups().root.id;
@@ -455,5 +572,4 @@ fn a_quit_signal_takes_the_copied_password_off_the_clipboard() {
             "signal {signal} left the password on the pasteboard"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

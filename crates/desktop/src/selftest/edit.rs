@@ -29,7 +29,7 @@ impl Runner {
     }
 
     pub(super) async fn saw(&self, limit: Duration, wanted: fn(&Observed) -> bool) -> bool {
-        self.observed(limit, |o| wanted(o).then_some(()))
+        self.observed_must(limit, |o| wanted(o).then_some(()))
             .await
             .is_some()
     }

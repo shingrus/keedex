@@ -9,8 +9,11 @@
 //! - A question that is up is answered "Cancel", the settings sheet is closed, a form that has
 //!   been asked for is given up, and a form without changes is closed.
 //! - A form with changes is applied first, through the same `SaveEntry` as its Save button (one
-//!   history version), and the lock follows. If the vault refuses the form it is dropped, and the
-//!   unlock screen says so, with the entry's title, in a second line.
+//!   history version), and the lock follows. If the vault refuses the form it is sent once more
+//!   without what was refused (a file that cannot be read, a code that is not valid, a field
+//!   without a name, a title or group that cannot be used), and the unlock screen says in a
+//!   second line what was left out, by kind. If the vault refuses that too, the form is dropped,
+//!   and the line says so, with the entry's title.
 //! - A form whose save is already on its way is waited for; its secrets are masked and our text
 //!   taken off the clipboard meanwhile (once).
 //! - If the changes cannot be saved (the save failed, or the file was changed by another program)
@@ -20,6 +23,9 @@
 //!   open: the banner says what is wrong, the secrets are taken off the screen (reveals, the
 //!   entry view, our clipboard text) and the lock is tried again one idle interval later, unless
 //!   the person comes back first. A retry never touches a question, a form or the sheet.
+//! - A quit that is asked for while the lock is on its way is done when the lock has answered
+//!   (locked: the window closes; blocked: the usual way out, which asks). The entry view, the
+//!   selection and the reveals are emptied the moment the lock is sent.
 //! - A sleep or a screen lock that comes while an unlock is running is remembered and applied as
 //!   soon as the database is open.
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
@@ -134,11 +140,11 @@ impl App {
             Step::Wait => {}
             Step::Lock => {
                 self.clear_for_auto_lock(ui, &plan, false);
-                self.auto_start_lock(reason);
+                self.auto_start_lock(ui, reason);
             }
             Step::CloseFormThenLock => {
                 self.clear_for_auto_lock(ui, &plan, true);
-                self.auto_start_lock(reason);
+                self.auto_start_lock(ui, reason);
             }
             Step::ApplyFormThenLock => {
                 self.clear_for_auto_lock(ui, &plan, false);
@@ -150,16 +156,16 @@ impl App {
         }
     }
 
-    fn auto_start_lock(&self, reason: Reason) {
+    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason) {
         self.auto_closing.set(Some(reason));
+        // No entry stays on view while the worker saves (which may take a while, or hang).
+        self.auto_empty_entry_view(ui);
         self.begin_auto_close();
     }
 
-    /// The worker could not drop the vault: not even a copy of what is unsaved could be kept (see
-    /// the module docs).
-    pub(super) fn auto_lock_blocked(&self, ui: &MainWindow, reason: Reason) {
-        // Nothing of an entry stays in the window. What is left on view: the lists (titles of
-        // entries, groups, tags, the search text) and the banner that says what is wrong.
+    /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
+    /// What is left on view: the lists (titles of entries, groups, tags, the search text).
+    fn auto_empty_entry_view(&self, ui: &MainWindow) {
         self.set_selected(None);
         self.panel.borrow_mut().nothing_shown();
         self.reveal_timer.stop();
@@ -167,6 +173,13 @@ impl App {
         ui.set_current_row(-1);
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());
+    }
+
+    /// The worker could not drop the vault: not even a copy of what is unsaved could be kept (see
+    /// the module docs).
+    pub(super) fn auto_lock_blocked(&self, ui: &MainWindow, reason: Reason) {
+        // What is left on view: the lists and the banner that says what is wrong.
+        self.auto_empty_entry_view(ui);
         self.worker.send(Command::ClearClipboard);
         self.auto.borrow_mut().blocked(clock(), reason);
         self.observe(Observed::AutoLockBlocked);
@@ -187,8 +200,10 @@ impl App {
         self.auto_closing.set(None);
         self.auto_apply.set(None);
         self.auto_masked.set(false);
+        self.quit_after_auto.set(false);
         *self.auto_kept.borrow_mut() = None;
         *self.auto_dropped.borrow_mut() = None;
+        *self.auto_left_out.borrow_mut() = None;
         self.auto_timer.stop();
     }
 

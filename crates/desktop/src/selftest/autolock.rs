@@ -21,6 +21,10 @@ const TEST_NAMES: Names = Names {
 };
 
 const IDLE: Duration = Duration::from_secs(4);
+/// The longest to wait for an automatic lock (or the answer that it cannot happen) after the idle
+/// time: the worker saves, and a save derives the key again, twice when a copy is made. The wait
+/// ends when the lock comes; this is only how long the self-test is patient.
+const LOCKED_BY: Duration = Duration::from_secs(4 + 20);
 const SLEEP_NOTE: &str = "Locked when the computer went to sleep";
 const SCREEN_NOTE: &str = "Locked when the screen was locked";
 const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
@@ -31,17 +35,28 @@ impl Runner {
     /// Wait for the screen to lock; the time it took.
     async fn locks_within(&self, limit: Duration) -> Option<Duration> {
         let started = Instant::now();
-        self.observed(limit, |o| matches!(o, Observed::Locked).then_some(()))
+        self.observed_must(limit, |o| matches!(o, Observed::Locked).then_some(()))
             .await?;
         Some(started.elapsed())
     }
 
     async fn cleared_the_clipboard(&self) -> bool {
-        self.observed(Duration::from_secs(3), |o| {
-            matches!(o, Observed::ClipboardCleared(Cleared::Yes)).then_some(())
-        })
-        .await
-        .is_some()
+        let cleared = self
+            .observed(Duration::from_secs(3), |o| {
+                matches!(o, Observed::ClipboardCleared(Cleared::Yes)).then_some(())
+            })
+            .await
+            .is_some();
+        if !cleared {
+            // Said plainly: the app leaves a clipboard alone that holds something else, so a
+            // program that copied something in between shows up here and not as a bug.
+            let other = self.seen.borrow().iter().find_map(|o| match o {
+                Observed::ClipboardCleared(c) => Some(*c),
+                _ => None,
+            });
+            eprintln!("selftest: the clipboard was not cleared by us; the app saw: {other:?}");
+        }
+        cleared
     }
 
     /// Unlock and wait for the list.
@@ -218,13 +233,47 @@ impl Runner {
         );
         self.lock_now().await;
 
-        // ---- a form the vault refuses is dropped, and the unlock screen says so --------------------
+        // ---- a form the vault refuses is saved without what it refused ----------------------------
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Refused one");
         ui.invoke_form_otp_action(1);
         self.set_form(|d| d.otp_text = "not a valid code!!".into());
         ui.invoke_form_otp_edited("not a valid code!!".into());
+        self.forget_seen();
+        system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        let retried = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockRetriedForm)
+            })
+            .await;
+        let locked = self.locks_within(Duration::from_secs(8)).await;
+        self.settle().await;
+        let note = ui.get_lock_note().to_string();
+        self.check(
+            "the vault refused the code: the form went once more without it, and a second line says what was left out",
+            retried
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && note
+                    == format!(
+                        "{SLEEP_NOTE}\nChanges to \"Refused one\" were saved, except: the one-time code."
+                    ),
+        );
+        self.snap("46-unlock-form-left-out").await;
+        self.check("unlocks", self.open_database().await);
+        self.check(
+            "the line is gone, and the entry is in the list",
+            ui.get_lock_note().is_empty() && self.select_title("Refused one").await,
+        );
+        self.lock_now().await;
+
+        // ---- a form the vault refuses again is dropped, and the unlock screen says so ---------------
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Refused twice");
+        self.set_form(|d| d.username = "bad\u{1}name".into());
+        ui.invoke_form_typed(2);
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
         let dropped = self
@@ -236,20 +285,20 @@ impl Runner {
         self.settle().await;
         let note = ui.get_lock_note().to_string();
         self.check(
-            "the vault refused the form: it was dropped, the lock went on, a second line says so",
+            "the vault refused the form again: it was dropped, the lock went on, a second line says so",
             dropped
                 && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && note
                     == format!(
-                        "{SLEEP_NOTE}\nUnsaved changes to \"Refused one\" were not valid and were not kept."
+                        "{SLEEP_NOTE}\nUnsaved changes to \"Refused twice\" were not valid and were not kept."
                     ),
         );
         self.snap("41-unlock-form-not-kept").await;
         self.check("unlocks", self.open_database().await);
         self.check(
             "the line is gone, and the refused entry is not in the list",
-            ui.get_lock_note().is_empty() && !self.select_title("Refused one").await,
+            ui.get_lock_note().is_empty() && !self.select_title("Refused twice").await,
         );
         self.lock_now().await;
 
@@ -259,9 +308,7 @@ impl Runner {
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Idle with a form");
         self.forget_seen();
-        let locked = self
-            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
-            .await;
+        let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
         self.check(
             "the idle lock applied the form and locked",
@@ -277,21 +324,18 @@ impl Runner {
 
         // ---- the session says it is locked, and no notice came --------------------------------------
         self.app.test_set_idle(Some(Duration::from_secs(8)));
-        for (state, note) in [
-            (Reason::ScreenLocked, SCREEN_NOTE),
-            (Reason::UserSwitched, USER_NOTE),
-        ] {
-            self.check("unlocks", self.open_database().await);
-            self.forget_seen();
-            system_events::fake_session_state(Some(state));
-            let locked = self.locks_within(Duration::from_secs(6)).await;
-            system_events::fake_session_state(None);
-            self.settle().await;
-            self.check(
-                &format!("a tick finds the session {state:?} and locks, with the note"),
-                locked.is_some() && ui.get_lock_note() == note,
-            );
-        }
+        // (A switch of user is the workspace's notice, tried above; the session's own state is
+        // asked for the screen lock only.)
+        self.check("unlocks", self.open_database().await);
+        self.forget_seen();
+        system_events::fake_session_state(Some(Reason::ScreenLocked));
+        let locked = self.locks_within(Duration::from_secs(6)).await;
+        system_events::fake_session_state(None);
+        self.settle().await;
+        self.check(
+            "a tick finds the session ScreenLocked and locks, with the note",
+            locked.is_some() && ui.get_lock_note() == SCREEN_NOTE,
+        );
         self.app.test_set_idle(None);
 
         // ---- a sleep that comes while an unlock is running is applied when it is open ---------------
@@ -353,9 +397,7 @@ impl Runner {
         );
         self.forget_seen();
         self.press(Key::Shift);
-        let locked = self
-            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
-            .await;
+        let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
         let note = ui.get_lock_note().to_string();
         let copies: Vec<String> = std::fs::read_dir(path.parent().expect("a folder"))
@@ -372,7 +414,7 @@ impl Runner {
                 && note
                     == format!(
                         "{IDLE_NOTE}\nUnsaved changes were kept in a copy: {}",
-                        copies[0]
+                        copies.first().map_or("", String::as_str)
                     ),
         );
         self.check(
@@ -389,7 +431,7 @@ impl Runner {
         let banner = ui.get_banner();
         self.check(
             "the kept copy is announced at the next unlock, as any kept copy is",
-            banner.kind == 1 && banner.message.contains(&copies[0]),
+            !copies.is_empty() && banner.kind == 1 && banner.message.contains(&copies[0]),
         );
         ui.invoke_banner_action(1);
         self.settle().await;
@@ -413,6 +455,10 @@ impl Runner {
         let config = std::path::PathBuf::from(
             std::env::var_os("KEEDEX_DESKTOP_CONFIG_DIR").expect("the harness names it"),
         );
+        let _restore = Restore {
+            folder: folder.clone(),
+            blocker: config.join("recovered"),
+        };
         let _ = std::fs::remove_dir_all(config.join("recovered"));
         std::fs::write(config.join("recovered"), b"in the way").expect("a file is put there");
         set_writable(&folder, false);
@@ -438,9 +484,7 @@ impl Runner {
         self.forget_seen();
         self.press(Key::Shift);
         let blocked = self
-            .saw(Duration::from_secs(IDLE.as_secs() + 6), |o| {
-                matches!(o, Observed::AutoLockBlocked)
-            })
+            .saw(LOCKED_BY, |o| matches!(o, Observed::AutoLockBlocked))
             .await;
         self.settle().await;
         let banner = ui.get_banner();
@@ -487,9 +531,7 @@ impl Runner {
         // One idle interval later it tries again, and is refused again.
         self.forget_seen();
         let again = self
-            .saw(Duration::from_secs(IDLE.as_secs() + 6), |o| {
-                matches!(o, Observed::AutoLockBlocked)
-            })
+            .saw(LOCKED_BY, |o| matches!(o, Observed::AutoLockBlocked))
             .await;
         self.check(
             "it tries again one idle interval later, and the file is still not overwritten",
@@ -505,6 +547,35 @@ impl Runner {
             "a person who is back stops the retries (the vault stays open, the banner too)",
             ui.get_screen() == Screen::Main && ui.get_banner().kind == 2,
         );
+        // A quit asked for while the lock is on its way is not lost: the lock cannot happen, so the
+        // quit takes the usual way, which asks.
+        self.forget_seen();
+        self.app.system_event(Reason::Sleep);
+        self.app.test_quit();
+        let blocked = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockBlocked)
+            })
+            .await;
+        let asked = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CloseBlocked)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "a quit asked for during the lock is carried out when it answers: it asks, and the window stays",
+            blocked && asked && ui.get_has_confirm() && ui.get_screen() == Screen::Main,
+        );
+        ui.invoke_confirm_answer(0);
+        self.settle().await;
+        // The person is there (they pressed Cmd+Q): the sleep that was pretended is over.
+        self.press(Key::Shift);
+        self.settle().await;
+        self.check(
+            "Cancel leaves the vault open, with the banner",
+            !ui.get_has_confirm() && ui.get_screen() == Screen::Main && ui.get_banner().kind == 2,
+        );
         // The folder can be written again; the person reloads, and the next idle lock is a plain one.
         set_writable(&folder, true);
         let _ = std::fs::remove_file(config.join("recovered"));
@@ -516,16 +587,38 @@ impl Runner {
             .saw(Duration::from_secs(5), |o| matches!(o, Observed::Reloaded))
             .await;
         self.check("Reload from disk drops the changes", reloaded);
-        let locked = self
-            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
-            .await;
+        let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
+        if locked.is_none() || ui.get_lock_note() != IDLE_NOTE {
+            eprintln!(
+                "selftest: locked within the time: {}; screen locked: {}; the line: {:?}",
+                locked.is_some(),
+                ui.get_screen() == Screen::Unlock,
+                ui.get_lock_note()
+            );
+        }
         self.check(
             "the idle lock then locks, with one line",
             locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && ui.get_lock_note() == IDLE_NOTE,
         );
+    }
+}
+
+/// Puts the folder back (writable) and takes the file away that stood in for the app's folder of
+/// copies, however the scenario ends: a check that failed must not leave a read-only folder.
+struct Restore {
+    folder: std::path::PathBuf,
+    blocker: std::path::PathBuf,
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        set_writable(&self.folder, true);
+        if self.blocker.is_file() {
+            let _ = std::fs::remove_file(&self.blocker);
+        }
     }
 }
 

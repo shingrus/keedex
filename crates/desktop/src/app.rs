@@ -111,7 +111,11 @@ pub enum Observed {
     // ---- the automatic lock
     /// The automatic lock was due and a form with changes was sent to be applied first.
     AutoLockApplyingForm,
-    /// The automatic lock was due, and the vault refused the form: its changes were dropped.
+    /// The automatic lock was due, and the vault refused the form: it was sent once more without
+    /// what was refused.
+    AutoLockRetriedForm,
+    /// The automatic lock was due, and the vault refused the form (again): its changes were
+    /// dropped.
     AutoLockDroppedForm,
     /// The automatic lock was due and could not drop the vault (it could not save first).
     AutoLockBlocked,
@@ -254,8 +258,13 @@ pub struct App {
     auto_apply: Cell<Option<u64>>,
     /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
     /// and the entry whose form was dropped.
-    auto_kept: RefCell<Option<String>>,
+    auto_kept: RefCell<Option<(String, bool)>>,
     auto_dropped: RefCell<Option<String>>,
+    /// A form that the vault refused was saved without some of its parts: the entry's title as
+    /// saved, and what was left out.
+    auto_left_out: RefCell<Option<(String, Vec<crate::form::LeftOut>)>>,
+    /// A quit that was asked for while an automatic lock was on its way: done when it is over.
+    quit_after_auto: Cell<bool>,
     /// The secrets were taken off the screen while a save is waited for (once).
     auto_masked: Cell<bool>,
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
@@ -347,6 +356,8 @@ impl App {
             auto_apply: Cell::new(None),
             auto_kept: RefCell::new(None),
             auto_dropped: RefCell::new(None),
+            auto_left_out: RefCell::new(None),
+            quit_after_auto: Cell::new(false),
             auto_masked: Cell::new(false),
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),

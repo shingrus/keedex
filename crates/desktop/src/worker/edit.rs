@@ -428,13 +428,16 @@ impl Session {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
             });
+            let database = open.vault.path().map(std::path::Path::to_path_buf);
             match recovery::keep(&mut open.vault, fallback) {
                 Ok(copy) => {
                     let name = copy
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    emit(Event::CopyKept { name });
+                    let beside =
+                        database.as_deref().and_then(std::path::Path::parent) == copy.parent();
+                    emit(Event::CopyKept { name, beside });
                 }
                 Err(_) => {
                     // Not even a copy: the vault stays open and the person is told.

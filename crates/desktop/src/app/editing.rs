@@ -463,6 +463,8 @@ impl App {
             e.generator = GeneratorSettings::default();
         }
         self.form_reveal_timer.stop();
+        // A form that is gone is no longer being applied for a lock.
+        self.auto_apply.set(None);
         ui.set_editing(false);
         // A new, empty form: the models and the strings the old one held are dropped.
         ui.set_form(FormData::default());
@@ -609,10 +611,18 @@ impl App {
             return;
         }
         if self.auto_apply.get() == Some(request) {
-            // The form was being applied for an automatic lock and the vault refuses it: its
-            // changes are dropped, and the unlock screen says so (see `autolocking`).
+            // The form was being applied for an automatic lock and the vault refuses it: it is
+            // sent once more without what was refused. If that is refused too (or there is
+            // nothing to leave out), its changes are dropped. The unlock screen says which (see
+            // `autolocking`).
             self.auto_apply.set(None);
+            let first_try = self.auto_left_out.borrow().is_none();
+            if first_try && self.auto_retry_form(ui, &rejection) {
+                return;
+            }
             self.auto_drop_form(ui);
+            // A quit that waited for this form's answer goes on.
+            self.continue_leave();
             return;
         }
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
@@ -1720,7 +1730,15 @@ impl App {
     pub(super) fn leave(&self, intent: Intent) {
         {
             let e = self.editing.borrow();
-            if e.confirm.is_some() || e.closing.is_some() {
+            if e.confirm.is_some() {
+                return;
+            }
+            if e.closing.is_some() {
+                // A quit asked for while an automatic lock is on its way is not lost: it is done
+                // when the lock has answered.
+                if intent == Intent::Quit && self.auto_closing.get().is_some() {
+                    self.quit_after_auto.set(true);
+                }
                 return;
             }
         }
@@ -1792,8 +1810,19 @@ impl App {
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 let note = self.auto_closing.take().map(|reason| {
                     let mut note = reason.note();
-                    if let Some(name) = self.auto_kept.take() {
-                        note.push_str(&format!("\nUnsaved changes were kept in a copy: {name}"));
+                    if let Some((name, beside)) = self.auto_kept.take() {
+                        let place = if beside {
+                            ""
+                        } else {
+                            " in Keedex's own folder"
+                        };
+                        note.push_str(&format!(
+                            "\nUnsaved changes were kept in a copy{place}: {name}"
+                        ));
+                    }
+                    if let Some((title, left_out)) = self.auto_left_out.take() {
+                        note.push('\n');
+                        note.push_str(&crate::form::left_out_note(&title, &left_out));
                     }
                     if let Some(title) = self.auto_dropped.take() {
                         note.push_str(&format!(
@@ -1810,6 +1839,10 @@ impl App {
                     None => self.show_first_run(),
                 }
                 self.observe(Observed::Locked);
+                // A quit that was asked for meanwhile: the vault is locked, so it is done.
+                if self.quit_after_auto.take() {
+                    let _ = ui.hide();
+                }
             }
             Intent::Quit => {
                 self.close_main(ui);
@@ -1821,6 +1854,7 @@ impl App {
     /// Everything of editing goes: the form, the question, the banner, the state of saving.
     pub(super) fn reset_editing(&self, ui: &MainWindow) {
         *self.editing.borrow_mut() = Editing::default();
+        self.auto_apply.set(None);
         self.form_reveal_timer.stop();
         ui.set_editing(false);
         ui.set_form(FormData::default());
@@ -1890,7 +1924,9 @@ impl App {
                 self.toast(&message);
             }
             Event::Save(event) => self.apply_save(event),
-            Event::CopyKept { name } => *self.auto_kept.borrow_mut() = Some(name),
+            Event::CopyKept { name, beside } => {
+                *self.auto_kept.borrow_mut() = Some((name, beside));
+            }
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
                 self.editing.borrow_mut().closing = None;
@@ -1900,6 +1936,10 @@ impl App {
                     self.editing.borrow_mut().save = SaveStatus::Failed(failure);
                     self.refresh_chrome();
                     self.auto_lock_blocked(ui, reason);
+                    // A quit that was asked for meanwhile takes the usual way (it asks).
+                    if self.quit_after_auto.take() {
+                        self.leave(Intent::Quit);
+                    }
                     return;
                 }
                 let file_changed = failure.kind == FailureKind::FileChanged;
@@ -1995,6 +2035,7 @@ impl App {
         };
         // Nothing of the form stays on view while it is on its way.
         self.mask_form_secrets(ui);
+        *self.auto_left_out.borrow_mut() = None;
         let request = self.request_id();
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.saving = Some(request);
@@ -2010,8 +2051,62 @@ impl App {
         self.observe(Observed::AutoLockApplyingForm);
     }
 
+    /// The vault refused the form that was applied for the lock: send it once more without what
+    /// was refused (see `form::leave_out_refused`). `false` when there is nothing to leave out or
+    /// the form cannot be put together, and the caller drops it.
+    fn auto_retry_form(&self, ui: &MainWindow, rejection: &Rejection) -> bool {
+        let Some((values, _)) = self.current_values(ui) else {
+            return false;
+        };
+        let (target, groups, original_fields, original_title, original_group) = {
+            let e = self.editing.borrow();
+            let Some(form) = e.form.as_ref() else {
+                return false;
+            };
+            (
+                form.target.clone(),
+                form.groups.clone(),
+                form.original_fields.clone(),
+                form.original.title.as_str().to_owned(),
+                form.groups.get(form.original.group).map(|g| g.id),
+            )
+        };
+        let Some(mut submit) = values.submit(&groups, &original_fields) else {
+            return false;
+        };
+        // What the entry has now: the title it opened with (a new entry has none), the group it
+        // was in.
+        let title = if original_title.trim().is_empty() {
+            "Untitled".to_owned()
+        } else {
+            original_title
+        };
+        let group = original_group.unwrap_or(submit.group);
+        let left_out =
+            crate::form::leave_out_refused(&mut submit, &rejection.errors, &title, group);
+        if left_out.is_empty() {
+            return false;
+        }
+        *self.auto_left_out.borrow_mut() = Some((submit.title.clone(), left_out));
+        let request = self.request_id();
+        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
+            form.saving = Some(request);
+        }
+        self.auto_apply.set(Some(request));
+        self.clear_form_errors(ui);
+        ui.set_form_busy(true);
+        self.worker.send(Command::SaveEntry {
+            request,
+            target,
+            submit: Box::new(submit),
+        });
+        self.observe(Observed::AutoLockRetriedForm);
+        true
+    }
+
     /// Drop the form that could not be applied; its title is for the unlock screen.
     pub(super) fn auto_drop_form(&self, ui: &MainWindow) {
+        *self.auto_left_out.borrow_mut() = None;
         let title = ui.get_form().title.to_string();
         let title = if title.trim().is_empty() {
             "the new entry".to_owned()
@@ -2050,6 +2145,12 @@ impl App {
     }
 
     // ---- for the self-test ---------------------------------------------------------------------
+
+    /// Quit from the menu (Cmd+Q).
+    #[cfg(feature = "selftest")]
+    pub fn test_quit(&self) {
+        self.quit_requested();
+    }
 
     /// Change what the form holds, as typing would. Callbacks that typing triggers are called by
     /// the test itself.
