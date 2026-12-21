@@ -9,7 +9,7 @@
 
 use std::process::Command;
 
-use vault::{Credentials, NewEntry, NewGroup, Vault};
+use vault::{Credentials, Filter, NewEntry, NewGroup, Vault};
 
 const PASSWORD: &str = "selftest-password";
 
@@ -50,6 +50,170 @@ fn the_window_passes_its_own_selftest() {
     eprintln!("{log}");
     assert!(output.status.success(), "the self-test failed:\n{log}");
     assert!(log.contains("selftest: PASSED"), "{log}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
+
+/// Run the editing scenario in the real window, then open the file it left with a fresh vault and
+/// with KeePassXC: what the window saved is what is there, in every field.
+#[test]
+#[ignore = "needs a display"]
+fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = std::env::temp_dir().join(format!("keedex-desktop-edit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("edit.kdbx");
+
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Edit").unwrap();
+    let root = vault.groups().root.id;
+    let work = vault.add_group(root, NewGroup::new("Work")).unwrap();
+    let deep = vault.add_group(work, NewGroup::new("Deep")).unwrap();
+    for i in 0..60 {
+        let group = [root, work, deep][i % 3];
+        vault
+            .add_entry(
+                group,
+                NewEntry::new(format!("Mailbox {i}"))
+                    .with_user_name(format!("user{i}@example.org"))
+                    .with_password("not-shown-anywhere"),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "edit")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"))
+        .output()
+        .expect("the app starts");
+    let log = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{log}");
+    // The scenario puts the folder back, whatever happened.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755));
+    }
+    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(log.contains("selftest: PASSED"), "{log}");
+
+    // ---- the file, read by a fresh vault
+    let saved = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
+    let all = saved.entries(Filter::All);
+    let by_title = |title: &str| all.iter().find(|e| e.title == title);
+    let router = by_title("Router login 2").expect("the new entry was saved, and renamed");
+    assert!(by_title("Router login").is_none());
+    assert_eq!(router.group, work);
+    assert_eq!(router.tags, ["network"], "'home' was taken off");
+    assert!(router.has_totp, "the code was kept");
+    let view = saved.entry(router.id).unwrap();
+    use vault::FieldRef;
+    let reveal = |field: FieldRef| saved.reveal(router.id, &field).unwrap().expose().to_owned();
+    assert_eq!(reveal(FieldRef::UserName), "admin");
+    assert_eq!(reveal(FieldRef::Url), "https://router.local/admin");
+    assert_eq!(reveal(FieldRef::Notes), "only line");
+    assert_eq!(reveal(FieldRef::Password), "typed-by-the-selftest-1");
+    assert_eq!(reveal(FieldRef::Custom("Serial".into())), "SN-001");
+    let serial = view.fields.iter().find(|f| f.name == "Serial").unwrap();
+    assert!(serial.protected, "the protected flag was saved");
+    assert!(view.fields.iter().all(|f| f.name != "Spare"));
+    assert_eq!(
+        saved.attachment(router.id, "attach.txt").unwrap().expose(),
+        b"attached by the self-test"
+    );
+    assert!(
+        !view.history.is_empty(),
+        "the edit of an existing entry kept the earlier version"
+    );
+    // The other changes of the scenario.
+    assert!(
+        by_title("Mailbox 1 (edited)").is_some(),
+        "overwrite kept this version"
+    );
+    assert!(by_title("Mailbox 3 (unsaved)").is_some(), "retry saved it");
+    assert!(
+        by_title("Mailbox 4 (kept)").is_some(),
+        "lock saved it when the folder worked"
+    );
+    assert!(
+        by_title("Mailbox 2").is_some() && by_title("LOST").is_none(),
+        "reload dropped it"
+    );
+    assert!(
+        by_title("External one").is_none(),
+        "overwrite replaced the other program's file"
+    );
+    assert!(by_title("External two").is_some() && by_title("External three").is_some());
+    assert!(
+        !all.iter().any(|e| e.title.starts_with("A very long")),
+        "deleted for good"
+    );
+    assert_eq!(
+        all.len(),
+        60 + 3,
+        "the 60, the new entry and the two external ones"
+    );
+    if let Some(bin) = saved.recycle_bin() {
+        assert!(
+            saved.entries(Filter::InGroupDeep(bin)).is_empty(),
+            "the bin was emptied"
+        );
+    }
+
+    // ---- and by KeePassXC
+    if std::path::Path::new(KEEPASSXC_CLI).exists() {
+        let cli = |command: &[&str], rest: &[&str]| {
+            let mut child = Command::new(KEEPASSXC_CLI)
+                .args(command)
+                .arg(&path)
+                .args(rest)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(format!("{PASSWORD}\n").as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let shown = cli(
+            &["show", "-s", "--all", "--show-attachments"],
+            &["Work/Router login 2"],
+        );
+        for expected in [
+            "admin",
+            "typed-by-the-selftest-1",
+            "only line",
+            "Serial",
+            "SN-001",
+            "attach.txt",
+            "https://router.local/admin",
+        ] {
+            assert!(shown.contains(expected), "{expected:?} missing:\n{shown}");
+        }
+        assert!(cli(&["ls", "-R", "-f"], &[]).contains("Work/Router login 2"));
+    } else {
+        assert!(
+            std::env::var("KEEDEX_REQUIRE_KEEPASSXC").as_deref() != Ok("1"),
+            "KEEDEX_REQUIRE_KEEPASSXC=1, but {KEEPASSXC_CLI} is not installed"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
