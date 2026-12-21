@@ -23,3 +23,11 @@ zeroize = "1"
 # Key derivation is unusably slow unoptimised; build dependencies optimised in dev and test.
 [profile.dev.package."*"]
 opt-level = 3
+
+# The build that is packaged (scripts/package-macos.sh): release, but linked as a whole, one
+# codegen unit, symbols stripped. `panic` stays as in release (unwind).
+[profile.dist]
+inherits = "release"
+lto = "thin"
+codegen-units = 1
+strip = true

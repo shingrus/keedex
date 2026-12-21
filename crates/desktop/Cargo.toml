@@ -47,6 +47,8 @@ slint-build = "1.19.1"
 
 [dev-dependencies]
 uuid.workspace = true
+# Only for `examples/render_icon.rs`. Already built for Slint; no features of its own are switched on.
+resvg = { version = "0.49", default-features = false }
 
 [[test]]
 name = "selftest"
