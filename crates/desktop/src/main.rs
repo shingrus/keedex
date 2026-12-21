@@ -45,6 +45,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The letter spacing of the texts is left off for the scripts it would break.
+    ui.global::<Theme>()
+        .on_no_tracking(|text| rows::no_tracking(text.as_str()));
     let path = std::env::args_os().nth(1).map(Into::into);
     // Read first: a self-test insists on a scratch settings folder before anything is written.
     #[cfg(feature = "selftest")]

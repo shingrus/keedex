@@ -31,6 +31,7 @@ use slint::{ComponentHandle, Model, Timer};
 use zeroize::Zeroizing;
 
 mod edit;
+mod minsize;
 
 use crate::app::{App, Observed};
 use crate::window_mode;
@@ -468,49 +469,7 @@ impl Runner {
             return;
         }
         if scenario == "minsize" {
-            // The main window as small as it can be made: the list, an entry and the form.
-            let opened = self.unlock_now().await;
-            self.check("unlocks", opened);
-            self.settle().await;
-            // The whole list with the fifth entry open (the demo database's Production database).
-            for _ in 0..5 {
-                self.press(Key::DownArrow);
-                sleep(Duration::from_millis(80)).await;
-            }
-            self.settle().await;
-            sleep(Duration::from_millis(300)).await;
-            self.snap("24-main-entry-selected").await;
-            self.type_text("production");
-            // The search answers from the worker: wait for the list before moving in it.
-            sleep(Duration::from_millis(600)).await;
-            self.press(Key::DownArrow);
-            self.settle().await;
-            sleep(Duration::from_millis(300)).await;
-            ui.window().set_size(slint::LogicalSize::new(860.0, 520.0));
-            self.check(
-                "the main window can be made as small as its minimum",
-                self.window_is((860.0, 520.0)).await,
-            );
-            self.snap("25-main-at-minimum-size").await;
-            self.chord("e");
-            self.settle().await;
-            sleep(Duration::from_millis(300)).await;
-            self.snap("25-form-at-minimum-size").await;
-            // The group select, on the title's row: Tab reaches it, Space opens its list, Down and
-            // Return choose.
-            let before = ui.get_form().group_index;
-            self.press(Key::Tab);
-            self.type_text(" ");
-            self.settle().await;
-            sleep(Duration::from_millis(300)).await;
-            self.snap("26-form-group-select-open").await;
-            self.press(Key::DownArrow);
-            self.press(Key::Return);
-            self.settle().await;
-            self.check(
-                "Tab, Space, Down and Return choose another group",
-                ui.get_form().group_index == before + 1,
-            );
+            self.minsize_scenario().await;
             return;
         }
         if scenario == "kdf" {

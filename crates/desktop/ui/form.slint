@@ -129,6 +129,8 @@ export component FormView inherits Rectangle {
                     enabled: !root.busy;
                     model: root.data.groups;
                     short-labels: root.data.group-names;
+                    full-labels: root.data.group-paths;
+                    list-width: Theme.form-width;
                     current-index <=> root.data.group-index;
                     label: "Group";
                     invalid: root.data.group-error != "";
@@ -431,7 +433,7 @@ export component FormView inherits Rectangle {
                     }
                 }
                 if root.data.otp-state == 2: HorizontalLayout {
-                    spacing: 6px;
+                    spacing: 8px;
                     Field {
                         enabled: !root.busy;
                         text <=> root.data.otp-text;
@@ -445,11 +447,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2;
-                        tab-stop: true;
                         source: root.data.otp-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                         label: root.data.otp-shown ? "Hide the secret" : "Show the secret";
                         clicked => {
@@ -457,11 +457,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    IconBtn {
-
+                    SquareBtn {
+                        size: 36px;
                         enabled: !root.busy;
-                        y: (parent.height - self.height) / 2;
-                        tab-stop: true;
                         source: @image-url("icons/x.svg");
                         label: "Stop entering a one-time code";
                         clicked => {
@@ -545,7 +543,7 @@ export component FormView inherits Rectangle {
                     spacing: 6px;
                     padding-top: 4px;
                     HorizontalLayout {
-                        spacing: 6px;
+                        spacing: 8px;
                         Field {
                             enabled: !root.busy;
                             text <=> field.name;
@@ -557,11 +555,9 @@ export component FormView inherits Rectangle {
                             }
                         }
 
-                        IconBtn {
-
+                        SquareBtn {
+                            size: 36px;
                             enabled: !root.busy;
-                            y: (parent.height - self.height) / 2;
-                            tab-stop: true;
                             source: @image-url("icons/lock.svg");
                             tint: field.protected ? Theme.accent : Theme.text-3;
                             label: field.protected ? "Protected: click to make it plain" : "Not protected: click to protect it";

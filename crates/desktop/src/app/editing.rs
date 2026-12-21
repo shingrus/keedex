@@ -189,6 +189,20 @@ fn indented(name: &str, depth: u32) -> SharedString {
     format!("{}{name}", "    ".repeat(depth as usize)).into()
 }
 
+/// The full path of each group of a depth-first list: "Work / Email" for the group Email inside
+/// Work. Two groups of the same name are told apart by it.
+fn group_paths<'a>(groups: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<String> {
+    let mut stack: Vec<&str> = Vec::new();
+    groups
+        .into_iter()
+        .map(|(name, depth)| {
+            stack.truncate(depth as usize);
+            stack.push(name);
+            stack.join(" / ")
+        })
+        .collect()
+}
+
 fn strings(items: &[String]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         items
@@ -243,6 +257,12 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
             seed.groups
                 .iter()
                 .map(|g| SharedString::from(g.name.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        group_paths: ModelRc::new(VecModel::from(
+            group_paths(seed.groups.iter().map(|g| (g.name.as_str(), g.depth)))
+                .into_iter()
+                .map(SharedString::from)
                 .collect::<Vec<_>>(),
         )),
         group_index: seed
@@ -1907,4 +1927,32 @@ impl App {
 /// Give the focus back to what the main screen would have it (the window does it from a timer).
 pub(super) fn bump_refocus(ui: &MainWindow) {
     ui.set_refocus_ticket(ui.get_refocus_ticket().wrapping_add(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::group_paths;
+
+    #[test]
+    fn a_group_path_names_the_groups_above_it() {
+        let groups = [
+            ("Vault", 0),
+            ("Work", 0),
+            ("Email", 1),
+            ("Archive", 2),
+            ("Personal", 0),
+            ("Email", 1),
+        ];
+        assert_eq!(
+            group_paths(groups),
+            [
+                "Vault",
+                "Work",
+                "Work / Email",
+                "Work / Email / Archive",
+                "Personal",
+                "Personal / Email"
+            ]
+        );
+    }
 }

@@ -7,6 +7,9 @@ component ActionRow inherits Rectangle {
     in property <string> title;
     in property <string> note;
     in property <image> icon;
+    /// How tall the card has to be for its texts, whatever the font: the row of cards is as tall
+    /// as the taller of the two.
+    out property <length> wanted-height: 12px + 20px + 6px + title-text.preferred-height + 6px + note-text.preferred-height + 12px;
     callback clicked;
     forward-focus: key-focus;
     border-width: key-focus.has-focus ? 2px : 1px;
@@ -31,7 +34,7 @@ component ActionRow inherits Rectangle {
             tint: Theme.text-2;
         }
 
-        Label {
+        title-text := Label {
             text: root.title;
             font-weight: 500;
             color: Theme.text;
@@ -39,7 +42,7 @@ component ActionRow inherits Rectangle {
             wrap: word-wrap;
         }
 
-        Label {
+        note-text := Label {
             text: root.note;
             color: Theme.text-2;
             font-size: Theme.text-small;
@@ -165,7 +168,7 @@ export component FirstRunView inherits Rectangle {
 
         // Two cards of the same width side by side, whatever their texts.
         Rectangle {
-            height: 128px;
+            height: max(128px, max(open-row.wanted-height, create-row.wanted-height));
             open-row := ActionRow {
                 x: 0px;
                 width: (parent.width - 12px) / 2;
@@ -178,7 +181,7 @@ export component FirstRunView inherits Rectangle {
                 }
             }
 
-            ActionRow {
+            create-row := ActionRow {
                 x: (parent.width + 12px) / 2;
                 width: (parent.width - 12px) / 2;
                 height: parent.height;

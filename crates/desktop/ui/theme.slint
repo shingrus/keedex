@@ -101,6 +101,17 @@ export global Theme {
         }
         return 0px;
     }
+
+    /// True for a text the tracking must not touch: joined or complex scripts (Arabic, Hebrew,
+    /// the Indic scripts, Thai, CJK and the like), where letter spacing breaks the joins or
+    /// spaces what should not be. Rust answers (`rows::no_tracking`); until it does, every text
+    /// is tracked.
+    pure callback no-tracking(text: string) -> bool;
+
+    /// The letter spacing of a text of this size.
+    pure public function tracking-for(size: length, text: string) -> length {
+        return no-tracking(text) ? 0px : tracking(size);
+    }
 }
 
 /// Icons by number, so that Rust can name one (the sidebar is built there).

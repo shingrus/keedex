@@ -13,7 +13,7 @@ const LONG: &str = "A very long title that goes on and on, to see how the form a
     with a value that does not fit in one line of the window, whatever size the window has";
 
 impl Runner {
-    async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
+    pub(super) async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
         let started = Instant::now();
         while !ok() {
             if started.elapsed() > limit {
