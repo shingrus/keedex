@@ -191,9 +191,9 @@ pub struct StrengthEstimate {
 /// an empty password.
 ///
 /// The estimate is `effective length × log2(alphabet)`, where the alphabet is the sum of the
-/// character classes that appear (lowercase 26, uppercase 26, digits 10, ASCII symbols 33, any
-/// other character 100) and the effective length counts a character that repeats an earlier one
-/// as a quarter. Under 40 bits is [`Strength::Weak`], under 60 [`Strength::Fair`], under 80
+/// character classes that appear (lowercase 26, uppercase 26, digits 10, ASCII symbols 33 (a space and the other
+/// ASCII characters that are not letters or digits count here), any other character 100) and the effective length counts a
+/// character that repeats an earlier one as a quarter. Under 40 bits is [`Strength::Weak`], under 60 [`Strength::Fair`], under 80
 /// [`Strength::Good`], and from 80 [`Strength::Strong`]. It knows nothing of dictionary words or
 /// keyboard patterns, so a long common phrase scores higher than it should; it is no replacement
 /// for a password generator, and the vault does not enforce it anywhere.
@@ -223,7 +223,7 @@ pub fn estimate_strength(password: &str) -> Option<StrengthEstimate> {
             'a'..='z' => lower = true,
             'A'..='Z' => upper = true,
             '0'..='9' => digit = true,
-            c if c.is_ascii_graphic() => symbol = true,
+            c if c.is_ascii() => symbol = true,
             _ => other = true,
         }
     }
@@ -766,6 +766,18 @@ mod tests {
         let estimate = estimate_strength("héllo wörld").unwrap();
         assert_eq!(estimate.length, 11, "characters, not bytes");
         assert_eq!(Strength::Strong.label(), "Strong");
+        // A space (and any ASCII character that is not a letter or a digit) is in the 33-symbol
+        // class, not the 100 class of "any other character".
+        let bits = |p: &str| estimate_strength(p).unwrap().bits;
+        let alphabet_of = |p: &str| {
+            let n = estimate_strength(p).unwrap();
+            (n.bits / p.chars().count() as f64).exp2().round() as u32
+        };
+        assert_eq!(alphabet_of("a b"), 59, "26 letters + 33");
+        assert_eq!(alphabet_of("a\tb"), 59);
+        assert_eq!(alphabet_of("a\u{7f}b"), 59);
+        assert_eq!(alphabet_of("aé"), 126, "26 + 100");
+        assert!(bits("      ") < bits("éééééé"));
     }
 
     #[test]

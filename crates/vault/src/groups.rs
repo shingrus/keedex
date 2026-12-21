@@ -284,6 +284,22 @@ impl Vault {
         true
     }
 
+    /// Whether an entry is in the recycle bin or in a group inside it, as [`Vault::delete_entry`]
+    /// sees it: `false` when the database has no bin or has it switched off.
+    ///
+    /// Errors: [`Error::EntryNotFound`].
+    pub fn is_in_recycle_bin(&self, id: EntryId) -> Result<bool> {
+        let parent = self
+            .db()
+            .entry(id.to_kdbx())
+            .ok_or(Error::EntryNotFound(id))?
+            .parent()
+            .id();
+        Ok(self
+            .bin_id()
+            .is_some_and(|bin| is_within(self.db(), parent, bin)))
+    }
+
     /// Whether deleting something that sits in `group` goes to the bin: the bin is on and the
     /// group is not the bin or inside it.
     pub(crate) fn should_recycle(&self, group: db::GroupId) -> bool {

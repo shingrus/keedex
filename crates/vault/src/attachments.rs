@@ -37,7 +37,7 @@ use crate::vault::Vault;
 
 /// A name that can be given to an attachment: it passes [`check_text`] and is not empty or blank,
 /// `.` or `..`, and has no `/` or `\`, because shells write attachments out as files of that name.
-fn check_name(name: &str) -> Result<()> {
+pub(crate) fn check_name(name: &str) -> Result<()> {
     check_text(name, TextInput::AttachmentName)?;
     if name.trim().is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err(Error::InvalidAttachmentName(name.to_owned()));
@@ -85,7 +85,7 @@ pub(crate) fn set_by_content(
 
 /// [`set_by_content`] for data the caller gave: shared with an item of either protection flag,
 /// stored protected when it is new.
-fn put(target: &mut EntryMut<'_>, name: &str, data: &[u8]) {
+pub(crate) fn put(target: &mut EntryMut<'_>, name: &str, data: &[u8]) {
     set_by_content(target, name, data, &[true, false], true);
 }
 
@@ -277,7 +277,7 @@ impl Vault {
     /// (the check is `>`), and the database holds more than this one attachment (its other
     /// attachments, those kept in history versions, the entries). [`Vault::save`] is what
     /// finally decides, by reading the bytes back ([`Error::SaveVerification`]).
-    fn check_size(&self, data: &[u8]) -> Result<()> {
+    pub(crate) fn check_size(&self, data: &[u8]) -> Result<()> {
         let limit = self.open_options().max_decompressed_bytes;
         if u64::try_from(data.len()).unwrap_or(u64::MAX) > limit {
             return Err(Error::AttachmentTooLarge { limit });

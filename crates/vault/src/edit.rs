@@ -26,12 +26,13 @@ use chrono::NaiveDateTime;
 use kdbx::db::{self, Entry, Value, fields};
 use zeroize::Zeroizing;
 
+use crate::attachments::{check_name, put};
 use crate::error::{Error, Result};
 use crate::ids::{EntryId, GroupId};
 use crate::model::{BUILT_IN_ICON_COUNT, Icon};
 use crate::read::{DEFAULT_ENTRY_ICON, clean_tags, icon as read_icon};
 use crate::reveal::FieldRef;
-use crate::secret::Secret;
+use crate::secret::{Secret, SecretBytes};
 use crate::text::{TextInput, check_text};
 use crate::totp::TotpConfig;
 use crate::vault::Vault;
@@ -366,6 +367,9 @@ pub struct NewEntry {
     pub icon: Option<Icon>,
     /// A one-time password value, as for [`TotpChange::Set`].
     pub totp: Option<Secret>,
+    /// Files to attach: name and bytes, checked like [`Vault::add_attachment`] before anything is
+    /// added.
+    pub attachments: Vec<(String, SecretBytes)>,
 }
 
 impl fmt::Debug for NewEntry {
@@ -382,6 +386,7 @@ impl fmt::Debug for NewEntry {
             .field("expires", &self.expires)
             .field("icon", &self.icon)
             .field("totp", &presence(self.totp.is_some()))
+            .field("attachments", &self.attachments.len())
             .finish()
     }
 }
@@ -400,6 +405,7 @@ impl NewEntry {
             expires: None,
             icon: None,
             totp: None,
+            attachments: Vec::new(),
         }
     }
 
@@ -410,6 +416,16 @@ impl NewEntry {
 
     pub fn with_password(mut self, password: impl Into<Secret>) -> Self {
         self.password = password.into();
+        self
+    }
+
+    /// Attach a file (see [`NewEntry::attachments`]).
+    pub fn with_attachment(
+        mut self,
+        name: impl Into<String>,
+        data: impl Into<SecretBytes>,
+    ) -> Self {
+        self.attachments.push((name.into(), data.into()));
         self
     }
 
@@ -484,6 +500,18 @@ pub struct EntryChanges {
     /// or a custom field ([`FieldRef::Custom`], which must exist once `set_fields` is applied).
     /// Applied after `set_fields`; if a field is listed twice the last entry wins.
     pub protection: Vec<(FieldRef, bool)>,
+    /// Files to attach: name and bytes. A name the entry has is
+    /// [`Error::AttachmentExists`] unless `remove_attachments` takes it away in the same update
+    /// (that is how a file is replaced). Names and sizes are checked like
+    /// [`Vault::add_attachment`]; a name given twice is [`Error::AttachmentExists`].
+    pub add_attachments: Vec<(String, SecretBytes)>,
+    /// Names of attachments to remove ([`Error::AttachmentNotFound`] for one the entry lacks).
+    /// They stay in the history version the update files.
+    pub remove_attachments: Vec<String>,
+    /// The group the entry is to be in. A group that is not there is [`Error::GroupNotFound`],
+    /// with nothing changed. The move is made after the content change, as
+    /// [`Vault::move_entry`] does it (and adds no history version of its own).
+    pub group: Option<GroupId>,
 }
 
 impl fmt::Debug for EntryChanges {
@@ -508,6 +536,9 @@ impl fmt::Debug for EntryChanges {
             .field("set_fields", &self.set_fields)
             .field("remove_fields", &self.remove_fields.len())
             .field("protection", &self.protection.len())
+            .field("add_attachments", &self.add_attachments.len())
+            .field("remove_attachments", &self.remove_attachments.len())
+            .field("group", &self.group)
             .finish()
     }
 }
@@ -581,6 +612,21 @@ impl EntryChanges {
         self.protection.push((field, protected));
         self
     }
+
+    pub fn add_attachment(mut self, name: impl Into<String>, data: impl Into<SecretBytes>) -> Self {
+        self.add_attachments.push((name.into(), data.into()));
+        self
+    }
+
+    pub fn remove_attachment(mut self, name: impl Into<String>) -> Self {
+        self.remove_attachments.push(name.into());
+        self
+    }
+
+    pub fn with_group(mut self, group: GroupId) -> Self {
+        self.group = Some(group);
+        self
+    }
 }
 
 /// What deleting something did.
@@ -612,6 +658,8 @@ struct Plan {
     tags: Option<Vec<String>>,
     expiry: Option<(bool, Option<NaiveDateTime>)>,
     icon: Option<IconTarget>,
+    remove_attachments: Vec<String>,
+    add_attachments: Vec<(String, SecretBytes)>,
 }
 
 impl Plan {
@@ -620,6 +668,8 @@ impl Plan {
             && self.tags.is_none()
             && self.expiry.is_none()
             && self.icon.is_none()
+            && self.remove_attachments.is_empty()
+            && self.add_attachments.is_empty()
     }
 }
 
@@ -849,12 +899,57 @@ impl Vault {
             read_icon(entry.icon(), DEFAULT_ENTRY_ICON) != wanted
         });
 
+        self.check_attachment_changes(
+            entry.id(),
+            &changes.add_attachments,
+            &changes.remove_attachments,
+        )?;
+        if let Some(group) = changes.group
+            && db.group(group.to_kdbx()).is_none()
+        {
+            return Err(Error::GroupNotFound(group));
+        }
+
         Ok(Plan {
             fields,
             tags,
             expiry,
             icon,
+            remove_attachments: changes.remove_attachments.clone(),
+            add_attachments: changes.add_attachments.clone(),
         })
+    }
+
+    /// The attachment part of a request, checked against the entry as it is: names, sizes, names
+    /// the entry has (unless the same request removes them), names given twice, names to remove
+    /// that are not there. Touches nothing.
+    fn check_attachment_changes(
+        &self,
+        entry: kdbx::db::EntryId,
+        adds: &[(String, SecretBytes)],
+        removes: &[String],
+    ) -> Result<()> {
+        let entry = self
+            .db()
+            .entry(entry)
+            .ok_or(Error::EntryNotFound(EntryId::from_kdbx(entry)))?;
+        let mut removed = HashSet::new();
+        for name in removes {
+            if entry.attachment_by_name(name).is_none() || !removed.insert(name.as_str()) {
+                return Err(Error::AttachmentNotFound(name.clone()));
+            }
+        }
+        let mut added = HashSet::new();
+        for (name, data) in adds {
+            check_name(name)?;
+            self.check_size(data.expose())?;
+            let taken =
+                entry.attachment_by_name(name).is_some() && !removed.contains(name.as_str());
+            if taken || !added.insert(name.as_str()) {
+                return Err(Error::AttachmentExists(name.clone()));
+            }
+        }
+        Ok(())
     }
 
     // ---- entries ---------------------------------------------------------------------------
@@ -868,7 +963,9 @@ impl Vault {
     ///
     /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::InvalidText`] (a
     /// character a file cannot store in any text), [`Error::InvalidFieldName`],
-    /// [`Error::InvalidIcon`], [`Error::InvalidTime`], [`Error::Totp`].
+    /// [`Error::InvalidIcon`], [`Error::InvalidTime`], [`Error::Totp`], and for the attachments
+    /// [`Error::InvalidAttachmentName`], [`Error::AttachmentExists`] (a name given twice),
+    /// [`Error::AttachmentTooLarge`].
     pub fn add_entry(&mut self, group: GroupId, new: NewEntry) -> Result<EntryId> {
         if self.db().group(group.to_kdbx()).is_none() {
             return Err(Error::GroupNotFound(group));
@@ -881,6 +978,14 @@ impl Vault {
         check_tags(&new.tags)?;
         check_new_fields(&new.fields)?;
         check_custom_names(new.fields.iter().map(|f| f.name.as_str()))?;
+        let mut attached = HashSet::new();
+        for (name, data) in &new.attachments {
+            check_name(name)?;
+            self.check_size(data.expose())?;
+            if !attached.insert(name.as_str()) {
+                return Err(Error::AttachmentExists(name.clone()));
+            }
+        }
         let otp = new
             .totp
             .as_ref()
@@ -931,6 +1036,9 @@ impl Vault {
         if let Some(otp) = &otp {
             entry.set(fields::OTP, value_of(otp, true));
         }
+        for (name, data) in &new.attachments {
+            put(&mut entry, name, data.expose());
+        }
         entry.tags = tags;
         if let Some(time) = expires {
             entry.times.expires = Some(true);
@@ -965,19 +1073,36 @@ impl Vault {
     /// empty, standard or reserved custom field name, to be set or removed; a name to be set
     /// with whitespace at its start or end, a repeated one, or a set and a remove of the same
     /// name), [`Error::FieldNotFound`], [`Error::InvalidIcon`], [`Error::InvalidTime`],
-    /// [`Error::Totp`].
+    /// [`Error::Totp`], [`Error::GroupNotFound`] (for `group`), and for the attachment slots
+    /// [`Error::AttachmentNotFound`], [`Error::AttachmentExists`], [`Error::InvalidAttachmentName`],
+    /// [`Error::AttachmentTooLarge`]. The whole request is checked before the first change: a
+    /// refusal changes nothing, and an accepted one is one history version, however many of
+    /// fields, attachments and the group it touches.
     pub fn update_entry(&mut self, id: EntryId, changes: EntryChanges) -> Result<bool> {
-        let plan = {
+        let (plan, moves_to) = {
             let entry = self
                 .db()
                 .entry(id.to_kdbx())
                 .ok_or(Error::EntryNotFound(id))?;
-            self.plan_update(&entry, &changes)?
+            let plan = self.plan_update(&entry, &changes)?;
+            let moves_to = changes
+                .group
+                .filter(|group| entry.parent().id() != group.to_kdbx());
+            (plan, moves_to)
         };
         if plan.is_empty() {
-            return Ok(false);
+            return match moves_to {
+                Some(group) => self.move_entry(id, group),
+                None => Ok(false),
+            };
         }
         self.edit_entry(id, move |entry| {
+            for name in &plan.remove_attachments {
+                entry.remove_attachment_by_name(name);
+            }
+            for (name, data) in &plan.add_attachments {
+                put(entry, name, data.expose());
+            }
             for (name, op) in plan.fields {
                 match op {
                     FieldOp::Set { text, protected } => {
@@ -1001,6 +1126,9 @@ impl Vault {
                 apply_icon(entry, icon);
             }
         })?;
+        if let Some(group) = moves_to {
+            self.move_entry(id, group)?;
+        }
         Ok(true)
     }
 
