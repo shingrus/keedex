@@ -1,0 +1,403 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons } from "theme.slint";
+import { Btn, Field, Glyph, Icon, IconBtn, LinkText } from "components.slint";
+import { EntryView } from "detail.slint";
+import { DetailData, EntryRow, SideRow } from "types.slint";
+
+/// Screen 3: sidebar | search and list | entry. No toolbar.
+export component BrowserView inherits Rectangle {
+    in property <string> file-name;
+    in property <[SideRow]> side;
+    in property <string> status-text;
+    in property <[EntryRow]> entries;
+    in-out property <int> current-row: -1;
+    in property <string> count-text;
+    /// Said in the middle of an empty list.
+    in property <string> empty-text;
+    /// Searching inside a group, tag or list: offer to search everything.
+    in property <string> widen-text;
+    in property <bool> has-detail;
+    in property <DetailData> detail;
+    /// Changed by the owner to empty the search field.
+    in property <int> clear-search-ticket;
+    /// Changed by the owner to focus the search field.
+    in property <int> focus-search-ticket;
+
+    callback lock;
+    callback side-clicked(index: int);
+    callback side-toggled(index: int);
+    /// Up or down in the sidebar: -1 or 1.
+    callback side-move(delta: int);
+    callback query-edited(query: string);
+    callback widen;
+    callback row-selected(index: int);
+    callback copy(what: int);
+    callback toggle-reveal(what: int);
+    callback open-url;
+
+    property <length> side-width: 224px;
+    property <length> list-width: 310px;
+
+    init => {
+        search.focus();
+    }
+    changed clear-search-ticket => {
+        search.text = "";
+    }
+    changed focus-search-ticket => {
+        search.focus();
+        search.select-all();
+    }
+
+    function select-row(index: int) {
+        if (index >= 0 && index < root.entries.length) {
+            root.current-row = index;
+            list.ensure-row-visible(index, ScrollBehavior.instant);
+            root.row-selected(index);
+        }
+    }
+
+    background: Theme.surface;
+
+    // Shortcuts of the whole screen. They are taken before the focused element sees the key, so
+    // that Up and Down walk the list from the search box (a one-line field would move its cursor)
+    // and Enter copies the password as quick search will.
+    FocusScope {
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                if (event.text == "f") {
+                    search.focus();
+                    search.select-all();
+                    return accept;
+                }
+                if (event.text == "l") {
+                    root.lock();
+                    return accept;
+                }
+                if (event.text == "c" && !search.has-selection) {
+                    root.copy(1);
+                    return accept;
+                }
+                if (event.text == "b") {
+                    root.copy(3);
+                    return accept;
+                }
+                if (event.text == "t") {
+                    root.copy(2);
+                    return accept;
+                }
+                if (event.text == "o") {
+                    root.open-url();
+                    return accept;
+                }
+            }
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return reject;
+            }
+            if (event.text == Key.Escape) {
+                if (search.text != "") {
+                    search.text = "";
+                    root.query-edited("");
+                } else if (root.current-row >= 0) {
+                    root.current-row = -1;
+                    root.row-selected(-1);
+                }
+                return accept;
+            }
+            if (sidebar.has-focus) {
+                return reject;
+            }
+            if (event.text == Key.DownArrow) {
+                root.select-row(root.current-row + 1);
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select-row(root.current-row - 1);
+                return accept;
+            }
+            if (event.text == Key.Return && root.entries.length > 0) {
+                if (root.current-row < 0) {
+                    root.select-row(0);
+                }
+                // Enter copies the password, Shift+Enter the user name (as in quick search).
+                root.copy(event.modifiers.shift ? 3 : 1);
+                return accept;
+            }
+            reject
+        }
+
+        HorizontalLayout {
+            // ---- sidebar ---------------------------------------------------------------
+            sidebar := FocusScope {
+                width: root.side-width;
+                key-pressed(event) => {
+                    if (event.text == Key.UpArrow) {
+                        root.side-move(-1);
+                        return accept;
+                    }
+                    if (event.text == Key.DownArrow) {
+                        root.side-move(1);
+                        return accept;
+                    }
+                    reject
+                }
+
+                Rectangle {
+                    background: Theme.side;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 2px;
+                        // The file, and the way to lock it.
+                        HorizontalLayout {
+                            height: 30px;
+                            spacing: 8px;
+                            padding-left: 8px;
+                            Icon {
+                                source: @image-url("icons/database.svg");
+                                y: (parent.height - self.height) / 2;
+                            }
+
+                            Text {
+                                text: root.file-name;
+                                font-weight: 500;
+                                font-size: Theme.text-normal;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            IconBtn {
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("icons/lock.svg");
+                                label: "Lock";
+                                clicked => {
+                                    root.lock();
+                                }
+                            }
+                        }
+
+                        ListView {
+                            vertical-stretch: 1;
+                            for row[i] in root.side: Rectangle {
+                                height: Theme.side-row-height;
+                                if row.kind == 0: Text {
+                                    x: 8px;
+                                    text: row.label;
+                                    font-size: Theme.text-small;
+                                    color: Theme.text-3;
+                                    vertical-alignment: bottom;
+                                }
+                                if row.kind == 1: Rectangle {
+                                    border-radius: Theme.radius-small;
+                                    background: row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
+                                    accessible-role: button;
+                                    accessible-label: row.label;
+                                    HorizontalLayout {
+                                        padding-left: 8px + row.depth * 14px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        if row.chevron != 0: IconBtn {
+                                            width: 16px;
+                                            height: 16px;
+                                            y: (parent.height - self.height) / 2;
+                                            source: row.chevron == 2 ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                            label: row.chevron == 2 ? "Collapse" : "Expand";
+                                            clicked => {
+                                                root.side-toggled(i);
+                                            }
+                                        }
+                                        if row.chevron == 0 && row.depth > 0: Rectangle {
+                                            width: 16px;
+                                        }
+                                        Icon {
+                                            source: Icons.by-id(row.icon);
+                                            y: (parent.height - self.height) / 2;
+                                            tint: row.quiet ? Theme.text-3 : Theme.text-2;
+                                        }
+
+                                        Text {
+                                            text: row.label;
+                                            font-size: Theme.text-normal;
+                                            color: row.quiet ? Theme.text-2 : Theme.text;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                            horizontal-stretch: 1;
+                                        }
+
+                                        Text {
+                                            text: row.count;
+                                            font-size: Theme.text-small;
+                                            color: Theme.text-3;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    side-touch := TouchArea {
+                                        z: -1;
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => {
+                                            sidebar.focus();
+                                            root.side-clicked(i);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            Text {
+                                text: root.status-text;
+                                font-size: Theme.text-small;
+                                color: Theme.text-3;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.line;
+            }
+
+            // ---- middle: search and the list -------------------------------------------
+            VerticalLayout {
+                width: root.list-width;
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+                    vertical-stretch: 0;
+                    search := Field {
+                        placeholder: "Search";
+                        label: "Search entries";
+                        edited(text) => {
+                            root.query-edited(text);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        height: 20px;
+                        Text {
+                            text: root.count-text;
+                            font-size: Theme.text-small;
+                            color: Theme.text-2;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+
+                        if root.widen-text != "": LinkText {
+                            text: root.widen-text;
+                            tint: Theme.accent;
+                            clicked => {
+                                root.widen();
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.line;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    list := ListView {
+                        for row[i] in root.entries: Rectangle {
+                            height: Theme.row-height;
+                            background: root.current-row == i ? Theme.selected : (row-touch.has-hover ? Theme.hover : transparent);
+                            accessible-role: button;
+                            accessible-label: row.title;
+                            accessible-description: row.user;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 10px;
+                                Glyph {
+                                    letter: row.letter;
+                                    y: (parent.height - self.height) / 2;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: row.title;
+                                        font-weight: 500;
+                                        font-size: Theme.text-normal;
+                                        color: Theme.text;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        text: row.user;
+                                        font-size: Theme.text-small;
+                                        color: Theme.text-2;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+
+                            row-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.select-row(i);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.entries.length == 0: Text {
+                        x: 20px;
+                        width: parent.width - 40px;
+                        text: root.empty-text;
+                        color: Theme.text-2;
+                        font-size: Theme.text-normal;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle {
+                width: 1px;
+                background: Theme.line;
+            }
+
+            // ---- right: the entry ------------------------------------------------------
+            Rectangle {
+                horizontal-stretch: 1;
+                if root.has-detail: EntryView {
+                    data: root.detail;
+                    copy(what) => {
+                        root.copy(what);
+                    }
+                    toggle-reveal(what) => {
+                        root.toggle-reveal(what);
+                    }
+                    open-url => {
+                        root.open-url();
+                    }
+                }
+                if !root.has-detail: Text {
+                    text: "Select an entry";
+                    color: Theme.text-3;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

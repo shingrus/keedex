@@ -1,0 +1,259 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Glyph, Icon, IconBtn } from "components.slint";
+import { DetailData } from "types.slint";
+
+/// A labelled value. Clicking the row copies it; the buttons at the right do the other things.
+component FieldRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> suffix;
+    in property <bool> mono: false;
+    in property <bool> link: false;
+    in property <bool> multiline: false;
+    /// Show the reveal button, and which state it is in.
+    in property <bool> can-reveal: false;
+    in property <bool> revealed: false;
+    in property <bool> can-copy: true;
+    in property <bool> can-open: false;
+    callback copy;
+    callback toggle-reveal;
+    callback open;
+
+    height: content.preferred-height + 1px;
+    background: touch.has-hover && root.can-copy ? Theme.hover : transparent;
+    border-radius: Theme.radius-small;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.revealed || !root.can-reveal ? root.value : "hidden";
+    accessible-action-default => {
+        root.copy();
+    }
+
+    touch := TouchArea {
+        enabled: root.can-copy;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.copy();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 6px;
+        content := VerticalLayout {
+            padding-top: 9px;
+            padding-bottom: 9px;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.label;
+                font-size: Theme.text-small;
+                color: Theme.text-2;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Text {
+                    text: root.value;
+                    font-family: root.mono ? Theme.mono : "";
+                    font-size: Theme.text-normal;
+                    color: root.link ? Theme.accent : Theme.text;
+                    wrap: root.multiline ? word-wrap : no-wrap;
+                    overflow: elide;
+                    horizontal-stretch: 0;
+                }
+
+                if root.suffix != "": Text {
+                    text: root.suffix;
+                    font-size: Theme.text-small;
+                    color: Theme.text-3;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 2px;
+            if root.can-reveal: IconBtn {
+                y: (parent.height - self.height) / 2;
+                source: root.revealed ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                label: root.revealed ? "Hide" : "Show";
+                clicked => {
+                    root.toggle-reveal();
+                }
+            }
+            if root.can-open: IconBtn {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/external-link.svg");
+                label: "Open in the browser";
+                clicked => {
+                    root.open();
+                }
+            }
+            if root.can-copy: IconBtn {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/copy.svg");
+                label: "Copy";
+                clicked => {
+                    root.copy();
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+/// Read-first view of one entry: only the rows the entry has.
+export component EntryView inherits Rectangle {
+    in property <DetailData> data;
+    /// Copy a field: 1 password, 2 one-time code, 3 user name, 4 address, 5 notes, 100 + n custom field n.
+    callback copy(what: int);
+    /// Show or hide the password (what = 1) or a protected custom field (100 + n).
+    callback toggle-reveal(what: int);
+    callback open-url;
+
+    background: Theme.surface;
+
+    ScrollView {
+        VerticalLayout {
+            padding: 16px;
+            padding-top: 14px;
+            spacing: 0px;
+            HorizontalLayout {
+                spacing: 10px;
+                padding-bottom: 8px;
+                Glyph {
+                    letter: root.data.letter;
+                    size: 36px;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Text {
+                        text: root.data.title;
+                        font-size: Theme.text-title;
+                        font-weight: 500;
+                        color: Theme.text;
+                        overflow: elide;
+                    }
+
+                    Text {
+                        text: root.data.group-path;
+                        font-size: Theme.text-small;
+                        color: Theme.text-2;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if root.data.username != "": FieldRow {
+                label: "Username";
+                value: root.data.username;
+                mono: true;
+                copy => {
+                    root.copy(3);
+                }
+            }
+            if root.data.has-password: FieldRow {
+                label: "Password";
+                value: root.data.password-shown ? root.data.password-text : "••••••••••••••••";
+                mono: true;
+                can-reveal: true;
+                revealed: root.data.password-shown;
+                copy => {
+                    root.copy(1);
+                }
+                toggle-reveal => {
+                    root.toggle-reveal(1);
+                }
+            }
+            if root.data.has-code: FieldRow {
+                label: "One-time code";
+                value: root.data.code-text;
+                suffix: root.data.code-seconds > 0 ? "· " + root.data.code-seconds + " s" : "";
+                mono: true;
+                copy => {
+                    root.copy(2);
+                }
+            }
+            if root.data.url != "": FieldRow {
+                label: "Address";
+                value: root.data.url;
+                mono: true;
+                link: root.data.can-open-url;
+                can-open: root.data.can-open-url;
+                copy => {
+                    root.copy(4);
+                }
+                open => {
+                    root.open-url();
+                }
+            }
+            for field[i] in root.data.fields: FieldRow {
+                label: field.name;
+                value: field.protected ? (field.shown ? field.value : "••••••••") : field.value;
+                mono: field.protected;
+                can-reveal: field.protected;
+                revealed: field.shown;
+                copy => {
+                    root.copy(100 + i);
+                }
+                toggle-reveal => {
+                    root.toggle-reveal(100 + i);
+                }
+            }
+            if root.data.notes != "": FieldRow {
+                label: "Notes";
+                value: root.data.notes;
+                multiline: true;
+                copy => {
+                    root.copy(5);
+                }
+            }
+            for file in root.data.attachments: FieldRow {
+                label: "Attachment";
+                value: file.name;
+                suffix: file.size;
+                can-copy: false;
+            }
+            if root.data.tags.length > 0: HorizontalLayout {
+                spacing: 6px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                padding-left: 8px;
+                alignment: start;
+                for tag in root.data.tags: Rectangle {
+                    height: 22px;
+                    width: tag-text.preferred-width + 16px;
+                    border-radius: 8px;
+                    background: Theme.neutral;
+                    tag-text := Text {
+                        text: tag;
+                        font-size: Theme.text-small;
+                        color: Theme.text-2;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-top: 8px;
+                padding-left: 8px;
+                Text {
+                    text: root.data.footer;
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                }
+            }
+        }
+    }
+}

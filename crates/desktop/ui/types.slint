@@ -1,0 +1,62 @@
+// What the Rust side hands to the UI. Nothing here is a password, except the text of a field the
+// user has just asked to see (`password-text`, a protected custom field's `value` while `shown`).
+
+/// One row of the entry list.
+export struct EntryRow {
+    title: string,
+    user: string,
+    letter: string,
+}
+
+/// One row of the sidebar: a caption, or an item (smart list, group, tag, recycle bin).
+export struct SideRow {
+    /// 0 = caption, 1 = item.
+    kind: int,
+    icon: int,
+    label: string,
+    count: string,
+    depth: int,
+    /// 0 = none, 1 = collapsed, 2 = expanded.
+    chevron: int,
+    selected: bool,
+    quiet: bool,
+}
+
+export struct FieldItem {
+    name: string,
+    value: string,
+    protected: bool,
+    shown: bool,
+}
+
+export struct AttachItem {
+    name: string,
+    size: string,
+}
+
+/// A database the user opened before.
+export struct RecentItem {
+    name: string,
+    folder: string,
+}
+
+/// The selected entry, as the entry view shows it.
+export struct DetailData {
+    title: string,
+    letter: string,
+    group-path: string,
+    username: string,
+    has-password: bool,
+    password-shown: bool,
+    password-text: string,
+    url: string,
+    can-open-url: bool,
+    notes: string,
+    tags: [string],
+    fields: [FieldItem],
+    attachments: [AttachItem],
+    has-code: bool,
+    code-text: string,
+    code-seconds: int,
+    footer: string,
+}

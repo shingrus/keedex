@@ -94,6 +94,14 @@ pub struct GroupView {
 
 // ---- entries ------------------------------------------------------------------------------
 
+/// A tag in use, with the number of entries that carry it (see `Vault::tags`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagCount {
+    /// The spelling of the first entry (in file order) that uses it.
+    pub name: String,
+    pub count: u32,
+}
+
 /// What a list row shows about an entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntrySummary {
@@ -134,6 +142,17 @@ pub struct FieldView {
     pub protected: bool,
     /// The value; None whenever `protected` is true.
     pub value: Option<String>,
+}
+
+impl FieldView {
+    /// The field is part of the entry's one-time password setup (`otp`, `TOTP Seed`, `TOTP
+    /// Settings`, `TimeOtp-*`, `HmacOtp-*`). A shell that shows the entry's code as a row of its
+    /// own leaves these out of its list of custom fields.
+    pub fn is_one_time_password(&self) -> bool {
+        matches!(self.name.as_str(), "otp" | "TOTP Seed" | "TOTP Settings")
+            || self.name.starts_with("TimeOtp-")
+            || self.name.starts_with("HmacOtp-")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -227,4 +246,7 @@ pub enum Filter {
     /// Entries carrying the tag (case-insensitive), recycle bin excluded. Only the tags of
     /// entries are looked at, not those of groups. An empty tag matches nothing.
     Tag(String),
+    /// Entries that have a one-time password configuration (`EntrySummary::has_totp`), valid
+    /// or not, recycle bin excluded.
+    HasTotp,
 }

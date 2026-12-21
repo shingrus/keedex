@@ -1,0 +1,82 @@
+//! Leaving the app: whatever the way out, our text comes off the clipboard and the vault is
+//! dropped.
+//!
+//! Returning from `ui.run()` is only one way out. On macOS the app menu's Quit (Cmd+Q), the
+//! Dock's Quit and a logout go through `-[NSApplication terminate:]`, which sends
+//! `applicationWillTerminate:` and then calls `exit()`: `run()` never returns, and nothing after
+//! it runs (winit 0.30 `app_state.rs`: `will_terminate` calls `internal_exit`, which delivers
+//! `LoopExiting`, which Slint hands to its `CustomApplicationHandler::exiting`). A signal
+//! (SIGTERM from `kill` or a shutdown, SIGINT, SIGHUP when a terminal closes) ends the process
+//! without any of that. Both ways are covered here:
+//!
+//! - [`Exiting`] is given to Slint's winit backend and runs [`now`] when the event loop exits,
+//!   by whatever path (it is also what runs when the last window is closed).
+//! - [`install_signal_handlers`] starts a thread that waits for TERM, INT and HUP, runs [`now`],
+//!   and exits with the conventional status 128 + signal.
+//!
+//! [`now`] is safe to call more than once and from any thread: it asks the worker to clear the
+//! clipboard if the text on it is ours and to drop the vault, and waits for that, but only for
+//! [`WAIT`], so a stuck worker cannot keep the process from leaving.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use crate::worker::Worker;
+
+/// The longest the worker is waited for.
+pub const WAIT: Duration = Duration::from_secs(3);
+
+static WORKER: OnceLock<Worker> = OnceLock::new();
+
+/// The worker to shut down on the way out. Set once, when the app is installed.
+pub fn register(worker: Worker) {
+    let _ = WORKER.set(worker);
+}
+
+/// Clear the clipboard if it is ours, drop the vault, wait (briefly) until that is done.
+/// Returns whether the worker finished in time (also `true` when there is no worker yet).
+pub fn now() -> bool {
+    WORKER.get().is_none_or(|worker| worker.shutdown(WAIT))
+}
+
+/// Given to Slint's winit backend: runs [`now`] when winit's event loop exits.
+#[cfg(feature = "winit-hooks")]
+pub struct Exiting;
+
+#[cfg(feature = "winit-hooks")]
+impl slint::winit_030::CustomApplicationHandler for Exiting {
+    fn exiting(
+        &mut self,
+        _event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
+    ) -> slint::winit_030::EventResult {
+        if !now() {
+            eprintln!("the worker did not finish in time");
+        }
+        slint::winit_030::EventResult::Propagate
+    }
+}
+
+/// On SIGTERM, SIGINT and SIGHUP: shut down as the window's close does, then exit with 128 plus
+/// the signal number. The work is done on a thread of its own, not in the signal handler, so
+/// anything may be used there.
+#[cfg(unix)]
+pub fn install_signal_handlers() {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::iterator::Signals;
+
+    let Ok(mut signals) = Signals::new([SIGTERM, SIGINT, SIGHUP]) else {
+        eprintln!("cannot watch for quit signals");
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("quit-signals".into())
+        .spawn(move || {
+            if let Some(signal) = signals.forever().next() {
+                let _ = now();
+                std::process::exit(128 + signal);
+            }
+        });
+}
+
+#[cfg(not(unix))]
+pub fn install_signal_handlers() {}
