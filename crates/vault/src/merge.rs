@@ -57,7 +57,14 @@
 //!   vault drops it with everything else. The save writes it, once: the file then holds a
 //!   version over the limit, which the next ordinary edit of the entry, or a merge in another
 //!   program that has the file, trims to the limit like any version (so a version can still
-//!   leave the file later, when other writers' histories meet in the limit). Every other
+//!   leave the file later, when other writers' histories meet in the limit: **accepted**; for
+//!   instance a stale device with at least as many later edits of the entry as the limit allows
+//!   versions trims it when it saves). **A shell is told:** [`MergeSummary::owed_versions`] is
+//!   the number of such versions after a merge and [`Vault::has_versions_owed_to_the_file`]
+//!   says it at any time; the shell should save at once and must not offer to discard. If a
+//!   save finds the version written by another digest than the one the vault had (the writer
+//!   changed it in a way that does not show), and the entry's history in the file has as many
+//!   versions as the vault's, it is no longer owed: nothing was dropped. Every other
 //!   difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a
@@ -114,10 +121,13 @@
 //!   this vault's current version and every version this vault has of it: the file lacks
 //!   nothing the vault has of that entry. (An entry that the vault changed since, or has a
 //!   version of that the file's history lacks, still makes it dirty.) The warning stays in the
-//!   summary on every merge. **Consequences, not fixed:** a version dated in the future that
-//!   later becomes plausible wins over the edits made in between (they are in the history), and
-//!   a device whose clock is far ahead has its edits distrusted by the others until the date
-//!   passes.
+//!   summary on every merge. **Consequences, accepted and not to be changed:** a version dated
+//!   in the future that later becomes plausible wins over the edits made in between (they are
+//!   in the history); a device whose clock is far ahead has its edits distrusted by the others
+//!   until the date passes; and a third device with a normal clock that last read an older
+//!   version keeps that older version as the entry against the version it does not believe
+//!   (the believable newer edit is in the history of the file, not the entry) and writes it
+//!   back with its next save, the newer versions in its history.
 //! * A move bumps the modification time of an entry (as in KeePassXC). A move on one side later
 //!   than an edit on the other therefore wins the entry by time, and the edit is filed in the
 //!   history as the loser of a conflict (the side that edited did change the entry); a move that
@@ -211,6 +221,13 @@ pub struct MergeSummary {
     /// a merge compares, that the vault does not hold just so is counted, whether or not the
     /// comparison went against it. Not a change.
     pub implausible_times: usize,
+    /// How many versions of this vault's own are in memory only after this merge, waiting for a
+    /// save: the versions that lost against the file's (this merge's, and those of earlier
+    /// merges that no save has written since) and that the file lacks. **A shell should save at
+    /// once when this is not 0, and must not offer to discard**: the vault is not clean, and
+    /// quitting without the save loses those versions (see [`Vault::has_versions_owed_to_the_file`]).
+    /// Counted in [`MergeSummary::is_empty`]. Not a change that is counted.
+    pub owed_versions: usize,
     /// The key derivation, the cipher or the compression of the file on disk were not what the
     /// vault had, and the vault now has the file's (see the module documentation). Another
     /// program changed them; a weaker setting is kept too. Not a change that is counted.
@@ -242,6 +259,7 @@ impl MergeSummary {
         self.changes() == 0
             && self.conflicts.is_empty()
             && self.implausible_times == 0
+            && self.owed_versions == 0
             && !self.protection_adopted
     }
 
@@ -315,6 +333,7 @@ impl fmt::Debug for MergeSummary {
             .field("settings_changed", &self.settings_changed)
             .field("protection_adopted", &self.protection_adopted)
             .field("implausible_times", &self.implausible_times)
+            .field("owed_versions", &self.owed_versions)
             .field("warnings", &self.warnings)
             .finish()
     }
@@ -364,6 +383,16 @@ impl Vault {
     /// the start of the next one.
     pub fn last_merge(&self) -> Option<&MergeSummary> {
         self.save.last_merge.as_ref()
+    }
+
+    /// Whether this vault holds versions of its own that no file has: a merge filed them (they
+    /// lost against the file's version) and no save has written them since. The vault is not
+    /// clean then, so it has to be saved, and **a shell must not offer to discard** its changes
+    /// without saying that those versions go with them. `false` for a vault that was not merged
+    /// with a changed file, and after the save that wrote them (or an ordinary edit of the entry
+    /// that trimmed them). See [`MergeSummary::owed_versions`].
+    pub fn has_versions_owed_to_the_file(&self) -> bool {
+        self.save.owed.count_in(self.db()) > 0
     }
 
     /// Merge `current`, which is not the file the vault knows, into the database.
@@ -461,6 +490,7 @@ impl Vault {
         }
         self.save.fingerprint = Some(Fingerprint::of(current));
         self.save.base = crate::save::BaseDigests::of(&disk);
+        summary.owed_versions = owed.count_in(self.db());
         self.save.owed = owed;
         self.save.ours = false;
         self.save.file_credentials = Some(resolved);

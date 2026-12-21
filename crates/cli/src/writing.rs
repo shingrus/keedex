@@ -471,6 +471,14 @@ fn merge_line(merge: &MergeSummary) -> String {
             "keedex: the key derivation or cipher settings of the file on disk were changed by another program and are kept\n",
         );
     }
+    if merge.owed_versions > 0 {
+        line.push_str(&format!(
+            "keedex: {} version{} of your own that the file on disk lacked {} put in the history and saved\n",
+            merge.owed_versions,
+            if merge.owed_versions == 1 { "" } else { "s" },
+            if merge.owed_versions == 1 { "was" } else { "were" },
+        ));
+    }
     if merge.implausible_times > 0 {
         line.push_str(&format!(
             "keedex: warning: {} time(s) of the file on disk lie more than a day in the future and were not trusted\n",
@@ -1535,6 +1543,22 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_merge_line_says_when_versions_of_ours_were_filed_and_saved() {
+        let mut merge = MergeSummary::default();
+        assert_eq!(merge_line(&merge), "");
+        merge.owed_versions = 1;
+        assert_eq!(
+            merge_line(&merge),
+            "keedex: 1 version of your own that the file on disk lacked was put in the history and saved\n"
+        );
+        merge.owed_versions = 3;
+        assert_eq!(
+            merge_line(&merge),
+            "keedex: 3 versions of your own that the file on disk lacked were put in the history and saved\n"
+        );
+    }
 
     #[test]
     fn a_field_is_split_at_the_first_equals_sign() {

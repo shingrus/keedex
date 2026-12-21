@@ -147,8 +147,13 @@
 //! conflict is reported when this vault had not changed the entry); a version dated in the
 //! future that later becomes plausible wins over the edits made in between (they are in the
 //! history); a device whose clock is far ahead has its edits distrusted by the others until the
-//! date passes; a version this vault filed (it lost against the file's) is owed to the file and
-//! the vault is not clean until a save has written it.
+//! date passes; a third device with a normal clock that last read an older version keeps it as
+//! the entry against a far-future version it does not believe (the newer believable edit is in
+//! the history, not the entry) and writes it back with its next save; a version that was owed
+//! and written is in the file once, and a later writer whose own history fills the limit trims
+//! it like any version; a version this vault filed (it lost against the file's) is owed to the
+//! file and the vault is not clean until a save has written it ([`MergeSummary::owed_versions`],
+//! [`Vault::has_versions_owed_to_the_file`]: a shell saves at once and does not offer to discard).
 //!
 //! [`Vault::merge_from_file`] and [`Vault::merge_bytes`] merge without writing, for a shell that
 //! reloads when the window gets the focus or has no file system.
@@ -447,27 +452,59 @@ impl Owed {
         Self(owed)
     }
 
-    /// The owed versions that `db` (the file as it was read back after a save) holds, as the
-    /// current version or in a history.
-    pub(crate) fn held_by(&self, db: &kdbx::Database) -> Self {
+    /// How many owed versions the history of `db` (the vault's database) still holds: the ones
+    /// that an ordinary edit trimmed are not owed any more.
+    pub(crate) fn count_in(&self, db: &kdbx::Database) -> usize {
+        if self.0.is_empty() {
+            return 0;
+        }
+        let ids: HashSet<_> = self.0.keys().copied().collect();
+        let ours = db.entry_versions(&ids);
+        self.0
+            .iter()
+            .map(|(id, digests)| {
+                ours.get(id).map_or(0, |ours| {
+                    digests
+                        .iter()
+                        .filter(|digest| ours.history.contains(*digest))
+                        .count()
+                })
+            })
+            .sum()
+    }
+
+    /// The owed versions that a save settled: those that `file` (the saved bytes as they were
+    /// read back) holds, as the current version or in a history, **and** those it does not hold
+    /// by digest when the file's history of the entry has as many versions as `memory`'s (the
+    /// writer changed the version in some way that does not show in its digest, but nothing was
+    /// dropped: keeping it owed would make the vault dirty after every later merge).
+    pub(crate) fn settled_by(&self, file: &kdbx::Database, memory: &kdbx::Database) -> Self {
         if self.0.is_empty() {
             return Self::default();
         }
         let ids: HashSet<_> = self.0.keys().copied().collect();
-        let file = db.entry_versions(&ids);
-        let mut held = HashMap::new();
+        let written = file.entry_versions(&ids);
+        let ours = memory.entry_versions(&ids);
+        let mut settled = HashMap::new();
         for (id, digests) in &self.0 {
-            let Some(file) = file.get(id) else { continue };
+            let Some(written) = written.get(id) else {
+                continue;
+            };
+            let same_number = ours
+                .get(id)
+                .is_some_and(|ours| ours.history.len() == written.history.len());
             let found: HashSet<[u8; 32]> = digests
                 .iter()
                 .copied()
-                .filter(|digest| *digest == file.current || file.history.contains(digest))
+                .filter(|digest| {
+                    same_number || *digest == written.current || written.history.contains(digest)
+                })
                 .collect();
             if !found.is_empty() {
-                held.insert(*id, found);
+                settled.insert(*id, found);
             }
         }
-        Self(held)
+        Self(settled)
     }
 
     /// A save wrote `held`: those are not owed any more.
@@ -782,7 +819,7 @@ impl Vault {
             &self.credentials,
             &self.options,
             &Shape::of(self.db()),
-            &self.save.owed,
+            Some((&self.save.owed, self.db())),
         )?;
         Ok(PreparedSave {
             fingerprint: Fingerprint::of(&bytes),
@@ -1035,17 +1072,17 @@ pub(crate) fn verify_bytes(
     options: &OpenOptions,
     expected: &Shape,
 ) -> Result<BaseDigests> {
-    verify_bytes_settling(bytes, credentials, options, expected, &Owed::default())
-        .map(|(base, _)| base)
+    verify_bytes_settling(bytes, credentials, options, expected, None).map(|(base, _)| base)
 }
 
-/// [`verify_bytes`], and which of the versions that the vault `owed` to the file the bytes hold.
+/// [`verify_bytes`], and which of the versions that the vault owes to the file (`owed`, with the
+/// vault's database) the bytes settle.
 pub(crate) fn verify_bytes_settling(
     bytes: &[u8],
     credentials: &Credentials,
     options: &OpenOptions,
     expected: &Shape,
-    owed: &Owed,
+    owed: Option<(&Owed, &kdbx::Database)>,
 ) -> Result<(BaseDigests, Owed)> {
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
@@ -1053,7 +1090,8 @@ pub(crate) fn verify_bytes_settling(
     let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, &options.into())
         .map_err(|error| verification(Error::from(error)))?;
     expected.expect(&Shape::of(&db)).map_err(verification)?;
-    Ok((BaseDigests::of(&db), owed.held_by(&db)))
+    let settled = owed.map_or_else(Owed::default, |(owed, memory)| owed.settled_by(&db, memory));
+    Ok((BaseDigests::of(&db), settled))
 }
 
 // ---- paths -------------------------------------------------------------------------------------
@@ -1712,6 +1750,53 @@ mod tests {
         let vault = Vault::create(&credentials, "Verify").unwrap();
         let shape = Shape::of(vault.db());
         (vault.to_bytes().unwrap(), credentials, shape)
+    }
+
+    /// An owed version that the saved file holds is settled; one it does not hold by digest is
+    /// settled only when the file's history has as many versions as memory's (the writer
+    /// changed it, nothing was dropped); one that the file lacks because a version was dropped is
+    /// not.
+    #[test]
+    fn owed_versions_are_settled_by_the_file_or_when_nothing_was_dropped() {
+        use crate::{EntryChanges, NewEntry};
+        let mut vault = Vault::create(&Credentials::password(PASSWORD), "Owed").unwrap();
+        let root = vault.groups().root.id;
+        let id = vault
+            .add_entry(root, NewEntry::new("t").with_password("p0"))
+            .unwrap();
+        for password in ["p1", "p2"] {
+            vault
+                .update_entry(id, EntryChanges::new().with_password(password))
+                .unwrap();
+        }
+        let kid = id.to_kdbx();
+        let ids = HashSet::from([kid]);
+        let held = *vault.db().entry_versions(&ids)[&kid]
+            .history
+            .iter()
+            .next()
+            .unwrap();
+        let owed = |digest: [u8; 32]| Owed(HashMap::from([(kid, HashSet::from([digest]))]));
+        let settled = |owed: &Owed, file: &kdbx::Database| {
+            owed.settled_by(file, vault.db()).0.contains_key(&kid)
+        };
+        let same = vault.db().clone();
+        // found by its digest
+        assert!(settled(&owed(held), &same));
+        // not found, but the history has as many versions: settled (and counted as such)
+        assert!(settled(&owed([9; 32]), &same));
+        // not found, and the file's history has fewer versions: still owed
+        let mut shorter =
+            Vault::from_bytes(&vault.to_bytes().unwrap(), &Credentials::password(PASSWORD))
+                .unwrap();
+        shorter.clear_history(id).unwrap();
+        assert!(!settled(&owed([9; 32]), shorter.db()));
+        // found in the shorter one? only if it has it: it has none
+        assert!(!settled(&owed(held), shorter.db()));
+        // `count_in` counts the versions that memory still holds
+        assert_eq!(owed(held).count_in(vault.db()), 1);
+        assert_eq!(owed([9; 32]).count_in(vault.db()), 0);
+        assert_eq!(owed(held).count_in(shorter.db()), 0);
     }
 
     /// The reason inside a `SaveVerification`.

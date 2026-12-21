@@ -5817,3 +5817,159 @@ fn a_far_future_version_that_becomes_plausible_wins_and_the_edit_in_between_is_i
         history_passwords(&a, "far")
     );
 }
+
+// ---- 26. the shell is told; two accepted limits, pinned --------------------------------------------
+
+/// The summary and the vault say when a version is owed to the file: after the merge that filed
+/// it, `owed_versions` is 1 and `has_versions_owed_to_the_file()` is true (the vault is dirty, and
+/// a shell must save at once and not offer to discard); after the save that wrote it, both are
+/// back to nothing. A merge that files nothing says 0.
+#[test]
+fn the_summary_and_the_vault_say_when_a_version_is_owed_to_the_file() {
+    for limit in [1u32, 2, 3] {
+        let (
+            Pair {
+                dir: _d,
+                path: _p,
+                mut a,
+                ..
+            },
+            _,
+        ) = a_after_the_stale_file(limit);
+        let summary = a.last_merge().cloned().unwrap();
+        assert_eq!(summary.owed_versions, 1, "limit {limit}: {summary:?}");
+        assert!(!summary.is_empty());
+        assert!(a.has_versions_owed_to_the_file(), "limit {limit}");
+        assert!(a.is_dirty());
+        assert!(format!("{summary:?}").contains("owed_versions: 1"));
+        at(SAVE_T + 3, || a.save().unwrap());
+        assert!(!a.has_versions_owed_to_the_file(), "limit {limit}");
+        assert!(!a.is_dirty());
+    }
+    // a merge that files nothing: another program only added an entry
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        b: mut other,
+    } = pair(one_entry);
+    at(2000, || other.add_simple("new", "u", "p"));
+    at(SAVE_T, || other.save().unwrap());
+    let summary = at(SAVE_T + 1, || a.merge_from_file()).unwrap().unwrap();
+    assert_eq!(summary.owed_versions, 0, "{summary:?}");
+    assert!(!a.has_versions_owed_to_the_file());
+    assert!(!a.is_dirty());
+    let _ = path;
+}
+
+/// An ordinary edit that trims the owed version ends the debt: the version is not in the history
+/// any more, so nothing is owed, and the question says no.
+#[test]
+fn an_edit_that_trims_the_owed_version_ends_the_debt() {
+    let (
+        Pair {
+            dir: _d,
+            path: _p,
+            mut a,
+            ..
+        },
+        _,
+    ) = a_after_the_stale_file(1);
+    assert!(a.has_versions_owed_to_the_file());
+    // limit 1: the next ordinary edit of the entry keeps one version, the one it files
+    at(SAVE_T + 3, || set_password(&mut a, "one", "pn"));
+    assert!(
+        !history_passwords(&a, "one").contains(&"pa".to_string()),
+        "{:?}",
+        history_passwords(&a, "one")
+    );
+    assert!(!a.has_versions_owed_to_the_file());
+}
+
+/// Accepted, pinned (a): three devices, one with a clock more than a day ahead. A and the fast
+/// device B edit the password (B's edit is dated 4.6 days ahead and saved); a third device C with
+/// a normal clock that last read the older base keeps the older version as the entry against the
+/// version it does not believe: the believable newer edit (A's) is in the history of the file,
+/// not the entry, and C writes the older version back with its next save, with the newer ones in
+/// its history.
+#[test]
+fn a_third_device_with_a_normal_clock_keeps_the_older_version_against_the_unbelieved_one() {
+    const FAST: i64 = 400_000;
+    let Pair {
+        dir: _d,
+        path,
+        mut a,
+        mut b,
+    } = pair(two_entries_for_a_stale_copy);
+    let mut c = Vault::open(&path, &creds()).unwrap();
+    at(2000, || set_password(&mut a, "one", "pa"));
+    at(SAVE_T, || a.save().unwrap());
+    // B reads A's file, then edits with its fast clock
+    at(FAST + 1, || b.merge_from_file()).unwrap();
+    at(FAST + 2001, || set_password(&mut b, "one", "pb"));
+    at(FAST + 9000, || b.save().unwrap());
+    // C, which last read the base, merges: the file's current version is not believed
+    let summary = at(9100, || c.merge_from_file()).unwrap().unwrap();
+    assert!(summary.implausible_times >= 1, "{summary:?}");
+    assert_eq!(
+        password(&c, "one"),
+        "p0",
+        "the older version stays the entry"
+    );
+    let history = history_passwords(&c, "one");
+    assert!(history.contains(&"pa".to_string()), "{history:?}");
+    assert!(history.contains(&"pb".to_string()), "{history:?}");
+    // its next save (of something else) writes the older version back as the entry
+    at(9200, || set_password(&mut c, "two", "pc"));
+    at(9201, || c.save().unwrap());
+    let disk = Vault::open(&path, &creds()).unwrap();
+    assert_eq!(password(&disk, "one"), "p0");
+    let history = history_passwords(&disk, "one");
+    assert!(history.contains(&"pa".to_string()), "{history:?}");
+    assert!(history.contains(&"pb".to_string()), "{history:?}");
+}
+
+/// Accepted, pinned (b): a version that was owed and written is in the file once. A later writer
+/// whose own history fills the limit (a stale device with `limit` later edits of the entry) trims
+/// it like any version: the file it writes does not hold `pa` any more, and the stale device's
+/// edit is the entry.
+#[test]
+fn a_written_owed_version_is_trimmed_by_a_later_writer_whose_history_fills_the_limit() {
+    let limit = 2u32;
+    let mut p = pair(|v| {
+        limited_entry(limit)(v);
+        v.add_simple("two", "user", "p0");
+    });
+    let mut late = Vault::open(&p.path, &creds()).unwrap(); // another stale device
+    at(2000, || set_password(&mut p.a, "one", "pa"));
+    at(SAVE_T, || p.a.save().unwrap());
+    for k in 0..=limit {
+        at(3001 + 2 * i64::from(k), || {
+            set_notes(&mut p.b, "one", &format!("nb{k}"))
+        });
+    }
+    fs::write(&p.path, at(3100, || p.b.to_bytes().unwrap())).unwrap();
+    at(SAVE_T + 2, || p.a.merge_from_file()).unwrap().unwrap();
+    at(SAVE_T + 3, || p.a.save().unwrap()); // the owed version is written
+    assert!(
+        history_passwords(&Vault::open(&p.path, &creds()).unwrap(), "one")
+            .contains(&"pa".to_string())
+    );
+    // the later writer: `limit` edits of the entry, later than everything, then a merging save
+    for k in 0..limit {
+        at(5001 + 2 * i64::from(k), || {
+            set_notes(&mut late, "one", &format!("late{k}"))
+        });
+    }
+    at(SAVE_T + 10, || late.save().unwrap());
+    let disk = Vault::open(&p.path, &creds()).unwrap();
+    assert_eq!(
+        current(&disk, eid(&disk, "one")).notes,
+        format!("late{}", limit - 1)
+    );
+    assert!(
+        !history_passwords(&disk, "one").contains(&"pa".to_string()),
+        "the limit trims it like any version: {:?}",
+        history_passwords(&disk, "one")
+    );
+}

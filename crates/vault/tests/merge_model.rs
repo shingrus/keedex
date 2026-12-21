@@ -341,6 +341,16 @@ fn uid_of(content: &Content) -> Option<&str> {
         .and_then(|(_, value)| value.as_deref())
 }
 
+/// The names of the entries that a merge reported as conflicts.
+fn conflict_uids(vault: &Vault, summary: Option<&vault::MergeSummary>) -> BTreeSet<String> {
+    summary
+        .into_iter()
+        .flat_map(|summary| summary.conflicts.iter())
+        .filter_map(|id| content_now(vault, *id).ok())
+        .filter_map(|(_, _, content)| uid_of(&content).map(str::to_owned))
+        .collect()
+}
+
 fn walk_groups(node: &GroupNode, out: &mut Vec<GroupId>) {
     out.push(node.id);
     for child in &node.children {
@@ -2154,6 +2164,7 @@ fn versions_of(e: &EntrySnap) -> Vec<(Option<i64>, &Content)> {
 }
 
 /// The hard check: nothing a vault held is lost by a merge (see above).
+#[allow(clippy::too_many_arguments)]
 fn check_nothing_lost(
     run: &Run,
     what: &str,
@@ -2162,6 +2173,7 @@ fn check_nothing_lost(
     seen: &Seen,
     deleted_at: &BTreeMap<String, i64>,
     limits: &HistoryLimits,
+    conflicts: &BTreeSet<String>,
 ) {
     for (uid, entry) in &before.entries {
         let Some(now) = after.entries.get(uid) else {
@@ -2187,8 +2199,11 @@ fn check_nothing_lost(
         // owed to the file and written by the next save), and in the file that the vault's next
         // save writes (this check is made on both). The one exception: a limit of 0 versions
         // (there is no room for any version: a conflict's loser is kept over it, an ordinary
-        // reload's is not).
-        if limits.max_items != Some(0) && !kept.iter().any(|(_, c)| **c == entry.content) {
+        // reload's is not). Only the ordinary reload's loser is exempt: the entry of a conflict
+        // (reported by the merges that made `after`) is checked at a limit of 0 too.
+        if (limits.max_items != Some(0) || conflicts.contains(uid))
+            && !kept.iter().any(|(_, c)| **c == entry.content)
+        {
             run.fail(
                 "stale-current-lost",
                 &format!(
@@ -2315,6 +2330,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
             kdbx::set_test_clock(Some(last_t));
             let action = rng.below(3);
             let mut merged = false;
+            let mut conflicts: BTreeSet<String> = BTreeSet::new();
             if action != 0 {
                 let r = expect(
                     &run,
@@ -2323,6 +2339,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                     writers[w].merge_from_file(),
                 );
                 merged |= r.is_some();
+                conflicts.extend(conflict_uids(&writers[w], r.as_ref()));
                 run.log
                     .push(format!("step {step}: {tag} merge_from_file -> {r:?}"));
             }
@@ -2331,6 +2348,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                 let r = expect(&run, "save", "save", writers[w].save());
                 merged |= writers[w].last_merge().is_some() && r == SaveOutcome::Saved;
                 wrote = r == SaveOutcome::Saved;
+                conflicts.extend(conflict_uids(&writers[w], writers[w].last_merge()));
                 run.log.push(format!("step {step}: {tag} save -> {r:?}"));
             }
             let after = snapshot(&run, &writers[w]);
@@ -2344,6 +2362,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                     &seen,
                     &deleted_at,
                     &base.limits,
+                    &conflicts,
                 );
             }
             if action == 1 && !writers[w].is_dirty() {
@@ -2369,6 +2388,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                     &seen,
                     &deleted_at,
                     &base.limits,
+                    &conflicts,
                 );
             }
             if wrote {
@@ -2391,6 +2411,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                     &seen,
                     &deleted_at,
                     &base.limits,
+                    &conflicts,
                 );
                 copies.push(file);
             }
@@ -2464,7 +2485,9 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
             kdbx::set_test_clock(Some(last_t));
             let before = snapshot(&run, &*writer);
             let m = expect(&run, "settle", "merge_from_file", writer.merge_from_file());
+            let mut conflicts = conflict_uids(writer, m.as_ref());
             let r = expect(&run, "settle", "save", writer.save());
+            conflicts.extend(conflict_uids(writer, writer.last_merge()));
             acted |= m.is_some() || r == SaveOutcome::Saved;
             let after = snapshot(&run, &*writer);
             note_seen(&mut seen, &after);
@@ -2476,6 +2499,7 @@ fn run_stale_seed(seed: u64, max_ops: usize) {
                 &seen,
                 &deleted_at,
                 &base.limits,
+                &conflicts,
             );
         }
         if !acted {
