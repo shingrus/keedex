@@ -367,7 +367,7 @@ impl Runner {
             if (w - want.0).abs() <= 1.0 && (h - want.1).abs() <= 1.0 {
                 return true;
             }
-            if started.elapsed() > Duration::from_secs(2) {
+            if started.elapsed() > Duration::from_secs(4) {
                 return false;
             }
             sleep(Duration::from_millis(20)).await;
@@ -908,6 +908,11 @@ impl Runner {
         ui.set_key_file_name("work-passwords.key".into());
         ui.set_error("Wrong password or key file. Try again.".into());
         self.snap("04-unlock-key-file-wrong").await;
+        ui.set_key_file_name(
+            "a-very-long-name-for-the-key-file-of-the-work-and-family-passwords-2026.keyx".into(),
+        );
+        self.snap("04-unlock-long-key-file").await;
+        ui.set_key_file_name("work-passwords.key".into());
         ui.set_kdf_prompt(true);
         ui.set_error(
             "This file asks for a lot of memory to open (4 GiB). Opening it can take a long time and use a lot of memory."
@@ -1642,6 +1647,169 @@ impl Runner {
             }
             eprintln!("timing: rss {} KiB", rss_kib());
         }
+        self.compact_window_checks().await;
+    }
+
+    async fn unlock_now(&self) -> bool {
+        if let Some(key_file) = &self.plan.key_file {
+            self.app.set_key_file(key_file.clone());
+        }
+        self.ui()
+            .invoke_unlock(self.plan.password.as_str().into(), false);
+        self.observed(Duration::from_secs(60), |o| {
+            matches!(o, Observed::Unlocked { .. }).then_some(())
+        })
+        .await
+        .is_some()
+    }
+
+    async fn lock_now(&self) {
+        self.chord("l");
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Locked).then_some(())
+            })
+            .await;
+        self.settle().await;
+    }
+
+    /// What the screens do when the window system does not give the size asked for (the
+    /// switch is skipped, as a tiling window manager might), what the keyboard and the list of
+    /// databases do on the unlock screen, and what typed text does when the database changes.
+    /// Runs at the end, with the database locked.
+    async fn compact_window_checks(self: &Rc<Self>) {
+        let ui = self.ui();
+        let compact = window_mode::compact_size(&ui);
+        let main = window_mode::main_default_size(&ui);
+        let wait = || sleep(Duration::from_millis(450));
+
+        // The main screen, in a window that stays small.
+        window_mode::skip_switch(&ui, true);
+        let opened = self.unlock_now().await;
+        self.check("unlocking works while the window refuses to grow", opened);
+        self.check(
+            "the main screen is held back while the window has the wrong size",
+            ui.get_switching() && !ui.get_content_visible(),
+        );
+        wait().await;
+        self.settle().await;
+        self.check(
+            "after the wait the main screen is drawn, at the size the window has",
+            !ui.get_switching() && ui.get_content_visible() && self.window_is(compact).await,
+        );
+        self.snap("23-main-in-the-compact-window").await;
+        window_mode::skip_switch(&ui, false);
+        self.lock_now().await;
+        self.check(
+            "locking after that brings the compact window back",
+            ui.get_screen() == Screen::Unlock && self.window_is(compact).await,
+        );
+
+        // A compact screen, in a window that stays big.
+        let opened = self.unlock_now().await;
+        self.settle().await;
+        self.check(
+            "unlocking again gives the main size",
+            opened && self.window_is(main).await,
+        );
+        window_mode::skip_switch(&ui, true);
+        self.chord("l");
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Locked).then_some(())
+            })
+            .await;
+        self.check(
+            "the unlock screen is held back while the window has the wrong size",
+            ui.get_switching() && !ui.get_content_visible(),
+        );
+        wait().await;
+        self.settle().await;
+        self.check(
+            "after the wait the unlock screen is drawn, at the size the window has",
+            ui.get_screen() == Screen::Unlock
+                && !ui.get_switching()
+                && ui.get_content_visible()
+                && self.window_is(main).await,
+        );
+        self.snap("23-unlock-in-the-main-window").await;
+        window_mode::skip_switch(&ui, false);
+        // Put things right again: open and lock with the real switches.
+        let reopened = self.unlock_now().await;
+        self.settle().await;
+        eprintln!(
+            "selftest: after the refused switches: unlocked {reopened}, screen main {}, size {:?}",
+            ui.get_screen() == Screen::Main,
+            self.window_size()
+        );
+        self.lock_now().await;
+        eprintln!(
+            "selftest: after locking again: screen unlock {}, size {:?}",
+            ui.get_screen() == Screen::Unlock,
+            self.window_size()
+        );
+        self.check(
+            "the real switches work again after a refused one",
+            ui.get_screen() == Screen::Unlock && self.window_is(compact).await,
+        );
+
+        // The unlock screen with more databases than fit.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let home = dirs::home_dir().unwrap_or_default();
+        let others: Vec<_> = (1..=5)
+            .map(|i| {
+                (
+                    home.join("Documents").join(format!("Archive {i}.kdbx")),
+                    now - i * 86_400 * 3,
+                )
+            })
+            .collect();
+        self.app.seed_recents(&others);
+        self.app.reopen_command_line();
+        self.settle().await;
+        self.snap("24-unlock-many-databases").await;
+        self.check(
+            "the list is not scrolled at first",
+            ui.get_unlock_list_offset() == 0.0,
+        );
+        // Tab goes through the field, the eye, the buttons, the key file link and the rows.
+        for _ in 0..14 {
+            self.press(Key::Tab);
+        }
+        self.settle().await;
+        self.check(
+            "tabbing to the last database scrolls its row into view",
+            ui.get_unlock_list_offset() < 0.0,
+        );
+        self.snap("24-unlock-many-databases-tabbed").await;
+
+        // Typed text does not follow the screen to another database, nor stay revealed.
+        self.app.reopen_command_line();
+        self.settle().await;
+        self.type_text("typed for the first");
+        self.press(Key::Tab);
+        key(ui.window(), " ");
+        self.settle().await;
+        self.check(
+            "the eye is reached with Tab and pressed with Space",
+            ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
+        );
+        let name = ui.get_file_name();
+        let other = ui
+            .get_recents()
+            .iter()
+            .position(|r| !r.current)
+            .map_or(0, |i| i as i32);
+        ui.invoke_pick_recent(other);
+        self.settle().await;
+        self.check(
+            "switching to another database empties the field and hides it again",
+            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !ui.get_unlock_revealed(),
+        );
+        self.app.reopen_command_line();
+        self.settle().await;
     }
 }
 

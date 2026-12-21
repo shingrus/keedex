@@ -1,6 +1,6 @@
 import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Brand, Btn, Field } from "components.slint";
+import { Brand, Btn, Column, Field } from "components.slint";
 
 /// Create a database: a place and a master password, twice.
 export component CreateView inherits Rectangle {
@@ -23,12 +23,9 @@ export component CreateView inherits Rectangle {
 
     background: Theme.surface;
 
-    VerticalLayout {
-        padding-left: Theme.screen-margin;
-        padding-right: Theme.screen-margin;
-        padding-top: 24px;
-        padding-bottom: 24px;
-        spacing: 0px;
+    Column {
+        space-top: 24px;
+        space-bottom: 24px;
         Brand { }
 
         Rectangle {

@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Brand, Icon, LinkText } from "components.slint";
+import { Brand, Column, Icon, LinkText } from "components.slint";
 
 /// A row of the first-run screen: an icon, what it does, and a line about it.
 component ActionRow inherits Rectangle {
@@ -7,6 +7,7 @@ component ActionRow inherits Rectangle {
     in property <string> note;
     in property <image> icon;
     callback clicked;
+    forward-focus: key-focus;
     height: 68px;
     border-width: key-focus.has-focus ? 2px : 1px;
     border-color: key-focus.has-focus ? Theme.accent : (touch.has-hover ? Theme.line-strong : Theme.line);
@@ -60,7 +61,7 @@ component ActionRow inherits Rectangle {
     key-focus := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
+            if (!event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
                 return accept;
             }
@@ -87,12 +88,14 @@ export component FirstRunView inherits Rectangle {
     background: Theme.surface;
     accessible-role: groupbox;
 
-    VerticalLayout {
-        padding-left: Theme.screen-margin;
-        padding-right: Theme.screen-margin;
-        padding-top: 40px;
-        padding-bottom: 24px;
-        spacing: 0px;
+    // The cursor starts on the first action: Return opens a database.
+    init => {
+        open-row.focus();
+    }
+
+    Column {
+        space-top: 40px;
+        space-bottom: 24px;
         Brand {
             hero: true;
         }
@@ -173,7 +176,7 @@ export component FirstRunView inherits Rectangle {
 
         VerticalLayout {
             spacing: 10px;
-            ActionRow {
+            open-row := ActionRow {
                 title: "Open a database";
                 note: "From this computer, Dropbox, iCloud, or Google Drive.";
                 icon: @image-url("icons/folder-open.svg");
@@ -201,6 +204,7 @@ export component FirstRunView inherits Rectangle {
             alignment: center;
             LinkText {
                 text: "Import from 1Password, Bitwarden, or a browser · later";
+                max-text-width: Theme.column-width;
                 icon: @image-url("icons/file-down.svg");
                 tint: Theme.text-2;
                 font-size: Theme.text-secondary;

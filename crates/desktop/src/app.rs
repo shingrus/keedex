@@ -53,6 +53,13 @@ fn toast_for() -> Duration {
     }
     TOAST_FOR
 }
+/// How long the screens wait for the window to get the size a switch asked for (see
+/// `window_mode`) before they are drawn at whatever size it has.
+const SWITCH_WAIT: Duration = Duration::from_millis(300);
+/// How often, and how many times, a switch that waits for the window to leave full screen looks
+/// whether it has.
+const FULLSCREEN_POLL: Duration = Duration::from_millis(100);
+const FULLSCREEN_POLLS: u32 = 50;
 /// How often the file on disk is looked at while a database is open.
 const FILE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
@@ -161,6 +168,9 @@ pub struct App {
     /// Which of the two windows is up (see `window_mode`), and the size the main one had last.
     window_mode: Cell<Mode>,
     main_size: Cell<(f64, f64)>,
+    /// A switch of window that waits for the window to leave full screen.
+    deferred_switch: Cell<Option<Mode>>,
+    deferred_polls: Cell<u32>,
     next_attempt: Cell<u64>,
     /// The database the unlock screen is for.
     path: RefCell<Option<PathBuf>>,
@@ -175,6 +185,8 @@ pub struct App {
     panel: RefCell<Panel>,
     #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     observer: RefCell<Option<Observer>>,
+    switch_timer: Timer,
+    deferred_timer: Timer,
     reveal_timer: Timer,
     toast_timer: Timer,
     code_timer: Timer,
@@ -234,6 +246,8 @@ impl App {
             phase: RefCell::new(Phase::Closed),
             window_mode: Cell::new(Mode::Compact),
             main_size: Cell::new(window_mode::main_default_size(ui)),
+            deferred_switch: Cell::new(None),
+            deferred_polls: Cell::new(0),
             next_attempt: Cell::new(1),
             path: RefCell::new(None),
             launch_path: RefCell::new(path.clone()),
@@ -245,6 +259,8 @@ impl App {
             browsing: RefCell::default(),
             panel: RefCell::default(),
             observer: RefCell::default(),
+            switch_timer: Timer::default(),
+            deferred_timer: Timer::default(),
             reveal_timer: Timer::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
@@ -279,6 +295,10 @@ impl App {
         ui.on_pick_recent({
             let app = app.clone();
             move |index| app.pick_recent(index)
+        });
+        ui.on_window_resized({
+            let app = app.clone();
+            move || app.window_resized()
         });
         ui.on_open_database({
             let app = app.clone();
@@ -465,7 +485,10 @@ impl App {
 
     /// Show a screen, in the window that belongs to it: the small one before a database is open,
     /// the main one after. The window is changed first and the screen after, in one step (see
-    /// `window_mode` for why, and for what keeps the wrong layout from being drawn in between).
+    /// `window_mode` for why). Until the window has the new size (or [`SWITCH_WAIT`] has passed:
+    /// the window system may refuse it) the window says it is `switching`, and the screens are
+    /// drawn only at a size of their own kind, so the wrong layout is never seen; after that
+    /// they are drawn at whatever size the window has.
     fn set_screen(&self, ui: &MainWindow, screen: Screen) {
         let mode = if screen == Screen::Main {
             Mode::Main
@@ -479,9 +502,82 @@ impl App {
             {
                 self.main_size.set(size);
             }
-            window_mode::switch(ui, mode, self.main_size.get());
+            self.begin_switching(ui);
+            if window_mode::is_fullscreen(ui) {
+                // Leaving full screen is an animation, at whose end the window is put back
+                // where it was before it: size and place are given after that.
+                window_mode::leave_fullscreen(ui);
+                self.deferred_switch.set(Some(mode));
+                self.deferred_polls.set(0);
+                self.deferred_timer
+                    .start(TimerMode::Repeated, FULLSCREEN_POLL, || {
+                        if let Some(app) = current() {
+                            app.try_deferred_switch();
+                        }
+                    });
+            } else {
+                self.deferred_switch.set(None);
+                self.deferred_timer.stop();
+                window_mode::switch(ui, mode, self.main_size.get());
+            }
         }
         ui.set_screen(screen);
+    }
+
+    fn begin_switching(&self, ui: &MainWindow) {
+        ui.set_switching(true);
+        self.switch_timer
+            .start(TimerMode::SingleShot, SWITCH_WAIT, || {
+                if let Some(app) = current() {
+                    app.end_switching();
+                }
+            });
+    }
+
+    fn end_switching(&self) {
+        self.switch_timer.stop();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_switching(false);
+        }
+    }
+
+    /// The window's size changed: the switch that waited for it is over when it is the kind the
+    /// screen asks for, and one that waited for full screen to end goes on.
+    fn window_resized(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_switching() && ui.get_size_matches() {
+            self.end_switching();
+        }
+        if self.deferred_switch.get().is_some() {
+            // Not from inside the change notification.
+            Timer::single_shot(Duration::ZERO, || {
+                if let Some(app) = current() {
+                    app.try_deferred_switch();
+                }
+            });
+        }
+    }
+
+    /// Give the window its size and place if it has left full screen (see [`Self::set_screen`]);
+    /// give up after [`FULLSCREEN_POLLS`] looks.
+    fn try_deferred_switch(&self) {
+        let (Some(mode), Some(ui)) = (self.deferred_switch.get(), self.ui.upgrade()) else {
+            self.deferred_timer.stop();
+            return;
+        };
+        if window_mode::is_fullscreen(&ui) {
+            let polls = self.deferred_polls.get() + 1;
+            self.deferred_polls.set(polls);
+            if polls >= FULLSCREEN_POLLS {
+                self.deferred_switch.set(None);
+                self.deferred_timer.stop();
+            }
+            return;
+        }
+        self.deferred_switch.set(None);
+        self.deferred_timer.stop();
+        self.begin_switching(&ui);
+        window_mode::switch(&ui, mode, self.main_size.get());
     }
 
     pub fn show_first_run(&self) {
@@ -498,6 +594,12 @@ impl App {
     pub fn show_unlock(&self, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         *self.phase.borrow_mut() = Phase::Closed;
+        // Another database than the screen was for: what was typed for the first is not carried
+        // to the second (nor shown). The same one again (a retry, cancel, or the screen after a
+        // lock) keeps the screen as it is.
+        if self.path.borrow().as_ref() != Some(&path) {
+            ui.set_reset_password_ticket(ui.get_reset_password_ticket().wrapping_add(1));
+        }
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
         // The folder or the cloud service now; "changed N ago" follows when the helper thread has
@@ -559,6 +661,10 @@ impl App {
 
     pub fn show_create(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // Not while a database is being opened or is open.
+        if !matches!(*self.phase.borrow(), Phase::Closed) {
+            return;
+        }
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_new_path(SharedString::new());
@@ -723,6 +829,10 @@ impl App {
 
     /// A native file dialog. It opens on the UI thread's event loop and does not block it.
     fn choose_database(&self) {
+        // Not while a database is being opened or is open: the answer would be dropped anyway.
+        if matches!(*self.phase.borrow(), Phase::Opening { .. } | Phase::Open) {
+            return;
+        }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
             let dialog = rfd::AsyncFileDialog::new()
@@ -735,13 +845,33 @@ impl App {
     }
 
     fn choose_key_file(&self) {
+        if !matches!(*self.phase.borrow(), Phase::Closed) {
+            return;
+        }
+        // The dialog does not block the window on every system: the answer belongs to the
+        // database that was shown when it was opened, and only to it.
+        let target = self.path.borrow().clone();
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
             let dialog = rfd::AsyncFileDialog::new().set_title("Choose a key file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
-                app.set_key_file(file.path().to_path_buf());
+                app.key_file_chosen(target, file.path().to_path_buf());
             }
         });
+    }
+
+    /// The key file dialog answered; dropped if the screen has moved on meanwhile.
+    fn key_file_chosen(&self, target: Option<PathBuf>, path: PathBuf) {
+        let on_unlock = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| ui.get_screen() == Screen::Unlock);
+        if on_unlock
+            && matches!(*self.phase.borrow(), Phase::Closed)
+            && *self.path.borrow() == target
+        {
+            self.set_key_file(path);
+        }
     }
 
     pub fn set_key_file(&self, path: PathBuf) {
@@ -759,6 +889,9 @@ impl App {
     }
 
     fn choose_new_place(&self) {
+        if !matches!(*self.phase.borrow(), Phase::Closed) {
+            return;
+        }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
             let dialog = rfd::AsyncFileDialog::new()
@@ -767,6 +900,8 @@ impl App {
                 .add_filter("KeePass database", &["kdbx"]);
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()
+                && ui.get_screen() == Screen::Create
+                && matches!(*app.phase.borrow(), Phase::Closed)
             {
                 ui.set_new_path(file.path().to_string_lossy().as_ref().into());
             }

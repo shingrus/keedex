@@ -99,10 +99,12 @@ export component Btn inherits Rectangle {
     in property <image> icon;
     /// The bigger button of the compact screens.
     in property <bool> large: false;
+    /// May be made narrower than its label (which is then cut short with "…").
+    in property <bool> shrinkable: false;
     callback clicked;
 
     height: root.large ? Theme.control-large : 34px;
-    min-width: label.preferred-width + 28px;
+    min-width: root.shrinkable ? 0px : label.preferred-width + 28px;
     border-radius: Theme.radius;
     background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
     border-width: key-focus.has-focus ? 2px : (root.primary ? 0px : 1px);
@@ -133,6 +135,7 @@ export component Btn inherits Rectangle {
             font-size: root.large ? Theme.text-body : Theme.text-normal;
             font-weight: root.primary ? 500 : 400;
             vertical-alignment: center;
+            overflow: elide;
         }
     }
 
@@ -141,7 +144,8 @@ export component Btn inherits Rectangle {
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
+            // Not while the key is held down: a repeat would press it again and again.
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
                 return accept;
             }
@@ -164,10 +168,14 @@ export component IconBtn inherits Rectangle {
     in property <string> label;
     in property <color> tint: Theme.text-2;
     in property <bool> enabled: true;
+    /// Reached with Tab (Space or Return press it). Most icon buttons are mouse-only extras.
+    in property <bool> tab-stop: false;
     callback clicked;
     width: 28px;
     height: 28px;
     border-radius: Theme.radius-small;
+    border-width: key-focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: root.label;
@@ -177,6 +185,19 @@ export component IconBtn inherits Rectangle {
     Icon {
         source: root.source;
         tint: root.tint;
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled && root.tab-stop;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
     }
 
     touch := TouchArea {
@@ -214,12 +235,16 @@ export component LinkText inherits Rectangle {
     in property <color> tint: Theme.text-2;
     in property <length> font-size: Theme.text-small;
     in property <length> icon-size: 14px;
+    /// More text after the main one, which is cut short (with "…") to keep this in view.
+    in property <string> suffix;
+    /// The widest it gets; a longer text is cut short with "…".
+    in property <length> max-text-width: 10000px;
     callback clicked;
     height: root.font-size + 12px;
-    width: row.preferred-width;
+    width: min(row.preferred-width, root.max-text-width);
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: button;
-    accessible-label: root.text;
+    accessible-label: root.text + root.suffix;
     row := HorizontalLayout {
         spacing: 4px;
         if root.icon.width > 0: Icon {
@@ -234,6 +259,14 @@ export component LinkText inherits Rectangle {
             font-size: root.font-size;
             font-weight: key-focus.has-focus ? 500 : 400;
             vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.suffix != "": Text {
+            text: root.suffix;
+            color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
+            font-size: root.font-size;
+            vertical-alignment: center;
         }
     }
 
@@ -241,7 +274,8 @@ export component LinkText inherits Rectangle {
         enabled: root.enabled;
         focus-on-click: false;
         key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
+            // Not while the key is held down: a repeat would press it again and again.
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
                 return accept;
             }
@@ -310,6 +344,28 @@ export component Brand inherits Rectangle {
             font-size: Theme.text-display;
             font-weight: 600;
             horizontal-alignment: center;
+        }
+    }
+}
+
+/// The content of a compact screen: a column of at most `Theme.column-width`, centred in whatever
+/// window the screen finds itself in (the window should be the compact one, but a window system
+/// that gives another size must still get a screen that looks right). The children are laid out
+/// from top to bottom.
+export component Column inherits Rectangle {
+    in property <length> space-top: 24px;
+    in property <length> space-bottom: 24px;
+    HorizontalLayout {
+        alignment: center;
+        padding-left: Theme.screen-margin;
+        padding-right: Theme.screen-margin;
+        padding-top: root.space-top;
+        padding-bottom: root.space-bottom;
+        VerticalLayout {
+            preferred-width: Theme.column-width;
+            max-width: Theme.column-width;
+            spacing: 0px;
+            @children
         }
     }
 }

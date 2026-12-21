@@ -36,9 +36,20 @@
 //! 4. only then change the screen that is shown.
 //!
 //! The window item keeps its old size until the `Resized` event arrives, and a frame could be
-//! drawn in between. `main.slint` therefore shows a screen only while the window's own width says
-//! it is the right kind (`compact-size`): in that moment nothing but the background is drawn,
-//! never the main layout squeezed into the small window or the small card in the big one.
+//! drawn in between. While the app is *switching* (`App::set_screen` sets it, and clears it when
+//! the window has the size the screen asks for, or after 300 ms) `main.slint` therefore draws a
+//! screen only if the window's own width says it is the right kind: in that moment nothing but the
+//! background is drawn, never the main layout squeezed into the small window or the small card in
+//! the big one. The guard is only temporary on purpose: a window system that does not give the
+//! size (a tiling window manager, a window rule) must not leave the window blank, so after the
+//! wait the screen is drawn at whatever size the window has. The compact screens keep their
+//! content in a centred column of fixed maximum width, so that they look right in any size.
+//!
+//! Leaving full screen (macOS) is an animation at whose end AppKit puts the window back where it
+//! was before full screen, over any size, place or limits given meanwhile. So the size and place
+//! are given only when the window system says the window is out of full screen (`is_fullscreen`,
+//! looked at on every resize and every 100 ms); until then the screen is shown in the window as
+//! it is. This needs a manual test: the self-test cannot enter native full screen.
 
 // Without the winit accessor there is no screen to place the window on: the geometry below is
 // then unused (the window is only resized in place).
@@ -163,17 +174,66 @@ pub fn current_main_size(ui: &MainWindow) -> Option<(f64, f64)> {
         return None;
     }
     let size = window.size().to_logical(window.scale_factor());
-    Some((f64::from(size.width), f64::from(size.height)))
+    let size = (f64::from(size.width), f64::from(size.height));
+    // A window that never got the main size (the window system refused it) is not remembered.
+    let min = main_min_size(ui);
+    (size.0 >= min.0 && size.1 >= min.1).then_some(size)
+}
+
+/// Whether the window is in (native) full screen, as the window system says.
+pub fn is_fullscreen(ui: &MainWindow) -> bool {
+    #[cfg(feature = "winit-hooks")]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        if let Some(full) = ui.window().with_winit_window(|w| w.fullscreen().is_some()) {
+            return full;
+        }
+    }
+    ui.window().is_fullscreen()
+}
+
+/// Ask the window to leave full screen. On macOS that is an animation, and when it ends AppKit
+/// puts the window back where it was before full screen, over any size or place given meanwhile;
+/// the caller waits until [`is_fullscreen`] is false before calling [`switch`].
+pub fn leave_fullscreen(ui: &MainWindow) {
+    ui.window().set_fullscreen(false);
+    #[cfg(feature = "winit-hooks")]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        ui.window().with_winit_window(|w| w.set_fullscreen(None));
+    }
+}
+
+/// A self-test can ask for the next switches to be skipped, to see what the screens do when the
+/// window system does not give the size asked for.
+#[cfg(feature = "selftest")]
+static SKIP_SWITCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "selftest")]
+pub fn skip_switch(ui: &MainWindow, skip: bool) {
+    SKIP_SWITCH.store(skip, std::sync::atomic::Ordering::SeqCst);
+    // The limits the `.slint` file declares would resize the window a turn later: hold it at
+    // the size it has, as a window system that refuses every resize would.
+    let size = ui.window().size().to_logical(ui.window().scale_factor());
+    let compact =
+        f64::from(size.width) < f64::from(ui.global::<crate::Theme>().get_compact_limit());
+    ui.set_pinned_size(match (skip, compact) {
+        (false, _) => 0,
+        (true, true) => 1,
+        (true, false) => 2,
+    });
 }
 
 /// Make the window the kind `to`: its size, its place and its limits (see the module notes).
 /// `main` is the inner size, in logical points, the main window gets.
 pub fn switch(ui: &MainWindow, to: Mode, main: (f64, f64)) {
-    let window = ui.window();
-    // A maximised or full-screen window has no size of its own to change.
-    if window.is_fullscreen() {
-        window.set_fullscreen(false);
+    #[cfg(feature = "selftest")]
+    if SKIP_SWITCH.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
     }
+    let window = ui.window();
+    // A maximised window has no size of its own to change. (Full screen is left first, and
+    // waited for, by the caller.)
     if window.is_maximized() {
         window.set_maximized(false);
     }
@@ -226,6 +286,10 @@ fn place(
             w.set_min_inner_size(None::<slint::winit_030::winit::dpi::Size>);
             w.set_max_inner_size(None::<slint::winit_030::winit::dpi::Size>);
 
+            // A minimised window has no place to put (its reported position is off screen).
+            if w.is_minimized() == Some(true) {
+                return None;
+            }
             let position = w.outer_position().ok()?;
             let outer = w.outer_size();
             let inner = w.inner_size();
@@ -271,10 +335,14 @@ fn place(
 #[cfg(feature = "winit-hooks")]
 fn set_limits(ui: &MainWindow, to: Mode, min: (f64, f64)) {
     use slint::winit_030::WinitWindowAccessor;
-    use slint::winit_030::winit::dpi::{LogicalSize, Size};
+    use slint::winit_030::winit::dpi::{PhysicalSize, Size};
 
+    // In physical pixels, with the scale factor Slint itself uses (which `SLINT_SCALE_FACTOR` can
+    // set), so that these limits and the ones Slint applies a turn later are the same numbers.
+    let scale = f64::from(ui.window().scale_factor());
     ui.window().with_winit_window(|w| {
-        let min = Size::from(LogicalSize::new(min.0, min.1));
+        let physical = |logical: f64| (logical * scale).round() as u32;
+        let min = Size::from(PhysicalSize::new(physical(min.0), physical(min.1)));
         match to {
             Mode::Compact => {
                 w.set_resizable(false);

@@ -24,10 +24,10 @@ export component MainWindow inherits Window {
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
     // step, size and position and these limits together; the limits here say the same thing, so
     // that the window starts right and so that anything that re-reads them agrees.
-    min-width: root.compact ? Theme.compact-width : Theme.main-min-width;
-    max-width: root.compact ? Theme.compact-width : Theme.unbounded;
-    min-height: root.compact ? Theme.compact-height : Theme.main-min-height;
-    max-height: root.compact ? Theme.compact-height : Theme.unbounded;
+    min-width: root.pinned-size == 1 ? Theme.compact-width : (root.pinned-size == 2 ? Theme.main-width : (root.compact ? Theme.compact-width : Theme.main-min-width));
+    max-width: root.pinned-size == 1 ? Theme.compact-width : (root.pinned-size == 2 ? Theme.main-width : (root.compact ? Theme.compact-width : Theme.unbounded));
+    min-height: root.pinned-size == 1 ? Theme.compact-height : (root.pinned-size == 2 ? Theme.main-height : (root.compact ? Theme.compact-height : Theme.main-min-height));
+    max-height: root.pinned-size == 1 ? Theme.compact-height : (root.pinned-size == 2 ? Theme.main-height : (root.compact ? Theme.compact-height : Theme.unbounded));
     preferred-width: Theme.compact-width;
     preferred-height: Theme.compact-height;
     background: Theme.surface;
@@ -44,6 +44,7 @@ export component MainWindow inherits Window {
     in property <string> key-file-name;
     in property <[RecentItem]> recents;
     in property <int> focus-password-ticket;
+    in property <int> reset-password-ticket;
     // first run / create
     in property <bool> has-recents;
     in property <bool> drag-over;
@@ -62,17 +63,35 @@ export component MainWindow inherits Window {
     in-out property <int> current-row: -1;
     /// How many characters the unlock field holds; for the self-test.
     out property <int> unlock-typed;
+    /// Whether the unlock field shows its text, and how far its list is scrolled; for the self-test.
+    out property <bool> unlock-revealed;
+    out property <length> unlock-list-offset;
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
 
+    /// 0, or (self-test only) 1 or 2: the window is held at the compact or at the main size
+    /// whatever the screen, as a window system that refuses every resize would.
+    in property <int> pinned-size: 0;
     /// The screens before a database is open live in the small window.
     out property <bool> compact: root.screen != Screen.main;
     /// A screen is drawn only in a window of its own kind: for the moment in which the screen has
     /// changed but the window has not yet been resized (or the other way round), nothing is
     /// drawn but the background, never one layout in the other one's size.
     property <bool> compact-size: root.width < Theme.compact-limit;
+    /// The Rust side sets this while it changes the window's size for a screen of the other kind,
+    /// and clears it when the new size has arrived or has not come after a short wait.
+    in property <bool> switching;
+    /// Whether the window's size is the kind that the screen asks for.
+    out property <bool> size-matches: root.compact == root.compact-size;
+    /// Whether a screen is drawn: not before the first screen is chosen, and not in the moment of
+    /// a switch in which the window's size is still the other kind's. Once the switch is over the
+    /// screen is drawn at whatever size the window has (the compact screens keep to a centred
+    /// column, so that they look right at any size).
+    out property <bool> content-visible: root.screen != Screen.starting && (!root.switching || root.size-matches);
 
     // ---- what the user does
+    /// The window's size changed.
+    callback window-resized;
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -95,13 +114,20 @@ export component MainWindow inherits Window {
     callback toggle-reveal(what: int);
     callback open-url;
 
+    changed width => {
+        root.window-resized();
+    }
+    changed height => {
+        root.window-resized();
+    }
+
     // The native controls (scroll bars) follow the same light or dark look.
     changed force-scheme => {
         Palette.color-scheme = root.force-scheme == 2 ? ColorScheme.dark : (root.force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown);
     }
 
     // Each screen exists only while it is shown: locking drops the whole entry tree.
-    if root.screen == Screen.first-run && root.compact-size: FirstRunView {
+    if root.screen == Screen.first-run && root.content-visible: FirstRunView {
         has-recents: root.has-recents;
         drag-over: root.drag-over;
         open-database => {
@@ -114,7 +140,7 @@ export component MainWindow inherits Window {
             root.back();
         }
     }
-    if root.screen == Screen.unlock && root.compact-size: UnlockView {
+    if root.screen == Screen.unlock && root.content-visible: UnlockView {
         file-name: root.file-name;
         where-line: root.where-line;
         key-file-name: root.key-file-name;
@@ -123,6 +149,7 @@ export component MainWindow inherits Window {
         kdf-prompt: root.kdf-prompt;
         recents: root.recents;
         focus-ticket: root.focus-password-ticket;
+        reset-ticket: root.reset-password-ticket;
         unlock(password, allow-kdf) => {
             root.unlock(password, allow-kdf);
         }
@@ -147,8 +174,14 @@ export component MainWindow inherits Window {
         typed-changed(length) => {
             root.unlock-typed = length;
         }
+        reveal-changed(shown) => {
+            root.unlock-revealed = shown;
+        }
+        list-scrolled(offset) => {
+            root.unlock-list-offset = offset;
+        }
     }
-    if root.screen == Screen.create && root.compact-size: CreateView {
+    if root.screen == Screen.create && root.content-visible: CreateView {
         path <=> root.new-path;
         error: root.error;
         busy: root.busy;
@@ -162,7 +195,7 @@ export component MainWindow inherits Window {
             root.back();
         }
     }
-    if root.screen == Screen.main && !root.compact-size: BrowserView {
+    if root.screen == Screen.main && root.content-visible: BrowserView {
         file-name: root.file-name;
         side: root.side;
         status-text: root.status-text;

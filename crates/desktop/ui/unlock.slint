@@ -1,12 +1,20 @@
 import { ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Brand, Btn, Field, Icon, IconBtn, LinkText } from "components.slint";
+import { Brand, Btn, Column, Field, Icon, IconBtn, LinkText } from "components.slint";
 import { RecentItem } from "types.slint";
 
 /// One database of the recent list.
 component RecentRow inherits Rectangle {
     in property <RecentItem> item;
     callback clicked;
+    /// The row got the keyboard focus (so that the list can scroll it into view).
+    callback focused;
+    property <bool> has-focus: key-focus.has-focus;
+    changed has-focus => {
+        if (root.has-focus) {
+            root.focused();
+        }
+    }
     height: 52px;
     border-radius: Theme.radius;
     border-width: key-focus.has-focus ? 2px : 0px;
@@ -58,7 +66,7 @@ component RecentRow inherits Rectangle {
     key-focus := FocusScope {
         focus-on-click: false;
         key-pressed(event) => {
-            if (event.text == " " || event.text == "\n") {
+            if (!event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
                 return accept;
             }
@@ -70,6 +78,50 @@ component RecentRow inherits Rectangle {
         mouse-cursor: root.item.current ? MouseCursor.default : MouseCursor.pointer;
         clicked => {
             root.clicked();
+        }
+    }
+}
+
+/// The list of recent databases: three rows and a half in view, scrolling for more, and the row
+/// that has the keyboard focus is scrolled into view.
+component RecentList inherits Rectangle {
+    in property <[RecentItem]> items;
+    in property <bool> enabled: true;
+    /// A row that is not the current database was chosen.
+    callback pick(index: int);
+    /// Where the list is scrolled to (a length of 0 or less).
+    callback scrolled(offset: length);
+    // Three rows are shown at once, and the half of a fourth when there are more, to show that
+    // the list scrolls; a short window shows fewer.
+    min-height: 52px;
+    preferred-height: min(root.items.length, 3) * 52px + (root.items.length > 3 ? 26px : 0px);
+
+    function show-row(index: int) {
+        if (index * 52px < -list.content-y) {
+            list.content-y = -index * 52px;
+        } else if ((index + 1) * 52px > -list.content-y + list.visible-height) {
+            list.content-y = list.visible-height - (index + 1) * 52px;
+        }
+    }
+    property <length> offset: list.content-y;
+    changed offset => {
+        root.scrolled(root.offset);
+    }
+
+    list := ScrollView {
+        enabled: root.enabled;
+        VerticalLayout {
+            for recent[i] in root.items: RecentRow {
+                item: recent;
+                focused => {
+                    root.show-row(i);
+                }
+                clicked => {
+                    if (!recent.current && root.enabled) {
+                        root.pick(i);
+                    }
+                }
+            }
         }
     }
 }
@@ -88,6 +140,9 @@ export component UnlockView inherits Rectangle {
     in property <[RecentItem]> recents;
     /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
+    /// Changed by the owner when the screen is for another database now: the typed text goes, and
+    /// the field is hidden again.
+    in property <int> reset-ticket;
     in-out property <bool> reveal: false;
 
     callback unlock(password: string, allow-kdf: bool);
@@ -99,9 +154,20 @@ export component UnlockView inherits Rectangle {
     callback pick-recent(index: int);
     /// How many characters are typed in the password field (for the self-test; never the text).
     callback typed-changed(length: int);
+    /// Whether the password is shown (for the self-test).
+    callback reveal-changed(shown: bool);
+    /// Where the list of databases is scrolled to (for the self-test).
+    callback list-scrolled(offset: length);
     property <int> typed: pw.text.character-count;
     changed typed => {
         root.typed-changed(root.typed);
+    }
+    changed reveal => {
+        root.reveal-changed(root.reveal);
+    }
+    changed reset-ticket => {
+        pw.text = "";
+        root.reveal = false;
     }
 
     changed focus-ticket => {
@@ -111,6 +177,7 @@ export component UnlockView inherits Rectangle {
     init => {
         pw.focus();
         root.typed-changed(root.typed);
+        root.reveal-changed(root.reveal);
     }
 
     function submit(allow-kdf: bool) {
@@ -121,12 +188,9 @@ export component UnlockView inherits Rectangle {
 
     background: Theme.surface;
 
-    VerticalLayout {
-        padding-left: Theme.screen-margin;
-        padding-right: Theme.screen-margin;
-        padding-top: 24px;
-        padding-bottom: 20px;
-        spacing: 0px;
+    Column {
+        space-top: 24px;
+        space-bottom: 20px;
         Brand { }
 
         Rectangle {
@@ -204,6 +268,7 @@ export component UnlockView inherits Rectangle {
                 source: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                 label: root.reveal ? "Hide the password" : "Show the password";
                 enabled: !root.busy;
+                tab-stop: true;
                 clicked => {
                     root.reveal = !root.reveal;
                 }
@@ -285,7 +350,9 @@ export component UnlockView inherits Rectangle {
                 }
             }
             if root.key-file-name != "": LinkText {
-                text: "Key file: " + root.key-file-name + " · remove";
+                text: "Key file: " + root.key-file-name;
+                suffix: " · remove";
+                max-text-width: Theme.column-width;
                 icon: @image-url("icons/key.svg");
                 font-size: Theme.text-secondary;
                 icon-size: 16px;
@@ -314,21 +381,14 @@ export component UnlockView inherits Rectangle {
                 font-weight: 500;
             }
 
-            ScrollView {
-                // Three rows are shown at once, and the half of a fourth when there are more, to
-                // show that the list scrolls; a short window shows fewer.
-                min-height: 52px;
-                preferred-height: min(root.recents.length, 3) * 52px + (root.recents.length > 3 ? 26px : 0px);
+            RecentList {
+                items: root.recents;
                 enabled: !root.busy;
-                VerticalLayout {
-                    for recent[i] in root.recents: RecentRow {
-                        item: recent;
-                        clicked => {
-                            if (!recent.current && !root.busy) {
-                                root.pick-recent(i);
-                            }
-                        }
-                    }
+                pick(index) => {
+                    root.pick-recent(index);
+                }
+                scrolled(offset) => {
+                    root.list-scrolled(offset);
                 }
             }
         }
@@ -342,6 +402,7 @@ export component UnlockView inherits Rectangle {
             spacing: 10px;
             Btn {
                 large: true;
+                shrinkable: true;
                 text: "Open another file…";
                 enabled: !root.busy;
                 clicked => {
@@ -351,6 +412,7 @@ export component UnlockView inherits Rectangle {
 
             Btn {
                 large: true;
+                shrinkable: true;
                 text: "Create a database";
                 enabled: !root.busy;
                 clicked => {
