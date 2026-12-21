@@ -295,6 +295,27 @@ fn indented(name: &str, depth: u32) -> SharedString {
     format!("{}{name}", "    ".repeat(depth as usize)).into()
 }
 
+/// The full path of each group of a depth-first list, as the worker lists them: the root group
+/// at depth 0 (named like the database), the groups the person made from depth 1. The path is
+/// "Work / Email" for the group Email inside Work: the root is left out (the database is not a
+/// part of where an entry is), and the root itself is just its own name. Two groups of the same
+/// name are told apart by it.
+fn group_paths<'a>(groups: impl IntoIterator<Item = (&'a str, u32)>) -> Vec<String> {
+    let mut stack: Vec<&str> = Vec::new();
+    groups
+        .into_iter()
+        .map(|(name, depth)| {
+            stack.truncate(depth as usize);
+            stack.push(name);
+            if depth == 0 {
+                name.to_owned()
+            } else {
+                stack[1..].join(" / ")
+            }
+        })
+        .collect()
+}
+
 fn strings(items: &[String]) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         items
@@ -328,6 +349,7 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
         letter: rows::letter_of(&seed.title).as_str().into(),
+        icon: rows::tile_icon_of(&seed.title, &seed.url),
         title: seed.title.as_str().into(),
         username: seed.username.as_str().into(),
         password: SharedString::new(),
@@ -342,6 +364,18 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
             seed.groups
                 .iter()
                 .map(|g| indented(&g.name, g.depth))
+                .collect::<Vec<_>>(),
+        )),
+        group_names: ModelRc::new(VecModel::from(
+            seed.groups
+                .iter()
+                .map(|g| SharedString::from(g.name.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        group_paths: ModelRc::new(VecModel::from(
+            group_paths(seed.groups.iter().map(|g| (g.name.as_str(), g.depth)))
+                .into_iter()
+                .map(SharedString::from)
                 .collect::<Vec<_>>(),
         )),
         group_index: seed
@@ -923,9 +957,13 @@ impl App {
             1 => {
                 d.title_error = SharedString::new();
                 d.letter = rows::letter_of(&d.title).as_str().into();
+                d.icon = rows::tile_icon_of(&d.title, &d.url);
             }
             2 => d.username_error = SharedString::new(),
-            3 => d.url_error = SharedString::new(),
+            3 => {
+                d.url_error = SharedString::new();
+                d.icon = rows::tile_icon_of(&d.title, &d.url);
+            }
             4 => d.notes_error = SharedString::new(),
             5 => d.fields_error = SharedString::new(),
             _ => {}
@@ -2687,5 +2725,29 @@ mod tests {
             close_blocked_text(false, true, "…so your changes cannot be saved.", "lock");
         assert_eq!(title, "Your changes are not saved");
         assert!(text.contains("your changes"), "{text}");
+    }
+
+    #[test]
+    fn a_group_path_names_the_groups_above_it_without_the_root() {
+        // The depths the worker gives: the root at 0, the groups of the person from 1.
+        let groups = [
+            ("Vault", 0),
+            ("Work", 1),
+            ("Email", 2),
+            ("Archive", 3),
+            ("Personal", 1),
+            ("Email", 2),
+        ];
+        assert_eq!(
+            group_paths(groups),
+            [
+                "Vault",
+                "Work",
+                "Work / Email",
+                "Work / Email / Archive",
+                "Personal",
+                "Personal / Email"
+            ]
+        );
     }
 }

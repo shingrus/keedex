@@ -4,7 +4,7 @@
 //!
 //! `cargo test -p keedex-desktop --features selftest --test selftest -- --ignored --nocapture`
 //!
-//! Both tests overwrite the system clipboard (they copy a password).
+//! The tests overwrite the system clipboard (they copy a password).
 #![cfg(feature = "selftest")]
 
 use std::process::Command;
@@ -88,11 +88,16 @@ fn run_app(command: &mut Command, dir: &std::path::Path) -> (std::process::ExitS
 /// The window self-tests of every checkout on this machine take turns: they use the one display and
 /// the one clipboard, and a second run at the same time (another worktree, another session) makes
 /// the first one fail in ways that look like bugs. The lock is a file in the temporary folder, and
-/// is let go when the test ends or the process dies.
+/// is let go when the test ends or the process dies. The holder writes its process id into it, and
+/// a run that waits longer than [`GuiTurn::PATIENCE`] fails and names the holder. The display is
+/// woken when the turn starts (see [`wake_display`]).
 struct GuiTurn(std::fs::File);
 
 impl GuiTurn {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
     fn wait() -> Self {
+        use std::io::Write;
         let path = std::env::temp_dir().join("keedex-desktop-gui-selftest.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
@@ -100,10 +105,43 @@ impl GuiTurn {
             .write(true)
             .open(&path)
             .expect("the turn file can be opened");
-        if file.try_lock().is_err() {
-            eprintln!("selftest: another run's window self-tests are going: waiting for its turn");
-            file.lock().expect("the turn can be waited for");
+        let started = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    let holder = std::fs::read_to_string(&path).unwrap_or_default();
+                    let holder = holder.trim();
+                    if started.elapsed() > Self::PATIENCE {
+                        panic!(
+                            "the window self-tests did not get their turn in {} minutes: {} is \
+                             held by process {}",
+                            Self::PATIENCE.as_secs() / 60,
+                            path.display(),
+                            if holder.is_empty() {
+                                "(unknown)"
+                            } else {
+                                holder
+                            }
+                        );
+                    }
+                    if !said {
+                        said = true;
+                        eprintln!(
+                            "selftest: another run's window self-tests are going (process {}): \
+                             waiting for its turn",
+                            if holder.is_empty() { "unknown" } else { holder }
+                        );
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                Err(std::fs::TryLockError::Error(e)) => panic!("the turn cannot be taken: {e}"),
+            }
         }
+        let _ = file.set_len(0);
+        let _ = (&file).write_all(std::process::id().to_string().as_bytes());
+        wake_display();
         Self(file)
     }
 }
@@ -307,6 +345,81 @@ fn the_settings_sheet_changes_the_idle_time_and_writes_the_file() {
         !file.is_dir(),
         "the folder that blocked the file was removed"
     );
+}
+
+/// The main window at its minimum size, and the group select of the form worked with the keys on a
+/// database with many groups, two of them with the same name, and a long note: the open list takes
+/// the keys, keeps the highlighted row in view, and chooses; the notes box grows to its limit and
+/// scrolls with the wheel.
+#[test]
+#[ignore = "needs a display"]
+fn the_window_at_its_minimum_size_with_many_groups_and_a_long_note() {
+    let dir = std::env::temp_dir().join(format!("keedex-desktop-minsize-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("minsize.kdbx");
+
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Minsize").unwrap();
+    let root = vault.groups().root.id;
+    let work = vault.add_group(root, NewGroup::new("Work")).unwrap();
+    let email = vault.add_group(work, NewGroup::new("Email")).unwrap();
+    vault.add_group(email, NewGroup::new("Archive")).unwrap();
+    let personal = vault.add_group(root, NewGroup::new("Personal")).unwrap();
+    vault.add_group(personal, NewGroup::new("Email")).unwrap();
+    for i in 1..=14 {
+        vault
+            .add_group(root, NewGroup::new(format!("Group {i:02}")))
+            .unwrap();
+    }
+    let notes = (1..=14)
+        .map(|i| format!("Note line {i}: rotate the credentials every ninety days"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    vault
+        .add_entry(
+            email,
+            NewEntry::new("Production database")
+                .with_user_name("admin")
+                .with_password("not-shown-anywhere")
+                .with_notes(notes),
+        )
+        .unwrap();
+    vault.save_as(&path).unwrap();
+
+    wake_display();
+    let output = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"))
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "minsize")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"))
+        .output()
+        .expect("the app starts");
+    let log = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{log}");
+    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(log.contains("selftest: PASSED"), "{log}");
+    assert!(
+        log.contains("selftest: notes box is 160 px tall"),
+        "the long note should have grown the box to its limit:\n{log}"
+    );
+    assert!(
+        !log.contains("the long list was not looked at"),
+        "the group list was too short to scroll:\n{log}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Wake the display for a few seconds (macOS): a window the system does not draw lays out less than
+/// the checks look at. The self-test says so itself when no frame is drawn.
+fn wake_display() {
+    #[cfg(target_os = "macos")]
+    if Command::new("caffeinate")
+        .args(["-u", "-t", "5"])
+        .spawn()
+        .is_ok()
+    {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
 }
 
 const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";

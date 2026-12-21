@@ -1731,6 +1731,7 @@ impl App {
         DetailData {
             title: title.into(),
             letter: rows::letter_of(title).as_str().into(),
+            icon: rows::tile_icon_of(title, &detail.url),
             group_path: detail.group_path.as_str().into(),
             username: detail.username.as_str().into(),
             has_password: detail.has_password,

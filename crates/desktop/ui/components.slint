@@ -1,5 +1,11 @@
 // The small parts the screens are made of.
-import { Theme, Icons } from "theme.slint";
+import { Theme, Icons, Tiles } from "theme.slint";
+
+/// All text of the app: the system font as Slint sets it is tighter than the browser's text face
+/// of the mockups, so every size gets a little letter spacing (see `Theme.tracking`).
+export component Label inherits Text {
+    letter-spacing: self.font-family == Theme.mono ? 0px : Theme.tracking-for(self.font-size, self.text);
+}
 
 /// A single-colour icon.
 export component Icon inherits Image {
@@ -59,7 +65,7 @@ export component Field inherits Rectangle {
             }
         }
 
-        if input.text == "": Text {
+        if input.text == "": Label {
             x: root.large ? 14px : 10px;
             width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
             text: root.placeholder;
@@ -76,6 +82,9 @@ export component Field inherits Rectangle {
             font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
             font-weight: root.emphasis ? 500 : 400;
             font-family: root.mono ? Theme.mono : "";
+            // A masked field never looks at its text (a spacing that follows it would tell an onlooker
+            // that the password has a non-Latin character, and where); shown as plain text, it may.
+            letter-spacing: root.mono ? 0px : (root.password ? Theme.tracking(self.font-size) : Theme.tracking-for(self.font-size, self.text));
             color: Theme.text;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
@@ -111,7 +120,7 @@ export component Btn inherits Rectangle {
     out property <bool> has-focus: key-focus.has-focus;
 
     forward-focus: key-focus;
-    height: root.large ? Theme.control-large : 34px;
+    height: root.large ? Theme.control-large : 36px;
     min-width: root.shrinkable ? 0px : label.preferred-width + 28px;
     border-radius: Theme.radius;
     background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
@@ -137,7 +146,7 @@ export component Btn inherits Rectangle {
             tint: root.primary ? Theme.on-primary : Theme.text-2;
             y: (parent.height - self.height) / 2;
         }
-        label := Text {
+        label := Label {
             text: root.text;
             color: root.primary ? Theme.on-primary : Theme.text;
             font-size: root.large ? Theme.text-body : Theme.text-normal;
@@ -217,21 +226,31 @@ export component IconBtn inherits Rectangle {
     }
 }
 
-/// The rounded square with the first letter of an entry's title (or an icon).
+/// The rounded square of an entry: an icon chosen from its title (`Tiles`), or the first letter of
+/// the title when there is no better picture. Radius 6, like the mockups' tiles.
 export component Glyph inherits Rectangle {
     in property <string> letter;
+    /// `Tiles.by-id`; 0 = show the letter.
+    in property <int> icon;
     in property <length> size: 28px;
+    in property <length> radius: 6px;
     width: size;
     height: size;
-    border-radius: size * 0.22;
+    border-radius: root.radius;
     background: Theme.neutral;
-    Text {
+    if root.icon == 0: Label {
         text: root.letter;
         color: Theme.text-2;
         font-size: root.size * 0.5;
         font-weight: 500;
         horizontal-alignment: center;
         vertical-alignment: center;
+    }
+    if root.icon != 0: Icon {
+        source: Tiles.by-id(root.icon);
+        size: root.size / 2 + 2px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
     }
 }
 
@@ -261,7 +280,7 @@ export component LinkText inherits Rectangle {
             size: root.icon-size;
             y: (parent.height - self.height) / 2;
         }
-        Text {
+        Label {
             text: root.text;
             color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
             font-size: root.font-size;
@@ -270,7 +289,7 @@ export component LinkText inherits Rectangle {
             overflow: elide;
         }
 
-        if root.suffix != "": Text {
+        if root.suffix != "": Label {
             text: root.suffix;
             color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
             font-size: root.font-size;
@@ -315,7 +334,8 @@ export component AppMark inherits Image {
 /// stacked one of the first-run screen.
 export component Brand inherits Rectangle {
     in property <bool> hero: false;
-    height: root.hero ? 64px + 12px + 36px : Theme.control-large - 12px;
+    // At least as tall as the mark (28 px), so that it does not hang over the row.
+    height: root.hero ? 64px + 12px + 36px : 28px;
     accessible-role: groupbox;
     accessible-label: "Keedex";
 
@@ -327,7 +347,7 @@ export component Brand inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
 
-        Text {
+        Label {
             text: "Keedex";
             color: Theme.text;
             font-size: 17px;
@@ -345,7 +365,7 @@ export component Brand inherits Rectangle {
             }
         }
 
-        Text {
+        Label {
             text: "Keedex";
             color: Theme.text;
             font-size: Theme.text-display;
@@ -362,6 +382,7 @@ export component Brand inherits Rectangle {
 export component Column inherits Rectangle {
     in property <length> space-top: 24px;
     in property <length> space-bottom: 24px;
+    in property <length> content-width: Theme.column-width;
     HorizontalLayout {
         alignment: center;
         padding-left: Theme.screen-margin;
@@ -369,12 +390,22 @@ export component Column inherits Rectangle {
         padding-top: root.space-top;
         padding-bottom: root.space-bottom;
         VerticalLayout {
-            preferred-width: Theme.column-width;
-            max-width: Theme.column-width;
+            preferred-width: root.content-width;
+            max-width: root.content-width;
             spacing: 0px;
             @children
         }
     }
+}
+
+/// Where the multi-line text box on screen is, how tall it is and how far its text is scrolled, for
+/// the self-test (it writes here, nothing reads it in the app; there is one such box on a screen at
+/// a time).
+export global AreaProbe {
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> height;
+    in-out property <length> scroll;
 }
 
 /// A text field of several lines, scrolling inside its own frame when the text is longer.
@@ -388,12 +419,35 @@ export component Area inherits Rectangle {
     callback edited(text: string);
 
     forward-focus: input;
-    height: 88px;
+    // The mockup's 56 px at the least; it grows with the text up to 160 px, then the text scrolls.
+    height: min(160px, max(56px, input.preferred-height + 16px));
     background: Theme.surface;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
+
+    property <length> top: self.absolute-position.y;
+    property <length> left: self.absolute-position.x;
+    init => {
+        AreaProbe.x = root.left;
+        AreaProbe.y = root.top;
+        AreaProbe.height = root.height;
+    }
+    changed top => {
+        AreaProbe.y = root.top;
+    }
+    changed left => {
+        AreaProbe.x = root.left;
+    }
+    changed height => {
+        AreaProbe.height = root.height;
+        root.clamp-scroll();
+    }
+    /// Never scrolled past the end of the text (after text was deleted) or above its start.
+    function clamp-scroll() {
+        flick.content-y = min(0px, max(flick.content-y, flick.height - flick.content-height));
+    }
 
     TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -402,7 +456,7 @@ export component Area inherits Rectangle {
         }
     }
 
-    if input.text == "": Text {
+    if input.text == "": Label {
         x: 10px;
         y: 8px;
         width: parent.width - 20px;
@@ -413,6 +467,12 @@ export component Area inherits Rectangle {
     }
     flick := Flickable {
         interactive: false;
+        changed content-y => {
+            AreaProbe.scroll = self.content-y;
+        }
+        changed content-height => {
+            root.clamp-scroll();
+        }
         content-width: self.width;
         content-height: max(self.height, input.preferred-height + 16px);
         input := TextInput {
@@ -422,6 +482,7 @@ export component Area inherits Rectangle {
             wrap: word-wrap;
             single-line: false;
             font-size: Theme.text-normal;
+            letter-spacing: Theme.tracking-for(self.font-size, self.text);
             color: Theme.text;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
@@ -439,6 +500,7 @@ export component Area inherits Rectangle {
                 if (position.y + flick.content-y + 20px > flick.height - 8px) {
                     flick.content-y = flick.height - 8px - position.y - 20px;
                 }
+                root.clamp-scroll();
             }
         }
     }
@@ -449,9 +511,12 @@ export component SquareBtn inherits Rectangle {
     in property <image> source;
     in property <string> label;
     in property <bool> enabled: true;
+    /// 30 px beside the search box, 36 px beside a form field.
+    in property <length> size: 30px;
+    in property <color> tint: Theme.text-2;
     callback clicked;
-    width: 30px;
-    height: 30px;
+    width: root.size;
+    height: root.size;
     border-radius: Theme.radius;
     border-width: key-focus.has-focus ? 2px : 1px;
     border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
@@ -467,7 +532,7 @@ export component SquareBtn inherits Rectangle {
     }
     Icon {
         source: root.source;
-        tint: Theme.text-2;
+        tint: root.tint;
     }
 
     key-focus := FocusScope {
@@ -513,7 +578,7 @@ export component Pill inherits Rectangle {
             root.clicked();
         }
     }
-    label := Text {
+    label := Label {
         text: root.text;
         color: root.on ? Theme.on-primary : Theme.text;
         font-size: Theme.text-small;
@@ -538,6 +603,289 @@ export component Pill inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.clicked();
+        }
+    }
+}
+
+/// What the open list of the select on screen shows, for the self-test (it writes here, nothing
+/// reads it in the app; there is one select on a screen at a time): whether the list is open, which
+/// row is highlighted, how far the list is scrolled and how tall it is, the last two as the list
+/// itself has them.
+export global SelectProbe {
+    in-out property <bool> open;
+    in-out property <int> highlight;
+    in-out property <length> scroll;
+    in-out property <length> list-height;
+}
+
+/// A select: a framed box with the chosen text and a chevron, and a list that opens under it. Up and
+/// Down change the choice while it has the focus; Space or Return opens the list, in which Up, Down,
+/// Return and Esc work too.
+export component Select inherits Rectangle {
+    in property <[string]> model;
+    /// What the closed select says for each choice, when it is not the same as in the list (the list
+    /// indents the groups, the closed select should not).
+    in property <[string]> short-labels;
+    /// The full name of each choice, for a screen reader ("Work / Email"): without indentation.
+    in property <[string]> full-labels;
+    in-out property <int> current-index;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    /// The width of the open list (at least the select's own); it opens towards the left.
+    in property <length> list-width: 180px;
+    property <int> highlight;
+    property <length> row-height: 30px;
+    /// The most rows the list shows without scrolling.
+    property <int> visible-rows: 7;
+    property <length> list-height: min(root.model.length, root.visible-rows) * root.row-height + 8px;
+    property <length> content-height: root.model.length * root.row-height + 8px;
+    /// How far the list is scrolled (zero or less), as the Flickable's `content-y`.
+    property <length> scroll-y;
+    /// The list is open (it was opened, and has not lost the keys yet).
+    property <bool> is-open;
+
+    forward-focus: key-focus;
+    height: 36px;
+    border-radius: Theme.radius;
+    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
+    border-width: key-focus.has-focus ? 2px : 1px;
+    border-color: root.invalid ? Theme.danger : (key-focus.has-focus ? Theme.accent : Theme.line-strong);
+    opacity: root.enabled ? 1 : 0.6;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.full-labels.length == root.model.length ? root.full-labels[root.current-index] : root.model[root.current-index];
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.is-open;
+    accessible-action-expand => {
+        root.open();
+    }
+
+    // A select that is switched off while its list is open takes the list away.
+    changed enabled => {
+        if (!root.enabled) {
+            root.close-list();
+        }
+    }
+
+    function open() {
+        if (root.enabled && root.model.length > 0) {
+            root.scroll-y = 0px;
+            root.move-to(max(0, root.current-index));
+            root.is-open = true;
+            SelectProbe.open = true;
+            popup.show();
+        }
+    }
+    function close-list() {
+        root.is-open = false;
+        SelectProbe.open = false;
+        popup.close();
+    }
+    /// Move the highlight, and scroll the list so that its row is in view.
+    function move-to(index: int) {
+        root.highlight = index;
+        // The top of the row in the list, and its bottom with the padding below it.
+        if (4px + index * root.row-height - 4px < -root.scroll-y) {
+            root.scroll-y = -(index * root.row-height);
+        } else if (4px + (index + 1) * root.row-height + 4px > -root.scroll-y + root.list-height) {
+            root.scroll-y = -(4px + (index + 1) * root.row-height + 4px - root.list-height);
+        }
+        SelectProbe.highlight = index;
+    }
+    function choose(index: int) {
+        root.current-index = index;
+        root.close-list();
+        key-focus.focus();
+    }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 9px;
+        spacing: 6px;
+        Label {
+            text: root.short-labels.length == root.model.length ? root.short-labels[root.current-index] : root.model[root.current-index];
+            color: Theme.text;
+            font-size: Theme.text-normal;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        Icon {
+            source: @image-url("icons/chevron-down.svg");
+            size: 14px;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (!event.repeat && (event.text == " " || event.text == "\n")) {
+                root.open();
+                return accept;
+            }
+            if (event.text == Key.DownArrow && root.current-index < root.model.length - 1) {
+                root.current-index += 1;
+                return accept;
+            }
+            if (event.text == Key.UpArrow && root.current-index > 0) {
+                root.current-index -= 1;
+                return accept;
+            }
+            if (event.text == Key.Home && root.model.length > 0) {
+                root.current-index = 0;
+                return accept;
+            }
+            if (event.text == Key.End && root.model.length > 0) {
+                root.current-index = root.model.length - 1;
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            key-focus.focus();
+            root.open();
+        }
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + 2px;
+        width: max(root.width, root.list-width);
+        height: root.list-height;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+
+        keys := FocusScope {
+            // The list that lost the keys is not open any more (a click outside closes it).
+            changed has-focus => {
+                if (!self.has-focus) {
+                    root.is-open = false;
+                    SelectProbe.open = false;
+                }
+            }
+            key-pressed(event) => {
+                if (!root.enabled) {
+                    return reject;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.move-to(min(root.highlight + 1, root.model.length - 1));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.move-to(max(root.highlight - 1, 0));
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.move-to(0);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.move-to(root.model.length - 1);
+                    return accept;
+                }
+                if (event.text == "\n" || event.text == " ") {
+                    // Holding the key that opened the list must not also choose from it.
+                    if (!event.repeat) {
+                        root.choose(root.highlight);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    root.close-list();
+                    key-focus.focus();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+                Flickable {
+                    content-y <=> root.scroll-y;
+                    content-height: root.content-height;
+                    // What the list really shows, as the self-test sees it.
+                    init => {
+                        SelectProbe.scroll = self.content-y;
+                        SelectProbe.list-height = self.height;
+                    }
+                    changed content-y => {
+                        SelectProbe.scroll = self.content-y;
+                    }
+                    changed height => {
+                        SelectProbe.list-height = self.height;
+                    }
+                    VerticalLayout {
+                        padding: 4px;
+                        for item[index] in root.model: Rectangle {
+                            height: root.row-height;
+                            border-radius: Theme.radius-small;
+                            // The keyboard's row is darker than the one the pointer is over.
+                            background: index == root.highlight ? Theme.selected : (row-touch.has-hover ? Theme.hover : transparent);
+                            accessible-role: list-item;
+                            accessible-label: root.full-labels.length == root.model.length ? root.full-labels[index] : item;
+                            accessible-item-selectable: true;
+                            accessible-item-selected: index == root.highlight;
+                            accessible-item-index: index;
+                            accessible-item-count: root.model.length;
+                            accessible-action-default => {
+                                root.choose(index);
+                            }
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                Label {
+                                    text: item;
+                                    color: Theme.text;
+                                    font-size: Theme.text-normal;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    horizontal-stretch: 1;
+                                }
+
+                                if index == root.current-index: Icon {
+                                    source: @image-url("icons/check.svg");
+                                    size: 14px;
+                                    tint: Theme.accent;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+
+                            row-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.choose(index);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // A thin bar at the right edge says that the list goes on, and where in it the
+                // rows shown are.
+                if root.model.length > root.visible-rows: Rectangle {
+                    x: parent.width - 7px;
+                    width: 4px;
+                    height: max(18px, root.list-height / root.content-height * (parent.height - 8px));
+                    // Along the track and never past its end.
+                    y: 4px + (root.content-height > root.list-height ? max(0, min(1, (-root.scroll-y) / (root.content-height - root.list-height))) : 0) * (parent.height - 8px - self.height);
+                    border-radius: 2px;
+                    background: Theme.text-3;
+                }
+            }
         }
     }
 }

@@ -1,7 +1,7 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Btn, Icon } from "components.slint";
+import { Btn, Icon, Label } from "components.slint";
 import { BannerData, ConfirmData } from "types.slint";
 
 /// A bar at the top of the main screen: a notice or a problem, and up to two things to do about it.
@@ -33,7 +33,7 @@ export component Banner inherits Rectangle {
             y: (parent.height - self.height) / 2;
         }
 
-        Text {
+        Label {
             text: root.data.message;
             color: Theme.text;
             font-size: Theme.text-normal;
@@ -67,7 +67,7 @@ export component ConfirmDialog inherits Rectangle {
     /// 1 primary, 2 secondary, 0 cancel.
     callback answer(which: int);
 
-    background: #00000066;
+    background: #00000073;
     accessible-role: groupbox;
     accessible-label: root.data.title;
 
@@ -97,7 +97,7 @@ export component ConfirmDialog inherits Rectangle {
             card := VerticalLayout {
                 padding: 20px;
                 spacing: 8px;
-                Text {
+                Label {
                     text: root.data.title;
                     color: Theme.text;
                     font-size: Theme.text-title;
@@ -105,7 +105,7 @@ export component ConfirmDialog inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                Text {
+                Label {
                     text: root.data.message;
                     color: Theme.text-2;
                     font-size: Theme.text-normal;
@@ -155,7 +155,7 @@ export component SettingsSection inherits Rectangle {
     vertical-stretch: 0;
     group := VerticalLayout {
         spacing: 4px;
-        Text {
+        Label {
             text: root.title;
             color: Theme.text-2;
             font-size: Theme.text-small;
@@ -193,7 +193,7 @@ export component SettingsChoice inherits Rectangle {
 
     group := VerticalLayout {
         spacing: 2px;
-        Text {
+        Label {
             text: root.title;
             color: Theme.text;
             font-size: Theme.text-normal;
@@ -234,7 +234,7 @@ export component SettingsChoice inherits Rectangle {
                     }
                 }
 
-                Text {
+                Label {
                     text: label;
                     color: Theme.text;
                     font-size: Theme.text-normal;
@@ -251,7 +251,7 @@ export component SettingsChoice inherits Rectangle {
                 }
             }
         }
-        if root.hint != "": Text {
+        if root.hint != "": Label {
             text: root.hint;
             color: Theme.text-3;
             font-size: Theme.text-small;
@@ -335,7 +335,7 @@ export component SettingsDialog inherits Rectangle {
             card := VerticalLayout {
                 padding: 20px;
                 spacing: 14px;
-                Text {
+                Label {
                     text: "Settings";
                     color: Theme.text;
                     font-size: Theme.text-title;

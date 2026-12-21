@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 mod autolock;
 mod edit;
+mod minsize;
 mod settings;
 
 use crate::app::{App, Observed};
@@ -74,6 +75,7 @@ impl Plan {
                     | "edit"
                     | "autolock"
                     | "settings"
+                    | "minsize"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -391,6 +393,32 @@ impl Runner {
         }
     }
 
+    /// Does the window draw at all? A window the system does not draw (the display is asleep, the
+    /// screen is locked, something covers the window) builds the parts of its screens that are
+    /// behind a condition only when it lays them out, and a test of what is on those screens
+    /// then fails in ways that look like faults of the app. Say so once, clearly, as the one
+    /// failure, and stop.
+    async fn window_draws(&self) -> bool {
+        if !FRAMES.with(|f| f.available.get()) {
+            return true;
+        }
+        let seen = FRAMES.with(|f| f.count.get());
+        let since = Instant::now();
+        while since.elapsed() < Duration::from_secs(3) {
+            self.ui().window().request_redraw();
+            sleep(Duration::from_millis(50)).await;
+            if FRAMES.with(|f| f.count.get()) != seen {
+                return true;
+            }
+        }
+        eprintln!(
+            "selftest: the window draws no frames: the display is asleep, the screen is locked or \
+             the window is covered. The checks that need the screens laid out cannot run."
+        );
+        self.fail("the window draws frames (the display must be awake)");
+        false
+    }
+
     async fn settle(&self) {
         // Let the frame be drawn and the queued events be handled.
         sleep(Duration::from_millis(60)).await;
@@ -425,6 +453,11 @@ impl Runner {
     async fn run(self: &Rc<Self>) {
         if let Some(note) = crowd() {
             eprintln!("selftest: note: {note}");
+        }
+        if !self.window_draws().await {
+            self.print_summary();
+            let _ = slint::quit_event_loop();
+            return;
         }
         if let Some(scenario) = self.plan.scenario.clone() {
             self.settle().await;
@@ -495,6 +528,10 @@ impl Runner {
         }
         if scenario == "autolock" {
             self.autolock_scenario().await;
+            return;
+        }
+        if scenario == "minsize" {
+            self.minsize_scenario().await;
             return;
         }
         if scenario == "kdf" {
