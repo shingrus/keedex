@@ -95,11 +95,19 @@ pub enum Observed {
     EntrySaved,
     EntryRejected,
     Mutated,
-    Reloaded,
+    /// The file that another program changed was merged into the vault.
+    Merged,
+    /// The form was told that the entry it is for was changed, binned or deleted by another
+    /// program.
+    FormStale(crate::worker::Stale),
+    /// The banner about a master key that another program changed (nothing was unsaved).
+    DiskKeyChanged,
     Saved,
     SaveFailed {
-        file_changed: bool,
+        key_changed: bool,
     },
+    /// The answer to "Save a copy…".
+    CopySaved,
     /// A question was put to the person.
     Asked,
     /// A lock or quit could not save first.
@@ -136,13 +144,15 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::EntrySaved { .. }
         | Event::EntryRejected { .. }
         | Event::Mutated { .. }
-        | Event::Reloaded { .. }
+        | Event::Merged { .. }
+        | Event::FormChecked { .. }
+        | Event::DiskKeyChanged
+        | Event::Notice(_)
+        | Event::CopySaved(_)
         | Event::EditFailed(_)
         | Event::ActionDone
         | Event::FormFailed { .. }
         | Event::NoRecycleBin { .. }
-        | Event::ReloadNeedsConfirm
-        | Event::FileChangedClean
         | Event::List(_)
         | Event::Detail(_)
         | Event::Revealed { .. }
@@ -438,6 +448,7 @@ impl App {
         wire!(on_confirm_answer, confirm_answer, 1);
         wire!(on_form_save, form_save);
         wire!(on_form_cancel, form_cancel);
+        wire!(on_form_stale_answer, form_stale_answer, 1);
         ui.on_form_password_edited({
             let app = app.clone();
             move |text| app.form_password_edited(&text)
@@ -1382,6 +1393,11 @@ impl App {
                 self.observe(Observed::ClipboardCleared(cleared));
             }
             Event::FileState(state) => {
+                if state == FileState::Same {
+                    // The file is as this vault knows it: a master key that was changed and put
+                    // back, or a file that was merged after all.
+                    self.file_is_as_known();
+                }
                 ui.set_status_text(
                     match state {
                         FileState::Same => "File unchanged",
@@ -1425,6 +1441,14 @@ impl App {
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
         self.set_recovered(unlocked.recovered);
+        self.start_file_timer();
+        self.observe(Observed::Unlocked {
+            open_time: unlocked.open_time,
+        });
+    }
+
+    /// Look at the file on disk every few seconds while the database is open.
+    fn start_file_timer(&self) {
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {
@@ -1434,9 +1458,18 @@ impl App {
                     app.worker.send(Command::CheckFile);
                 }
             });
-        self.observe(Observed::Unlocked {
-            open_time: unlocked.open_time,
-        });
+    }
+
+    /// Stop looking at the file by itself, and start again (the self-test: a change that has to
+    /// be found by a save, not by the next look).
+    #[cfg(feature = "selftest")]
+    pub fn pause_file_checks(&self) {
+        self.file_timer.stop();
+    }
+
+    #[cfg(feature = "selftest")]
+    pub fn resume_file_checks(&self) {
+        self.start_file_timer();
     }
 
     /// Note the database as the most recently opened and write the settings file, on a helper
@@ -2110,6 +2143,17 @@ mod tests {
                 },
                 Event::CopyFailed("Cannot copy".into()),
                 Event::FileState(FileState::Changed),
+                Event::Notice("Cannot merge".into()),
+                Event::CopySaved(Err("no".into())),
+                Event::DiskKeyChanged,
+                Event::FormChecked {
+                    serial: 1,
+                    stale: Some(worker::Stale::Deleted),
+                },
+                Event::Merged {
+                    sidebar: Sidebar::default(),
+                    notice: crate::worker::MergeNotice::default(),
+                },
             ]
         };
         for event in late() {
