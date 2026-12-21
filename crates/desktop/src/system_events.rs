@@ -1,19 +1,29 @@
 //! The computer going to sleep and the screen being locked, as the system says it. These lock the
 //! open database at once (see `autolock`).
 //!
-//! On macOS three things are watched, through the system's notification centres:
+//! On macOS these are watched:
 //!
 //! - `NSWorkspaceWillSleepNotification` (the workspace's centre): the computer is about to sleep,
 //!   which includes a closed lid.
-//! - `NSWorkspaceSessionDidResignActiveNotification` (the workspace's centre): this user's session
-//!   went to the background, i.e. fast user switching to another account.
+//! - `NSWorkspaceScreensDidSleepNotification` (the workspace's centre): the display went to sleep.
+//! - `NSWorkspaceSessionDidResignActiveNotification` (the workspace's centre): this user's
+//!   session went to the background, i.e. fast user switching to another account.
 //! - `com.apple.screenIsLocked` and `com.apple.screensaver.didstart` (the distributed centre,
 //!   which is how other programs on the machine tell each other): the screen was locked, or the
-//!   screen saver started.
+//!   screen saver started. The distributed centre holds back what it has for a program that is
+//!   not the active one until that program comes forward, which is exactly when a screen lock
+//!   happens to a program in the background; so these are asked for with
+//!   `NSNotificationSuspensionBehaviorDeliverImmediately`.
 //!
-//! The observers stay for as long as the process runs. The callback is called on the main queue,
+//! Notifications can still be missed (a program that was busy, a name the system changes). So the
+//! shell also asks [`session_state`] on every tick of the idle clock: the session's own
+//! description (`CGSessionCopyCurrentDictionary`) says whether the screen is locked now and
+//! whether this session is the one on the console.
+//!
+//! The observers stay for as long as the process runs. The callback is called on the main thread,
 //! and is to do no more than hand the event over (the shell posts it to the event loop). Other
-//! systems have no such watch yet: [`watch`] does nothing there.
+//! systems have no such watch yet: [`watch`] does nothing there, and [`session_state`] says
+//! nothing.
 
 use crate::autolock::Reason;
 
@@ -46,19 +56,57 @@ pub fn watch_with(names: Names, on_event: impl Fn(Reason) + Send + Sync + 'stati
 #[cfg(not(target_os = "macos"))]
 pub fn watch_with(_names: Names, _on_event: impl Fn(Reason) + Send + Sync + 'static) {}
 
+/// Whether the session is locked, or not the one on the console, right now: the reason to lock,
+/// if there is one.
+pub fn session_state() -> Option<Reason> {
+    // A self-test is deaf to the real session (it may well be locked while a test runs): it has
+    // the state that it says.
+    #[cfg(feature = "selftest")]
+    if std::env::var_os("KEEDEX_DESKTOP_SELFTEST").is_some() {
+        return FAKE_SESSION.lock().ok().and_then(|f| *f);
+    }
+    real_session_state()
+}
+
+#[cfg(target_os = "macos")]
+fn real_session_state() -> Option<Reason> {
+    mac::session_state()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn real_session_state() -> Option<Reason> {
+    None
+}
+
+/// What the self-test says the session is (the real one is never locked while it runs).
+#[cfg(feature = "selftest")]
+static FAKE_SESSION: std::sync::Mutex<Option<Reason>> = std::sync::Mutex::new(None);
+
+#[cfg(feature = "selftest")]
+pub fn fake_session_state(state: Option<Reason>) {
+    if let Ok(mut fake) = FAKE_SESSION.lock() {
+        *fake = state;
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::ptr::NonNull;
     use std::sync::Arc;
 
     use block2::RcBlock;
+    use objc2::rc::Retained;
+    use objc2::runtime::NSObject;
+    use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSWorkspace, NSWorkspaceSessionDidResignActiveNotification,
-        NSWorkspaceWillSleepNotification,
+        NSWorkspace, NSWorkspaceScreensDidSleepNotification,
+        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
     };
+    use objc2_core_foundation::{CFBoolean, CFString, CFType};
+    use objc2_core_graphics::CGSessionCopyCurrentDictionary;
     use objc2_foundation::{
         NSDistributedNotificationCenter, NSNotification, NSNotificationCenter, NSNotificationName,
-        NSOperationQueue, NSString,
+        NSNotificationSuspensionBehavior, NSObjectProtocol, NSOperationQueue, NSString,
     };
 
     use super::Names;
@@ -69,23 +117,65 @@ mod mac {
     pub(super) fn watch(names: Names, on_event: Callback) {
         let workspace = NSWorkspace::sharedWorkspace().notificationCenter();
         // SAFETY: the statics are the system's notification names.
-        let (sleep, resign) = unsafe {
+        let (sleep, screens_sleep, resign) = unsafe {
             (
                 NSWorkspaceWillSleepNotification,
+                NSWorkspaceScreensDidSleepNotification,
                 NSWorkspaceSessionDidResignActiveNotification,
             )
         };
         observe(&workspace, sleep, Reason::Sleep, &on_event);
-        observe(&workspace, resign, Reason::ScreenLocked, &on_event);
+        observe(&workspace, screens_sleep, Reason::ScreenSlept, &on_event);
+        observe(&workspace, resign, Reason::UserSwitched, &on_event);
 
+        // The distributed centre: an observer object, asked to be called at once even while this
+        // program is in the background (`observe` above would be held back, see the module docs).
+        let observer = Observer::new(on_event);
         let distributed = NSDistributedNotificationCenter::defaultCenter();
         for name in [names.screen_locked, names.screensaver_started] {
-            observe(
-                &distributed,
-                &NSString::from_str(name),
-                Reason::ScreenLocked,
-                &on_event,
-            );
+            // SAFETY: the observer answers `screenWasLocked:`, which takes a notification.
+            unsafe {
+                distributed.addObserver_selector_name_object_suspensionBehavior(
+                    &observer,
+                    sel!(screenWasLocked:),
+                    Some(&NSString::from_str(name)),
+                    None,
+                    NSNotificationSuspensionBehavior::DeliverImmediately,
+                );
+            }
+        }
+        // The centre does not keep its observers alive: this one lives as long as the process.
+        std::mem::forget(observer);
+    }
+
+    struct Ivars {
+        on_event: Callback,
+    }
+
+    define_class!(
+        // SAFETY: `NSObject` has no requirements for subclassing, and the class does not
+        // implement `Drop`.
+        #[unsafe(super(NSObject))]
+        #[name = "KeedexScreenLockObserver"]
+        #[ivars = Ivars]
+        struct Observer;
+
+        impl Observer {
+            #[unsafe(method(screenWasLocked:))]
+            fn screen_was_locked(&self, _notification: &NSNotification) {
+                (self.ivars().on_event)(Reason::ScreenLocked);
+            }
+        }
+
+        // SAFETY: `NSObjectProtocol` has no extra requirements.
+        unsafe impl NSObjectProtocol for Observer {}
+    );
+
+    impl Observer {
+        fn new(on_event: Callback) -> Retained<Self> {
+            let this = Self::alloc().set_ivars(Ivars { on_event });
+            // SAFETY: the superclass's `init`.
+            unsafe { msg_send![super(this), init] }
         }
     }
 
@@ -111,6 +201,25 @@ mod mac {
         std::mem::forget(token);
     }
 
+    /// What the session's dictionary says (see the module docs). A dictionary that cannot be had
+    /// or a key that is not there says nothing.
+    pub(super) fn session_state() -> Option<Reason> {
+        let dictionary = CGSessionCopyCurrentDictionary()?;
+        // SAFETY: the session dictionary has strings for keys and CF values.
+        let dictionary = unsafe { dictionary.cast_unchecked::<CFString, CFType>() };
+        let flag = |key: &str| -> Option<bool> {
+            let value = dictionary.get(&CFString::from_str(key))?;
+            value.downcast_ref::<CFBoolean>().map(CFBoolean::value)
+        };
+        if flag("CGSSessionScreenIsLocked") == Some(true) {
+            return Some(Reason::ScreenLocked);
+        }
+        if flag("kCGSSessionOnConsoleKey") == Some(false) {
+            return Some(Reason::UserSwitched);
+        }
+        None
+    }
+
     /// Post what the system posts, to this process only (the self-test).
     #[cfg(feature = "selftest")]
     pub(super) fn post_for_test(what: super::Posted, names: Names) {
@@ -120,6 +229,10 @@ mod mac {
             match what {
                 super::Posted::WillSleep => {
                     workspace.postNotificationName_object(NSWorkspaceWillSleepNotification, None);
+                }
+                super::Posted::ScreensSlept => {
+                    workspace
+                        .postNotificationName_object(NSWorkspaceScreensDidSleepNotification, None);
                 }
                 super::Posted::SessionResigned => workspace.postNotificationName_object(
                     NSWorkspaceSessionDidResignActiveNotification,
@@ -143,6 +256,7 @@ mod mac {
 #[derive(Debug, Clone, Copy)]
 pub enum Posted {
     WillSleep,
+    ScreensSlept,
     SessionResigned,
     ScreenLocked,
     ScreensaverStarted,
@@ -159,3 +273,17 @@ pub fn post_for_test(what: Posted, names: Names) {
 
 #[cfg(all(feature = "selftest", not(target_os = "macos")))]
 pub fn post_for_test(_what: Posted, _names: Names) {}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn the_session_can_be_asked_without_harm() {
+        // Whatever the answer is (a test may well run on a locked screen), asking works and the
+        // answer is one of the reasons that a session can give.
+        use crate::autolock::Reason;
+        assert!(matches!(
+            super::session_state(),
+            None | Some(Reason::ScreenLocked | Reason::UserSwitched)
+        ));
+    }
+}

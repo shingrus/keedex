@@ -171,6 +171,11 @@ pub enum Command {
     /// Lock or quit: save what is unsaved first. Answered by [`Event::Closed`], or by
     /// [`Event::CloseBlocked`] when the save did not work and the vault stays open.
     Close(Intent),
+    /// The automatic lock: as `Close(Lock)`, except that nobody can be asked. If what is unsaved
+    /// cannot be saved, a copy of it is kept beside the file (or in the app's folder; nothing is
+    /// overwritten), announced by [`Event::CopyKept`], and the vault is dropped all the same. Only
+    /// if not even the copy can be written is it [`Event::CloseBlocked`].
+    AutoLock,
     // ---- editing (`Lock` above also serves "discard and lock": it saves nothing)
     /// What the entry form starts from.
     OpenForm {
@@ -287,6 +292,11 @@ pub enum Event {
     Save(SaveEvent),
     /// The vault was saved if it had to be, and dropped.
     Closed(Intent),
+    /// An automatic lock could not save, and kept the unsaved changes in a copy of its own: the
+    /// file's name. The vault is dropped right after (`Locked`, `Closed`).
+    CopyKept {
+        name: String,
+    },
     /// The vault could not be saved, so it was not dropped.
     CloseBlocked {
         intent: Intent,
@@ -573,6 +583,7 @@ impl Session {
                 }
             }
             Command::Close(intent) => self.close(intent, emit),
+            Command::AutoLock => self.auto_lock(emit),
             Command::OpenForm { request, target } => self.open_form(request, target, emit),
             Command::SaveEntry {
                 request,
@@ -3171,6 +3182,115 @@ mod tests {
         assert!(matches!(events.last(), Some(Event::CloseBlocked { .. })));
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
         assert_eq!(folder(), before);
+    }
+
+    fn run_auto_lock(session: &mut Session, fallback: Option<&Path>) -> Vec<Event> {
+        let mut events = Vec::new();
+        session.auto_lock_with(fallback, &mut |event| events.push(event));
+        events
+    }
+
+    #[test]
+    fn an_automatic_lock_that_cannot_save_keeps_a_copy_and_locks_all_the_same() {
+        let dir = temp_dir("auto-lock-copy");
+        let app = temp_dir("auto-lock-copy-app");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        other_program_adds(&f.path, "Elsewhere");
+        let theirs = std::fs::read(&f.path).unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine, unsaved".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = run_auto_lock(&mut session, Some(&app));
+        let name = match &events[..] {
+            [
+                Event::Save(SaveEvent::Saving),
+                Event::Save(SaveEvent::Failed(failure)),
+                Event::CopyKept { name },
+                Event::Locked,
+                Event::Closed(Intent::Lock),
+                Event::ClipboardCleared(Cleared::Yes),
+            ] if failure.kind == FailureKind::FileChanged => name.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert!(!session.is_open(), "the vault is dropped");
+        assert_eq!(board.0.borrow().text, None);
+        // The other program's file is as they left it; the changes are in a copy beside it.
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        let copy = dir.join(&name);
+        assert!(name.contains(".recovered-"), "{name}");
+        assert_eq!(
+            reopened(&copy).entry(f.wiki).unwrap().summary.title,
+            "Mine, unsaved"
+        );
+        // It is what the next unlock announces.
+        let found = recovery::find(&f.path, Some(&app));
+        assert!(found.iter().any(|r| r.name == name && r.beside));
+    }
+
+    #[test]
+    fn an_automatic_lock_with_nothing_unsaved_is_just_a_lock() {
+        let dir = temp_dir("auto-lock-clean");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run_auto_lock(&mut session, None);
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Locked,
+                    Event::Closed(Intent::Lock),
+                    Event::ClipboardCleared(_)
+                ] | [Event::Locked, Event::Closed(Intent::Lock)]
+            ),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
+        let _ = f;
+    }
+
+    #[test]
+    fn an_automatic_lock_that_cannot_even_keep_a_copy_leaves_the_vault_open() {
+        let dir = temp_dir("auto-lock-nocopy");
+        let (mut session, _, f) = unlocked(&dir);
+        let before = std::fs::read(&f.path).unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Cannot be kept".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            // Running as a user for whom a read-only folder is no obstacle.
+            read_only(&dir, false);
+            return;
+        }
+        let events = run_auto_lock(&mut session, None);
+        read_only(&dir, false);
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Failed(_)),
+                    Event::CloseBlocked {
+                        intent: Intent::Lock,
+                        ..
+                    },
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(session.is_open() && session.open.as_ref().unwrap().vault.is_dirty());
+        assert_eq!(
+            std::fs::read(&f.path).unwrap(),
+            before,
+            "nothing overwritten"
+        );
+        assert!(recovered_copies(&dir).is_empty());
     }
 
     #[test]

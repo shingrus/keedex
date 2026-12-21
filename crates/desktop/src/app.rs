@@ -109,8 +109,10 @@ pub enum Observed {
     /// A lock or quit could not save first.
     CloseBlocked,
     // ---- the automatic lock
-    /// The automatic lock was due and a form with changes held it back.
-    AutoLockDeferred,
+    /// The automatic lock was due and a form with changes was sent to be applied first.
+    AutoLockApplyingForm,
+    /// The automatic lock was due, and the vault refused the form: its changes were dropped.
+    AutoLockDroppedForm,
     /// The automatic lock was due and could not drop the vault (it could not save first).
     AutoLockBlocked,
     // ---- the settings
@@ -144,7 +146,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::Unlocked(_) | Event::UnlockFailed { .. } => true,
         Event::ClipboardCleared(_) | Event::Locked => true,
         // A save and the closing of the vault matter on any screen where a vault is open.
-        Event::Save(_) | Event::Closed(_) | Event::CloseBlocked { .. } => {
+        Event::Save(_) | Event::CopyKept { .. } | Event::Closed(_) | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
         }
         Event::FormOpened { .. }
@@ -248,6 +250,16 @@ pub struct App {
     auto_timer: Timer,
     /// The reason of an automatic lock that has been asked of the worker and not answered yet.
     auto_closing: Cell<Option<Reason>>,
+    /// The request of a form that is applied for an automatic lock.
+    auto_apply: Cell<Option<u64>>,
+    /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
+    /// and the entry whose form was dropped.
+    auto_kept: RefCell<Option<String>>,
+    auto_dropped: RefCell<Option<String>>,
+    /// The secrets were taken off the screen while a save is waited for (once).
+    auto_masked: Cell<bool>,
+    /// A sleep or screen lock that came while an unlock was running: applied once it is open.
+    opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
     /// writes the file, and whether a choice was made before the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
@@ -332,6 +344,11 @@ impl App {
             auto: RefCell::new(AutoLock::new(Settings::default().idle)),
             auto_timer: Timer::default(),
             auto_closing: Cell::new(None),
+            auto_apply: Cell::new(None),
+            auto_kept: RefCell::new(None),
+            auto_dropped: RefCell::new(None),
+            auto_masked: Cell::new(false),
+            opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             settings_touched: Cell::new(false),
@@ -932,6 +949,7 @@ impl App {
 
     fn cancel_opening(&self) {
         let phase = std::mem::replace(&mut *self.phase.borrow_mut(), Phase::Closed);
+        self.opening_system.set(None);
         if let Phase::Opening { cancel, .. } = phase {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -1368,6 +1386,7 @@ impl App {
                     return;
                 }
                 *self.phase.borrow_mut() = Phase::Closed;
+                self.opening_system.set(None);
                 ui.set_busy(false);
                 if failure.wrong_credentials {
                     ui.set_error("Wrong password or key file. Try again.".into());
@@ -1480,6 +1499,10 @@ impl App {
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
         self.set_recovered(unlocked.recovered);
+        // A sleep or a screen lock that came while this was being unlocked: lock at once.
+        if let Some(reason) = self.opening_system.take() {
+            self.system_event(reason);
+        }
         let weak = self.ui.clone();
         self.file_timer
             .start(TimerMode::Repeated, FILE_CHECK_EVERY, move || {

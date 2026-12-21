@@ -121,8 +121,9 @@ pub fn save_idle(dir: &Path, idle: Option<Duration>) -> std::io::Result<()> {
     let target = dir.join(FILE_NAME);
     let mut old = Vec::new();
     if let Ok(file) = std::fs::File::open(&target) {
-        // A file too big to be ours is not carried over: it is replaced.
-        if file.take(MAX_FILE).read_to_end(&mut old).is_err() {
+        // A file too big to be ours is not carried over (and no cut-off line of it either): it
+        // is replaced.
+        if file.take(MAX_FILE + 1).read_to_end(&mut old).is_err() || old.len() as u64 > MAX_FILE {
             old.clear();
         }
     }
@@ -262,6 +263,18 @@ mod tests {
         assert!(blocked.join(FILE_NAME).is_dir());
         let left: Vec<_> = std::fs::read_dir(&blocked).unwrap().collect();
         assert_eq!(left.len(), 1, "no temporary file is left behind");
+        // A file that is too big is replaced, not cut and carried over.
+        let big = scratch("big");
+        std::fs::create_dir_all(&big).unwrap();
+        let mut text = vec![b'#'; MAX_FILE as usize];
+        text.extend_from_slice(b"\nkeep = me\n");
+        std::fs::write(big.join(FILE_NAME), &text).unwrap();
+        save_idle(&big, minutes(5)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(big.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 5\n"
+        );
+        let _ = std::fs::remove_dir_all(&big);
         // A "folder" that is a file: the write fails too.
         let file_as_dir = scratch("notdir");
         std::fs::write(&file_as_dir, "x").unwrap();

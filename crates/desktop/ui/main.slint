@@ -34,6 +34,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Settings…";
                 role: preferences;
+                enabled: root.screen == Screen.main || root.screen == Screen.unlock;
                 activated => {
                     root.open-settings();
                 }

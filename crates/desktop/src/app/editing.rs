@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use super::*;
+use crate::autolock::{FormStatus, Plan, Situation};
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
@@ -575,6 +576,9 @@ impl App {
         if !ours {
             return;
         }
+        if self.auto_apply.get() == Some(request) {
+            self.auto_apply.set(None);
+        }
         self.close_form(ui);
         self.apply_sidebar(sidebar);
         // The saved entry is the one shown (a new entry too, if the list has it).
@@ -602,6 +606,13 @@ impl App {
             .as_ref()
             .is_some_and(|f| f.saving == Some(request));
         if !ours {
+            return;
+        }
+        if self.auto_apply.get() == Some(request) {
+            // The form was being applied for an automatic lock and the vault refuses it: its
+            // changes are dropped, and the unlock screen says so (see `autolocking`).
+            self.auto_apply.set(None);
+            self.auto_drop_form(ui);
             return;
         }
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
@@ -1744,6 +1755,15 @@ impl App {
         self.worker.send(Command::Close(intent));
     }
 
+    /// The automatic lock goes to the worker (see `autolocking`).
+    pub(super) fn begin_auto_close(&self) {
+        self.editing.borrow_mut().closing = Some(Intent::Lock);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_form_busy(true);
+        }
+        self.worker.send(Command::AutoLock);
+    }
+
     /// The window was asked to close.
     pub(super) fn close_requested(&self) -> slint::CloseRequestResponse {
         if !matches!(*self.phase.borrow(), Phase::Open) {
@@ -1770,7 +1790,18 @@ impl App {
         match intent {
             Intent::Lock => {
                 // A lock by itself says why, on the unlock screen, until the next unlock.
-                let note = self.auto_closing.take().map(|reason| reason.note());
+                let note = self.auto_closing.take().map(|reason| {
+                    let mut note = reason.note();
+                    if let Some(name) = self.auto_kept.take() {
+                        note.push_str(&format!("\nUnsaved changes were kept in a copy: {name}"));
+                    }
+                    if let Some(title) = self.auto_dropped.take() {
+                        note.push_str(&format!(
+                            "\nUnsaved changes to \"{title}\" were not valid and were not kept."
+                        ));
+                    }
+                    note
+                });
                 self.close_main(ui);
                 ui.set_lock_note(note.unwrap_or_default().as_str().into());
                 let path = self.path.borrow().clone();
@@ -1859,6 +1890,7 @@ impl App {
                 self.toast(&message);
             }
             Event::Save(event) => self.apply_save(event),
+            Event::CopyKept { name } => *self.auto_kept.borrow_mut() = Some(name),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
                 self.editing.borrow_mut().closing = None;
@@ -1895,37 +1927,100 @@ impl App {
         e.confirm.is_some() || e.closing.is_some()
     }
 
-    /// A form with changes in it is open, or one whose save is on its way: the automatic lock
-    /// does not happen while that is so.
-    pub(super) fn form_holds_changes(&self) -> bool {
-        let saving = self
-            .editing
-            .borrow()
-            .form
-            .as_ref()
-            .is_some_and(|f| f.saving.is_some());
-        saving || self.form_is_changed()
+    /// What the form is, for the automatic lock's plan.
+    pub(super) fn auto_situation(&self, ui: &MainWindow, retry: bool) -> Situation {
+        let (form, question, form_requested, closing) = {
+            let e = self.editing.borrow();
+            let form = e.form.as_ref().map(|f| f.saving.is_some());
+            (
+                form,
+                e.confirm.is_some(),
+                e.opening.is_some(),
+                e.closing.is_some(),
+            )
+        };
+        let form = match form {
+            None => FormStatus::None,
+            Some(true) => FormStatus::Saving,
+            Some(false) if self.form_is_changed() => FormStatus::Changed,
+            Some(false) => FormStatus::Unchanged,
+        };
+        Situation {
+            form,
+            question,
+            sheet: ui.get_has_settings(),
+            form_requested,
+            closing,
+            retry,
+        }
     }
 
-    /// Clear the way for a lock by itself. False when a lock or quit is on its way already (the
-    /// automatic lock tries again at its next tick). A question that is up is answered "Cancel", a
-    /// form without changes (the other kind does not get here) is closed, and a form that has been
-    /// asked for and has not come is given up.
-    pub(super) fn prepare_auto_close(&self, ui: &MainWindow) -> bool {
-        if self.editing.borrow().closing.is_some() {
-            return false;
+    /// Answer the question that is up as "Cancel", give up a form that was asked for and has not
+    /// come, and close a form that is open (the plan decided this is right).
+    pub(super) fn clear_for_auto_lock(&self, ui: &MainWindow, plan: &Plan, close_form: bool) {
+        if plan.drop_form_request {
+            self.editing.borrow_mut().opening = None;
         }
-        self.editing.borrow_mut().opening = None;
-        // The settings sheet counts like a question: it is closed and the lock goes on.
-        self.close_settings_quietly(ui);
-        if self.editing.borrow_mut().confirm.take().is_some() {
+        if plan.dismiss_question && self.editing.borrow_mut().confirm.take().is_some() {
             ui.set_has_confirm(false);
             ui.set_confirm(ConfirmData::default());
         }
-        if self.form_is_open() {
+        if plan.close_sheet {
+            self.close_settings_quietly(ui);
+        }
+        if close_form && self.form_is_open() {
             self.close_form(ui);
         }
-        true
+    }
+
+    /// Apply the form with its changes, as its Save does, so that the lock that follows saves
+    /// them with the rest. A form the vault refuses (or that cannot even be put together) is
+    /// dropped.
+    pub(super) fn auto_apply_form(&self, ui: &MainWindow) {
+        let Some((values, _)) = self.current_values(ui) else {
+            return;
+        };
+        let (target, groups, original_fields) = {
+            let e = self.editing.borrow();
+            let Some(form) = e.form.as_ref() else { return };
+            (
+                form.target.clone(),
+                form.groups.clone(),
+                form.original_fields.clone(),
+            )
+        };
+        let Some(submit) = values.submit(&groups, &original_fields) else {
+            self.auto_drop_form(ui);
+            return;
+        };
+        // Nothing of the form stays on view while it is on its way.
+        self.mask_form_secrets(ui);
+        let request = self.request_id();
+        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
+            form.saving = Some(request);
+        }
+        self.auto_apply.set(Some(request));
+        self.clear_form_errors(ui);
+        ui.set_form_busy(true);
+        self.worker.send(Command::SaveEntry {
+            request,
+            target,
+            submit: Box::new(submit),
+        });
+        self.observe(Observed::AutoLockApplyingForm);
+    }
+
+    /// Drop the form that could not be applied; its title is for the unlock screen.
+    pub(super) fn auto_drop_form(&self, ui: &MainWindow) {
+        let title = ui.get_form().title.to_string();
+        let title = if title.trim().is_empty() {
+            "the new entry".to_owned()
+        } else {
+            title
+        };
+        *self.auto_dropped.borrow_mut() = Some(title);
+        self.close_form(ui);
+        self.observe(Observed::AutoLockDroppedForm);
     }
 
     /// Mask every secret the open form shows, and close the generator (its preview is a password).

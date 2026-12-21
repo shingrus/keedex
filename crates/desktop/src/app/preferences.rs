@@ -20,6 +20,7 @@ use std::sync::mpsc;
 
 use super::editing::bump_refocus;
 use super::*;
+use crate::autolock::FormStatus;
 use crate::settings::{self, Settings};
 
 /// Where the settings are written, and the thread that writes them.
@@ -61,7 +62,10 @@ impl App {
             Screen::Main => {
                 if !matches!(*self.phase.borrow(), Phase::Open)
                     || self.leaving_or_asking()
-                    || self.form_holds_changes()
+                    || matches!(
+                        self.auto_situation(&ui, false).form,
+                        FormStatus::Changed | FormStatus::Saving
+                    )
                 {
                     return;
                 }

@@ -255,21 +255,24 @@ export component UnlockView inherits Rectangle {
             }
         }
 
-        // Why the database locked by itself, when it did: one quiet line.
+        // Why the database locked by itself, when it did: a quiet line, and under it (rarely) what
+        // was kept or dropped.
         if root.lock-note != "": HorizontalLayout {
-            height: 30px;
+            min-height: Math.max(30px, note-text.preferred-height + 12px);
+            preferred-height: Math.max(30px, note-text.preferred-height + 12px);
             spacing: 8px;
-            alignment: center;
             Icon {
                 source: @image-url("icons/lock.svg");
                 size: 14px;
-                y: (parent.height - self.height) / 2;
+                y: 8px;
             }
 
-            Text {
+            note-text := Text {
                 text: root.lock-note;
                 color: Theme.text-2;
                 font-size: Theme.text-secondary;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
                 vertical-alignment: center;
                 accessible-role: text;
             }

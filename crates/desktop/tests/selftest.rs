@@ -99,14 +99,36 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     assert!(output.status.success(), "the self-test failed:\n{log}");
     assert!(log.contains("selftest: PASSED"), "{log}");
 
-    // What is in the file: the other program's entry is there, what could not be saved is not.
+    // What is in the file: the other program's entries are there, and so are the entries of the
+    // forms that an automatic lock applied; what could not be saved, and the form the vault
+    // refused, are not.
     let saved = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
     let all = saved.entries(Filter::All);
-    assert!(all.iter().any(|e| e.title == "External one"));
-    assert!(all.iter().any(|e| e.title == "Mailbox 1"));
+    let has = |title: &str| all.iter().any(|e| e.title == title);
+    assert!(has("External one") && has("External two"));
+    assert!(has("Mailbox 1") && has("Mailbox 3"));
+    assert!(has("Applied by the lock") && has("Idle with a form"));
     assert!(!all.iter().any(|e| e.title.contains("(blocked)")));
-    assert!(!all.iter().any(|e| e.title.contains("Half typed")));
-    assert_eq!(all.len(), 12 + 1);
+    assert!(!all.iter().any(|e| e.title.contains("(kept)")));
+    assert!(!has("Refused one") && !has("Half typed"));
+    assert_eq!(all.len(), 12 + 4);
+    // The copy that the first blocked lock kept has the change that could not be saved.
+    let copies: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            name.contains(".recovered-") && !name.ends_with(".lock")
+        })
+        .collect();
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    let copy = Vault::open(&copies[0], &Credentials::password(PASSWORD)).unwrap();
+    assert!(
+        copy.entries(Filter::All)
+            .iter()
+            .any(|e| e.title == "Mailbox 1 (kept)")
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

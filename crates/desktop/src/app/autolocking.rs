@@ -1,28 +1,57 @@
 //! The controller's half of the automatic lock: it feeds `autolock::AutoLock` with what happens
-//! (activity, ticks, the system's sleep and screen-lock notices) and does what it decides.
+//! (activity, ticks, the system's sleep and screen-lock notices, and on every tick the session's
+//! own state) and does what it decides.
 //!
-//! "Lock" is what Cmd+L does (`Command::Close(Intent::Lock)`: the worker saves what is unsaved,
-//! drops the vault, clears our text off the clipboard, and the unlock screen follows), with
-//! differences, because nobody is there to answer a question:
+//! The lock is `Command::AutoLock`: the worker saves what is unsaved, drops the vault, and clears
+//! our text off the clipboard, and the unlock screen follows. Nobody is there to answer a
+//! question, so what is in the way is dealt with by `autolock::plan`:
 //!
-//! - A question that is up is answered "Cancel" and the lock goes on.
-//! - A form without changes is closed. A form with changes holds the lock back (the decision is
-//!   [`Decision::Defer`]): its secrets are masked again and its generator closed, and the lock
-//!   comes after the form is saved or cancelled, if it is still due (`close_form` looks again).
-//! - If the changes cannot be saved (the save failed, or the file was changed by another
-//!   program) the vault is not dropped and nothing is overwritten. The sidebar's banner says what
-//!   is wrong, as it does after any failed save, and the secrets are taken off the screen: reveals
-//!   closed, the entry view emptied, our text taken off the clipboard. The lock is tried again one
-//!   idle interval later.
-//! - After the lock the unlock screen says why, in one line, until the next unlock.
+//! - A question that is up is answered "Cancel", the settings sheet is closed, a form that has
+//!   been asked for is given up, and a form without changes is closed.
+//! - A form with changes is applied first, through the same `SaveEntry` as its Save button (one
+//!   history version), and the lock follows. If the vault refuses the form it is dropped, and the
+//!   unlock screen says so, with the entry's title, in a second line.
+//! - A form whose save is already on its way is waited for; its secrets are masked and our text
+//!   taken off the clipboard meanwhile (once).
+//! - If the changes cannot be saved (the save failed, or the file was changed by another program)
+//!   the worker keeps a copy of them beside the file (or in the app's folder), drops the vault
+//!   all the same, and the unlock screen names the copy in a second line; the "kept copy" banner
+//!   follows at the next unlock. Only if not even the copy can be written does the vault stay
+//!   open: the banner says what is wrong, the secrets are taken off the screen (reveals, the
+//!   entry view, our clipboard text) and the lock is tried again one idle interval later, unless
+//!   the person comes back first. A retry never touches a question, a form or the sheet.
+//! - A sleep or a screen lock that comes while an unlock is running is remembered and applied as
+//!   soon as the database is open.
+//! - After the lock the unlock screen says why, in a line, until the next unlock.
 
 use super::*;
-use crate::autolock::{Decision, Reason};
+use crate::autolock::{self, Decision, Reason, Step};
 use crate::settings::Settings;
+use crate::system_events;
 
-/// Now, as the idle clock counts it: time since the Unix epoch (see `autolock` for why not a
-/// monotonic clock).
+/// Now, as the idle clock counts it: time since an arbitrary point, on a clock that keeps running
+/// while the computer sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux), so that a
+/// lid closed for an hour counts as an hour. Where there is no such clock the wall clock is the
+/// fallback (`autolock` copes with it stepping backwards).
 fn clock() -> Duration {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        #[cfg(target_os = "macos")]
+        const WHICH: libc::clockid_t = libc::CLOCK_MONOTONIC;
+        #[cfg(target_os = "linux")]
+        const WHICH: libc::clockid_t = libc::CLOCK_BOOTTIME;
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid timespec for the call to fill in.
+        if unsafe { libc::clock_gettime(WHICH, &mut now) } == 0 {
+            return Duration::new(
+                now.tv_sec.max(0) as u64,
+                now.tv_nsec.clamp(0, 999_999_999) as u32,
+            );
+        }
+    }
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -40,17 +69,21 @@ impl App {
     }
 
     /// The computer is going to sleep, or the screen was locked: lock at once if a database is
-    /// open (a form with changes holds it back, see the module docs).
+    /// open (see the module docs for what is in the way).
     pub fn system_event(&self, reason: Reason) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !matches!(*self.phase.borrow(), Phase::Open) {
-            return;
+        match *self.phase.borrow() {
+            Phase::Open => {}
+            // An unlock is running: the database is locked as soon as it is open.
+            Phase::Opening { .. } => {
+                if self.opening_system.get().is_none() {
+                    self.opening_system.set(Some(reason));
+                }
+                return;
+            }
+            Phase::Closed => return,
         }
-        let changed = self.form_holds_changes();
-        let decision = self
-            .auto
-            .borrow_mut()
-            .system_event(clock(), reason, changed);
+        let decision = self.auto.borrow_mut().system_event(clock(), reason);
         self.act_on(&ui, decision);
     }
 
@@ -59,14 +92,17 @@ impl App {
         self.auto_check();
     }
 
-    /// Ask the idle clock what is due now, and do it.
+    /// Ask the idle clock what is due now, and do it. The session's own state is looked at too:
+    /// a screen lock whose notice did not arrive is found here.
     pub(super) fn auto_check(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !matches!(*self.phase.borrow(), Phase::Open) {
             return;
         }
-        let changed = self.form_holds_changes();
-        let decision = self.auto.borrow_mut().tick(clock(), changed);
+        let decision = match system_events::session_state() {
+            Some(reason) => self.auto.borrow_mut().session_locked(clock(), reason),
+            None => self.auto.borrow_mut().tick(clock()),
+        };
         self.act_on(&ui, decision);
     }
 
@@ -83,22 +119,44 @@ impl App {
     }
 
     fn act_on(&self, ui: &MainWindow, decision: Decision) {
-        match decision {
-            Decision::Wait => {}
-            Decision::Defer(_) => {
-                self.mask_form_secrets(ui);
-                self.observe(Observed::AutoLockDeferred);
+        let Decision::Lock(reason) = decision else {
+            return;
+        };
+        let retry = self.auto.borrow().retrying();
+        let situation = self.auto_situation(ui, retry);
+        let plan = autolock::plan(situation);
+        if plan.hide_secrets && !self.auto_masked.get() {
+            self.auto_masked.set(true);
+            self.mask_form_secrets(ui);
+            self.worker.send(Command::ClearClipboard);
+        }
+        match plan.step {
+            Step::Wait => {}
+            Step::Lock => {
+                self.clear_for_auto_lock(ui, &plan, false);
+                self.auto_start_lock(reason);
             }
-            Decision::Lock(reason) => {
-                if self.prepare_auto_close(ui) {
-                    self.auto_closing.set(Some(reason));
-                    self.begin_close(Intent::Lock);
+            Step::CloseFormThenLock => {
+                self.clear_for_auto_lock(ui, &plan, true);
+                self.auto_start_lock(reason);
+            }
+            Step::ApplyFormThenLock => {
+                self.clear_for_auto_lock(ui, &plan, false);
+                // The answer of the vault ends in a tick that locks (see `editing`).
+                if self.auto_apply.get().is_none() {
+                    self.auto_apply_form(ui);
                 }
             }
         }
     }
 
-    /// The worker could not drop the vault because it could not save (see the module docs).
+    fn auto_start_lock(&self, reason: Reason) {
+        self.auto_closing.set(Some(reason));
+        self.begin_auto_close();
+    }
+
+    /// The worker could not drop the vault: not even a copy of what is unsaved could be kept (see
+    /// the module docs).
     pub(super) fn auto_lock_blocked(&self, ui: &MainWindow, reason: Reason) {
         // Nothing of an entry stays in the window. What is left on view: the lists (titles of
         // entries, groups, tags, the search text) and the banner that says what is wrong.
@@ -118,6 +176,7 @@ impl App {
 
     /// The idle clock starts, with a tick that suits the idle time.
     pub(super) fn auto_opened(&self) {
+        self.auto_masked.set(false);
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
     }
@@ -126,6 +185,10 @@ impl App {
     pub(super) fn auto_closed(&self) {
         self.auto.borrow_mut().closed();
         self.auto_closing.set(None);
+        self.auto_apply.set(None);
+        self.auto_masked.set(false);
+        *self.auto_kept.borrow_mut() = None;
+        *self.auto_dropped.borrow_mut() = None;
         self.auto_timer.stop();
     }
 
@@ -196,9 +259,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_clock_is_the_wall_clock_in_time_since_the_epoch() {
-        let now = clock();
-        assert!(now > Duration::from_secs(1_700_000_000));
-        assert!(clock() >= now);
+    fn the_clock_keeps_running_and_never_goes_back() {
+        let first = clock();
+        std::thread::sleep(Duration::from_millis(20));
+        let second = clock();
+        assert!(
+            second >= first + Duration::from_millis(15),
+            "{first:?} {second:?}"
+        );
     }
 }

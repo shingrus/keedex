@@ -409,6 +409,49 @@ impl Session {
         self.clear_clipboard_now(emit);
     }
 
+    /// The automatic lock (see `Command::AutoLock`).
+    pub(super) fn auto_lock(&mut self, emit: &mut dyn FnMut(Event)) {
+        self.auto_lock_with(recovery::app_folder().as_deref(), emit);
+    }
+
+    /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file.
+    pub(super) fn auto_lock_with(
+        &mut self,
+        fallback: Option<&std::path::Path>,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        if let Some(open) = self.open.as_mut()
+            && open.vault.is_dirty()
+            && !open.save(emit)
+        {
+            let failure = open.failure.clone().unwrap_or(SaveFailure {
+                kind: FailureKind::Other,
+                message: "The database could not be saved.".into(),
+            });
+            match recovery::keep(&mut open.vault, fallback) {
+                Ok(copy) => {
+                    let name = copy
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    emit(Event::CopyKept { name });
+                }
+                Err(_) => {
+                    // Not even a copy: the vault stays open and the person is told.
+                    emit(Event::CloseBlocked {
+                        intent: Intent::Lock,
+                        failure,
+                    });
+                    return;
+                }
+            }
+        }
+        self.open = None;
+        emit(Event::Locked);
+        emit(Event::Closed(Intent::Lock));
+        self.clear_clipboard_now(emit);
+    }
+
     // ---- the form -----------------------------------------------------------------------
 
     pub(super) fn open_form(

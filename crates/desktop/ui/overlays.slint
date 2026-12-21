@@ -348,7 +348,7 @@ export component SettingsDialog inherits Rectangle {
                         title: "Lock after inactivity";
                         labels: root.idle-labels;
                         selected: root.idle-selected;
-                        hint: "Keedex also locks when the computer sleeps or the screen is locked.";
+                        hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
                         choose(index) => {
                             root.choose-idle(index);
                         }

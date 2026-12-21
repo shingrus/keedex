@@ -111,32 +111,44 @@ fn watch_system() {
 /// `main.slint`) and not the mouse.
 #[cfg(feature = "winit-hooks")]
 mod window_events {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use slint::ComponentHandle;
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
+    /// Whether the window has the focus, as far as its events have said.
+    static FOCUSED: AtomicBool = AtomicBool::new(true);
+
     /// Whether the person did this: pressed a key (or a modifier), pressed a mouse button or
-    /// touched the window, moved the mouse, scrolled, or typed with an input method.
-    pub(crate) fn is_activity(event: &WindowEvent) -> bool {
-        matches!(
-            event,
-            WindowEvent::KeyboardInput { .. }
-                | WindowEvent::ModifiersChanged(_)
-                | WindowEvent::Ime(_)
-                | WindowEvent::MouseInput { .. }
-                | WindowEvent::MouseWheel { .. }
-                | WindowEvent::CursorMoved { .. }
-                | WindowEvent::Touch(_)
-                | WindowEvent::TouchpadPressure { .. }
-        )
+    /// touched the window, moved the mouse, scrolled, or typed with an input method. A mouse that
+    /// only moves over a window that is not the focused one counts on macOS (where a window in
+    /// the background is still looked at, and still moved over, by a person at work); elsewhere
+    /// it does not, because a window manager that moves a window under a mouse that stands still
+    /// would keep the database open for ever.
+    pub(crate) fn is_activity(event: &WindowEvent, focused: bool) -> bool {
+        match event {
+            WindowEvent::CursorMoved { .. } => cfg!(target_os = "macos") || focused,
+            _ => matches!(
+                event,
+                WindowEvent::KeyboardInput { .. }
+                    | WindowEvent::ModifiersChanged(_)
+                    | WindowEvent::Ime(_)
+                    | WindowEvent::MouseInput { .. }
+                    | WindowEvent::MouseWheel { .. }
+                    | WindowEvent::Touch(_)
+                    | WindowEvent::TouchpadPressure { .. }
+            ),
+        }
     }
 
     pub fn install(ui: &crate::MainWindow) {
         ui.window().on_winit_window_event(|_, event| {
             if let Some(app) = crate::app::current() {
-                if is_activity(event) {
+                if is_activity(event, FOCUSED.load(Ordering::Relaxed)) {
                     app.activity();
                 }
                 match event {
+                    WindowEvent::Focused(focused) => FOCUSED.store(*focused, Ordering::Relaxed),
                     WindowEvent::HoveredFile(_) => app.set_drag_over(true),
                     WindowEvent::HoveredFileCancelled => app.set_drag_over(false),
                     WindowEvent::DroppedFile(path) => {
@@ -163,23 +175,33 @@ mod window_events {
         fn what_the_person_does_counts_and_what_the_system_does_does_not() {
             let device = DeviceId::dummy();
             let at = PhysicalPosition::new(1.0, 2.0);
-            assert!(is_activity(&WindowEvent::CursorMoved {
+            let moved = WindowEvent::CursorMoved {
                 device_id: device,
-                position: at
-            }));
-            assert!(is_activity(&WindowEvent::MouseInput {
-                device_id: device,
-                state: ElementState::Pressed,
-                button: MouseButton::Left
-            }));
-            assert!(is_activity(&WindowEvent::MouseWheel {
-                device_id: device,
-                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
-                phase: TouchPhase::Moved
-            }));
-            assert!(is_activity(&WindowEvent::ModifiersChanged(
-                ModifiersState::SHIFT.into()
-            )));
+                position: at,
+            };
+            // Focused: a moving mouse counts everywhere. Not focused: on macOS only.
+            assert!(is_activity(&moved, true));
+            assert_eq!(is_activity(&moved, false), cfg!(target_os = "macos"));
+            assert!(is_activity(
+                &WindowEvent::MouseInput {
+                    device_id: device,
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left
+                },
+                false
+            ));
+            assert!(is_activity(
+                &WindowEvent::MouseWheel {
+                    device_id: device,
+                    delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                    phase: TouchPhase::Moved
+                },
+                false
+            ));
+            assert!(is_activity(
+                &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+                true
+            ));
             for not in [
                 WindowEvent::Focused(true),
                 WindowEvent::Focused(false),
@@ -190,7 +212,7 @@ mod window_events {
                 WindowEvent::Moved(PhysicalPosition::new(3, 4)),
                 WindowEvent::HoveredFileCancelled,
             ] {
-                assert!(!is_activity(&not), "{not:?}");
+                assert!(!is_activity(&not, true), "{not:?}");
             }
         }
     }

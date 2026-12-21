@@ -11,6 +11,7 @@
 //! locked screen are not made here.
 
 use super::*;
+use crate::autolock::Reason;
 use crate::clipboard::Cleared;
 use crate::system_events::{self, Names, Posted};
 
@@ -22,6 +23,8 @@ const TEST_NAMES: Names = Names {
 const IDLE: Duration = Duration::from_secs(4);
 const SLEEP_NOTE: &str = "Locked when the computer went to sleep";
 const SCREEN_NOTE: &str = "Locked when the screen was locked";
+const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
+const USER_NOTE: &str = "Locked when you switched user";
 const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
 
 impl Runner {
@@ -145,7 +148,8 @@ impl Runner {
         self.app.test_set_idle(None);
         for (what, note) in [
             (Posted::WillSleep, SLEEP_NOTE),
-            (Posted::SessionResigned, SCREEN_NOTE),
+            (Posted::ScreensSlept, SCREEN_SLEPT_NOTE),
+            (Posted::SessionResigned, USER_NOTE),
             (Posted::ScreenLocked, SCREEN_NOTE),
             (Posted::ScreensaverStarted, SCREEN_NOTE),
         ] {
@@ -176,10 +180,10 @@ impl Runner {
                 && self.form_is_empty(),
         );
 
-        // ---- a form with changes holds it back; its secrets are masked ----------------------------
+        // ---- a form with changes is applied as Save would, and then the lock goes on --------------
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
-        self.type_text("Half typed");
+        self.type_text("Applied by the lock");
         ui.invoke_form_toggle_reveal(1);
         ui.invoke_form_toggle_generator();
         self.settle().await;
@@ -191,82 +195,135 @@ impl Runner {
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
-        let deferred = self
+        let applying = self
             .saw(Duration::from_secs(5), |o| {
-                matches!(o, Observed::AutoLockDeferred)
+                matches!(o, Observed::AutoLockApplyingForm)
             })
             .await;
-        self.settle().await;
-        let d = self.form();
-        self.check(
-            "with changes in the form nothing locks; the secrets are masked and the generator is closed",
-            deferred
-                && ui.get_screen() == Screen::Main
-                && ui.get_editing()
-                && !d.password_shown
-                && d.password_loaded
-                && !d.gen_open
-                && d.gen_preview.is_empty()
-                && d.title == "Half typed",
-        );
-        self.snap("41-form-masked-by-the-lock").await;
-        sleep(Duration::from_millis(1200)).await;
-        self.check(
-            "it stays held back (no question, no lock) while the form is open",
-            ui.get_screen() == Screen::Main && ui.get_editing() && !ui.get_has_confirm(),
-        );
-        self.forget_seen();
-        ui.invoke_form_cancel();
-        self.settle().await;
-        self.check("Cancel asks about the changes", ui.get_has_confirm());
-        ui.invoke_confirm_answer(1);
-        let locked = self.locks_within(Duration::from_secs(5)).await;
+        let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
         self.check(
-            "the lock comes as soon as the form is given up",
-            locked.is_some()
+            "the lock applied the form first, locked, and has nothing more to say than why",
+            applying
+                && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
-                && ui.get_lock_note() == SLEEP_NOTE,
+                && ui.get_lock_note() == SLEEP_NOTE
+                && !ui.get_editing()
+                && self.form_is_empty(),
         );
+        self.check("unlocks", self.open_database().await);
+        self.check(
+            "the entry the form held is there, saved",
+            self.select_title("Applied by the lock").await,
+        );
+        self.lock_now().await;
 
-        // ---- the idle lock too waits for a changed form, and a key cancels it ----------------------
+        // ---- a form the vault refuses is dropped, and the unlock screen says so --------------------
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Refused one");
+        ui.invoke_form_otp_action(1);
+        self.set_form(|d| d.otp_text = "not a valid code!!".into());
+        ui.invoke_form_otp_edited("not a valid code!!".into());
+        self.forget_seen();
+        system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        let dropped = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockDroppedForm)
+            })
+            .await;
+        let locked = self.locks_within(Duration::from_secs(8)).await;
+        self.settle().await;
+        let note = ui.get_lock_note().to_string();
+        self.check(
+            "the vault refused the form: it was dropped, the lock went on, a second line says so",
+            dropped
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && note
+                    == format!(
+                        "{SLEEP_NOTE}\nUnsaved changes to \"Refused one\" were not valid and were not kept."
+                    ),
+        );
+        self.snap("41-unlock-form-not-kept").await;
+        self.check("unlocks", self.open_database().await);
+        self.check(
+            "the line is gone, and the refused entry is not in the list",
+            ui.get_lock_note().is_empty() && !self.select_title("Refused one").await,
+        );
+        self.lock_now().await;
+
+        // ---- the idle lock applies a changed form too -------------------------------------------------
         self.app.test_set_idle(Some(IDLE));
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Idle with a form");
         self.forget_seen();
-        let deferred = self
-            .saw(Duration::from_secs(IDLE.as_secs() + 3), |o| {
-                matches!(o, Observed::AutoLockDeferred)
-            })
+        let locked = self
+            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
             .await;
-        self.check(
-            "the idle lock is held back by a form with changes",
-            deferred && ui.get_screen() == Screen::Main && ui.get_editing(),
-        );
-        // Someone is there again: the lock is not due any more once the form is over.
-        self.press(Key::Shift);
-        ui.invoke_form_cancel();
         self.settle().await;
-        ui.invoke_confirm_answer(1);
-        sleep(Duration::from_millis(2500)).await;
         self.check(
-            "a key press while it was held back cancelled it: the form closed and nothing locked",
-            ui.get_screen() == Screen::Main && !ui.get_editing(),
+            "the idle lock applied the form and locked",
+            locked.is_some() && ui.get_lock_note() == IDLE_NOTE && !ui.get_editing(),
         );
-        self.forget_seen();
+        self.app.test_set_idle(None);
+        self.check("unlocks", self.open_database().await);
         self.check(
-            "and it locks after the idle time from that key",
-            self.locks_within(Duration::from_secs(6)).await.is_some()
-                && ui.get_lock_note() == IDLE_NOTE,
+            "that entry is saved",
+            self.select_title("Idle with a form").await,
+        );
+        self.lock_now().await;
+
+        // ---- the session says it is locked, and no notice came --------------------------------------
+        self.app.test_set_idle(Some(Duration::from_secs(8)));
+        for (state, note) in [
+            (Reason::ScreenLocked, SCREEN_NOTE),
+            (Reason::UserSwitched, USER_NOTE),
+        ] {
+            self.check("unlocks", self.open_database().await);
+            self.forget_seen();
+            system_events::fake_session_state(Some(state));
+            let locked = self.locks_within(Duration::from_secs(6)).await;
+            system_events::fake_session_state(None);
+            self.settle().await;
+            self.check(
+                &format!("a tick finds the session {state:?} and locks, with the note"),
+                locked.is_some() && ui.get_lock_note() == note,
+            );
+        }
+        self.app.test_set_idle(None);
+
+        // ---- a sleep that comes while an unlock is running is applied when it is open ---------------
+        self.forget_seen();
+        if let Some(key_file) = &self.plan.key_file {
+            self.app.set_key_file(key_file.clone());
+        }
+        ui.invoke_unlock(self.plan.password.as_str().into(), false);
+        self.app.system_event(Reason::Sleep);
+        let opened = self
+            .observed(Duration::from_secs(60), |o| {
+                matches!(o, Observed::Unlocked { .. }).then_some(())
+            })
+            .await
+            .is_some();
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "it was opened and then locked at once, with the note",
+            opened
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE,
         );
 
-        // ---- changes that cannot be saved: the vault stays, nothing is overwritten -----------------
+        // ---- changes that cannot be saved: a copy is kept, the vault is locked, nothing is overwritten ---
+        self.app.test_set_idle(Some(IDLE));
         self.check("unlocks", self.open_database().await);
         let path = self.app.current_path().expect("a database is open");
         self.other_program_adds("External one");
         let theirs = std::fs::read(&path).expect("the file can be read");
-        let taken = self.rename("Mailbox 1", "Mailbox 1 (blocked)").await;
+        let taken = self.rename("Mailbox 1", "Mailbox 1 (kept)").await;
         let failed = self
             .saw(Duration::from_secs(10), |o| {
                 matches!(o, Observed::SaveFailed { file_changed: true })
@@ -294,18 +351,101 @@ impl Runner {
                 shown && copied && ui.get_detail().password_shown && ui.get_has_confirm()
             },
         );
+        self.forget_seen();
+        self.press(Key::Shift);
+        let locked = self
+            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
+            .await;
+        self.settle().await;
+        let note = ui.get_lock_note().to_string();
+        let copies: Vec<String> = std::fs::read_dir(path.parent().expect("a folder"))
+            .expect("the folder can be read")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".recovered-") && !n.ends_with(".lock"))
+            .collect();
+        self.check(
+            "the lock kept a copy of what it could not save, and locked; the note names the copy",
+            locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && copies.len() == 1
+                && note
+                    == format!(
+                        "{IDLE_NOTE}\nUnsaved changes were kept in a copy: {}",
+                        copies[0]
+                    ),
+        );
+        self.check(
+            "our text was taken off the clipboard",
+            self.cleared_the_clipboard().await,
+        );
+        self.snap("42-unlock-copy-kept").await;
+        self.check(
+            "the other program's file was not overwritten",
+            std::fs::read(&path).is_ok_and(|now| now == theirs),
+        );
+        self.check("unlocks", self.open_database().await);
+        self.settle().await;
+        let banner = ui.get_banner();
+        self.check(
+            "the kept copy is announced at the next unlock, as any kept copy is",
+            banner.kind == 1 && banner.message.contains(&copies[0]),
+        );
+        ui.invoke_banner_action(1);
+        self.settle().await;
+
+        // ---- not even a copy can be written: the vault stays, the screen is emptied of secrets -------
+        self.other_program_adds("External two");
+        let theirs = std::fs::read(&path).expect("the file can be read");
+        let taken = self.rename("Mailbox 3", "Mailbox 3 (blocked)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { file_changed: true })
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "changes that cannot be saved again",
+            taken && failed && ui.get_banner().kind == 2,
+        );
+        // The folder cannot take a copy, and neither can the app's own place for copies.
+        let folder = path.parent().expect("a folder").to_path_buf();
+        let config = std::path::PathBuf::from(
+            std::env::var_os("KEEDEX_DESKTOP_CONFIG_DIR").expect("the harness names it"),
+        );
+        let _ = std::fs::remove_dir_all(config.join("recovered"));
+        std::fs::write(config.join("recovered"), b"in the way").expect("a file is put there");
+        set_writable(&folder, false);
+        let before_copies = copies.len();
+        self.check(
+            "an entry is chosen, its password shown, copied; a question is up",
+            self.select_title("Mailbox 4").await && {
+                self.forget_seen();
+                ui.invoke_toggle_reveal(1);
+                let shown = self
+                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Revealed))
+                    .await;
+                ui.invoke_copy(1);
+                let copied = self
+                    .saw(Duration::from_secs(5), |o| matches!(o, Observed::Copied))
+                    .await;
+                ui.invoke_banner_action(1);
+                self.settle().await;
+                shown && copied && ui.get_detail().password_shown && ui.get_has_confirm()
+            },
+        );
         let rows = self.app.rows().len();
         self.forget_seen();
         self.press(Key::Shift);
         let blocked = self
-            .saw(Duration::from_secs(IDLE.as_secs() + 3), |o| {
+            .saw(Duration::from_secs(IDLE.as_secs() + 6), |o| {
                 matches!(o, Observed::AutoLockBlocked)
             })
             .await;
         self.settle().await;
         let banner = ui.get_banner();
         self.check(
-            "the lock could not save: the vault stays open, the question was dismissed, the banner stays",
+            "no copy either: the vault stays open, the question was dismissed, the banner stays",
             blocked
                 && ui.get_screen() == Screen::Main
                 && !ui.get_has_confirm()
@@ -328,14 +468,26 @@ impl Runner {
             self.app.rows().len() == rows && rows > 0,
         );
         self.check(
-            "the other program's file was not overwritten",
-            std::fs::read(&path).is_ok_and(|now| now == theirs),
+            "the other program's file was not overwritten, and no copy was made",
+            std::fs::read(&path).is_ok_and(|now| now == theirs) && {
+                let now = std::fs::read_dir(&folder)
+                    .map(|d| {
+                        d.flatten()
+                            .filter(|e| {
+                                let n = e.file_name().to_string_lossy().into_owned();
+                                n.contains(".recovered-") && !n.ends_with(".lock")
+                            })
+                            .count()
+                    })
+                    .unwrap_or(0);
+                now == before_copies
+            },
         );
-        self.snap("42-autolock-blocked-banner").await;
+        self.snap("45-autolock-blocked-banner").await;
         // One idle interval later it tries again, and is refused again.
         self.forget_seen();
         let again = self
-            .saw(Duration::from_secs(IDLE.as_secs() + 3), |o| {
+            .saw(Duration::from_secs(IDLE.as_secs() + 6), |o| {
                 matches!(o, Observed::AutoLockBlocked)
             })
             .await;
@@ -345,8 +497,17 @@ impl Runner {
                 && ui.get_screen() == Screen::Main
                 && std::fs::read(&path).is_ok_and(|now| now == theirs),
         );
-        // The person reads the file again (a click on the banner and an answer: neither is a
-        // key or a mouse move to the idle clock here), and the next try locks.
+        // The person comes back: a key press cancels the retries, and nothing locks behind them.
+        self.forget_seen();
+        self.press(Key::Shift);
+        sleep(Duration::from_millis(1500)).await;
+        self.check(
+            "a person who is back stops the retries (the vault stays open, the banner too)",
+            ui.get_screen() == Screen::Main && ui.get_banner().kind == 2,
+        );
+        // The folder can be written again; the person reloads, and the next idle lock is a plain one.
+        set_writable(&folder, true);
+        let _ = std::fs::remove_file(config.join("recovered"));
         self.forget_seen();
         ui.invoke_banner_action(1);
         self.settle().await;
@@ -356,14 +517,21 @@ impl Runner {
             .await;
         self.check("Reload from disk drops the changes", reloaded);
         let locked = self
-            .locks_within(Duration::from_secs(IDLE.as_secs() + 4))
+            .locks_within(Duration::from_secs(IDLE.as_secs() + 6))
             .await;
         self.settle().await;
         self.check(
-            "the next try locks, and says why",
+            "the idle lock then locks, with one line",
             locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && ui.get_lock_note() == IDLE_NOTE,
         );
     }
+}
+
+/// Let a folder be written, or not (a read-only folder is how a copy is made impossible).
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o700 } else { 0o500 };
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
 }
