@@ -50,7 +50,10 @@ impl Settings {
             return Self::default();
         };
         let mut bytes = Vec::new();
-        if file.take(MAX_FILE).read_to_end(&mut bytes).is_err() {
+        // One byte more than the limit is read, to know that the file is larger: a larger file is
+        // not ours, and is not read cut off (a line cut in the middle would say 1 for 15).
+        if file.take(MAX_FILE + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_FILE
+        {
             return Self::default();
         }
         Self::parse(&bytes)
@@ -398,6 +401,22 @@ mod tests {
         big.extend_from_slice(b"\nidle_minutes = 20\n");
         std::fs::write(dir.join(FILE_NAME), big).unwrap();
         assert_eq!(Settings::load(&dir).idle, five());
+        // A line that the limit cuts in the middle is not read as the number that is left of it:
+        // 15 minutes must not turn into 1.
+        let cut = "idle_minutes = 1";
+        let mut cut_in_two = vec![b'#'; MAX_FILE as usize - cut.len() - 1];
+        cut_in_two.push(b'\n');
+        cut_in_two.extend_from_slice(cut.as_bytes());
+        assert_eq!(cut_in_two.len() as u64, MAX_FILE);
+        cut_in_two.extend_from_slice(b"5\n");
+        std::fs::write(dir.join(FILE_NAME), &cut_in_two).unwrap();
+        assert_eq!(Settings::load(&dir).idle, five());
+        // One byte under the limit and exactly at it are read whole.
+        let mut at_limit = vec![b'#'; MAX_FILE as usize - "\nidle_minutes = 15".len()];
+        at_limit.extend_from_slice(b"\nidle_minutes = 15");
+        assert_eq!(at_limit.len() as u64, MAX_FILE);
+        std::fs::write(dir.join(FILE_NAME), &at_limit).unwrap();
+        assert_eq!(Settings::load(&dir).idle, minutes(15));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

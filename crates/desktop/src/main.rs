@@ -122,8 +122,8 @@ mod window_events {
     /// Whether the window has the focus, as far as its events have said.
     static FOCUSED: AtomicBool = AtomicBool::new(true);
 
-    /// Whether the person did this: pressed a key (or a modifier), pressed a mouse button or
-    /// touched the window, moved the mouse, scrolled, or typed with an input method. A mouse that
+    /// Whether the person did this: pressed a key (a modifier alone is no news: winit sends it when
+    /// the window loses the focus too), pressed a mouse button or touched the window, moved the mouse, scrolled, or typed with an input method. A mouse that
     /// only moves over a window that is not the focused one counts on macOS (where a window in
     /// the background is still looked at, and still moved over, by a person at work); elsewhere
     /// it does not, because a window manager that moves a window under a mouse that stands still
@@ -134,7 +134,6 @@ mod window_events {
             _ => matches!(
                 event,
                 WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::ModifiersChanged(_)
                     | WindowEvent::Ime(_)
                     | WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
@@ -201,8 +200,14 @@ mod window_events {
                 },
                 false
             ));
-            assert!(is_activity(
+            // A key that changes the modifiers arrives as a key too; the modifiers alone are
+            // also sent when the window loses the focus, which nobody did.
+            assert!(!is_activity(
                 &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
+                true
+            ));
+            assert!(!is_activity(
+                &WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
                 true
             ));
             for not in [
