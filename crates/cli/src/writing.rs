@@ -441,23 +441,37 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
 }
 
 /// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
-/// file on disk (1 entry changed on both sides: ...)`. Ids only, nothing secret.
+/// file on disk (1 entry changed on both sides, the other version is in its history: ...)`.
+/// Ids only, nothing secret. A second line says how many times of the file were in the future.
 fn merge_line(merge: &MergeSummary) -> String {
     let changes = merge.changes();
-    let mut line = format!(
-        "keedex: merged {changes} change{} from the file on disk",
-        if changes == 1 { "" } else { "s" }
-    );
+    let mut line = String::new();
+    if changes > 0 || !merge.conflicts.is_empty() {
+        line = format!(
+            "keedex: merged {changes} change{} from the file on disk",
+            if changes == 1 { "" } else { "s" }
+        );
+    }
     if !merge.conflicts.is_empty() {
         let ids: Vec<String> = merge.conflicts.iter().map(ToString::to_string).collect();
         line.push_str(&format!(
-            "; {} entr{} changed on both sides, the older version is in the history: {}",
+            "; {} entr{} changed on both sides, the other version is in the history: {}",
             ids.len(),
             if ids.len() == 1 { "y was" } else { "ies were" },
             ids.join(", ")
         ));
     }
-    line.push('\n');
+    if !line.is_empty() {
+        line.push('\n');
+    }
+    if merge.clamped_times > 0 {
+        line.push_str(&format!(
+            "keedex: warning: {} time{} of the file on disk lay more than a day in the future and {} taken as now\n",
+            merge.clamped_times,
+            if merge.clamped_times == 1 { "" } else { "s" },
+            if merge.clamped_times == 1 { "was" } else { "were" },
+        ));
+    }
     line
 }
 

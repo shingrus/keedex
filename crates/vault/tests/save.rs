@@ -1186,7 +1186,7 @@ fn the_new_errors_say_what_happened() {
     );
     assert_eq!(
         Error::FileChanged.to_string(),
-        "the file has changed on disk since it was read"
+        "the file has changed on disk and was not merged"
     );
     assert_eq!(Error::FileExists.to_string(), "a file already exists there");
     let error = Error::SaveVerification {

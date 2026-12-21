@@ -39,7 +39,12 @@
 //!   and the merge calls that a conflict;
 //! * with a limit on the history (items, size), what is kept depends on the order of the merges,
 //!   so the histories are only compared as far as: no version that no side had, and the versions
-//!   of a side being among the file's;
+//!   of a side being among the file's, except one per entry that the other side changed (a side
+//!   that merges an entry that was edited more often than the limit cannot tell its own older
+//!   version from a conflict's loser, and keeps it). Except that for every entry that both sides
+//!   changed the file that the merging save wrote holds each side's own current version, as the
+//!   entry or in its history, limits or not (`loser-lost`); the sides that settle afterwards
+//!   apply the limits as ever;
 //! * which group is the recycle bin is compared last, under its own name, because of a finding
 //!   (see the report of the test): deleting the bin does not give the setting a new time.
 //!
@@ -1270,6 +1275,15 @@ fn run_order(
         }
     }
     let file_end = fs::read(&path).unwrap();
+    let second_snap = snap(
+        &expect(
+            &run,
+            "reopen",
+            "the file of the merging save does not open",
+            Vault::from_bytes(&file_second, &creds()),
+        ),
+        &run,
+    );
     if rounds == 0 && !pickup_wrote && file_end != file_second {
         run.fail("pickup", "the pickup changed the file");
     }
@@ -1337,9 +1351,20 @@ fn run_order(
             );
         }
         if limited_history {
+            let other = if what == "A" { 1 } else { 0 };
             for (uid, entry) in &s.entries {
-                let mut rest = on_disk.entries[uid].history.iter();
-                if !entry.history.iter().all(|v| rest.any(|w| w == v)) {
+                // The versions of the side's history that the file's lacks: the one version that
+                // a merge keeps over the limit as the loser of a conflict. A side that merges an
+                // entry the other side changed more often than the limit allows cannot tell
+                // its own, older version from a conflict's loser and keeps it (one per entry).
+                let file_history = &on_disk.entries[uid].history;
+                let missing = entry
+                    .history
+                    .iter()
+                    .filter(|v| !file_history.contains(v))
+                    .count();
+                let allowed = usize::from(model.touched[other].contains(uid));
+                if missing > allowed {
                     run.fail(
                         "convergence-history",
                         &format!("{what}: the history of {uid} has versions that the file's history lacks:\n  {}", s.diff(&on_disk)),
@@ -1463,6 +1488,39 @@ fn run_order(
                         }
                     ),
                 );
+            }
+        }
+        // An entry both sides changed: the version of each side (its current one) is the current
+        // version of the file that the merging save wrote, or in its history, also with limits on
+        // the history: a version that lost a conflict is never trimmed by the merge that filed
+        // it. (A later merge applies the limits as ever: a history is a window of the newest
+        // versions, and the sides that pick the file up and settle do not know which version
+        // was a conflict's loser once the merge is over.)
+        if let (true, Some(written)) = (
+            a && b && !deleted_entries.contains(uid),
+            second_snap.entries.get(uid),
+        ) {
+            {
+                for (x, side) in [(0, "A"), (1, "B")] {
+                    if let Some(own) = snap_own[x].entries.get(uid) {
+                        let present = written.content == own.content
+                            || written.history.iter().any(|(_, c)| *c == own.content);
+                        if !present {
+                            run.fail(
+                                "loser-lost",
+                                &format!(
+                                    "entry {uid} was changed by both sides, and the version of {side} (modified {:?}) is neither the entry nor in its history in the file that the merging save wrote (limits {:?})\n  its content: {}\n  the entry: {:?}: {}\n  the history: {:?}",
+                                    own.modified,
+                                    base.limits,
+                                    show(&own.content),
+                                    written.modified,
+                                    show(&written.content),
+                                    written.history.iter().map(|(m, c)| format!("{m:?} {}", show(c))).collect::<Vec<_>>()
+                                ),
+                            );
+                        }
+                    }
+                }
             }
         }
         // every version that is there is one that some side had

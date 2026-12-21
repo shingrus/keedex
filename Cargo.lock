@@ -852,6 +852,7 @@ dependencies = [
 name = "keedex-cli"
 version = "0.0.1"
 dependencies = [
+ "chrono",
  "clap",
  "kdbx",
  "rpassword",
@@ -865,7 +866,7 @@ dependencies = [
 [[package]]
 name = "keepass"
 version = "0.0.0-placeholder-version"
-source = "git+https://github.com/shingrus/keepass-rs?rev=d04cded7ffd6ecc7de112c02a369cf710151fed0#d04cded7ffd6ecc7de112c02a369cf710151fed0"
+source = "git+https://github.com/shingrus/keepass-rs?rev=34d88aa44d577b4257623cc16dd5667da319a109#34d88aa44d577b4257623cc16dd5667da319a109"
 dependencies = [
  "aes",
  "base64 0.23.1",

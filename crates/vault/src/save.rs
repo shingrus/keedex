@@ -81,31 +81,46 @@
 //!
 //! * **The unit is the entry, not the field.** An entry that both sides changed (even different
 //!   fields) keeps the version with the newer modification time; the other version is filed in
-//!   its history, and the entry is in [`MergeSummary::conflicts`]. Nothing of the loser is lost
-//!   as long as the history holds it: **with a history limit of 0 versions no version is filed,
-//!   and the loser's changes survive nowhere but in the list of conflicts of that one merge**
-//!   (and, until then, in the other file). With a limit of 1 or more, the oldest versions go
-//!   first, the filed loser being among the newest.
+//!   its history, and the entry is in [`MergeSummary::conflicts`]. **The version that lost is
+//!   never removed by the history limits of that merge**: older versions are trimmed to make
+//!   room, and with a limit of 0 versions (or a size limit it alone exceeds) the history stays
+//!   one version over the limit until the next ordinary edit of the entry applies the limits.
 //! * **Times have a resolution of one second, and clocks differ.** An edit made a second apart on
 //!   two machines, or on a machine whose clock is wrong, can make the earlier change win. The
 //!   other one is then in the history (see above). With equal times and different content, the
-//!   vault's version stays and the file's is filed.
+//!   vault's version stays and the file's is filed. A time of the file more than 24 hours in the
+//!   future is taken as now ([`MergeSummary::clamped_times`]).
 //! * A move bumps the modification time of an entry (as in KeePassXC): a move on one side later
 //!   than an edit on the other puts the edit in the history, not in the entry.
 //! * Objects only one side has stay, unless the other side's records of deletions say they were
-//!   deleted after their last change or move. Groups go only when empty.
-//! * **The master key, the key derivation and the cipher are never merged.** The file is opened
+//!   deleted after their last change or move (a tie goes to the deletion). Groups go only when
+//!   empty.
+//! * **The master key is never merged** (the credentials stay the vault's own), but the **key
+//!   derivation, the cipher and the compression of the file are adopted**, always: this vault
+//!   has no way to change them, so the other program's choice stands. The settings without a
+//!   time of their own (history limits, memory protection, maintenance days, master key change
+//!   recommendation and requirement, colour) follow the time of the settings, and the file's
+//!   are also taken on equal times if the vault had no changes of its own. The file is opened
 //!   with the credentials the vault last read or wrote it with (which survive
-//!   [`Vault::set_credentials`]); if they do not open it, somebody changed the master key
-//!   elsewhere and the save is refused with [`Error::DiskKeyChanged`], nothing changed.
+//!   [`Vault::set_credentials`]), or else with its current ones; if neither opens it, somebody
+//!   changed the master key elsewhere and the save is refused with [`Error::DiskKeyChanged`],
+//!   nothing changed.
 //! * Everything is merged into a copy and swapped in on success: a refused merge changes nothing,
-//!   not even the dirty flag. After a merge the vault remembers the merged file's bytes as the
-//!   file it knows, so the next save does not merge the same file again, and the file that is
-//!   replaced counts as written by somebody else (a backup is due).
+//!   not even the dirty flag (except that [`Vault::last_merge`] is cleared). After a merge the
+//!   vault remembers the merged file's bytes as the file it knows, so the next save does not
+//!   merge the same file again, and the file that is replaced counts as written by somebody else
+//!   (a backup is due). A save that fails after the merge (the disk is read-only, the file
+//!   changed again) leaves the merge in memory; the next save merges what is newer.
 //! * What is not carried over from objects that come from the file: only what the format layer
 //!   (`keepass`) keeps, which is also what a plain open and save keeps. XML elements it does not
 //!   know are dropped on every save, merge or not; custom data, custom fields and the order of
 //!   fields and attachments survive.
+//!
+//! The consequences of these rules in short: a tie goes to the deletion; when both sides deleted
+//! something, the earlier deletion time is kept; history versions that one side trimmed by hand
+//! come back from the other (so a clean vault can be dirty after a reload); the order of what
+//! both sides have is memory's (reordering is not merged); an entry added to a group the other
+//! side recycled lands in the bin with it; edits of the same second keep the version in memory.
 //!
 //! [`Vault::merge_from_file`] and [`Vault::merge_bytes`] merge without writing, for a shell that
 //! reloads when the window gets the focus or has no file system.
@@ -607,16 +622,21 @@ impl Vault {
     ///
     /// Returns [`Error::NoPath`] if the vault has no file (made by [`Vault::from_bytes`] or
     /// [`Vault::create`]; use [`Vault::save_as`]). If the file on disk is no longer the one the
-    /// vault read or wrote last, nothing is written and the answer is [`Error::FileChanged`]
-    /// ([`Vault::save_overwriting`] saves anyway). A file that has disappeared is created again.
-    /// A vault without unsaved changes whose file is unchanged returns
-    /// [`SaveOutcome::NothingToSave`]; one without changes whose file *has* changed returns
-    /// [`Error::FileChanged`], so that a shell knows to reload.
+    /// vault read or wrote last, it is merged into the database first (see the module
+    /// documentation; [`Vault::last_merge`] says what was merged), and the merged database is
+    /// saved. With [`SaveOptions::merge`] off, or for a vault that never had a file, nothing is
+    /// written and the answer is [`Error::FileChanged`] ([`Vault::save_overwriting`] saves
+    /// anyway). A file that changes again while this save runs is not merged again: nothing is
+    /// written and the answer is [`Error::FileChanged`], with the merge made so far kept in
+    /// memory. A file that has disappeared is created again. A vault without unsaved changes
+    /// whose file is unchanged, or whose changed file held everything it had, returns
+    /// [`SaveOutcome::NothingToSave`].
     ///
     /// The whole save runs inside an advisory lock on a sibling lock file (see the module
     /// documentation), waited for up to [`SaveOptions::lock_timeout`] ([`Error::Busy`] after
     /// that). The lock keeps other Keedex processes on the same machine out: of two of them that
-    /// save the same file at the same time, the second gets [`Error::FileChanged`]. It does not
+    /// save the same file at the same time, the second waits, then finds a changed file and
+    /// merges it ([`Error::FileChanged`] with merging off). It does not
     /// stop a program that takes no lock (KeePassXC, a sync client), another machine that shares
     /// the folder (NAS, NFS, a cloud-synced folder), or any saver where the filesystem does not
     /// support locks: those are covered only by the check of the file just before it is replaced,

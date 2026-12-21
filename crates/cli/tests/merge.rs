@@ -327,6 +327,50 @@ fn a_run_that_finds_the_file_changed_merges_it_says_so_and_keeps_both_changes() 
     assert_eq!(titles(&backup), ["Base", "Fast"]);
 }
 
+/// A time of the file on disk more than a day in the future is taken as now, and the run says
+/// so on one line of its own, whatever else the merge did.
+#[test]
+fn a_time_of_the_file_in_the_future_is_taken_as_now_and_the_run_says_so() {
+    let scratch = Scratch::new("future");
+    let (database, output) = stale_run(
+        &scratch,
+        |dir| database_with(dir, &["Base"]),
+        |database| add_waiting(database, "Slow"),
+        "pw-Slow\n",
+        |database| {
+            // another program saved the file with a record of a deletion in the year 3000
+            let bytes = std::fs::read(database).unwrap();
+            let credentials = Credentials::password(PASSWORD);
+            let mut db = kdbx::open(&bytes, &credentials).unwrap();
+            let year_3000 = year_3000();
+            db.deleted_objects
+                .insert(uuid::Uuid::from_u128(0xdead), Some(year_3000));
+            std::fs::write(database, kdbx::save(&db, &credentials).unwrap()).unwrap();
+        },
+        |output| text(&output.stderr).contains("lay more than a day in the future"),
+    );
+    ok(&output);
+    let stderr = text(&output.stderr);
+    let warnings: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("in the future"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{stderr}");
+    assert_eq!(
+        warnings[0],
+        "keedex: warning: 1 time of the file on disk lay more than a day in the future and was taken as now",
+        "{stderr}"
+    );
+    assert_eq!(titles(&database), ["Base", "Slow"]);
+}
+
+/// The year 3000 as the time of a record in a database.
+fn year_3000() -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp(32_503_680_000, 0)
+        .unwrap()
+        .naive_utc()
+}
+
 #[test]
 fn an_entry_changed_on_both_sides_is_named_in_the_merge_line() {
     let scratch = Scratch::new("conflict");
@@ -360,7 +404,7 @@ fn an_entry_changed_on_both_sides_is_named_in_the_merge_line() {
     let id = vault.entries(Filter::All)[0].id;
     assert!(check_merge_line(&lines[0]) >= 1, "{}", lines[0]);
     assert!(
-        lines[0].contains("1 entry was changed on both sides, the older version is in the history")
+        lines[0].contains("1 entry was changed on both sides, the other version is in the history")
             && lines[0].ends_with(&id.to_string()),
         "{}",
         lines[0]

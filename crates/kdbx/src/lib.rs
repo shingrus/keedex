@@ -56,6 +56,12 @@ impl Credentials {
         self
     }
 
+    /// Whether `other` holds the same password and the same key file.
+    pub fn is_same_as(&self, other: &Credentials) -> bool {
+        self.password.as_deref() == other.password.as_deref()
+            && self.key_file.as_deref() == other.key_file.as_deref()
+    }
+
     /// Whether there is a password (an empty string counts).
     pub fn has_password(&self) -> bool {
         self.password.is_some()
@@ -438,11 +444,22 @@ fn open_once(
 }
 
 /// Merge `source` (another version of the same database) into `destination`: see
-/// [`keepass::Database::merge`] for the rules. The credentials, key derivation and cipher of
-/// `destination` are never changed. On an error `destination` may be half merged: merge into a
-/// copy and keep it only on success.
-pub fn merge(destination: &mut Database, source: &Database) -> Result<MergeLog, Error> {
-    destination.merge(source).map_err(Error::Merge)
+/// [`keepass::Database::merge`] for the rules. The credentials of `destination` are never
+/// changed, and neither is its configuration (key derivation, cipher, compression): a caller that
+/// adopts the source's sets `destination.config` itself. The settings that have no time of their
+/// own (history limits, memory protection, ...) follow the time of the settings, and the source's
+/// are taken also on equal or unknown times when `prefer_source_settings` is set. On an error
+/// `destination` may be half merged: merge into a copy and keep it only on success.
+pub fn merge(
+    destination: &mut Database,
+    source: &Database,
+    prefer_source_settings: bool,
+) -> Result<MergeLog, Error> {
+    let options = keepass::db::merge::MergeOptions::default()
+        .prefer_source_settings_on_tie(prefer_source_settings);
+    destination
+        .merge_with(source, &options)
+        .map_err(Error::Merge)
 }
 
 /// Fix the clock of the current thread (Unix seconds; `None`: the system clock again), for tests

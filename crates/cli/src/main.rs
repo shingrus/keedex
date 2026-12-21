@@ -1667,7 +1667,7 @@ mod tests {
         let changed = Failure::from(Error::FileChanged);
         assert_eq!(
             changed.message,
-            "the file has changed on disk since it was read; nothing was written; run the \
+            "the file has changed on disk and was not merged; nothing was written; run the \
              command again"
         );
         assert!(changed.message.starts_with("the file has changed on disk"));
