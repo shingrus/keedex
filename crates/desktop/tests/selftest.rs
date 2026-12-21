@@ -166,6 +166,9 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     );
     // Changed or deleted by another program while nothing was unsaved: merged without a question.
     assert!(by_title("Mailbox 7 (elsewhere)").is_some() && by_title("Mailbox 8").is_none());
+    // An entry that was deleted elsewhere while its form said it had changed is gone, and what
+    // was typed for it was not written.
+    assert!(!all.iter().any(|e| e.title.starts_with("Mailbox 14")));
     // The master key was changed and put back: nothing of this side was lost.
     assert!(by_title("Mailbox 9 (kept)").is_some() && by_title("Mailbox 10 (after)").is_some());
     assert!(
@@ -196,8 +199,8 @@ fn the_window_edits_and_saves_and_the_file_is_what_the_form_said() {
     assert!(!kind.protected && token.protected);
     assert_eq!(
         all.len(),
-        60 + 2 + 1 - 1,
-        "the 60, the two new entries, the external one, and one that was deleted elsewhere"
+        60 + 2 + 1 - 1 - 1,
+        "the 60, the two new entries, the external one, and two that were deleted elsewhere"
     );
     if let Some(bin) = saved.recycle_bin() {
         assert!(

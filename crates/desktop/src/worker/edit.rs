@@ -13,7 +13,7 @@
 //! revision back ([`Submit::revision`]). If the entry is not like that any more (the merge of the
 //! other program's file brought a change, a move to the bin, a deletion), the worker refuses the
 //! Save with a [`Stale`] answer and writes nothing: the window asks the person, who may "save
-//! mine anyway" (`Submit::overwrite`, for a changed entry only; the other version goes to the
+//! mine anyway" (the save carries the revision the person was told about, so a later change is refused again; the other version goes to the
 //! history like any version an edit replaces) or discard what was typed. After a merge the window
 //! asks [`Command::CheckForm`](super::Command) so that the person is told at once.
 //!
@@ -114,7 +114,7 @@ pub struct SubmitField {
 }
 
 /// Everything the form sends on Save.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Submit {
     pub title: String,
     pub username: String,
@@ -131,13 +131,12 @@ pub struct Submit {
     pub removed_attachments: Vec<String>,
     /// Files to attach; read here, at the moment of saving.
     pub added_attachments: Vec<PathBuf>,
-    /// The [`FormSeed::revision`] the form started from. When the entry is not like that any more
-    /// (another program changed it, the merge of its file brought the change in), the save is
-    /// refused with [`Stale::Changed`], unless `overwrite` is set. `None`: not checked.
+    /// The [`FormSeed::revision`] the form started from, or, after the person was told that the
+    /// entry changed and chose "Save mine anyway", the revision they were told about
+    /// ([`Stale::Changed`]). When the entry is not like that any more (another program changed it,
+    /// the merge of its file brought the change in), the save is refused with [`Stale::Changed`].
+    /// `None`: not checked.
     pub revision: Option<u64>,
-    /// "Save mine anyway": the person was told the entry changed and wants their version; the
-    /// version in the vault goes to the entry's history, as with any edit.
-    pub overwrite: bool,
 }
 
 /// Which place on the form an error belongs to.
@@ -180,12 +179,25 @@ pub struct Rejection {
 /// What became of the entry a form is open for, since the form was made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stale {
-    /// Another program changed it (and its file was merged in).
-    Changed,
+    /// Another program changed it (and its file was merged in). `revision` is what the entry is
+    /// like now: the window sends it back with "Save mine anyway", and a change made after that
+    /// is refused again. `kept` says whether the version that the save replaces goes to the
+    /// history.
+    Changed { revision: u64, kept: Kept },
     /// It is in the Recycle Bin now.
     Binned,
     /// It is gone.
     Deleted,
+}
+
+/// Whether a version of an entry that an edit replaces is kept in its history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    Yes,
+    /// The database keeps no history (a limit of 0 versions or of 0 bytes).
+    No,
+    /// There is a size limit that the version may not fit.
+    Maybe,
 }
 
 /// Where an error of the vault belongs on the form.
@@ -343,11 +355,11 @@ pub(super) fn save_with(
     SaveResult { outcome, merged }
 }
 
-/// Whether the database keeps no history at all (a limit of 0 versions or 0 bytes): a version that
-/// lost a conflict is then kept nowhere.
-fn keeps_no_history(vault: &Vault) -> bool {
-    let limits = vault.history_limits();
-    limits.max_items == Some(0) || limits.max_size_bytes == Some(0)
+/// Whether the database keeps no history at all (a limit of 0 versions): a version that lost a
+/// conflict is then kept nowhere. A size limit does not do that: the vault keeps the loser of a
+/// conflict over a size limit (and trims the other versions to make room for it).
+pub(super) fn keeps_no_history(vault: &Vault) -> bool {
+    vault.history_limits().max_items == Some(0)
 }
 
 /// What a failed save says, in plain words. The vault's own text names the temporary file it
@@ -375,6 +387,11 @@ pub fn plain_message(error: &Error) -> String {
 /// program.
 const KEY_CHANGED: &str = "The master key of this database was changed by another program, so \
                            your changes cannot be saved in it. Keedex does not overwrite it.";
+
+/// The same, when what is unsaved is only what a merge owes to the file.
+const KEY_CHANGED_OWED: &str = "The master key of this database was changed by another program, \
+                                so the versions of entries from this device that the file lacks \
+                                cannot be saved in it. Keedex does not overwrite it.";
 
 impl Open {
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
@@ -408,6 +425,9 @@ impl Open {
             }
             Err(mut failure) => {
                 failure.owed_only = !self.own_edits && self.vault.has_versions_owed_to_the_file();
+                if failure.owed_only && failure.kind == FailureKind::KeyChanged {
+                    failure.message = KEY_CHANGED_OWED.into();
+                }
                 self.failure = Some(failure.clone());
                 emit(Event::Save(SaveEvent::Failed(failure)));
                 false
@@ -522,6 +542,7 @@ impl Session {
     /// closed afterwards without a save: that is "save a copy and quit".
     pub(super) fn save_copy(&mut self, then: Option<Intent>, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
+            emit(Event::CopySaved(Err("The database is not open.".into())));
             return;
         };
         match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
@@ -963,7 +984,52 @@ impl Open {
     fn stale(&self, id: EntryId, revision: Option<u64>) -> Option<Stale> {
         match self.revision_of(id) {
             Err(stale) => Some(stale),
-            Ok(now) => revision.filter(|then| *then != now).map(|_| Stale::Changed),
+            Ok(now) => revision
+                .filter(|then| *then != now)
+                .map(|_| Stale::Changed {
+                    revision: now,
+                    kept: self.replaced_version_is_kept(id),
+                }),
+        }
+    }
+
+    /// Whether the version of an entry that an ordinary edit replaces goes to its history. The
+    /// vault applies the limits to an edit's version as to any: a limit of 0 versions or 0 bytes
+    /// keeps nothing, and a size limit keeps it when it fits, which is told here from the sizes
+    /// the entry shows (with room to spare); when that is not clear, it is "maybe".
+    fn replaced_version_is_kept(&self, id: EntryId) -> Kept {
+        let limits = self.vault.history_limits();
+        if limits.max_items == Some(0) || limits.max_size_bytes == Some(0) {
+            return Kept::No;
+        }
+        let Some(limit) = limits.max_size_bytes else {
+            return Kept::Yes;
+        };
+        let Ok(view) = self.vault.entry(id) else {
+            return Kept::Maybe;
+        };
+        let mut size: u64 = 1024;
+        for field in [
+            FieldRef::Title,
+            FieldRef::UserName,
+            FieldRef::Password,
+            FieldRef::Url,
+            FieldRef::Notes,
+        ] {
+            if let Ok(text) = self.vault.reveal(id, &field) {
+                size += 2 * text.expose().len() as u64;
+            }
+        }
+        for field in &view.fields {
+            size += 2 * (field.name.len() + field.value.as_deref().map_or(0, str::len)) as u64;
+        }
+        for attachment in &view.attachments {
+            size += attachment.size;
+        }
+        if size <= limit {
+            Kept::Yes
+        } else {
+            Kept::Maybe
         }
     }
 
@@ -986,14 +1052,13 @@ impl Open {
         };
         // The entry is looked at first: a form made before another program changed it would
         // write all its old values over the new ones.
-        if let FormTarget::Edit(id) = &target {
-            let revision = submit.revision.filter(|_| !submit.overwrite);
-            if let Some(stale) = self.stale(*id, revision) {
-                return Err(Box::new(Rejection {
-                    errors: Vec::new(),
-                    stale: Some(stale),
-                }));
-            }
+        if let FormTarget::Edit(id) = &target
+            && let Some(stale) = self.stale(*id, submit.revision)
+        {
+            return Err(Box::new(Rejection {
+                errors: Vec::new(),
+                stale: Some(stale),
+            }));
         }
         let attachments = self
             .read_attachments(&submit.added_attachments)

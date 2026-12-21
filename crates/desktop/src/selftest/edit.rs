@@ -1230,7 +1230,7 @@ impl Runner {
         self.app.check_file();
         let told = self
             .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::FormStale(Stale::Changed))
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
             })
             .await;
         self.settle().await;
@@ -1297,7 +1297,7 @@ impl Runner {
         self.app.check_file();
         let told = self
             .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::FormStale(Stale::Changed))
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
             })
             .await;
         self.forget_seen();
@@ -1321,6 +1321,99 @@ impl Runner {
         ui.invoke_form_cancel();
         self.settle().await;
         self.check("the untouched form closes", !ui.get_editing());
+
+        // ---- changed elsewhere, and then taken away while the question is up
+        let opened = self.select_title("Mailbox 14").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 14 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 14", "Mailbox 14 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.other_program(|other| {
+            let id = other
+                .entries(vault::Filter::All)
+                .into_iter()
+                .find(|e| e.title == "Mailbox 14 (theirs)")
+                .expect("the entry is there")
+                .id;
+            other
+                .delete_entry_permanently(id)
+                .expect("the entry is deleted");
+        });
+        self.forget_seen();
+        self.app.check_file();
+        let gone = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Deleted))
+            })
+            .await;
+        self.settle().await;
+        let form = ui.get_form();
+        self.check(
+            "an entry that is taken away while the form already says it changed is said again, \
+             with only Discard, and what was typed stays",
+            opened
+                && told
+                && gone
+                && form.stale.contains("was deleted by another program")
+                && !form.stale_choice
+                && form.title == "Mailbox 14 (typed)",
+        );
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        self.lists().await;
+        self.check("Discard closes the form", !ui.get_editing());
+
+        // ---- a database that keeps no history says that the other version is lost
+        let original = std::cell::Cell::new(None);
+        self.other_program(|other| {
+            original.set(Some(other.history_limits()));
+            other.set_history_limits(vault::HistoryLimits::new(Some(0), None));
+        });
+        self.forget_seen();
+        self.app.check_file();
+        self.saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
+        self.lists().await;
+        let opened = self.select_title("Mailbox 15").await && self.open_edit().await;
+        self.set_form(|d| d.title = "Mailbox 15 (typed)".into());
+        ui.invoke_form_typed(1);
+        self.other_program_renames("Mailbox 15", "Mailbox 15 (theirs)");
+        self.forget_seen();
+        self.app.check_file();
+        let told = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::FormStale(Stale::Changed { .. }))
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "in a database that keeps no history the form says that the other version will be lost",
+            opened
+                && told
+                && ui
+                    .get_form()
+                    .stale
+                    .contains("This database keeps no history, so the other version will be lost."),
+        );
+        self.snap("55-form-stale-no-history").await;
+        ui.invoke_form_stale_answer(2);
+        self.settle().await;
+        ui.invoke_form_cancel();
+        self.settle().await;
+        // The limits are put back for what follows.
+        self.other_program(|other| {
+            other.set_history_limits(original.get().expect("the limits were read"));
+        });
+        self.forget_seen();
+        self.app.check_file();
+        self.saw(Duration::from_secs(10), |o| matches!(o, Observed::Merged))
+            .await;
 
         // ---- taken away: the only way out is to discard
         self.other_program_adds("Doomed");

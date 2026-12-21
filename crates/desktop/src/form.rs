@@ -173,7 +173,6 @@ impl FormValues {
                 .collect(),
             // Set by the controller, which knows what the form started from.
             revision: None,
-            overwrite: false,
         })
     }
 }
@@ -208,6 +207,10 @@ pub struct FormState {
     pub saving: Option<u64>,
     /// What the entry was like when the form was made (see `FormSeed::revision`).
     pub revision: Option<u64>,
+    /// The revision of the entry that the person was told about when it changed (see
+    /// `Stale::Changed`): "Save mine anyway" carries this one, so that a change made after it is
+    /// refused again.
+    pub acknowledged: Option<u64>,
     /// What another program did to the entry since, once the form was told (it asks what to do
     /// before it saves anything).
     pub stale: Option<Stale>,
@@ -557,6 +560,7 @@ mod tests {
             had_totp: false,
             saving: None,
             revision: None,
+            acknowledged: None,
             stale: None,
         };
         assert!(state.entry().is_none());

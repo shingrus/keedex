@@ -35,7 +35,8 @@ mod merge;
 mod recovery;
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
-    Intent, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
+    Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit,
+    capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -2494,7 +2495,6 @@ mod tests {
             removed_attachments: Vec::new(),
             added_attachments: Vec::new(),
             revision: seed.revision,
-            overwrite: false,
         }
     }
 
@@ -2649,7 +2649,6 @@ mod tests {
             removed_attachments: vec![],
             added_attachments: vec![attach],
             revision: None,
-            overwrite: false,
         };
         let events = save_entry(
             &mut session,
@@ -3770,7 +3769,6 @@ mod tests {
             removed_attachments: Vec::new(),
             added_attachments: Vec::new(),
             revision: None,
-            overwrite: false,
         };
         let events = save_entry(&mut session, FormTarget::New { group: None }, submit);
         assert!(
@@ -4466,6 +4464,14 @@ mod tests {
         }
     }
 
+    /// The revision that a form was told about (it is `Stale::Changed`).
+    fn changed_revision(stale: Option<Stale>) -> u64 {
+        match stale {
+            Some(Stale::Changed { revision, .. }) => revision,
+            other => panic!("expected a changed entry, got {other:?}"),
+        }
+    }
+
     fn rejected_as(events: &[Event]) -> Option<Stale> {
         match events {
             [Event::EntryRejected { rejection, .. }] => rejection.stale,
@@ -4490,14 +4496,17 @@ mod tests {
         let events = file_checked(&mut session, &f.path);
         assert_eq!(merged(&events).len(), 1, "{events:?}");
         // The form is told at once, before anything is saved.
-        assert_eq!(
+        assert!(matches!(
             checked_form(&mut session, f.wiki, revision),
-            Some(Stale::Changed)
-        );
+            Some(Stale::Changed {
+                kept: Kept::Yes,
+                ..
+            })
+        ));
         // Its Save is refused, and nothing is written over what the other program did.
         mine.notes = "typed while it changed".into();
         let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
-        assert_eq!(rejected_as(&events), Some(Stale::Changed));
+        assert!(matches!(rejected_as(&events), Some(Stale::Changed { .. })));
         assert!(flushed(&mut session).is_empty(), "nothing to save");
         let open = session.open.as_ref().unwrap();
         assert!(!open.vault.is_dirty());
@@ -4514,7 +4523,13 @@ mod tests {
         other_program_renames(&f.path, f.wiki, "Theirs");
         file_checked(&mut session, &f.path);
         mine.notes = "typed while it changed".into();
-        mine.overwrite = true;
+        // The person was told (the form asked) and chose "Save mine anyway": the save carries the
+        // revision they were told about.
+        mine.revision = Some(changed_revision(checked_form(
+            &mut session,
+            f.wiki,
+            mine.revision,
+        )));
         let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
         assert!(
             matches!(&events[..], [Event::EntrySaved { .. }]),
@@ -4562,11 +4577,9 @@ mod tests {
         );
         // "Save mine anyway" does not take an entry out of the bin or bring a deleted one back.
         for_wiki.title = "Back from the bin?".into();
-        for_wiki.overwrite = true;
         let events = save_entry(&mut session, FormTarget::Edit(f.wiki), for_wiki);
         assert_eq!(rejected_as(&events), Some(Stale::Binned));
         for_mail.title = "Back from the dead?".into();
-        for_mail.overwrite = true;
         let events = save_entry(&mut session, FormTarget::Edit(f.mail), for_mail);
         assert_eq!(rejected_as(&events), Some(Stale::Deleted));
         let open = session.open.as_ref().unwrap();
@@ -4608,7 +4621,7 @@ mod tests {
         assert_eq!(merged(&events).len(), 1, "the save merged: {events:?}");
         for_wiki.title = "Mine".into();
         let events = save_entry(&mut session, FormTarget::Edit(f.wiki), for_wiki);
-        assert_eq!(rejected_as(&events), Some(Stale::Changed));
+        assert!(matches!(rejected_as(&events), Some(Stale::Changed { .. })));
         assert_eq!(
             session
                 .open
@@ -4759,7 +4772,6 @@ mod tests {
         other_program_renames(&f.path, f.wiki, "Theirs");
         let mut mine = same_as(&session, f.wiki);
         mine.title = "Mine".into();
-        mine.overwrite = true;
         save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
         let events = flushed(&mut session);
         let notices = merged(&events);
@@ -4843,6 +4855,183 @@ mod tests {
             panic!("{events:?}");
         };
         assert!(!failure.owed_only, "{failure:?}");
+    }
+
+    #[test]
+    fn a_second_change_made_while_the_form_says_the_entry_changed_is_refused_again() {
+        let dir = temp_dir("stale-twice");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut mine = same_as(&session, f.wiki);
+        mine.notes = "typed while it changed".into();
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        let first = changed_revision(checked_form(&mut session, f.wiki, mine.revision));
+        // The form says so; the person has not answered. The other program changes it again.
+        a_second_later();
+        other_program_renames(&f.path, f.wiki, "Theirs again");
+        file_checked(&mut session, &f.path);
+        // Asked against what the person was told about, the form hears of the newer change.
+        let second = changed_revision(checked_form(&mut session, f.wiki, Some(first)));
+        assert_ne!(first, second);
+        assert_eq!(checked_form(&mut session, f.wiki, Some(second)), None);
+        // "Save mine anyway" on the first answer is refused again, with the newer revision...
+        mine.revision = Some(first);
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine.clone());
+        assert_eq!(changed_revision(rejected_as(&events)), second);
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        assert_eq!(
+            session
+                .open
+                .as_ref()
+                .unwrap()
+                .vault
+                .entry(f.wiki)
+                .unwrap()
+                .summary
+                .title,
+            "Theirs again"
+        );
+        // ...and taken once the person has been told about that one too.
+        mine.revision = Some(second);
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), mine);
+        assert!(
+            matches!(&events[..], [Event::EntrySaved { .. }]),
+            "{events:?}"
+        );
+        // A later move to the bin is another answer altogether.
+        let mut other = reopened(&f.path);
+        other.delete_entry(f.mail).unwrap();
+        other.save().unwrap();
+        file_checked(&mut session, &f.path);
+        let events = flushed(&mut session);
+        assert!(!saves(&events).is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_later_bin_or_delete_changes_what_a_form_that_was_told_of_a_change_hears() {
+        let dir = temp_dir("stale-then-gone");
+        let (mut session, _, f) = unlocked(&dir);
+        let mine = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        let told = changed_revision(checked_form(&mut session, f.wiki, mine.revision));
+        a_second_later();
+        let mut other = reopened(&f.path);
+        other.delete_entry(f.wiki).unwrap();
+        other.save().unwrap();
+        file_checked(&mut session, &f.path);
+        assert_eq!(
+            checked_form(&mut session, f.wiki, Some(told)),
+            Some(Stale::Binned)
+        );
+    }
+
+    #[test]
+    fn the_form_knows_whether_the_version_it_replaces_goes_to_the_history() {
+        let dir = temp_dir("stale-kept");
+        let f = database(&dir);
+        let round = std::cell::Cell::new(0);
+        let kept_with = |limits: vault::HistoryLimits| {
+            round.set(round.get() + 1);
+            let mut v = reopened(&f.path);
+            assert!(v.set_history_limits(limits));
+            v.save().unwrap();
+            let (mut session, _) = session();
+            run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+            let mine = same_as(&session, f.wiki);
+            a_second_later();
+            other_program_renames(&f.path, f.wiki, &format!("Theirs {}", round.get()));
+            file_checked(&mut session, &f.path);
+            match checked_form(&mut session, f.wiki, mine.revision) {
+                Some(Stale::Changed { kept, .. }) => kept,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(kept_with(vault::HistoryLimits::new(None, None)), Kept::Yes);
+        assert_eq!(
+            kept_with(vault::HistoryLimits::new(Some(10), Some(6 * 1024 * 1024))),
+            Kept::Yes
+        );
+        assert_eq!(
+            kept_with(vault::HistoryLimits::new(Some(0), None)),
+            Kept::No
+        );
+        assert_eq!(
+            kept_with(vault::HistoryLimits::new(None, Some(0))),
+            Kept::No
+        );
+        // A size limit that the entry may not fit.
+        assert_eq!(
+            kept_with(vault::HistoryLimits::new(None, Some(50))),
+            Kept::Maybe
+        );
+    }
+
+    #[test]
+    fn a_size_limit_is_not_a_database_that_keeps_no_history() {
+        let dir = temp_dir("size-limit-history");
+        let f = database(&dir);
+        {
+            let mut v = reopened(&f.path);
+            assert!(v.set_history_limits(vault::HistoryLimits::new(None, Some(10))));
+            v.save().unwrap();
+            assert!(!super::edit::keeps_no_history(&v));
+            assert!(v.set_history_limits(vault::HistoryLimits::new(Some(0), None)));
+            assert!(super::edit::keeps_no_history(&v));
+        }
+    }
+
+    #[test]
+    fn a_changed_master_key_with_only_owed_versions_says_so() {
+        let dir = temp_dir("owed-key");
+        let f = database(&dir);
+        let mut stale = reopened(&f.path);
+        other_program_renames(&f.path, f.wiki, "Mine");
+        let (mut session, _) = session();
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        stale_device_replaces_the_file(&mut stale, f.wiki);
+        file_checked(&mut session, &f.path);
+        other_program_changes_the_key(&f.path);
+        let events = run(&mut session, Command::Close(Intent::Quit));
+        let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
+            panic!("{events:?}");
+        };
+        assert_eq!(failure.kind, FailureKind::KeyChanged, "{failure:?}");
+        assert!(failure.owed_only, "{failure:?}");
+        assert!(
+            failure
+                .message
+                .contains("versions of entries from this device"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            !failure.message.contains("your changes"),
+            "{}",
+            failure.message
+        );
+        // With a change of the person's own, it is "your changes".
+        let mut submit = same_as(&session, f.mail);
+        submit.title = "Typed".into();
+        save_entry(&mut session, FormTarget::Edit(f.mail), submit);
+        let events = run(&mut session, Command::Close(Intent::Quit));
+        let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
+            panic!("{events:?}");
+        };
+        assert!(
+            !failure.owed_only && failure.message.contains("your changes"),
+            "{failure:?}"
+        );
+    }
+
+    #[test]
+    fn a_copy_asked_for_without_an_open_database_is_answered() {
+        let (mut session, _) = session();
+        let events = run(&mut session, Command::SaveCopy { then: None });
+        assert!(
+            matches!(&events[..], [Event::CopySaved(Err(_))]),
+            "{events:?}"
+        );
     }
 
     #[test]

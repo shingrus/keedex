@@ -22,7 +22,7 @@ use crate::form::{
     with_tag,
 };
 use crate::worker::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent,
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent, Kept,
     Rejection, SaveEvent, SaveFailure, Stale,
 };
 use crate::worker::{MergeNotice, Recovered};
@@ -57,6 +57,42 @@ fn recovery_message(found: &[Recovered]) -> String {
 const DISK_KEY_CHANGED: &str = "The master key of this database was changed by another program. \
                                 Lock the database and unlock it again with the new key.";
 
+/// What the form says about an entry that another program changed, binned or deleted, and
+/// whether the person has a choice ("Save mine anyway") or only the way out.
+fn stale_text(stale: Stale) -> (&'static str, bool) {
+    match stale {
+        Stale::Changed { kept, .. } => (
+            match kept {
+                Kept::Yes => {
+                    "This entry was changed by another program while you were editing it. \
+                         Saving yours keeps the other version in the entry’s history."
+                }
+                Kept::No => {
+                    "This entry was changed by another program while you were editing it. \
+                         Saving yours replaces the other version. This database keeps no \
+                         history, so the other version will be lost."
+                }
+                Kept::Maybe => {
+                    "This entry was changed by another program while you were editing it. \
+                         Saving yours replaces the other version, and the size limit of this \
+                         database’s history may not keep it."
+                }
+            },
+            true,
+        ),
+        Stale::Binned => (
+            "This entry was moved to the Recycle Bin by another program while you were \
+                 editing it, so your changes cannot be saved. Restore it first to edit it.",
+            false,
+        ),
+        Stale::Deleted => (
+            "This entry was deleted by another program while you were editing it, so your \
+                 changes cannot be saved.",
+            false,
+        ),
+    }
+}
+
 /// How a failed save begins: with nothing but versions that a merge owes to the file, the person
 /// changed nothing and is not told that their changes are not saved.
 fn not_saved(owed_only: bool) -> &'static str {
@@ -67,15 +103,25 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
-/// The title and the text of the question when a lock or quit could not save first.
-fn close_blocked_text(owed_only: bool, reason: &str, leaving: &str) -> (&'static str, String) {
+/// The title and the text of the question when a lock or quit could not save first. The reason
+/// of a changed master key (`key_changed`) already says what is not saved, in the same words as
+/// the title.
+fn close_blocked_text(
+    owed_only: bool,
+    key_changed: bool,
+    reason: &str,
+    leaving: &str,
+) -> (&'static str, String) {
     if owed_only {
+        let lead = if key_changed {
+            String::new()
+        } else {
+            "Versions of entries from this device that the file lacks are not written to it yet. "
+                .to_owned()
+        };
         (
             "Some versions are not saved yet",
-            format!(
-                "Versions of entries from this device that the file lacks are not written to it \
-                 yet. {reason} If you discard and {leaving}, those versions are lost."
-            ),
+            format!("{lead}{reason} If you discard and {leaving}, those versions are lost."),
         )
     } else {
         ("Your changes are not saved", reason.to_owned())
@@ -461,6 +507,7 @@ impl App {
                 had_totp,
                 saving: None,
                 revision: seed.revision,
+                acknowledged: None,
                 stale: None,
             });
             e.reveals.clear();
@@ -581,7 +628,9 @@ impl App {
                 form.target.clone(),
                 form.groups.clone(),
                 form.original_fields.clone(),
-                form.revision,
+                // What the person was told about, if they were: a change made after that is
+                // refused again.
+                form.acknowledged.or(form.revision),
             )
         };
         // Nothing was changed in an entry that exists: nothing to save.
@@ -594,7 +643,6 @@ impl App {
             return;
         };
         submit.revision = revision;
-        submit.overwrite = overwrite;
         let request = self.request_id();
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.saving = Some(request);
@@ -738,13 +786,16 @@ impl App {
         let FormTarget::Edit(entry) = form.target else {
             return;
         };
-        if form.saving.is_some() || form.stale.is_some() || e.opening.is_some() {
+        if form.saving.is_some() || e.opening.is_some() {
             return;
         }
+        // Also while the form already says that the entry changed: a later change, or the entry
+        // going to the bin or being deleted, changes what is said. The check is against what the
+        // person was told about.
         self.worker.send(Command::CheckForm {
             serial: e.serial,
             entry,
-            revision: form.revision,
+            revision: form.acknowledged.or(form.revision),
         });
     }
 
@@ -755,7 +806,7 @@ impl App {
                 && e.opening.is_none()
                 && e.form
                     .as_ref()
-                    .is_some_and(|f| f.saving.is_none() && f.stale.is_none())
+                    .is_some_and(|f| f.saving.is_none() && f.stale != stale)
         };
         if let (true, Some(stale)) = (ours, stale) {
             self.set_stale(ui, stale);
@@ -775,7 +826,7 @@ impl App {
         else {
             return;
         };
-        if stale == Stale::Changed && !self.form_is_changed() {
+        if matches!(stale, Stale::Changed { .. }) && !self.form_is_changed() {
             ui.set_form_busy(true);
             self.open_form(FormTarget::Edit(entry));
             self.toast(
@@ -783,25 +834,12 @@ impl App {
             );
             return;
         }
-        let (text, choice) = match stale {
-            Stale::Changed => (
-                "This entry was changed by another program while you were editing it. Saving \
-                 yours keeps the other version in the entry’s history.",
-                true,
-            ),
-            Stale::Binned => (
-                "This entry was moved to the Recycle Bin by another program while you were \
-                 editing it, so your changes cannot be saved. Restore it first to edit it.",
-                false,
-            ),
-            Stale::Deleted => (
-                "This entry was deleted by another program while you were editing it, so your \
-                 changes cannot be saved.",
-                false,
-            ),
-        };
+        let (text, choice) = stale_text(stale);
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.stale = Some(stale);
+            if let Stale::Changed { revision, .. } = stale {
+                form.acknowledged = Some(revision);
+            }
         }
         let mut d = ui.get_form();
         d.stale = text.into();
@@ -827,8 +865,8 @@ impl App {
             (stale, form.entry())
         };
         match (which, stale, entry) {
-            (1, Stale::Changed, _) => self.save_form(true),
-            (2, Stale::Changed, Some(entry)) => {
+            (1, Stale::Changed { .. }, _) => self.save_form(true),
+            (2, Stale::Changed { .. }, Some(entry)) => {
                 // What was typed goes, because the person said so.
                 ui.set_form_busy(true);
                 self.open_form(FormTarget::Edit(entry));
@@ -1861,10 +1899,12 @@ impl App {
                 key_changed,
                 owed_only,
             } => ConfirmData {
-                title: close_blocked_text(*owed_only, "", "").0.into(),
+                title: close_blocked_text(*owed_only, *key_changed, "", "")
+                    .0
+                    .into(),
                 message: match &self.editing.borrow().save {
                     SaveStatus::Failed(f) => {
-                        close_blocked_text(*owed_only, &f.message, leaving(*intent))
+                        close_blocked_text(*owed_only, *key_changed, &f.message, leaving(*intent))
                             .1
                             .as_str()
                             .into()
@@ -2187,10 +2227,11 @@ impl App {
                 }
             }
             Err(why) => {
-                // The close that waited for the copy is off.
+                // The close that waited for the copy is off: what merges told meanwhile is said now.
                 if self.editing.borrow_mut().closing.take().is_some() {
                     ui.set_form_busy(false);
                 }
+                self.release_held_merge();
                 self.toast(&format!("Cannot save a copy: {why}"));
             }
         }
@@ -2232,10 +2273,10 @@ mod tests {
     #[test]
     fn a_blocked_close_with_only_owed_versions_does_not_say_that_changes_are_not_saved() {
         let reason = "Cannot write to the folder /x: permission denied";
-        let (title, text) = close_blocked_text(false, reason, "quit");
+        let (title, text) = close_blocked_text(false, false, reason, "quit");
         assert_eq!(title, "Your changes are not saved");
         assert_eq!(text, reason);
-        let (title, text) = close_blocked_text(true, reason, "quit");
+        let (title, text) = close_blocked_text(true, false, reason, "quit");
         assert!(!title.contains("changes"), "{title}");
         assert!(!text.contains("changes are not saved"), "{text}");
         assert!(
@@ -2266,5 +2307,44 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("the old one"), "{text}");
+    }
+
+    #[test]
+    fn the_form_says_truthfully_whether_the_other_version_is_kept() {
+        let said = |kept| stale_text(Stale::Changed { revision: 1, kept }).0;
+        assert!(said(Kept::Yes).contains("keeps the other version in the entry’s history"));
+        let no = said(Kept::No);
+        assert!(no.contains("keeps no history"), "{no}");
+        assert!(no.contains("will be lost"), "{no}");
+        assert!(!no.contains("keeps the other version"), "{no}");
+        let maybe = said(Kept::Maybe);
+        assert!(maybe.contains("may not keep it"), "{maybe}");
+        assert!(!maybe.contains("keeps the other version"), "{maybe}");
+        for kept in [Kept::Yes, Kept::No, Kept::Maybe] {
+            assert!(
+                stale_text(Stale::Changed { revision: 1, kept }).1,
+                "a choice"
+            );
+        }
+        assert!(!stale_text(Stale::Binned).1);
+        assert!(!stale_text(Stale::Deleted).1);
+    }
+
+    #[test]
+    fn a_changed_master_key_with_only_owed_versions_says_so_in_the_title_and_the_text() {
+        // What the worker's failure says then (see `KEY_CHANGED_OWED`).
+        let reason = "The master key of this database was changed by another program, so the \
+                      versions of entries from this device that the file lacks cannot be saved in it.";
+        let (title, text) = close_blocked_text(true, true, reason, "lock");
+        assert_eq!(title, "Some versions are not saved yet");
+        assert!(text.starts_with("The master key"), "{text}");
+        assert!(!text.contains("your changes"), "{text}");
+        assert!(!text.contains("not written to it yet"), "said once: {text}");
+        assert!(text.ends_with("If you discard and lock, those versions are lost."));
+        // With changes of the person's own, it is "your changes" in both.
+        let (title, text) =
+            close_blocked_text(false, true, "…so your changes cannot be saved.", "lock");
+        assert_eq!(title, "Your changes are not saved");
+        assert!(text.contains("your changes"), "{text}");
     }
 }

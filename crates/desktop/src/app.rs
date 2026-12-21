@@ -2148,7 +2148,7 @@ mod tests {
                 Event::DiskKeyChanged,
                 Event::FormChecked {
                     serial: 1,
-                    stale: Some(worker::Stale::Changed),
+                    stale: Some(worker::Stale::Deleted),
                 },
                 Event::Merged {
                     sidebar: Sidebar::default(),
