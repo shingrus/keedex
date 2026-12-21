@@ -22,10 +22,18 @@ publish.workspace = true
 # number stored next to a custom icon (`builtin_icon`), and writes only characters XML 1.0 can hold,
 # as KeePassXC does, refusing the save (`NameCollision`) when two field, attachment or custom data
 # names would become equal that way.
+# Its `merge` (feature `merge`) unites two versions of a database: newer entry wins and the other
+# version is filed in the history, deletions by their time, moves without cycles, attachments by
+# content, the history limits applied; merging in either direction gives the same result.
 # Go back to the crates.io release once upstream has these fixes.
-keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "bbbfc302828a2ac897f0baefcefd1cb8597d2dad", features = ["save_kdbx4"] }
+keepass = { git = "https://github.com/shingrus/keepass-rs", rev = "d04cded7ffd6ecc7de112c02a369cf710151fed0", features = ["save_kdbx4", "merge"] }
 thiserror.workspace = true
+chrono.workspace = true
 zeroize.workspace = true
+
+[features]
+# `set_test_clock`: fix the clock of the current thread, for tests. Not for programs.
+test-clock = ["keepass/test_clock"]
 
 [dev-dependencies]
 roxmltree = "0.20"

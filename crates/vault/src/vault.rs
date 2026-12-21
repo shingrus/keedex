@@ -111,13 +111,13 @@ impl Vault {
             kdbx::open_resolved_with_limits(data, credentials, &options.into())?;
         Ok(Self {
             db,
+            save: crate::save::SaveState::read_from(data, &credentials),
             credentials,
             options: options.clone(),
             path: None,
             dirty: false,
             id: new_id()?,
             changes: 0,
-            save: crate::save::SaveState::read_from(data),
             search: Default::default(),
         })
     }

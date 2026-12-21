@@ -709,9 +709,24 @@ impl Vault {
 /// leaves them), and rebuild what custom icons remember about their users.
 fn forget_groups(db: &mut kdbx::Database, gone: &HashSet<Uuid>) {
     let meta = &mut db.meta;
+    // The ones that are settings (not just where the user was last) get a new time, so that a
+    // merge with a copy that still has them knows which is the newer.
+    let when = now();
+    if meta
+        .recyclebin_uuid
+        .is_some_and(|uuid| gone.contains(&uuid))
+    {
+        meta.recyclebin_uuid = None;
+        meta.recyclebin_changed = Some(when);
+    }
+    if meta
+        .entry_templates_group
+        .is_some_and(|uuid| gone.contains(&uuid))
+    {
+        meta.entry_templates_group = None;
+        meta.entry_templates_group_changed = Some(when);
+    }
     for reference in [
-        &mut meta.recyclebin_uuid,
-        &mut meta.entry_templates_group,
         &mut meta.last_selected_group,
         &mut meta.last_top_visible_group,
     ] {

@@ -11,6 +11,7 @@ mod groups;
 mod history;
 mod ids;
 mod issues;
+mod merge;
 mod model;
 mod options;
 mod read;
@@ -34,6 +35,7 @@ pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
 pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
+pub use merge::MergeSummary;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
     GroupTree, GroupView, HistoryInfo, HistoryRef, Icon, StandardField, Times,

@@ -15,6 +15,7 @@ use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
 use zeroize::Zeroizing;
 
+pub use keepass::db::merge::{MergeEvent, MergeEventTarget, MergeEventType, MergeLog, MetaField};
 pub use limits::{KdfLimit, KdfRequest, OpenLimits, format_bytes};
 
 /// What unlocks a database: a password, a key file, or both.
@@ -201,6 +202,10 @@ pub enum Error {
     Save(keepass::db::DatabaseSaveError),
     #[error("{0} files can be read but not written")]
     CannotWrite(DatabaseVersion),
+    /// Two databases could not be merged: they are not versions of one database (their root
+    /// groups differ), or the merge failed. The destination may be half merged: merge into a copy.
+    #[error("cannot merge: {0}")]
+    Merge(keepass::db::merge::MergeError),
 }
 
 impl Error {
@@ -430,6 +435,25 @@ fn open_once(
 ) -> Result<Database, Error> {
     Database::parse_with_limits(data, credentials.key()?, &limits.to_fork())
         .map_err(Error::from_open)
+}
+
+/// Merge `source` (another version of the same database) into `destination`: see
+/// [`keepass::Database::merge`] for the rules. The credentials, key derivation and cipher of
+/// `destination` are never changed. On an error `destination` may be half merged: merge into a
+/// copy and keep it only on success.
+pub fn merge(destination: &mut Database, source: &Database) -> Result<MergeLog, Error> {
+    destination.merge(source).map_err(Error::Merge)
+}
+
+/// Fix the clock of the current thread (Unix seconds; `None`: the system clock again), for tests
+/// that need to say which of two changes is the newer one. Everything that stamps a time in
+/// `keepass` reads it. Needs the feature `test-clock`.
+#[cfg(feature = "test-clock")]
+pub fn set_test_clock(unix_seconds: Option<i64>) {
+    let time = unix_seconds
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds, 0))
+        .map(|time| time.naive_utc());
+    db::Times::set_test_clock(time);
 }
 
 /// A new, empty KDBX 4.1 database whose root group is called `name`.

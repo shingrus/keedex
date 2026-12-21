@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use vault::{
     Deletion, EntryChanges, EntryId, EntrySummary, Error, FieldRef, Filter, GroupId, GroupNode,
-    NewEntry, NewField, NewGroup, PasswordPolicy, SaveOutcome, Secret, StandardField, TextInput,
-    TotpChange, Vault,
+    MergeSummary, NewEntry, NewField, NewGroup, PasswordPolicy, SaveOutcome, Secret, StandardField,
+    TextInput, TotpChange, Vault,
 };
 use zeroize::Zeroizing;
 
@@ -422,7 +422,13 @@ fn warning_text(message: &str) -> String {
 fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
     let options = vault.save_options().clone().with_backup(!args.no_backup);
     vault.set_save_options(options);
-    match vault.save().map_err(write_failure)? {
+    let result = vault.save();
+    // The file had been changed by somebody else: say what was taken over from it, also when the
+    // save failed after that (the merge stays in memory).
+    if let Some(merge) = vault.last_merge().filter(|merge| !merge.is_empty()) {
+        note(&merge_line(merge));
+    }
+    match result.map_err(write_failure)? {
         SaveOutcome::SavedWithoutBackup => warn(
             "the database was saved, but the backup of the file it replaced could not be made \
              (the name of the backup may be too long for the file system, or it could not be \
@@ -432,6 +438,27 @@ fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
         _ => {}
     }
     Ok(())
+}
+
+/// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
+/// file on disk (1 entry changed on both sides: ...)`. Ids only, nothing secret.
+fn merge_line(merge: &MergeSummary) -> String {
+    let changes = merge.changes();
+    let mut line = format!(
+        "keedex: merged {changes} change{} from the file on disk",
+        if changes == 1 { "" } else { "s" }
+    );
+    if !merge.conflicts.is_empty() {
+        let ids: Vec<String> = merge.conflicts.iter().map(ToString::to_string).collect();
+        line.push_str(&format!(
+            "; {} entr{} changed on both sides, the older version is in the history: {}",
+            ids.len(),
+            if ids.len() == 1 { "y was" } else { "ies were" },
+            ids.join(", ")
+        ));
+    }
+    line.push('\n');
+    line
 }
 
 // ---- checking the arguments before anything is asked for -----------------------------------

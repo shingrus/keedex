@@ -3023,7 +3023,7 @@ fn help_lists_every_writing_command_the_new_exit_codes_and_the_secret_variables(
         "  mv ",
         "  passwd ",
         "  share ",
-        "  7  the database file changed on disk since it was read",
+        "  7  the database file changed on disk again while it was being saved",
         "  8  another program holds the lock",
         "KEEDEX_ENTRY_PASSWORD",
         "KEEDEX_PROTECTED_FIELD_1",

@@ -59,15 +59,17 @@ Exit codes:
      change that would put something into the recycle bin, `share` without --yes when
      standard input is not a terminal)
   3  wrong password or key file (any file is accepted as a key file, so one that is not the
-     right one gives this too)
+     right one gives this too), also when the master key of the file on disk was changed by
+     somebody else since it was read (a save cannot merge it; nothing was written)
   4  the database or key file cannot be read or written, or the database is damaged, or asks
      for more than the safety limits allow (key derivation memory or time, decompressed size,
      group nesting), or asks for key derivation settings that cannot be used at all (Argon2
      memory of 4 TiB or more, or more than 4294967295 passes)
   5  entry, group or field not found, or the entry has no one-time password
   6  the entry or group path matches several (their IDs are printed)
-  7  the database file changed on disk since it was read: nothing was written; run the command
-     again (writing commands)
+  7  the database file changed on disk again while it was being saved: nothing was written; run
+     the command again (writing commands). A file that changed since it was read is merged
+     first, and `keedex: merged N changes from the file on disk` is printed to standard error
   8  another program holds the lock on the database for longer than 30 seconds: nothing was
      written; try again later (writing commands)
 
@@ -467,7 +469,12 @@ impl From<Error> for Failure {
             | Error::KdfTooExpensive { .. }
             | Error::UnsupportedKdf { .. }
             | Error::TooLarge { .. }
-            | Error::TooDeeplyNested { .. } => exit::FILE,
+            | Error::TooDeeplyNested { .. }
+            // The file on disk, merged at a save, cannot be used.
+            | Error::DiskFile { .. }
+            | Error::NotTheSameDatabase => exit::FILE,
+            // Somebody else changed the master key of the file: like a wrong password.
+            Error::DiskKeyChanged => exit::CREDENTIALS,
             Error::EntryNotFound(_)
             | Error::GroupNotFound(_)
             | Error::FieldNotFound
@@ -495,6 +502,15 @@ impl From<Error> for Failure {
         }
         if matches!(error, Error::FileChanged) {
             message.push_str("; nothing was written; run the command again");
+        }
+        if matches!(
+            error,
+            Error::DiskKeyChanged
+                | Error::DiskFile { .. }
+                | Error::NotTheSameDatabase
+                | Error::MergeFailed(_)
+        ) {
+            message.push_str("; the file on disk was not merged and nothing was written");
         }
         if matches!(error, Error::Busy) {
             message.push_str("; nothing was written; try again in a moment");
@@ -1520,7 +1536,7 @@ mod tests {
             "Exit codes:",
             "  3  wrong password",
             "  5  entry, group or field not found, or the entry has no one-time password",
-            "  7  the database file changed on disk since it was read: nothing was written",
+            "  7  the database file changed on disk again while it was being saved: nothing was written",
             "  8  another program holds the lock",
             "  6  ",
             "KEEDEX_PASSWORD",

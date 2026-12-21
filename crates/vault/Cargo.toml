@@ -18,4 +18,5 @@ sha2.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+kdbx = { workspace = true, features = ["test-clock"] }
 roxmltree = "0.20"

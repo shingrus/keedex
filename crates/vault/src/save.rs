@@ -17,9 +17,14 @@
 //!    it is opened, so a FIFO cannot block the save) and fingerprint it (SHA-256 and length, not
 //!    the modification time). The vault's own file is read into memory for the judging; any
 //!    other file (a save as onto an existing file) is only streamed through the hash.
-//! 3. **Judge**: a file that is not the one this vault read or wrote last stops the save with
-//!    [`Error::FileChanged`] unless the caller chose to overwrite (the merge step goes in
-//!    `Vault::reconcile`, which is handed the very bytes that were judged).
+//! 3. **Judge**: a file that is not the one this vault read or wrote last is **merged** into the
+//!    database (see below) and the save goes on with the result, as if that file had been the
+//!    one the vault knew. Only if the caller turned merging off ([`SaveOptions::merge`]) does it
+//!    stop with [`Error::FileChanged`]; [`Vault::save_overwriting`] discards what is on disk.
+//!    The merge is handed the very bytes that were judged, so the file that is merged is the file
+//!    that steps 6 and 7 compare with. A file that changes AGAIN during the save is not merged
+//!    again: step 6 gives [`Error::FileChanged`] (the merge that was made stays in memory, and
+//!    the next save merges the newer file).
 //! 4. **Serialise** and **verify**: parse the bytes again with the vault's own credentials and
 //!    options and compare the shape (groups, entries, history versions, attachments). A file
 //!    that cannot be reopened never reaches the disk ([`Error::SaveVerification`]). This costs one
@@ -52,8 +57,7 @@
 //! database file (at least `0600` for the owner; `0600` when there is no database yet), so that
 //! the users of a shared folder can all lock it. A lock file name that is a symbolic link is
 //! refused. A second saver waits for the lock (retrying every 10 to 100 ms, up to
-//! [`SaveOptions::lock_timeout`], then [`Error::Busy`]), then finds a changed file and gets
-//! [`Error::FileChanged`].
+//! [`SaveOptions::lock_timeout`], then [`Error::Busy`]), then finds a changed file and merges it.
 //!
 //! The lock belongs to the open file, and the operating system drops it when the process dies,
 //! however it dies: **a stale lock cannot exist**, and a lock file that is left over from a crash
@@ -68,6 +72,43 @@
 //! short window, between the re-inspection and the rename, in which two savers can both succeed;
 //! the later one wins, and the earlier saver's version is lost unless it is the one that ends up
 //! in `.bak`.
+//!
+//! # Merging a changed file
+//!
+//! The file on disk and the vault in memory are two descendants of one database. Merging them is
+//! KeePass's "synchronize"; the rules are in the documentation of [`MergeSummary`] and in the
+//! module `merge.rs`, and in short:
+//!
+//! * **The unit is the entry, not the field.** An entry that both sides changed (even different
+//!   fields) keeps the version with the newer modification time; the other version is filed in
+//!   its history, and the entry is in [`MergeSummary::conflicts`]. Nothing of the loser is lost
+//!   as long as the history holds it: **with a history limit of 0 versions no version is filed,
+//!   and the loser's changes survive nowhere but in the list of conflicts of that one merge**
+//!   (and, until then, in the other file). With a limit of 1 or more, the oldest versions go
+//!   first, the filed loser being among the newest.
+//! * **Times have a resolution of one second, and clocks differ.** An edit made a second apart on
+//!   two machines, or on a machine whose clock is wrong, can make the earlier change win. The
+//!   other one is then in the history (see above). With equal times and different content, the
+//!   vault's version stays and the file's is filed.
+//! * A move bumps the modification time of an entry (as in KeePassXC): a move on one side later
+//!   than an edit on the other puts the edit in the history, not in the entry.
+//! * Objects only one side has stay, unless the other side's records of deletions say they were
+//!   deleted after their last change or move. Groups go only when empty.
+//! * **The master key, the key derivation and the cipher are never merged.** The file is opened
+//!   with the credentials the vault last read or wrote it with (which survive
+//!   [`Vault::set_credentials`]); if they do not open it, somebody changed the master key
+//!   elsewhere and the save is refused with [`Error::DiskKeyChanged`], nothing changed.
+//! * Everything is merged into a copy and swapped in on success: a refused merge changes nothing,
+//!   not even the dirty flag. After a merge the vault remembers the merged file's bytes as the
+//!   file it knows, so the next save does not merge the same file again, and the file that is
+//!   replaced counts as written by somebody else (a backup is due).
+//! * What is not carried over from objects that come from the file: only what the format layer
+//!   (`keepass`) keeps, which is also what a plain open and save keeps. XML elements it does not
+//!   know are dropped on every save, merge or not; custom data, custom fields and the order of
+//!   fields and attachments survive.
+//!
+//! [`Vault::merge_from_file`] and [`Vault::merge_bytes`] merge without writing, for a shell that
+//! reloads when the window gets the focus or has no file system.
 //!
 //! # Known limitations
 //!
@@ -92,6 +133,7 @@ use kdbx::Credentials;
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::merge::MergeSummary;
 use crate::options::OpenOptions;
 use crate::vault::Vault;
 
@@ -151,6 +193,12 @@ pub struct SaveOptions {
     /// lock on the database (see the module documentation) before giving up with
     /// [`Error::Busy`]. Default 30 seconds. A zero duration tries once and does not wait.
     pub lock_timeout: Duration,
+    /// What a save does when the file on disk is not the one this vault read or wrote last:
+    /// `true` (the default) merges the file into the database and goes on saving the result (see
+    /// the module documentation and [`Vault::last_merge`]); `false` stops with
+    /// [`Error::FileChanged`] and writes nothing, as before there was a merge.
+    /// [`Vault::save_overwriting`] discards what is on disk whatever this says.
+    pub merge: bool,
 }
 
 impl Default for SaveOptions {
@@ -158,6 +206,7 @@ impl Default for SaveOptions {
         Self {
             backup: true,
             lock_timeout: Duration::from_secs(30),
+            merge: true,
         }
     }
 }
@@ -174,6 +223,13 @@ impl SaveOptions {
     #[must_use]
     pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
         self.lock_timeout = timeout;
+        self
+    }
+
+    /// Set [`SaveOptions::merge`].
+    #[must_use]
+    pub fn with_merge(mut self, merge: bool) -> Self {
+        self.merge = merge;
         self
     }
 }
@@ -198,9 +254,20 @@ pub struct PreparedSave {
     changes: u64,
     /// The vault that made it.
     vault_id: u64,
+    /// What the bytes are protected with: what the stored file is protected with, once stored.
+    credentials: Credentials,
+    /// What had to be merged from the stored file to make these bytes.
+    merge: Option<MergeSummary>,
 }
 
 impl PreparedSave {
+    /// What was merged from the stored file into the database to make these bytes, if it had
+    /// changed (see [`Vault::prepare_save`]). Nothing to store is returned as `None` from
+    /// `prepare_save` itself; look at [`Vault::last_merge`] then.
+    pub fn merge(&self) -> Option<&MergeSummary> {
+        self.merge.as_ref()
+    }
+
     /// The encrypted file to store. Verified: these bytes open again with the vault's
     /// credentials and options.
     pub fn bytes(&self) -> &[u8] {
@@ -260,6 +327,13 @@ pub(crate) struct SaveState {
     pub(crate) fingerprint: Option<Fingerprint>,
     /// The remembered file is one this vault wrote itself (not one it was opened from).
     pub(crate) ours: bool,
+    /// What the remembered file is protected with: the credentials it was read with, or the ones
+    /// it was written with. They stay what they were when [`Vault::set_credentials`] changes the
+    /// vault's own, so that a changed file can still be opened to merge it. `None` when the vault
+    /// has no file.
+    pub(crate) file_credentials: Option<Credentials>,
+    /// What the last save or merge took from the file on disk.
+    pub(crate) last_merge: Option<MergeSummary>,
     pub(crate) options: SaveOptions,
 }
 
@@ -269,15 +343,19 @@ impl SaveState {
         Self {
             fingerprint: None,
             ours: false,
+            file_credentials: None,
+            last_merge: None,
             options: SaveOptions::default(),
         }
     }
 
-    /// A vault read from these bytes.
-    pub(crate) fn read_from(data: &[u8]) -> Self {
+    /// A vault read from these bytes with these credentials.
+    pub(crate) fn read_from(data: &[u8], credentials: &Credentials) -> Self {
         Self {
             fingerprint: Some(Fingerprint::of(data)),
             ours: false,
+            file_credentials: Some(credentials.clone()),
+            last_merge: None,
             options: SaveOptions::default(),
         }
     }
@@ -375,10 +453,16 @@ impl Vault {
     /// file as it is now, `None` if there is no file yet.
     ///
     /// * If `current` is not the file this vault read or wrote last (compared by SHA-256 and
-    ///   length), nothing is prepared and the answer is [`Error::FileChanged`], the place where
-    ///   merging the two will go. A vault that never had a file ([`Vault::create`]) and a
-    ///   `current` that exists is a changed file too.
-    /// * If the vault has no unsaved changes and the file is there and unchanged, the answer is
+    ///   length), it is merged into the database first ([`Vault::merge_bytes`], which has the
+    ///   rules and the errors, all with the vault unchanged) and the save goes on with the
+    ///   merged database as if `current` had been the file the vault knew: the bytes that are
+    ///   prepared replace `current`. What was merged is in [`Vault::last_merge`] and
+    ///   [`PreparedSave::merge`]. With [`SaveOptions::merge`] off, the answer is
+    ///   [`Error::FileChanged`] and nothing changes. A vault that never had a file
+    ///   ([`Vault::create`]) and a `current` that exists is a changed file, always
+    ///   [`Error::FileChanged`]: there is nothing the two descend from.
+    /// * If the vault has no unsaved changes and the file is there and unchanged (or was merged
+    ///   and the merge left the vault clean: the file had everything), the answer is
     ///   `Ok(None)`: nothing to store.
     /// * Otherwise the database is serialised and verified (parsed again with the vault's
     ///   credentials and options, which costs one more key derivation; [`Error::SaveVerification`])
@@ -388,6 +472,7 @@ impl Vault {
     /// After storing exactly [`PreparedSave::bytes`], call [`Vault::commit_saved`]. No backup is
     /// made: that is the shell's file, not ours.
     pub fn prepare_save(&mut self, current: Option<&[u8]>) -> Result<Option<PreparedSave>> {
+        self.save.last_merge = None;
         match self.judge(current, false)? {
             Judgement::NothingToSave => Ok(None),
             Judgement::Write => self.serialise_verified().map(Some),
@@ -401,6 +486,7 @@ impl Vault {
     /// is gone; a bytes-only shell that wants to keep the replaced version (the other writer's
     /// work) must keep those bytes itself before it stores the new ones.
     pub fn prepare_save_overwriting(&mut self) -> Result<Option<PreparedSave>> {
+        self.save.last_merge = None;
         match self.judge(None, true)? {
             Judgement::NothingToSave => Ok(None),
             Judgement::Write => self.serialise_verified().map(Some),
@@ -428,6 +514,7 @@ impl Vault {
     fn record_saved(&mut self, prepared: &PreparedSave) {
         self.save.fingerprint = Some(prepared.fingerprint.clone());
         self.save.ours = true;
+        self.save.file_credentials = Some(prepared.credentials.clone());
         self.mark_saved(prepared.changes);
     }
 
@@ -449,7 +536,12 @@ impl Vault {
         };
         if self.save.fingerprint.as_ref() != Some(&Fingerprint::of(current)) {
             self.reconcile(current)?;
-            return Ok(Judgement::Write);
+            // what the merge left: changes that the file lacks are written; none, nothing
+            return Ok(if self.is_dirty() {
+                Judgement::Write
+            } else {
+                Judgement::NothingToSave
+            });
         }
         Ok(if self.is_dirty() {
             Judgement::Write
@@ -458,12 +550,35 @@ impl Vault {
         })
     }
 
-    /// The stored file is not the one this vault read or wrote last. This is where merging the
-    /// two goes: it is handed `current`, the very bytes that were judged, would merge them into
-    /// the database (through `db_mut`) and return `Ok(())` so that the save goes on with the
-    /// merged database. Until then a changed file is an error and nothing is written.
-    fn reconcile(&mut self, _current: &[u8]) -> Result<()> {
-        Err(Error::FileChanged)
+    /// The stored file is not the one this vault read or wrote last: merge it into the database
+    /// (see [`Vault::merge_bytes`]), or, when merging is off ([`SaveOptions::merge`]) or the
+    /// vault has no file it descends from, refuse with [`Error::FileChanged`]. Whatever fails,
+    /// the vault is as it was.
+    fn reconcile(&mut self, current: &[u8]) -> Result<()> {
+        if !self.save.options.merge || self.save.fingerprint.is_none() {
+            return Err(Error::FileChanged);
+        }
+        self.merge_changed(current).map(drop)
+    }
+
+    /// Merge the vault's own file, as it is on disk now, into memory, without writing anything:
+    /// for "reload when the window gets the focus". Takes the same lock as a save (waiting up
+    /// to [`SaveOptions::lock_timeout`], then [`Error::Busy`]) and otherwise does what
+    /// [`Vault::merge_bytes`] does with the bytes it finds: `Ok(None)` when the file is the one the
+    /// vault read or wrote last (or is gone), the summary of the merge otherwise. A clean vault
+    /// whose file somebody else changed is thus brought up to date and stays clean; a dirty one
+    /// has the file's changes merged in and stays dirty.
+    ///
+    /// [`Error::NoPath`] if the vault has no file. The errors of [`Vault::merge_bytes`], with the
+    /// vault unchanged.
+    pub fn merge_from_file(&mut self) -> Result<Option<MergeSummary>> {
+        self.save.last_merge = None;
+        let path = self.path.clone().ok_or(Error::NoPath)?;
+        let (target, _lock) = lock_resolved(&path, self.save.options.lock_timeout)?;
+        let Some(current) = read_target(&target, true)? else {
+            return Ok(None);
+        };
+        self.merge_bytes(current.bytes())
     }
 
     /// Serialise and verify.
@@ -481,6 +596,8 @@ impl Vault {
             bytes,
             changes,
             vault_id: self.id(),
+            credentials: self.credentials.clone(),
+            merge: self.save.last_merge.clone(),
         })
     }
 
@@ -654,6 +771,7 @@ impl Vault {
     /// changed file (own path) and allows replacing a file that is not the vault's own (another
     /// path).
     fn write_to(&mut self, requested: &Path, overwrite: bool) -> Result<SaveOutcome> {
+        self.save.last_merge = None;
         let requested = absolute(requested)?;
         let (target, _lock) = lock_resolved(&requested, self.save.options.lock_timeout)?;
         let own = self

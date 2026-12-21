@@ -89,6 +89,13 @@ fn copy_sample(sample: &Path, dir: &TempDir, name: &str) -> PathBuf {
 }
 
 /// A cheap sample copied to `dir/passwords.kdbx`, with its credentials.
+/// The vault refuses a changed file (`Error::FileChanged`) instead of merging it: what these
+/// tests of the refusal run with. Merging has its own tests (`merge.rs`, `merge_model.rs`).
+fn strict(vault: &mut Vault) {
+    let options = vault.save_options().clone().with_merge(false);
+    vault.set_save_options(options);
+}
+
 fn cheap_copy(dir: &TempDir) -> (PathBuf, Credentials) {
     let sample = sample_path(CHEAP);
     (
@@ -197,6 +204,7 @@ fn a_changed_file_is_not_nothing_to_save_even_without_unsaved_changes() {
     let dir = TempDir::new("nothing-changed");
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
+    strict(&mut vault);
     let mut other = Vault::open(&path, &credentials).unwrap();
     other.add_simple("Foreign", "u", "p");
     other.save().unwrap();
@@ -543,6 +551,7 @@ fn a_file_changed_by_another_writer_is_not_overwritten() {
     let bak = dir.join("passwords.kdbx.bak");
 
     let mut ours = Vault::open(&path, &credentials).unwrap();
+    strict(&mut ours);
     let mut theirs = Vault::open(&path, &credentials).unwrap();
     theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
@@ -592,6 +601,11 @@ fn a_file_that_was_replaced_by_a_garbage_file_is_a_change() {
     let mut vault = Vault::open(&path, &credentials).unwrap();
     fs::write(&path, b"").unwrap();
     vault.add_simple("x", "u", "p");
+    // not merged (it is no database), and not replaced either
+    assert!(matches!(vault.save(), Err(Error::DiskFile { .. })));
+    assert!(vault.is_dirty());
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    strict(&mut vault);
     assert!(matches!(vault.save(), Err(Error::FileChanged)));
     assert_eq!(fs::read(&path).unwrap(), b"");
 }
@@ -696,6 +710,7 @@ fn save_as_the_vaults_own_path_is_a_save() {
     let dir = TempDir::new("saveas-own");
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
+    strict(&mut vault);
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::NothingToSave);
     vault.add_simple("x", "u", "p");
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::Saved);
@@ -1195,6 +1210,7 @@ fn overwriting_with_nothing_to_save_never_replaces_a_newer_file() {
     let dir = TempDir::new("stale-overwrite");
     let (path, credentials) = cheap_copy(&dir);
     let mut stale = Vault::open(&path, &credentials).unwrap();
+    strict(&mut stale);
     let mut newer = Vault::open(&path, &credentials).unwrap();
     newer.add_simple("newer", "u", "p");
     newer.save().unwrap();
@@ -1528,6 +1544,7 @@ fn two_savers_never_both_succeed_and_nothing_is_lost() {
             .map(|(mut vault, who)| {
                 let barrier = Arc::clone(&barrier);
                 std::thread::spawn(move || {
+                    strict(&mut vault);
                     vault.add_simple(&format!("{who} in round {round}"), "u", "p");
                     barrier.wait();
                     (who, vault.save(), vault.is_dirty())
@@ -1584,6 +1601,7 @@ fn helper_for_the_two_process_test() {
     );
     let credentials = credentials(&sample_path(CHEAP));
     let mut vault = Vault::open(path, &credentials).unwrap();
+    strict(&mut vault);
     vault.add_simple(&format!("entry of {who}"), "u", "p");
     // Opened and changed: tell the parent, then wait to be released together with the other.
     fs::write(ready, b"").unwrap();
@@ -1692,6 +1710,8 @@ fn a_second_saver_waits_for_the_first_to_finish() {
     let (path, credentials) = cheap_copy(&dir);
     let mut first = Vault::open(&path, &credentials).unwrap();
     let mut second = Vault::open(&path, &credentials).unwrap();
+    strict(&mut first);
+    strict(&mut second);
     first.add_simple("first", "u", "p");
     second.add_simple("second", "u", "p");
 
@@ -1722,6 +1742,7 @@ fn a_second_saver_waits_for_the_first_to_finish() {
 fn prepare_and_commit_work_on_bytes_alone() {
     let credentials = Credentials::password("bytes only");
     let mut vault = Vault::create(&credentials, "Bytes").unwrap();
+    strict(&mut vault);
 
     // No file yet: the first save is written.
     let first = vault
@@ -1810,6 +1831,7 @@ fn a_vault_from_bytes_remembers_them_and_detects_a_changed_file() {
         .to_bytes()
         .unwrap();
     let mut vault = Vault::from_bytes(&original, &credentials).unwrap();
+    strict(&mut vault);
     assert!(!vault.is_dirty());
     assert!(vault.prepare_save(Some(&original)).unwrap().is_none());
 
@@ -1862,6 +1884,7 @@ fn a_save_that_loses_the_race_leaves_no_temporary_files() {
     let dir = TempDir::new("loser");
     let (path, credentials) = cheap_copy(&dir);
     let mut ours = Vault::open(&path, &credentials).unwrap();
+    strict(&mut ours);
     let mut theirs = Vault::open(&path, &credentials).unwrap();
     theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
