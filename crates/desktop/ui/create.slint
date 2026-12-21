@@ -1,6 +1,6 @@
 import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Brand, Btn, Column, Field } from "components.slint";
+import { Brand, Btn, Column, Field, Label } from "components.slint";
 
 /// Create a database: a place and a master password, twice.
 export component CreateView inherits Rectangle {
@@ -32,7 +32,7 @@ export component CreateView inherits Rectangle {
             height: 22px;
         }
 
-        Text {
+        Label {
             text: "Create a database";
             font-size: Theme.text-heading;
             font-weight: 600;
@@ -43,7 +43,7 @@ export component CreateView inherits Rectangle {
             height: 6px;
         }
 
-        Text {
+        Label {
             text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
             font-size: Theme.text-secondary;
             color: Theme.text-2;
@@ -54,7 +54,7 @@ export component CreateView inherits Rectangle {
             height: 20px;
         }
 
-        Text {
+        Label {
             text: "Where";
             font-size: Theme.text-secondary;
             font-weight: 500;
@@ -89,7 +89,7 @@ export component CreateView inherits Rectangle {
             height: 16px;
         }
 
-        Text {
+        Label {
             text: "Master password";
             font-size: Theme.text-secondary;
             font-weight: 500;
@@ -115,7 +115,7 @@ export component CreateView inherits Rectangle {
             height: 16px;
         }
 
-        Text {
+        Label {
             text: "Again";
             font-size: Theme.text-secondary;
             font-weight: 500;
@@ -137,7 +137,7 @@ export component CreateView inherits Rectangle {
             }
         }
 
-        if root.error != "": Text {
+        if root.error != "": Label {
             text: root.error;
             color: Theme.danger;
             font-size: Theme.text-secondary;

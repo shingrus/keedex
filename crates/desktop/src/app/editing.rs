@@ -222,6 +222,7 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
         letter: rows::letter_of(&seed.title).as_str().into(),
+        icon: rows::tile_icon_of(&seed.title, &seed.url),
         title: seed.title.as_str().into(),
         username: seed.username.as_str().into(),
         password: SharedString::new(),
@@ -236,6 +237,12 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
             seed.groups
                 .iter()
                 .map(|g| indented(&g.name, g.depth))
+                .collect::<Vec<_>>(),
+        )),
+        group_names: ModelRc::new(VecModel::from(
+            seed.groups
+                .iter()
+                .map(|g| SharedString::from(g.name.as_str()))
                 .collect::<Vec<_>>(),
         )),
         group_index: seed
@@ -652,9 +659,13 @@ impl App {
             1 => {
                 d.title_error = SharedString::new();
                 d.letter = rows::letter_of(&d.title).as_str().into();
+                d.icon = rows::tile_icon_of(&d.title, &d.url);
             }
             2 => d.username_error = SharedString::new(),
-            3 => d.url_error = SharedString::new(),
+            3 => {
+                d.url_error = SharedString::new();
+                d.icon = rows::tile_icon_of(&d.title, &d.url);
+            }
             4 => d.notes_error = SharedString::new(),
             5 => d.fields_error = SharedString::new(),
             _ => {}

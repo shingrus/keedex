@@ -5,6 +5,7 @@ import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
 import { ConfirmDialog } from "overlays.slint";
+import { Label } from "components.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow } from "types.slint";
 
 export { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow, Theme }
@@ -413,7 +414,7 @@ export component MainWindow inherits Window {
         background: Theme.primary;
         accessible-role: text;
         accessible-label: root.toast;
-        toast-text := Text {
+        toast-text := Label {
             text: root.toast;
             color: Theme.on-primary;
             font-size: Theme.text-small;

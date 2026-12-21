@@ -1,16 +1,20 @@
 import { Theme } from "theme.slint";
-import { Brand, Column, Icon, LinkText } from "components.slint";
+import { Brand, Column, Icon, LinkText, Label } from "components.slint";
 
-/// A row of the first-run screen: an icon, what it does, and a line about it.
+/// A card of the first-run screen: an icon, what it does, and a line about it (two side by side,
+/// as in the mockup).
 component ActionRow inherits Rectangle {
     in property <string> title;
     in property <string> note;
     in property <image> icon;
     callback clicked;
     forward-focus: key-focus;
-    height: 68px;
+    // Two cards of the same width, whatever their texts.
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
     border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : (touch.has-hover ? Theme.line-strong : Theme.line);
+    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     border-radius: Theme.radius-large;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
@@ -18,43 +22,32 @@ component ActionRow inherits Rectangle {
     accessible-action-default => {
         root.clicked();
     }
-    HorizontalLayout {
+    VerticalLayout {
         padding-left: 14px;
         padding-right: 14px;
-        spacing: 14px;
-        Rectangle {
-            width: 40px;
-            Rectangle {
-                width: 40px;
-                height: 40px;
-                border-radius: 10px;
-                background: Theme.neutral;
-                Icon {
-                    source: root.icon;
-                    size: 20px;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                }
-            }
+        padding-top: 12px;
+        padding-bottom: 12px;
+        spacing: 6px;
+        alignment: start;
+        Icon {
+            source: root.icon;
+            size: 20px;
+            tint: Theme.text-2;
         }
 
-        VerticalLayout {
-            alignment: center;
-            spacing: 2px;
-            Text {
-                text: root.title;
-                font-weight: 500;
-                color: Theme.text;
-                font-size: Theme.text-body;
-                overflow: elide;
-            }
+        Label {
+            text: root.title;
+            font-weight: 500;
+            color: Theme.text;
+            font-size: Theme.text-normal;
+            wrap: word-wrap;
+        }
 
-            Text {
-                text: root.note;
-                color: Theme.text-2;
-                font-size: Theme.text-small;
-                overflow: elide;
-            }
+        Label {
+            text: root.note;
+            color: Theme.text-2;
+            font-size: Theme.text-small;
+            wrap: word-wrap;
         }
     }
 
@@ -104,15 +97,15 @@ export component FirstRunView inherits Rectangle {
             height: 10px;
         }
 
-        Text {
+        Label {
             text: "Your passwords, in a file you own";
-            font-size: Theme.text-title;
+            font-size: Theme.text-large;
             font-weight: 500;
             color: Theme.text;
             horizontal-alignment: center;
         }
 
-        Text {
+        Label {
             text: "Works with any KeePass database.";
             color: Theme.text-2;
             font-size: Theme.text-secondary;
@@ -127,8 +120,8 @@ export component FirstRunView inherits Rectangle {
         // drag and drop, and over the whole window; the Rust side tells us when one is being held
         // over, and this area lights up.
         Rectangle {
-            height: 116px;
-            border-width: 1.5px;
+            height: 104px;
+            border-width: 1px;
             border-color: root.drag-over ? Theme.accent : Theme.line-strong;
             border-radius: Theme.radius-large;
             background: root.drag-over ? Theme.hover : transparent;
@@ -142,19 +135,19 @@ export component FirstRunView inherits Rectangle {
                 spacing: 6px;
                 Icon {
                     source: @image-url("icons/file-down.svg");
-                    size: 28px;
+                    size: 24px;
                     tint: root.drag-over ? Theme.accent : Theme.text-2;
                     x: (parent.width - self.width) / 2;
                 }
 
-                Text {
+                Label {
                     text: "Drop a .kdbx file here";
-                    color: Theme.text;
+                    color: Theme.text-2;
                     font-size: Theme.text-body;
                     horizontal-alignment: center;
                 }
 
-                Text {
+                Label {
                     text: "or click to choose one";
                     color: Theme.text-2;
                     font-size: Theme.text-small;
@@ -174,8 +167,8 @@ export component FirstRunView inherits Rectangle {
             height: 14px;
         }
 
-        VerticalLayout {
-            spacing: 10px;
+        HorizontalLayout {
+            spacing: 12px;
             open-row := ActionRow {
                 title: "Open a database";
                 note: "From this computer, Dropbox, iCloud, or Google Drive.";
@@ -205,9 +198,9 @@ export component FirstRunView inherits Rectangle {
             LinkText {
                 text: "Import from 1Password, Bitwarden, or a browser · later";
                 max-text-width: Theme.column-width;
-                icon: @image-url("icons/file-down.svg");
+                icon: @image-url("icons/arrow-bar-to-down.svg");
                 tint: Theme.text-2;
-                font-size: Theme.text-secondary;
+                font-size: Theme.text-small;
                 enabled: false;
             }
         }

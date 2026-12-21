@@ -6,6 +6,8 @@ export struct EntryRow {
     title: string,
     user: string,
     letter: string,
+    /// The icon of the tile (`Tiles.by-id`); 0 = the letter.
+    icon: int,
 }
 
 /// One row of the sidebar: a caption, or an item (smart list, group, tag, recycle bin).
@@ -49,6 +51,7 @@ export struct RecentItem {
 export struct DetailData {
     title: string,
     letter: string,
+    icon: int,
     group-path: string,
     username: string,
     has-password: bool,
@@ -100,6 +103,7 @@ export struct FormData {
     is-new: bool,
     /// The first letter of the title, for the mark beside it.
     letter: string,
+    icon: int,
     title: string,
     username: string,
     /// The password as typed or fetched; empty when the form did not load the stored one.
@@ -114,6 +118,8 @@ export struct FormData {
     tags: [string],
     tag-draft: string,
     groups: [string],
+    /// The same groups without the indentation, for the closed select.
+    group-names: [string],
     group-index: int,
     /// 0 no code, 1 a code that stays, 2 entering a new one, 3 the code will be removed.
     otp-state: int,
