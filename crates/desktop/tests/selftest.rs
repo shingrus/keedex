@@ -53,6 +53,114 @@ fn the_window_passes_its_own_selftest() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The automatic lock in the real window: idle time from the settings file, a key press that
+/// postpones it, a form with changes that holds it back, the system's notices, and a lock that
+/// cannot save and so leaves the vault (and the other program's file) alone.
+#[test]
+#[ignore = "needs a display; overwrites the system clipboard"]
+fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
+    let dir = std::env::temp_dir().join(format!("keedex-desktop-autolock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    // The setting is read from the settings file; the self-test then makes it a few seconds.
+    std::fs::write(
+        dir.join("config").join("settings.txt"),
+        "idle_minutes = 7\n",
+    )
+    .unwrap();
+    let path = dir.join("autolock.kdbx");
+
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Autolock").unwrap();
+    let root = vault.groups().root.id;
+    for i in 0..12 {
+        vault
+            .add_entry(
+                root,
+                NewEntry::new(format!("Mailbox {i}"))
+                    .with_user_name(format!("user{i}@example.org"))
+                    .with_password("not-shown-anywhere"),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "autolock")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
+    let output = command.output().expect("the app starts");
+    let log = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{log}");
+    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(log.contains("selftest: PASSED"), "{log}");
+
+    // What is in the file: the other program's entry is there, what could not be saved is not.
+    let saved = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
+    let all = saved.entries(Filter::All);
+    assert!(all.iter().any(|e| e.title == "External one"));
+    assert!(all.iter().any(|e| e.title == "Mailbox 1"));
+    assert!(!all.iter().any(|e| e.title.contains("(blocked)")));
+    assert!(!all.iter().any(|e| e.title.contains("Half typed")));
+    assert_eq!(all.len(), 12 + 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The settings sheet in the real window: the keyboard, a choice that is applied and written to
+/// the settings file, the moments it does not open, the lock that closes it, and a file that
+/// cannot be written.
+#[test]
+#[ignore = "needs a display"]
+fn the_settings_sheet_changes_the_idle_time_and_writes_the_file() {
+    let dir = std::env::temp_dir().join(format!("keedex-desktop-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    // A time that is none of the choices: shown as "Custom (20 minutes)".
+    std::fs::write(
+        dir.join("config").join("settings.txt"),
+        "# mine\nidle_minutes = 20\n",
+    )
+    .unwrap();
+    let path = dir.join("settings.kdbx");
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Settings").unwrap();
+    let root = vault.groups().root.id;
+    for i in 0..5 {
+        vault
+            .add_entry(
+                root,
+                NewEntry::new(format!("Mailbox {i}")).with_password("x"),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "settings")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
+    let output = command.output().expect("the app starts");
+    let log = String::from_utf8_lossy(&output.stderr);
+    eprintln!("{log}");
+    assert!(output.status.success(), "the self-test failed:\n{log}");
+    assert!(log.contains("selftest: PASSED"), "{log}");
+    let file = dir.join("config").join("settings.txt");
+    // (the scenario left a folder there to make a write fail, and removed it again)
+    assert!(
+        !file.is_dir(),
+        "the folder that blocked the file was removed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
 
 /// Run the editing scenario in the real window, then open the file it left with a fresh vault and

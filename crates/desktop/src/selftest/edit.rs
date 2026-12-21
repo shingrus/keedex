@@ -13,7 +13,7 @@ const LONG: &str = "A very long title that goes on and on, to see how the form a
     with a value that does not fit in one line of the window, whatever size the window has";
 
 impl Runner {
-    async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
+    pub(super) async fn until(&self, limit: Duration, ok: impl Fn() -> bool) -> bool {
         let started = Instant::now();
         while !ok() {
             if started.elapsed() > limit {
@@ -24,11 +24,11 @@ impl Runner {
         true
     }
 
-    fn forget_seen(&self) {
+    pub(super) fn forget_seen(&self) {
         self.seen.borrow_mut().clear();
     }
 
-    async fn saw(&self, limit: Duration, wanted: fn(&Observed) -> bool) -> bool {
+    pub(super) async fn saw(&self, limit: Duration, wanted: fn(&Observed) -> bool) -> bool {
         self.observed(limit, |o| wanted(o).then_some(()))
             .await
             .is_some()
@@ -43,7 +43,7 @@ impl Runner {
     }
 
     /// Search for a title and select the first row.
-    async fn select_title(&self, query: &str) -> bool {
+    pub(super) async fn select_title(&self, query: &str) -> bool {
         let ui = self.ui();
         self.forget_seen();
         ui.invoke_query_edited(query.into());
@@ -68,11 +68,11 @@ impl Runner {
         found
     }
 
-    fn form(&self) -> FormData {
+    pub(super) fn form(&self) -> FormData {
         self.ui().get_form()
     }
 
-    fn set_form(&self, change: impl FnOnce(&mut FormData)) {
+    pub(super) fn set_form(&self, change: impl FnOnce(&mut FormData)) {
         self.app.test_edit_form(change);
     }
 
@@ -102,7 +102,7 @@ impl Runner {
         all.join("\u{1}")
     }
 
-    fn form_is_empty(&self) -> bool {
+    pub(super) fn form_is_empty(&self) -> bool {
         let d = self.form();
         self.form_dump().chars().all(|c| c == '\u{1}')
             && d.fields.row_count() == 0
@@ -113,7 +113,7 @@ impl Runner {
     }
 
     /// Open the form for a new entry with Cmd+N and wait for it.
-    async fn open_new(&self) -> bool {
+    pub(super) async fn open_new(&self) -> bool {
         self.forget_seen();
         self.chord("n");
         let opened = self
@@ -172,7 +172,7 @@ impl Runner {
     }
 
     /// Another program changes the file: a second vault adds an entry and saves.
-    fn other_program_adds(&self, title: &str) {
+    pub(super) fn other_program_adds(&self, title: &str) {
         let path = self.app.current_path().expect("a database is open");
         let mut other = vault::Vault::open(
             &path,
@@ -948,7 +948,7 @@ impl Runner {
     }
 
     /// Edit the first entry that the query finds, to the given title, and press Save.
-    async fn rename(&self, query: &str, to: &str) -> bool {
+    pub(super) async fn rename(&self, query: &str, to: &str) -> bool {
         if !self.select_title(query).await || !self.open_edit().await {
             return false;
         }

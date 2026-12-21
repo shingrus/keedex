@@ -43,6 +43,8 @@ export component BrowserView inherits Rectangle {
     /// There is something in the list that "empty" would delete.
     in property <bool> bin-has-entries;
 
+    /// The gear at the bottom of the sidebar.
+    callback open-settings;
     callback new-entry;
     callback edit-entry;
     callback delete-entry;
@@ -381,15 +383,30 @@ export component BrowserView inherits Rectangle {
 
                         HorizontalLayout {
                             padding-left: 8px;
+                            padding-right: 4px;
                             spacing: 6px;
-                            height: 18px;
+                            height: 28px;
                             // Whether the changes are on disk, and whether the file changed.
                             Text {
                                 text: root.save-text != "" ? root.save-text : root.status-text;
                                 font-size: Theme.text-small;
                                 color: root.save-problem ? Theme.danger : Theme.text-3;
                                 overflow: elide;
+                                vertical-alignment: center;
                                 accessible-role: text;
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                            }
+
+                            IconBtn {
+                                source: @image-url("icons/settings.svg");
+                                label: "Settings";
+                                tab-stop: true;
+                                clicked => {
+                                    root.open-settings();
+                                }
                             }
                         }
                     }

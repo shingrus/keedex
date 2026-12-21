@@ -30,7 +30,9 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, Timer};
 use zeroize::Zeroizing;
 
+mod autolock;
 mod edit;
+mod settings;
 
 use crate::app::{App, Observed};
 use crate::window_mode;
@@ -70,6 +72,8 @@ impl Plan {
                     | "wrong-then-right"
                     | "kdf"
                     | "edit"
+                    | "autolock"
+                    | "settings"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -464,6 +468,14 @@ impl Runner {
         );
         if scenario == "edit" {
             self.edit_scenario().await;
+            return;
+        }
+        if scenario == "settings" {
+            self.settings_scenario().await;
+            return;
+        }
+        if scenario == "autolock" {
+            self.autolock_scenario().await;
             return;
         }
         if scenario == "kdf" {

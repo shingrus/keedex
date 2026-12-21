@@ -42,6 +42,13 @@ signal-hook = "0.3"
 # O_NOFOLLOW for the settings file's temporary file.
 libc = "0.2"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Sleep and screen lock notifications (see `system_events.rs`). Already in the tree, through winit
+# and Slint; only the parts of them that this uses are switched on.
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString"] }
+
 [build-dependencies]
 slint-build = "1.19.1"
 

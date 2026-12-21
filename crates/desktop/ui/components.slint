@@ -108,6 +108,7 @@ export component Btn inherits Rectangle {
     /// May be made narrower than its label (which is then cut short with "…").
     in property <bool> shrinkable: false;
     callback clicked;
+    out property <bool> has-focus: key-focus.has-focus;
 
     forward-focus: key-focus;
     height: root.large ? Theme.control-large : 34px;

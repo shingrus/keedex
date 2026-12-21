@@ -468,6 +468,8 @@ impl App {
         ui.set_form_busy(false);
         bump_refocus(ui);
         self.observe(Observed::FormClosed);
+        // A lock that was held back for this form is looked at again, once this is over.
+        self.auto_soon();
     }
 
     pub(super) fn form_cancel(&self) {
@@ -1537,6 +1539,8 @@ impl App {
 
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // A question is asked of the person alone: the settings sheet goes.
+        self.close_settings_quietly(&ui);
         let leaving = |intent: Intent| match intent {
             Intent::Lock => "lock",
             Intent::Quit => "quit",
@@ -1721,6 +1725,9 @@ impl App {
             self.editing.borrow_mut().leave_after_save = Some(intent);
             return;
         }
+        if let Some(ui) = self.ui.upgrade() {
+            self.close_settings_quietly(&ui);
+        }
         if self.form_is_changed() {
             self.ask(Confirm::DiscardForm(After::Leave(intent)));
         } else {
@@ -1728,7 +1735,7 @@ impl App {
         }
     }
 
-    fn begin_close(&self, intent: Intent) {
+    pub(super) fn begin_close(&self, intent: Intent) {
         self.editing.borrow_mut().closing = Some(intent);
         // A form that is still there (it had no changes) takes no more edits meanwhile.
         if let Some(ui) = self.ui.upgrade() {
@@ -1762,7 +1769,10 @@ impl App {
         self.editing.borrow_mut().closing = None;
         match intent {
             Intent::Lock => {
+                // A lock by itself says why, on the unlock screen, until the next unlock.
+                let note = self.auto_closing.take().map(|reason| reason.note());
                 self.close_main(ui);
+                ui.set_lock_note(note.unwrap_or_default().as_str().into());
                 let path = self.path.borrow().clone();
                 match path {
                     Some(path) => self.show_unlock(path),
@@ -1853,6 +1863,13 @@ impl App {
             Event::CloseBlocked { intent, failure } => {
                 self.editing.borrow_mut().closing = None;
                 ui.set_form_busy(false);
+                // A lock by itself asks nobody: the banner says what is wrong (see `autolocking`).
+                if let Some(reason) = self.auto_closing.take() {
+                    self.editing.borrow_mut().save = SaveStatus::Failed(failure);
+                    self.refresh_chrome();
+                    self.auto_lock_blocked(ui, reason);
+                    return;
+                }
                 let file_changed = failure.kind == FailureKind::FileChanged;
                 self.editing.borrow_mut().save = SaveStatus::Failed(failure);
                 self.refresh_chrome();
@@ -1868,6 +1885,73 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    // ---- for the automatic lock (see `autolocking`) ----------------------------------------------
+
+    /// A question is up, or a lock or quit is on its way.
+    pub(super) fn leaving_or_asking(&self) -> bool {
+        let e = self.editing.borrow();
+        e.confirm.is_some() || e.closing.is_some()
+    }
+
+    /// A form with changes in it is open, or one whose save is on its way: the automatic lock
+    /// does not happen while that is so.
+    pub(super) fn form_holds_changes(&self) -> bool {
+        let saving = self
+            .editing
+            .borrow()
+            .form
+            .as_ref()
+            .is_some_and(|f| f.saving.is_some());
+        saving || self.form_is_changed()
+    }
+
+    /// Clear the way for a lock by itself. False when a lock or quit is on its way already (the
+    /// automatic lock tries again at its next tick). A question that is up is answered "Cancel", a
+    /// form without changes (the other kind does not get here) is closed, and a form that has been
+    /// asked for and has not come is given up.
+    pub(super) fn prepare_auto_close(&self, ui: &MainWindow) -> bool {
+        if self.editing.borrow().closing.is_some() {
+            return false;
+        }
+        self.editing.borrow_mut().opening = None;
+        // The settings sheet counts like a question: it is closed and the lock goes on.
+        self.close_settings_quietly(ui);
+        if self.editing.borrow_mut().confirm.take().is_some() {
+            ui.set_has_confirm(false);
+            ui.set_confirm(ConfirmData::default());
+        }
+        if self.form_is_open() {
+            self.close_form(ui);
+        }
+        true
+    }
+
+    /// Mask every secret the open form shows, and close the generator (its preview is a password).
+    /// What was typed stays in the form; it is only not on view.
+    pub(super) fn mask_form_secrets(&self, ui: &MainWindow) {
+        if !self.form_is_open() {
+            return;
+        }
+        let d = ui.get_form();
+        let on_view = d.password_shown
+            || d.otp_shown
+            || d.gen_open
+            || !d.gen_preview.is_empty()
+            || d.fields.iter().any(|f| f.shown)
+            || !self.editing.borrow().reveals.is_empty();
+        if !on_view {
+            return;
+        }
+        self.hide_all_form_reveals(ui);
+        let mut d = ui.get_form();
+        d.password_shown = false;
+        d.otp_shown = false;
+        d.gen_open = false;
+        d.gen_preview = SharedString::new();
+        d.gen_info = SharedString::new();
+        ui.set_form(d);
     }
 
     // ---- for the self-test ---------------------------------------------------------------------

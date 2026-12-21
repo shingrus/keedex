@@ -24,12 +24,16 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
+mod autolocking;
 mod editing;
+mod preferences;
 
+use crate::autolock::{AutoLock, Reason};
 use crate::clipboard;
 use crate::panel::{Panel, REVEAL_FOR};
 use crate::present;
 use crate::recent::{self, Recent, Recents};
+use crate::settings::Settings;
 use crate::window_mode::{self, Mode};
 use crate::worker::{
     self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Intent,
@@ -104,6 +108,18 @@ pub enum Observed {
     Asked,
     /// A lock or quit could not save first.
     CloseBlocked,
+    // ---- the automatic lock
+    /// The automatic lock was due and a form with changes held it back.
+    AutoLockDeferred,
+    /// The automatic lock was due and could not drop the vault (it could not save first).
+    AutoLockBlocked,
+    // ---- the settings
+    SettingsOpened,
+    SettingsClosed,
+    /// A choice was written to the settings file.
+    SettingsSaved,
+    /// A choice could not be written (it stays for this run).
+    SettingsNotSaved,
 }
 
 type Observer = Box<dyn FnMut(Observed)>;
@@ -227,6 +243,16 @@ pub struct App {
     toast_timer: Timer,
     code_timer: Timer,
     file_timer: Timer,
+    /// When the database locks by itself, and the timer that asks (see `autolocking`).
+    auto: RefCell<AutoLock>,
+    auto_timer: Timer,
+    /// The reason of an automatic lock that has been asked of the worker and not answered yet.
+    auto_closing: Cell<Option<Reason>>,
+    /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
+    /// writes the file, and whether a choice was made before the file was read.
+    settings_choices: RefCell<Vec<Option<Duration>>>,
+    settings_writer: RefCell<Option<preferences::SettingsWriter>>,
+    settings_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -303,6 +329,12 @@ impl App {
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             file_timer: Timer::default(),
+            auto: RefCell::new(AutoLock::new(Settings::default().idle)),
+            auto_timer: Timer::default(),
+            auto_closing: Cell::new(None),
+            settings_choices: RefCell::new(Vec::new()),
+            settings_writer: RefCell::new(None),
+            settings_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -362,6 +394,22 @@ impl App {
             let app = app.clone();
             move || app.lock()
         });
+        ui.on_open_settings({
+            let app = app.clone();
+            move || app.open_settings()
+        });
+        ui.on_close_settings({
+            let app = app.clone();
+            move || app.close_settings()
+        });
+        ui.on_choose_idle({
+            let app = app.clone();
+            move |index| app.choose_idle(index)
+        });
+        ui.on_activity({
+            let app = app.clone();
+            move || app.activity()
+        });
         ui.on_side_clicked({
             let app = app.clone();
             move |index| app.side_clicked(index)
@@ -409,6 +457,7 @@ impl App {
             app.show_unlock(path);
         }
         app.load_recents();
+        app.load_settings();
         app
     }
 
@@ -700,6 +749,8 @@ impl App {
         // lock) keeps the screen as it is.
         if self.path.borrow().as_ref() != Some(&path) {
             ui.set_reset_password_ticket(ui.get_reset_password_ticket().wrapping_add(1));
+            // The line about the last lock is about the database that was locked.
+            ui.set_lock_note(SharedString::new());
         }
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
@@ -1031,6 +1082,8 @@ impl App {
         self.code_timer.stop();
         self.file_timer.stop();
         self.toast_timer.stop();
+        self.auto_closed();
+        self.close_settings_quietly(ui);
         self.reset_editing(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
@@ -1422,8 +1475,10 @@ impl App {
         ui.set_file_name(unlocked.file_name.as_str().into());
         ui.set_busy(false);
         ui.set_error(SharedString::new());
+        ui.set_lock_note(SharedString::new());
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
+        self.auto_opened();
         self.set_recovered(unlocked.recovered);
         let weak = self.ui.clone();
         self.file_timer

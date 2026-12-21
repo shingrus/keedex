@@ -130,6 +130,9 @@ pub enum Command {
     Create(CreateRequest),
     /// Drop the vault, whatever it is; the clipboard is cleared if it holds our text.
     Lock,
+    /// Take our text off the clipboard now, if it is still there (a lock by itself that could not
+    /// drop the vault: the secrets are not to wait on the clipboard timer).
+    ClearClipboard,
     /// Drop the vault of attempt `id` only (an answer arrived that nobody wants any more).
     Discard(u64),
     /// Show this scope, narrowed by the query.
@@ -504,6 +507,7 @@ impl Session {
                 self.clear_clipboard_now(emit);
                 emit(Event::Locked);
             }
+            Command::ClearClipboard => self.clear_clipboard_now(emit),
             Command::Discard(id) => {
                 if self.open.as_ref().is_some_and(|open| open.id == id)
                     && let Some(open) = self.open.take()
@@ -3057,6 +3061,116 @@ mod tests {
         // "Discard and lock": the plain lock drops what is unsaved.
         run(&mut session, Command::Lock);
         assert!(!session.is_open());
+    }
+
+    // ---- the automatic lock asks the worker for what Cmd+L asks: `Close(Lock)` ------------------
+
+    #[test]
+    fn an_automatic_lock_saves_what_is_unsaved_then_locks_and_clears_our_text_off_the_clipboard() {
+        let dir = temp_dir("auto-lock-saves");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        assert!(board.0.borrow().text.is_some());
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Changed before the idle lock".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        // Nothing has been written yet: the lock is what writes it.
+        assert_ne!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Changed before the idle lock"
+        );
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Saved { .. }),
+                    Event::Locked,
+                    Event::Closed(Intent::Lock),
+                    Event::ClipboardCleared(Cleared::Yes),
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
+        assert_eq!(
+            reopened(&f.path).entry(f.wiki).unwrap().summary.title,
+            "Changed before the idle lock"
+        );
+        assert_eq!(board.0.borrow().text, None);
+    }
+
+    #[test]
+    fn an_automatic_lock_over_a_file_changed_on_disk_keeps_the_vault_and_overwrites_nothing() {
+        let dir = temp_dir("auto-lock-changed");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        other_program_adds(&f.path, "Elsewhere");
+        let theirs = std::fs::read(&f.path).unwrap();
+        let folder = || {
+            let mut names: Vec<_> = std::fs::read_dir(&*dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let before = folder();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Failed(_)),
+                    Event::CloseBlocked { intent: Intent::Lock, failure },
+                ] if failure.kind == FailureKind::FileChanged
+            ),
+            "{events:?}"
+        );
+        // The vault is still there with its change, the file is the other program's, byte for
+        // byte, and nothing else was left in the folder (no backup, no temporary file).
+        assert!(session.is_open());
+        assert!(session.open.as_ref().unwrap().vault.is_dirty());
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        assert_eq!(
+            folder(),
+            before,
+            "no backup and no temporary file was added"
+        );
+        // A lock that could not happen does not leave the secrets on the clipboard: the shell
+        // asks for that apart, and nothing else changes.
+        assert!(board.0.borrow().text.is_some());
+        let events = run(&mut session, Command::ClearClipboard);
+        assert!(
+            matches!(&events[..], [Event::ClipboardCleared(Cleared::Yes)]),
+            "{events:?}"
+        );
+        assert_eq!(board.0.borrow().text, None);
+        assert!(session.is_open() && session.open.as_ref().unwrap().vault.is_dirty());
+        // Asked again with nothing of ours on it: silence.
+        assert!(run(&mut session, Command::ClearClipboard).is_empty());
+        // Tried again later, the same answer: still nothing is overwritten.
+        let events = run(&mut session, Command::Close(Intent::Lock));
+        assert!(matches!(events.last(), Some(Event::CloseBlocked { .. })));
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        assert_eq!(folder(), before);
     }
 
     #[test]

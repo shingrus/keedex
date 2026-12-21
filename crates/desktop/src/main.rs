@@ -6,6 +6,7 @@
 //! `selftest` (a build with the `selftest` feature only) for the scripted test mode.
 
 mod app;
+mod autolock;
 mod clipboard;
 mod form;
 mod panel;
@@ -14,7 +15,9 @@ mod recent;
 mod rows;
 #[cfg(feature = "selftest")]
 mod selftest;
+mod settings;
 mod shutdown;
+mod system_events;
 mod window_mode;
 mod worker;
 
@@ -51,7 +54,15 @@ fn main() -> ExitCode {
     let selftest = selftest::Plan::from_env();
     let app = app::App::install(&ui, path);
     #[cfg(feature = "winit-hooks")]
-    drop_files::install(&ui);
+    window_events::install(&ui);
+    // A self-test watches by itself, on names of its own (see `selftest`).
+    #[cfg(feature = "selftest")]
+    let watch_the_system = selftest.is_none();
+    #[cfg(not(feature = "selftest"))]
+    let watch_the_system = true;
+    if watch_the_system {
+        watch_system();
+    }
 
     #[cfg(feature = "selftest")]
     let outcome = {
@@ -81,17 +92,50 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// Files dragged from the file manager onto the window. Slint's own drag and drop only moves data
-/// between Slint elements, so the window system's events are taken from the winit window through
-/// Slint's (unstable) accessor.
+/// Lock when the computer goes to sleep or the screen is locked (see `system_events`).
+fn watch_system() {
+    system_events::watch(|reason| {
+        // On the main queue already; the event loop is where the app is used.
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = app::current() {
+                app.system_event(reason);
+            }
+        });
+    });
+}
+
+/// What the window system tells the window, taken from the winit window through Slint's
+/// (unstable) accessor: files dragged from the file manager onto the window (Slint's own drag and
+/// drop only moves data between Slint elements), and the person's activity for the automatic
+/// lock's idle clock. Without this feature the idle clock sees the keys only (a focus scope in
+/// `main.slint`) and not the mouse.
 #[cfg(feature = "winit-hooks")]
-mod drop_files {
+mod window_events {
     use slint::ComponentHandle;
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    /// Whether the person did this: pressed a key (or a modifier), pressed a mouse button or
+    /// touched the window, moved the mouse, scrolled, or typed with an input method.
+    pub(crate) fn is_activity(event: &WindowEvent) -> bool {
+        matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::ModifiersChanged(_)
+                | WindowEvent::Ime(_)
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::TouchpadPressure { .. }
+        )
+    }
 
     pub fn install(ui: &crate::MainWindow) {
         ui.window().on_winit_window_event(|_, event| {
             if let Some(app) = crate::app::current() {
+                if is_activity(event) {
+                    app.activity();
+                }
                 match event {
                     WindowEvent::HoveredFile(_) => app.set_drag_over(true),
                     WindowEvent::HoveredFileCancelled => app.set_drag_over(false),
@@ -104,5 +148,50 @@ mod drop_files {
             }
             EventResult::Propagate
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use slint::winit_030::winit::dpi::PhysicalPosition;
+        use slint::winit_030::winit::event::{
+            DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
+        };
+        use slint::winit_030::winit::keyboard::ModifiersState;
+
+        #[test]
+        fn what_the_person_does_counts_and_what_the_system_does_does_not() {
+            let device = DeviceId::dummy();
+            let at = PhysicalPosition::new(1.0, 2.0);
+            assert!(is_activity(&WindowEvent::CursorMoved {
+                device_id: device,
+                position: at
+            }));
+            assert!(is_activity(&WindowEvent::MouseInput {
+                device_id: device,
+                state: ElementState::Pressed,
+                button: MouseButton::Left
+            }));
+            assert!(is_activity(&WindowEvent::MouseWheel {
+                device_id: device,
+                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                phase: TouchPhase::Moved
+            }));
+            assert!(is_activity(&WindowEvent::ModifiersChanged(
+                ModifiersState::SHIFT.into()
+            )));
+            for not in [
+                WindowEvent::Focused(true),
+                WindowEvent::Focused(false),
+                WindowEvent::CursorEntered { device_id: device },
+                WindowEvent::CursorLeft { device_id: device },
+                WindowEvent::Occluded(true),
+                WindowEvent::RedrawRequested,
+                WindowEvent::Moved(PhysicalPosition::new(3, 4)),
+                WindowEvent::HoveredFileCancelled,
+            ] {
+                assert!(!is_activity(&not), "{not:?}");
+            }
+        }
     }
 }
