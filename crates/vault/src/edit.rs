@@ -1040,6 +1040,40 @@ impl Vault {
         Ok(true)
     }
 
+    /// Take an entry out of the recycle bin: it goes back to the group it was in when it was
+    /// recycled (the file's "previous parent"), or to the root group when that group is gone or is
+    /// itself in the bin. Returns the group it is in now. It is a move (see [`Vault::move_entry`]):
+    /// its times are set, and it gets no history version.
+    ///
+    /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::NotInRecycleBin`] (the
+    /// entry is not in the recycle bin or in a group inside it, or the database has no bin).
+    pub fn restore_entry(&mut self, id: EntryId) -> Result<GroupId> {
+        let db = self.db();
+        let entry = db.entry(id.to_kdbx()).ok_or(Error::EntryNotFound(id))?;
+        let target = self.restore_target(
+            entry.parent().id(),
+            entry.previous_parent().map(|group| group.id()),
+        )?;
+        self.move_entry(id, GroupId::from_kdbx(target))?;
+        Ok(GroupId::from_kdbx(target))
+    }
+
+    /// Where an item of the bin goes when it is restored: see [`Vault::restore_entry`].
+    pub(crate) fn restore_target(
+        &self,
+        parent: kdbx::db::GroupId,
+        previous: Option<kdbx::db::GroupId>,
+    ) -> Result<kdbx::db::GroupId> {
+        let db = self.db();
+        let bin = self.bin_id().ok_or(Error::NotInRecycleBin)?;
+        if !crate::groups::is_within(db, parent, bin) {
+            return Err(Error::NotInRecycleBin);
+        }
+        Ok(previous
+            .filter(|group| !crate::groups::is_within(db, *group, bin))
+            .unwrap_or_else(|| db.root().id()))
+    }
+
     /// Copy an entry into the same group, at the end, and return the copy's ID.
     ///
     /// As in KeePassXC: a new UUID, the title with " - Clone" appended, creation, modification,

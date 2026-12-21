@@ -498,6 +498,28 @@ impl Vault {
         Ok(true)
     }
 
+    /// Take a group out of the recycle bin, with everything in it: it goes back below the group
+    /// it was in when it was recycled, or below the root group when that group is gone or is
+    /// itself in the bin. Returns the group it is below now. A move (see [`Vault::move_group`]).
+    ///
+    /// Errors, with nothing changed: [`Error::GroupNotFound`], [`Error::NotInRecycleBin`] (the
+    /// group is not inside the recycle bin, or is the bin itself, or there is no bin), and what
+    /// [`Vault::move_group`] returns.
+    pub fn restore_group(&mut self, id: GroupId) -> Result<GroupId> {
+        let kid = id.to_kdbx();
+        let db = self.db();
+        let group = db.group(kid).ok_or(Error::GroupNotFound(id))?;
+        let Some(parent) = group.parent().map(|parent| parent.id()) else {
+            return Err(Error::NotInRecycleBin);
+        };
+        if self.bin_id() == Some(kid) {
+            return Err(Error::NotInRecycleBin);
+        }
+        let target = self.restore_target(parent, group.previous_parent().map(|g| g.id()))?;
+        self.move_group(id, GroupId::from_kdbx(target))?;
+        Ok(GroupId::from_kdbx(target))
+    }
+
     /// Delete a group with everything in it, the way KeePassXC does (see
     /// [`Vault::delete_entry`]). With the recycle bin on, a group that is not the bin, not inside
     /// it and does not contain it is moved into the bin ([`Deletion::Recycled`]; its times are

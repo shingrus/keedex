@@ -151,6 +151,29 @@ impl Vault {
         })
     }
 
+    /// Read the file again and replace what is in memory with it: for "reload from disk" after
+    /// the file was changed by another program. Unsaved changes are dropped; the vault is clean
+    /// afterwards and remembers the file it just read, so the next save compares against it.
+    ///
+    /// The credentials, the [`OpenOptions`] and the [`SaveOptions`](crate::SaveOptions) the vault
+    /// has are used, so nothing is asked again. If the file cannot be read, opened with them
+    /// (another password now, damaged, over a limit) or the vault has no file, the vault is left
+    /// exactly as it was, unsaved changes included.
+    ///
+    /// Errors: [`Error::NoPath`], and what [`Vault::open_with`] returns.
+    pub fn reload(&mut self) -> Result<()> {
+        let path = self.path.clone().ok_or(Error::NoPath)?;
+        let data = crate::save::read_regular_file(&path)?;
+        let fresh = Self::from_bytes_with(&data, &self.credentials, &self.options)?;
+        let save_options = self.save.options.clone();
+        *self = Self {
+            path: Some(path),
+            ..fresh
+        };
+        self.save.options = save_options;
+        Ok(())
+    }
+
     /// Encrypt the database into the bytes of a `.kdbx` file. Does not touch the dirty flag.
     ///
     /// Uses the [`OpenOptions`] the vault was opened with: a database opened with a raised group

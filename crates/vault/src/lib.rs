@@ -26,8 +26,8 @@ mod vault;
 pub use edit::{Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange};
 pub use error::{Error, MoveError, NameKind, NameLocation, Result};
 pub use generator::{
-    GeneratorError, MAX_LENGTH as MAX_PASSWORD_LENGTH, PasswordPolicy, entropy_bits,
-    generate_password,
+    GeneratorError, MAX_LENGTH as MAX_PASSWORD_LENGTH, PasswordPolicy, Strength, StrengthEstimate,
+    entropy_bits, estimate_strength, generate_password,
 };
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
