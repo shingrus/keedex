@@ -1,85 +1,210 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
 import { BrowserView } from "browser.slint";
+import { CreateView } from "create.slint";
+import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { DetailData, EntryRow, GroupRow } from "types.slint";
+import { DetailData, EntryRow, FieldItem, AttachItem, RecentItem, SideRow } from "types.slint";
 
-export { DetailData, EntryRow, GroupRow }
+export { DetailData, EntryRow, FieldItem, AttachItem, RecentItem, SideRow, Theme }
+
+/// Which screen is shown.
+export enum Screen {
+    first-run,
+    unlock,
+    create,
+    main,
+}
 
 export component MainWindow inherits Window {
     title: "Keedex";
-    min-width: 760px;
-    min-height: 460px;
-    preferred-width: 1100px;
-    preferred-height: 680px;
+    min-width: 860px;
+    min-height: 520px;
+    preferred-width: 1180px;
+    preferred-height: 720px;
+    background: Theme.surface;
 
-    // ---- state the Rust side sets
-    in property <bool> unlocked;
+    // ---- what the Rust side sets
+    in property <Screen> screen: Screen.first-run;
     in property <bool> busy;
     in property <string> error;
+    in property <bool> kdf-prompt;
+    in property <string> toast;
+    // unlock
     in property <string> file-name;
-    in property <[GroupRow]> groups;
+    in property <string> where-line;
+    in property <string> key-file-name;
+    in property <[RecentItem]> recents;
+    in property <int> focus-password-ticket;
+    // first run / create
+    in property <bool> has-recents;
+    in property <bool> drag-over;
+    in-out property <string> new-path;
+    // main
+    in property <[SideRow]> side;
+    in property <string> status-text;
     in property <[EntryRow]> entries;
     in property <string> count-text;
+    in property <string> empty-text;
+    in property <string> widen-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
-    /// Bumped by the Rust side to put the focus back on the password field.
-    in property <int> focus-password-ticket;
-
-    // ---- state shared with the Rust side
-    in-out property <string> path;
-    in-out property <string> key-file;
-    in-out property <int> current-group: 0;
+    in property <int> clear-search-ticket;
+    in property <int> focus-search-ticket;
     in-out property <int> current-row: -1;
+    /// How many characters the unlock field holds; for the self-test.
+    out property <int> unlock-typed;
+    /// For the self-test, which sets the light or dark look by hand.
+    in-out property <int> force-scheme <=> Theme.force-scheme;
 
     // ---- what the user does
-    callback unlock(path: string, password: string, key-file: string);
+    callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
-    callback choose-database;
-    callback choose-key-file;
+    callback add-key-file;
+    callback remove-key-file;
+    callback choose-another;
+    callback pick-recent(index: int);
+    callback open-database;
+    callback create-database;
+    callback choose-new-place;
+    callback create(password: string, again: string);
+    callback back;
     callback lock;
-    callback group-selected(index: int);
+    callback side-clicked(index: int);
+    callback side-toggled(index: int);
+    callback side-move(delta: int);
     callback query-edited(query: string);
+    callback widen;
     callback row-selected(index: int);
+    callback copy(what: int);
+    callback toggle-reveal(what: int);
+    callback open-url;
 
-    // The two screens exist only while they are shown: locking drops the whole entry tree.
-    if !root.unlocked: UnlockView {
-        path <=> root.path;
-        key-file <=> root.key-file;
+    // The native controls (scroll bars) follow the same light or dark look.
+    changed force-scheme => {
+        Palette.color-scheme = root.force-scheme == 2 ? ColorScheme.dark : (root.force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown);
+    }
+
+    // Each screen exists only while it is shown: locking drops the whole entry tree.
+    if root.screen == Screen.first-run: FirstRunView {
+        has-recents: root.has-recents;
+        drag-over: root.drag-over;
+        open-database => {
+            root.open-database();
+        }
+        create-database => {
+            root.create-database();
+        }
+        back => {
+            root.back();
+        }
+    }
+    if root.screen == Screen.unlock: UnlockView {
+        file-name: root.file-name;
+        where-line: root.where-line;
+        key-file-name: root.key-file-name;
         busy: root.busy;
         error: root.error;
+        kdf-prompt: root.kdf-prompt;
+        recents: root.recents;
         focus-ticket: root.focus-password-ticket;
-        unlock(path, password, key-file) => {
-            root.unlock(path, password, key-file);
+        unlock(password, allow-kdf) => {
+            root.unlock(password, allow-kdf);
         }
         cancel => {
             root.cancel-unlock();
         }
-        choose-database => {
-            root.choose-database();
+        add-key-file => {
+            root.add-key-file();
         }
-        choose-key-file => {
-            root.choose-key-file();
+        remove-key-file => {
+            root.remove-key-file();
+        }
+        choose-another => {
+            root.choose-another();
+        }
+        pick-recent(index) => {
+            root.pick-recent(index);
+        }
+        typed-changed(length) => {
+            root.unlock-typed = length;
         }
     }
-    if root.unlocked: BrowserView {
+    if root.screen == Screen.create: CreateView {
+        path <=> root.new-path;
+        error: root.error;
+        busy: root.busy;
+        choose-place => {
+            root.choose-new-place();
+        }
+        create(password, again) => {
+            root.create(password, again);
+        }
+        back => {
+            root.back();
+        }
+    }
+    if root.screen == Screen.main: BrowserView {
         file-name: root.file-name;
-        groups: root.groups;
-        current-group <=> root.current-group;
+        side: root.side;
+        status-text: root.status-text;
         entries: root.entries;
         current-row <=> root.current-row;
         count-text: root.count-text;
+        empty-text: root.empty-text;
+        widen-text: root.widen-text;
         has-detail: root.has-detail;
         detail: root.detail;
+        clear-search-ticket: root.clear-search-ticket;
+        focus-search-ticket: root.focus-search-ticket;
         lock => {
             root.lock();
         }
-        group-selected(index) => {
-            root.group-selected(index);
+        side-clicked(index) => {
+            root.side-clicked(index);
+        }
+        side-toggled(index) => {
+            root.side-toggled(index);
+        }
+        side-move(delta) => {
+            root.side-move(delta);
         }
         query-edited(query) => {
             root.query-edited(query);
         }
+        widen => {
+            root.widen();
+        }
         row-selected(index) => {
             root.row-selected(index);
+        }
+        copy(what) => {
+            root.copy(what);
+        }
+        toggle-reveal(what) => {
+            root.toggle-reveal(what);
+        }
+        open-url => {
+            root.open-url();
+        }
+    }
+
+    // A short notice at the bottom, over everything.
+    if root.toast != "": Rectangle {
+        y: parent.height - self.height - 18px;
+        x: (parent.width - self.width) / 2;
+        width: toast-text.preferred-width + 32px;
+        height: 34px;
+        border-radius: 17px;
+        background: Theme.primary;
+        accessible-role: text;
+        accessible-label: root.toast;
+        toast-text := Text {
+            text: root.toast;
+            color: Theme.on-primary;
+            font-size: Theme.text-small;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }

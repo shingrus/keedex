@@ -1,0 +1,56 @@
+// The look of the app in one place: colours (light and dark), sizes, and the icons.
+// The palette follows the approved mockups; it is a starting point, not a final design.
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    /// 0 = follow the system, 1 = light, 2 = dark. Only the self-test sets it.
+    in-out property <int> force-scheme: 0;
+    out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
+
+    // surfaces
+    out property <color> page: dark ? #0f0f0f : #ececea;
+    out property <color> side: dark ? #161616 : #f4f4f2;
+    out property <color> surface: dark ? #1f1f1f : #ffffff;
+    out property <color> neutral: dark ? #2a2a2a : #ececea;
+    // text
+    out property <color> text: dark ? #eeeeee : #1a1a1a;
+    out property <color> text-2: dark ? #a0a0a0 : #666666;
+    out property <color> text-3: dark ? #808080 : #8a8a8a;
+    // lines and selection
+    out property <color> line: dark ? #ffffff1a : #0000001a;
+    out property <color> line-strong: dark ? #fff3 : #0003;
+    out property <color> selected: dark ? #ffffff1f : #00000014;
+    out property <color> hover: dark ? #ffffff0f : #0000000a;
+    // colours with a meaning
+    out property <color> accent: dark ? #85b7eb : #185fa5;
+    out property <color> ok: dark ? #97c459 : #3b6d11;
+    out property <color> danger: dark ? #f09595 : #a32d2d;
+    out property <color> primary: dark ? #efefef : #191919;
+    out property <color> on-primary: dark ? #191919 : #ffffff;
+
+    // sizes
+    out property <length> radius: 8px;
+    out property <length> radius-small: 6px;
+    out property <length> row-height: 54px;
+    out property <length> side-row-height: 28px;
+    out property <length> text-small: 12px;
+    out property <length> text-normal: 13px;
+    out property <length> text-title: 16px;
+    out property <length> text-large: 18px;
+
+    out property <string> mono: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
+}
+
+/// Icons by number, so that Rust can name one (the sidebar is built there).
+export global Icons {
+    pure public function by-id(id: int) -> image {
+        if id == 1 { return @image-url("icons/list.svg"); }
+        if id == 2 { return @image-url("icons/clock.svg"); }
+        if id == 3 { return @image-url("icons/folder.svg"); }
+        if id == 4 { return @image-url("icons/tag.svg"); }
+        if id == 5 { return @image-url("icons/trash.svg"); }
+        if id == 6 { return @image-url("icons/database.svg"); }
+        if id == 7 { return @image-url("icons/lock.svg"); }
+        return @image-url("icons/folder.svg");
+    }
+}

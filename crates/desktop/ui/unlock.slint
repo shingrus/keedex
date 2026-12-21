@@ -1,148 +1,268 @@
-import { Button, LineEdit, Palette, Spinner } from "std-widgets.slint";
+import { Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Btn, Field, Icon, IconBtn, LinkText } from "components.slint";
+import { RecentItem } from "types.slint";
 
+/// Screen 2: one database, one password field.
 export component UnlockView inherits Rectangle {
-    in-out property <string> path;
-    in-out property <string> key-file;
+    in property <string> file-name;
+    /// "Dropbox · changed 2 hours ago", or the folder.
+    in property <string> where-line;
+    in property <string> key-file-name;
     in property <bool> busy;
     in property <string> error;
-
-    /// The password goes out as an argument and the field is emptied at once: it is never held in
-    /// a property of ours.
-    callback unlock(path: string, password: string, key-file: string);
-    callback cancel;
-    callback choose-database;
-    callback choose-key-file;
-
-    /// Changed by the owner to ask for the focus back on the password field.
+    /// The file needs a more expensive key derivation than allowed; offer to go on anyway.
+    in property <bool> kdf-prompt;
+    in property <[RecentItem]> recents;
+    /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
+    in-out property <bool> others-open: false;
+    in-out property <bool> reveal: false;
+
+    callback unlock(password: string, allow-kdf: bool);
+    callback cancel;
+    callback add-key-file;
+    callback remove-key-file;
+    callback choose-another;
+    callback pick-recent(index: int);
+    /// How many characters are typed in the password field (for the self-test; never the text).
+    callback typed-changed(length: int);
+    property <int> typed: pw.text.character-count;
+    changed typed => {
+        root.typed-changed(root.typed);
+    }
+
     changed focus-ticket => {
         pw.focus();
+        pw.select-all();
     }
     init => {
         pw.focus();
+        root.typed-changed(root.typed);
     }
 
-    function submit() {
+    function submit(allow-kdf: bool) {
         if (!root.busy) {
-            root.unlock(root.path, pw.text, root.key-file);
-            pw.text = "";
+            root.unlock(pw.text, allow-kdf);
         }
     }
 
-    background: Palette.background;
+    background: Theme.surface;
 
     VerticalLayout {
         alignment: center;
         HorizontalLayout {
             alignment: center;
             VerticalLayout {
-                width: 440px;
-                spacing: 10px;
-
-                Text {
-                    text: "Unlock database";
-                    font-size: 22px;
-                    font-weight: 600;
-                    color: Palette.foreground;
-                }
-
-                Text {
-                    text: "Database file";
-                    color: Palette.foreground;
-                    opacity: 0.7;
-                }
+                width: 300px;
+                spacing: 0px;
                 HorizontalLayout {
-                    spacing: 6px;
-                    LineEdit {
-                        text <=> root.path;
-                        placeholder-text: "/path/to/database.kdbx";
-                        enabled: !root.busy;
-                        accepted => {
-                            root.submit();
+                    alignment: center;
+                    Rectangle {
+                        width: 48px;
+                        height: 48px;
+                        border-radius: 12px;
+                        background: Theme.neutral;
+                        Icon {
+                            source: @image-url("icons/lock.svg");
+                            size: 24px;
                         }
                     }
+                }
 
-                    Button {
-                        text: "Choose…";
-                        enabled: !root.busy;
-                        clicked => {
-                            root.choose-database();
-                        }
-                    }
+                Rectangle {
+                    height: 12px;
                 }
 
                 Text {
-                    text: "Master password";
-                    color: Palette.foreground;
-                    opacity: 0.7;
+                    text: root.file-name;
+                    font-size: Theme.text-title;
+                    font-weight: 500;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                    overflow: elide;
                 }
-                pw := LineEdit {
-                    input-type: password;
-                    placeholder-text: "Password";
+
+                Text {
+                    text: root.where-line;
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+
+                Rectangle {
+                    height: 18px;
+                }
+
+                pw := Field {
+                    password: !root.reveal;
+                    placeholder: "Master password";
                     enabled: !root.busy;
+                    invalid: root.error != "";
+                    right-inset: 30px;
+                    label: "Master password";
                     accepted => {
-                        root.submit();
+                        root.submit(false);
                     }
-                }
-
-                Text {
-                    text: "Key file (optional)";
-                    color: Palette.foreground;
-                    opacity: 0.7;
-                }
-                HorizontalLayout {
-                    spacing: 6px;
-                    LineEdit {
-                        text <=> root.key-file;
-                        placeholder-text: "/path/to/key";
-                        enabled: !root.busy;
-                        accepted => {
-                            root.submit();
-                        }
-                    }
-
-                    Button {
-                        text: "Choose…";
+                    IconBtn {
+                        x: parent.width - self.width - 4px;
+                        y: (parent.height - self.height) / 2;
+                        source: root.reveal ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                        label: root.reveal ? "Hide the password" : "Show the password";
                         enabled: !root.busy;
                         clicked => {
-                            root.choose-key-file();
+                            root.reveal = !root.reveal;
                         }
                     }
                 }
 
-                Text {
+                if root.error != "": Text {
                     text: root.error;
-                    color: #d9534f;
+                    color: Theme.danger;
+                    font-size: Theme.text-small;
                     wrap: word-wrap;
-                    visible: root.error != "";
                     accessible-role: text;
                 }
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: end;
-                    if root.busy: Spinner {
+                Rectangle {
+                    height: 8px;
+                }
+
+                if root.kdf-prompt: Btn {
+                    text: "Open anyway";
+                    enabled: !root.busy;
+                    clicked => {
+                        root.submit(true);
+                    }
+                }
+                if root.kdf-prompt: Rectangle {
+                    height: 8px;
+                }
+
+                if !root.busy: Btn {
+                    text: "Unlock";
+                    primary: true;
+                    clicked => {
+                        root.submit(false);
+                    }
+                }
+                if root.busy: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: center;
+                    height: 34px;
+                    Spinner {
                         indeterminate: true;
-                        width: 22px;
-                        height: 22px;
+                        width: 20px;
+                        height: 20px;
+                        y: 7px;
                     }
-                    if root.busy: Text {
+
+                    Text {
                         text: "Unlocking…";
+                        color: Theme.text-2;
                         vertical-alignment: center;
-                        color: Palette.foreground;
                     }
-                    if root.busy: Button {
+
+                    Btn {
                         text: "Cancel";
                         clicked => {
                             root.cancel();
                         }
                     }
-                    Button {
-                        text: "Unlock";
-                        primary: true;
+                }
+
+                Rectangle {
+                    height: 16px;
+                }
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    if root.key-file-name == "": LinkText {
+                        text: "Add key file";
+                        icon: @image-url("icons/key.svg");
                         enabled: !root.busy;
                         clicked => {
-                            root.submit();
+                            root.add-key-file();
+                        }
+                    }
+                    if root.key-file-name != "": LinkText {
+                        text: "Key file: " + root.key-file-name + "  ✕";
+                        icon: @image-url("icons/key.svg");
+                        enabled: !root.busy;
+                        clicked => {
+                            root.remove-key-file();
+                        }
+                    }
+                    LinkText {
+                        text: "Open another database";
+                        icon: @image-url("icons/chevron-down.svg");
+                        enabled: !root.busy;
+                        clicked => {
+                            root.others-open = !root.others-open;
+                        }
+                    }
+                }
+
+                if root.others-open: Rectangle {
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    border-radius: Theme.radius;
+                    background: Theme.side;
+                    VerticalLayout {
+                        padding: 4px;
+                        for recent[i] in root.recents: Rectangle {
+                            height: 40px;
+                            border-radius: Theme.radius-small;
+                            background: item-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: recent.name;
+                            VerticalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+                                Text {
+                                    text: recent.name;
+                                    color: Theme.text;
+                                    font-size: Theme.text-normal;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: recent.folder;
+                                    color: Theme.text-3;
+                                    font-size: Theme.text-small;
+                                    overflow: elide;
+                                }
+                            }
+
+                            item-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.pick-recent(i);
+                                }
+                            }
+                        }
+                        Rectangle {
+                            height: 32px;
+                            border-radius: Theme.radius-small;
+                            background: more-touch.has-hover ? Theme.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: "Choose another file";
+                            Text {
+                                x: 8px;
+                                text: "Choose another file…";
+                                color: Theme.text-2;
+                                font-size: Theme.text-normal;
+                                vertical-alignment: center;
+                            }
+
+                            more-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.choose-another();
+                                }
+                            }
                         }
                     }
                 }

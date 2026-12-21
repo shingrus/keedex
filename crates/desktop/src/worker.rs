@@ -3,24 +3,32 @@
 //! The UI thread never touches the vault. It sends [`Command`]s over a channel and receives
 //! [`Event`]s through a sink closure (in the app that closure hops back to the UI thread with
 //! `slint::invoke_from_event_loop`; in tests it is a plain channel). Everything slow (opening
-//! with its key derivation, and later saving) therefore happens here, and the window stays
-//! responsive.
+//! with its key derivation, creating, and later saving) therefore happens here, and the window
+//! stays responsive. Secrets (a revealed password, a code, what is copied) are read here, at the
+//! moment they are asked for, and leave this thread only as a [`Secret`] (to be shown, until the
+//! user hides it) or straight onto the clipboard, which this thread owns too.
 //!
-//! The split into [`Session`] (synchronous, owns the vault, no threads) and [`spawn`] (the thread
-//! and the queue) keeps the logic testable without a window and without timing.
+//! The split into [`Session`] (synchronous, owns the vault and the clipboard, no threads) and
+//! [`spawn`] (the thread, the queue and the clock for the clipboard) keeps the logic testable
+//! without a window and without timing. Later commands (edit, save) join the same enum and the
+//! same `Session`; a second window (quick search) would send commands through a clone of the same
+//! [`Worker`] and get its own events through its own sink.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use vault::{
-    Credentials, EntryId, EntrySummary, EntryView, Error, Filter, GroupId, GroupNode, OpenOptions,
-    Vault,
+    Credentials, EntryId, EntrySummary, Error, FieldRef, Filter, GroupId, GroupNode, KdfRequest,
+    OpenOptions, Secret, StandardField, TagCount, Vault,
 };
 use zeroize::Zeroizing;
+
+use crate::clipboard::{self, Cleared, Clip, SystemBoard};
+use crate::present;
 
 // The whole design rests on this: the vault is moved to the worker thread and stays there.
 const _: fn() = || {
@@ -40,24 +48,106 @@ pub struct UnlockRequest {
     /// Wiped when dropped; moved into the credentials, which wipe it in turn.
     pub password: Zeroizing<String>,
     pub key_file: Option<PathBuf>,
+    /// Set after the user agreed to a key derivation that is over the usual limit: that exact
+    /// request is allowed this once.
+    pub allow_kdf: Option<KdfRequest>,
     /// Set by the UI when the user gives up. Key derivation cannot be interrupted, so the worker
     /// finishes it, looks at this flag and drops the vault instead of announcing it.
     pub cancel: Arc<AtomicBool>,
 }
 
+/// A new database: where, and its master password.
+pub struct CreateRequest {
+    pub id: u64,
+    pub path: PathBuf,
+    pub password: Zeroizing<String>,
+    pub cancel: Arc<AtomicBool>,
+}
+
+/// A field of an entry, as the UI asks for it. Custom fields are named; the UI only ever holds
+/// names it was given by [`Detail`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Field {
+    Password,
+    UserName,
+    Url,
+    Notes,
+    /// The current one-time code.
+    Code,
+    Custom(String),
+}
+
+/// Which entries the list shows, before a search narrows them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Scope {
+    /// Everything but the recycle bin.
+    All,
+    /// Entries with a one-time code.
+    Codes,
+    Group {
+        id: GroupId,
+        /// With everything below it; otherwise only the entries directly in it.
+        deep: bool,
+    },
+    Tag(String),
+    /// The recycle bin and what is in it.
+    Bin(GroupId),
+}
+
+impl Scope {
+    fn filter(&self) -> Filter {
+        match self {
+            Scope::All => Filter::All,
+            Scope::Codes => Filter::HasTotp,
+            Scope::Group { id, deep: true } => Filter::InGroupDeep(*id),
+            Scope::Group { id, deep: false } => Filter::InGroup(*id),
+            Scope::Tag(tag) => Filter::Tag(tag.clone()),
+            Scope::Bin(id) => Filter::InGroupDeep(*id),
+        }
+    }
+}
+
+/// What the list shows: a scope, and what is typed in the search box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct View {
+    pub scope: Scope,
+    pub query: String,
+    /// Search everything, not only the scope.
+    pub everywhere: bool,
+}
+
 pub enum Command {
     Unlock(UnlockRequest),
-    /// Drop the vault, whatever it is.
+    Create(CreateRequest),
+    /// Drop the vault, whatever it is; the clipboard is cleared if it holds our text.
     Lock,
     /// Drop the vault of attempt `id` only (an answer arrived that nobody wants any more).
     Discard(u64),
-    /// Show the entries of a group and everything below it; `None` is all entries. Forgets the
-    /// search query.
-    ShowGroup(Option<GroupId>),
-    /// Search the whole vault; an empty query shows the current group again.
-    Search(String),
-    /// Ask for what the detail pane shows; `None` clears it.
+    /// Show this scope, narrowed by the query.
+    Browse(View),
+    /// Ask for what the entry view shows; `None` clears it.
     Select(Option<EntryId>),
+    /// Read a field of an entry to show it.
+    Reveal {
+        entry: EntryId,
+        field: Field,
+    },
+    /// Read a field of an entry and put it on the clipboard.
+    Copy {
+        entry: EntryId,
+        field: Field,
+    },
+    /// The current one-time code of an entry.
+    RefreshCode(EntryId),
+    /// Remember in the vault that a group is shown open or closed. Not a change: nothing to save.
+    SetExpanded {
+        group: GroupId,
+        expanded: bool,
+    },
+    /// Has the file changed or gone away since it was opened?
+    CheckFile,
+    /// Stop the thread (after clearing the clipboard if it is ours).
+    Shutdown,
 }
 
 #[derive(Debug)]
@@ -69,6 +159,21 @@ pub enum Event {
     },
     List(Listing),
     Detail(Option<Detail>),
+    /// A field to show, until the user hides it.
+    Revealed {
+        entry: EntryId,
+        field: Field,
+        secret: Secret,
+    },
+    Code(CodeLine),
+    /// Something is on the clipboard, and will be cleared after `clears_in` if still ours.
+    Copied {
+        field: Field,
+        clears_in: Duration,
+    },
+    CopyFailed(String),
+    ClipboardCleared(Cleared),
+    FileState(FileState),
     /// The vault was dropped.
     Locked,
 }
@@ -76,88 +181,175 @@ pub enum Event {
 /// Why an unlock did not work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Failure {
-    /// The password or key file was wrong (the UI clears the field and says so).
+    /// The password or key file was wrong (the UI keeps the text, selects it, and says so).
     pub wrong_credentials: bool,
     /// The vault's own message (or the shell's, for a key file it could not read).
     pub message: String,
+    /// Set when the file's key derivation is over the usual limit: what it asks for, so the UI
+    /// can offer to open anyway and hand the same request back in [`UnlockRequest::allow_kdf`].
+    pub kdf: Option<KdfRequest>,
 }
 
 #[derive(Debug)]
 pub struct Unlocked {
     pub id: u64,
+    pub path: PathBuf,
     pub file_name: String,
-    pub groups: Vec<GroupLine>,
-    /// Entries in the vault outside the recycle bin.
-    pub total: usize,
+    pub sidebar: Sidebar,
     /// How long opening took (read, key derivation, decrypt).
     pub open_time: Duration,
 }
 
-/// One row of the group tree, flattened depth-first.
+/// The counts and groups of the sidebar, from the vault's own counting rules.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Sidebar {
+    /// What "All entries" lists.
+    pub all: u32,
+    /// What "Codes" lists.
+    pub codes: u32,
+    pub tags: Vec<TagCount>,
+    /// The groups, depth-first; the recycle bin is not among them.
+    pub groups: Vec<GroupItem>,
+    pub bin: Option<(GroupId, u32)>,
+}
+
+/// One group of the tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GroupLine {
+pub struct GroupItem {
     pub id: GroupId,
     pub name: String,
     pub depth: u32,
+    /// Entries in it and below it (for the root item: directly in it).
     pub count: u32,
-    pub is_recycle_bin: bool,
+    pub expanded: bool,
+    pub has_children: bool,
+    /// The root group's own entries, which no other row lists.
+    pub direct_only: bool,
 }
 
 #[derive(Debug)]
 pub struct Listing {
     pub entries: Vec<EntrySummary>,
-    pub total: usize,
+    pub view: View,
+    /// How many entries the scope has, whatever is typed.
+    pub scope_count: u32,
     /// How long the vault call took.
     pub took: Duration,
 }
 
-/// What the detail pane shows. No password and no protected value.
+/// A one-time code, as shown: grouped digits and the seconds it still has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLine {
+    pub entry: EntryId,
+    pub text: String,
+    pub seconds: u32,
+}
+
+/// What the entry view shows. Password and protected values are not in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Detail {
     pub id: EntryId,
     pub title: String,
+    pub group_path: String,
     pub username: String,
     pub url: String,
     pub notes: String,
+    pub tags: Vec<String>,
+    /// Custom fields, and standard fields the file marks protected; no values for protected ones.
+    pub fields: Vec<DetailField>,
+    pub attachments: Vec<(String, u64)>,
+    pub has_password: bool,
+    pub code: Option<CodeLine>,
+    /// How many older versions the entry has.
+    pub versions: usize,
+    pub modified: Option<i64>,
 }
 
-impl From<EntryView> for Detail {
-    fn from(view: EntryView) -> Self {
-        Self {
-            id: view.summary.id,
-            title: view.summary.title,
-            username: view.summary.username,
-            url: view.summary.url,
-            notes: view.notes,
-        }
-    }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetailField {
+    pub name: String,
+    pub field: Field,
+    pub protected: bool,
+    /// Empty when protected.
+    pub value: String,
+}
+
+/// The state of the file on disk compared with when it was opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    Same,
+    Changed,
+    Missing,
 }
 
 /// The open vault and what is being shown of it. All logic of the worker is here.
-#[derive(Default)]
 pub struct Session {
     open: Option<Open>,
+    clip: Clip,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self::with_board(Box::new(SystemBoard::default()))
+    }
 }
 
 struct Open {
     id: u64,
     vault: Vault,
-    group: Option<GroupId>,
-    total: usize,
+    stamp: Option<Stamp>,
+}
+
+/// What identifies a file's content cheaply: when it was written and how long it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    modified: SystemTime,
+    len: u64,
+}
+
+fn stamp_of(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    Some(Stamp {
+        modified: meta.modified().ok()?,
+        len: meta.len(),
+    })
 }
 
 impl Session {
+    pub fn with_board(board: Box<dyn clipboard::Board>) -> Self {
+        Self {
+            open: None,
+            clip: Clip::new(board),
+        }
+    }
+
     #[cfg(test)]
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
+    /// When the worker must wake up without a command: to clear the clipboard.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.clip.deadline()
+    }
+
+    /// Do what is due at `now` (clearing the clipboard).
+    pub fn tick(&mut self, now: Instant, emit: &mut dyn FnMut(Event)) {
+        if let Some(cleared) = self.clip.clear_if_due(now) {
+            emit(Event::ClipboardCleared(cleared));
+        }
+    }
+
     pub fn handle(&mut self, command: Command, emit: &mut dyn FnMut(Event)) {
         match command {
             Command::Unlock(request) => self.unlock(request, emit),
+            Command::Create(request) => self.create(request, emit),
             Command::Lock => {
                 // Dropping wipes the master password and the protected values.
                 self.open = None;
+                if self.clip.is_holding() {
+                    emit(Event::ClipboardCleared(self.clip.clear_if_ours()));
+                }
                 emit(Event::Locked);
             }
             Command::Discard(id) => {
@@ -165,24 +357,66 @@ impl Session {
                     self.open = None;
                 }
             }
-            Command::ShowGroup(group) => {
-                if let Some(open) = &mut self.open {
-                    open.group = group;
-                    emit(Event::List(open.list()));
-                }
-            }
-            Command::Search(query) => {
+            Command::Browse(view) => {
                 if let Some(open) = &self.open {
-                    emit(Event::List(open.search(&query)));
+                    emit(Event::List(open.browse(view)));
                 }
             }
             Command::Select(id) => {
-                let detail = id.and_then(|id| {
-                    let open = self.open.as_ref()?;
-                    open.vault.entry(id).ok().map(Detail::from)
-                });
+                let detail = id.and_then(|id| self.open.as_ref()?.detail(id));
                 emit(Event::Detail(detail));
             }
+            Command::Reveal { entry, field } => {
+                if let Some(secret) = self.open.as_ref().and_then(|o| o.read(entry, &field)) {
+                    emit(Event::Revealed {
+                        entry,
+                        field,
+                        secret,
+                    });
+                }
+            }
+            Command::Copy { entry, field } => self.copy(entry, field, emit),
+            Command::RefreshCode(entry) => {
+                if let Some(code) = self.open.as_ref().and_then(|o| o.code(entry)) {
+                    emit(Event::Code(code));
+                }
+            }
+            Command::SetExpanded { group, expanded } => {
+                if let Some(open) = &mut self.open {
+                    // A group that is gone (or a vault that refuses) is not worth a message.
+                    let _ = open.vault.set_group_expanded(group, expanded);
+                }
+            }
+            Command::CheckFile => {
+                if let Some(open) = &self.open {
+                    emit(Event::FileState(open.file_state()));
+                }
+            }
+            Command::Shutdown => {
+                self.open = None;
+                if self.clip.is_holding() {
+                    emit(Event::ClipboardCleared(self.clip.clear_if_ours()));
+                }
+            }
+        }
+    }
+
+    fn copy(&mut self, entry: EntryId, field: Field, emit: &mut dyn FnMut(Event)) {
+        let Some(open) = &self.open else { return };
+        let Some(secret) = open.read(entry, &field) else {
+            emit(Event::CopyFailed("There is nothing to copy.".into()));
+            return;
+        };
+        if secret.is_empty() {
+            emit(Event::CopyFailed("This field is empty.".into()));
+            return;
+        }
+        match self.clip.put(secret.expose(), Instant::now()) {
+            Ok(()) => emit(Event::Copied {
+                field,
+                clears_in: clipboard::CLEAR_AFTER,
+            }),
+            Err(message) => emit(Event::CopyFailed(format!("Cannot copy: {message}"))),
         }
     }
 
@@ -194,64 +428,245 @@ impl Session {
         let cancel = request.cancel.clone();
         match open_vault(request) {
             _ if cancel.load(Ordering::SeqCst) => {} // nobody is waiting; the vault drops here
-            Ok(vault) => {
-                let open_time = started.elapsed();
-                let file_name = vault
-                    .path()
-                    .and_then(|p| p.file_name())
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let groups = group_lines(&vault.groups().root);
-                let mut open = Open {
-                    id,
-                    vault,
-                    group: None,
-                    total: 0,
-                };
-                let listing = open.list();
-                open.total = listing.entries.len();
-                let listing = Listing {
-                    total: open.total,
-                    ..listing
-                };
-                emit(Event::Unlocked(Unlocked {
-                    id,
-                    file_name,
-                    groups,
-                    total: open.total,
-                    open_time,
-                }));
-                emit(Event::List(listing));
-                self.open = Some(open);
-            }
+            Ok(vault) => self.announce(id, vault, started, emit),
             Err(failure) => emit(Event::UnlockFailed { id, failure }),
         }
+    }
+
+    /// Make a new database file and open it. The vault that was just written is the open one:
+    /// the key is not derived a second time.
+    fn create(&mut self, request: CreateRequest, emit: &mut dyn FnMut(Event)) {
+        self.open = None;
+        let started = Instant::now();
+        let CreateRequest {
+            id,
+            path,
+            mut password,
+            cancel,
+        } = request;
+        let credentials = Credentials::password(std::mem::take(&mut *password));
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Database".into());
+        let made = Vault::create(&credentials, &name).and_then(|mut vault| {
+            vault.save_as(&path)?;
+            Ok(vault)
+        });
+        match made {
+            _ if cancel.load(Ordering::SeqCst) => {}
+            Ok(vault) => self.announce(id, vault, started, emit),
+            Err(error) => emit(Event::UnlockFailed {
+                id,
+                failure: failure(error),
+            }),
+        }
+    }
+
+    fn announce(&mut self, id: u64, vault: Vault, started: Instant, emit: &mut dyn FnMut(Event)) {
+        let open_time = started.elapsed();
+        let path = vault.path().map(Path::to_path_buf).unwrap_or_default();
+        let file_name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let open = Open {
+            id,
+            stamp: stamp_of(&path),
+            vault,
+        };
+        let sidebar = open.sidebar();
+        let listing = open.browse(View {
+            scope: Scope::All,
+            query: String::new(),
+            everywhere: false,
+        });
+        emit(Event::Unlocked(Unlocked {
+            id,
+            path,
+            file_name,
+            sidebar,
+            open_time,
+        }));
+        emit(Event::List(listing));
+        self.open = Some(open);
     }
 }
 
 impl Open {
-    fn list(&self) -> Listing {
-        let started = Instant::now();
-        let filter = self.group.map_or(Filter::All, Filter::InGroupDeep);
-        let entries = self.vault.entries(filter);
-        Listing {
-            entries,
-            total: self.total,
-            took: started.elapsed(),
+    fn sidebar(&self) -> Sidebar {
+        let tree = self.vault.groups();
+        let mut groups = Vec::new();
+        let root = &tree.root;
+        if root.entry_count > 0 {
+            groups.push(GroupItem {
+                id: root.id,
+                name: root.name.clone(),
+                depth: 0,
+                count: root.entry_count,
+                expanded: false,
+                has_children: false,
+                direct_only: true,
+            });
+        }
+        let mut bin = None;
+        for child in &root.children {
+            if child.is_recycle_bin {
+                bin = Some((child.id, child.total_count));
+            } else {
+                walk_groups(child, 0, &mut groups);
+            }
+        }
+        Sidebar {
+            all: self.vault.count(&Filter::All),
+            codes: self.vault.count(&Filter::HasTotp),
+            tags: self.vault.tags(),
+            groups,
+            bin,
         }
     }
 
-    fn search(&self, query: &str) -> Listing {
-        if query.trim().is_empty() {
-            return self.list();
-        }
+    fn browse(&self, view: View) -> Listing {
         let started = Instant::now();
-        let entries = self.vault.search(query);
+        let filter = view.scope.filter();
+        let query = view.query.trim();
+        let entries = if query.is_empty() {
+            self.vault.entries(filter.clone())
+        } else if view.everywhere || view.scope == Scope::All {
+            self.vault.search(query)
+        } else {
+            self.vault.search_in(query, &filter)
+        };
         Listing {
             entries,
-            total: self.total,
+            scope_count: self.vault.count(&filter),
             took: started.elapsed(),
+            view,
         }
+    }
+
+    fn detail(&self, id: EntryId) -> Option<Detail> {
+        let view = self.vault.entry(id).ok()?;
+        let summary = view.summary;
+        let mut fields = Vec::new();
+        for hidden in &summary.hidden {
+            let (name, field) = match hidden {
+                StandardField::UserName => ("Username", Field::UserName),
+                StandardField::Url => ("Address", Field::Url),
+                _ => continue,
+            };
+            fields.push(DetailField {
+                name: name.into(),
+                field,
+                protected: true,
+                value: String::new(),
+            });
+        }
+        if view.notes_hidden {
+            fields.push(DetailField {
+                name: "Notes".into(),
+                field: Field::Notes,
+                protected: true,
+                value: String::new(),
+            });
+        }
+        for custom in view
+            .fields
+            .into_iter()
+            .filter(|f| !f.is_one_time_password())
+        {
+            fields.push(DetailField {
+                field: Field::Custom(custom.name.clone()),
+                name: custom.name,
+                protected: custom.protected,
+                value: custom.value.unwrap_or_default(),
+            });
+        }
+        let has_password = self
+            .vault
+            .reveal(id, &FieldRef::Password)
+            .is_ok_and(|secret| !secret.is_empty());
+        Some(Detail {
+            id,
+            title: summary.title,
+            group_path: summary.group_path.join(" / "),
+            username: summary.username,
+            url: summary.url,
+            notes: view.notes,
+            tags: summary.tags,
+            fields,
+            attachments: view
+                .attachments
+                .into_iter()
+                .map(|a| (a.name, a.size))
+                .collect(),
+            has_password,
+            code: if summary.has_totp {
+                self.code(id).or_else(|| {
+                    Some(CodeLine {
+                        entry: id,
+                        text: "—".into(),
+                        seconds: 0,
+                    })
+                })
+            } else {
+                None
+            },
+            versions: view.history.len(),
+            modified: view.times.modified,
+        })
+    }
+
+    /// A field's value, for showing or copying.
+    fn read(&self, entry: EntryId, field: &Field) -> Option<Secret> {
+        let reference = match field {
+            Field::Password => FieldRef::Password,
+            Field::UserName => FieldRef::UserName,
+            Field::Url => FieldRef::Url,
+            Field::Notes => FieldRef::Notes,
+            Field::Custom(name) => FieldRef::Custom(name.clone()),
+            Field::Code => {
+                let code = self.vault.totp(entry).ok()??;
+                return Some(Secret::new(code.code().to_owned()));
+            }
+        };
+        self.vault.reveal(entry, &reference).ok()
+    }
+
+    fn code(&self, entry: EntryId) -> Option<CodeLine> {
+        let code = self.vault.totp(entry).ok()??;
+        Some(CodeLine {
+            entry,
+            text: present::format_code(code.code()),
+            seconds: u32::try_from(code.seconds_remaining()).unwrap_or(0),
+        })
+    }
+
+    fn file_state(&self) -> FileState {
+        let Some(path) = self.vault.path() else {
+            return FileState::Same;
+        };
+        match (stamp_of(path), self.stamp) {
+            (None, _) => FileState::Missing,
+            (Some(now), Some(then)) if now != then => FileState::Changed,
+            _ => FileState::Same,
+        }
+    }
+}
+
+fn walk_groups(node: &GroupNode, depth: u32, out: &mut Vec<GroupItem>) {
+    out.push(GroupItem {
+        id: node.id,
+        name: node.name.clone(),
+        depth,
+        count: node.total_count,
+        expanded: node.is_expanded,
+        has_children: !node.children.is_empty(),
+        direct_only: false,
+    });
+    for child in &node.children {
+        walk_groups(child, depth + 1, out);
     }
 }
 
@@ -260,6 +675,7 @@ fn open_vault(request: UnlockRequest) -> Result<Vault, Failure> {
         path,
         mut password,
         key_file,
+        allow_kdf,
         ..
     } = request;
     // Moved, not copied: `password` is left empty and wiped on drop, the credentials wipe theirs.
@@ -268,12 +684,20 @@ fn open_vault(request: UnlockRequest) -> Result<Vault, Failure> {
         let mut bytes = read_key_file(&key_file)?;
         credentials = credentials.with_key_file(std::mem::take(&mut *bytes));
     }
-    Vault::open_with(&path, &credentials, &OpenOptions::default()).map_err(failure)
+    let mut options = OpenOptions::default();
+    if let Some(request) = &allow_kdf {
+        options = options.allowing_kdf(request);
+    }
+    Vault::open_with(&path, &credentials, &options).map_err(failure)
 }
 
 fn failure(error: Error) -> Failure {
     Failure {
         wrong_credentials: matches!(error, Error::WrongCredentials),
+        kdf: match &error {
+            Error::KdfTooExpensive { request, .. } => Some(*request),
+            _ => None,
+        },
         message: error.to_string(),
     }
 }
@@ -285,6 +709,7 @@ fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, Failure> 
     use std::io::Read;
     let fail = |message: String| Failure {
         wrong_credentials: false,
+        kdf: None,
         message,
     };
     let cannot =
@@ -322,29 +747,11 @@ fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, Failure> 
     Ok(bytes)
 }
 
-/// The group tree as rows, parents before children, each with its depth.
-fn group_lines(root: &GroupNode) -> Vec<GroupLine> {
-    fn walk(node: &GroupNode, depth: u32, out: &mut Vec<GroupLine>) {
-        out.push(GroupLine {
-            id: node.id,
-            name: node.name.clone(),
-            depth,
-            count: node.total_count,
-            is_recycle_bin: node.is_recycle_bin,
-        });
-        for child in &node.children {
-            walk(child, depth + 1, out);
-        }
-    }
-    let mut out = Vec::new();
-    walk(root, 0, &mut out);
-    out
-}
-
 /// The handle the UI keeps: send commands, never wait for them.
 #[derive(Clone)]
 pub struct Worker {
     tx: Sender<Command>,
+    done: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
 }
 
 impl Worker {
@@ -352,6 +759,18 @@ impl Worker {
         // The thread only ends when every sender is gone, so a failed send means the process is
         // shutting down.
         let _ = self.tx.send(command);
+    }
+
+    /// Ask the thread to finish (clearing the clipboard if it is still ours) and wait for it, but
+    /// not longer than `wait`. Returns whether it finished.
+    pub fn shutdown(&self, wait: Duration) -> bool {
+        self.send(Command::Shutdown);
+        let (lock, condvar) = &*self.done;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = condvar
+            .wait_timeout_while(guard, wait, |finished| !*finished)
+            .unwrap_or_else(|e| e.into_inner());
+        *guard
     }
 }
 
@@ -361,21 +780,58 @@ impl Worker {
 /// that ask for a list (typing "g", "gi", "git" while a slow call runs), only the last is run,
 /// and of several detail requests only the last. Everything else runs in order.
 pub fn spawn(sink: impl Fn(Event) + Send + 'static) -> Worker {
+    spawn_with(sink, Session::default)
+}
+
+/// [`spawn`] with the session made on the new thread by `make` (a test gives it a fake clipboard).
+pub fn spawn_with(
+    sink: impl Fn(Event) + Send + 'static,
+    make: impl FnOnce() -> Session + Send + 'static,
+) -> Worker {
     let (tx, rx) = mpsc::channel::<Command>();
+    let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    let signal = done.clone();
     thread::Builder::new()
         .name("vault-worker".into())
         .spawn(move || {
-            let mut session = Session::default();
-            while let Ok(first) = rx.recv() {
+            let mut session = make();
+            let mut emit = |event| sink(event);
+            'run: loop {
+                // Sleep until a command comes, or until the clipboard is due to be cleared.
+                let first = match session.deadline() {
+                    Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now()))
+                    {
+                        Ok(command) => command,
+                        Err(RecvTimeoutError::Timeout) => {
+                            session.tick(Instant::now(), &mut emit);
+                            continue;
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    },
+                    None => match rx.recv() {
+                        Ok(command) => command,
+                        Err(_) => break,
+                    },
+                };
                 let mut batch = vec![first];
                 batch.extend(rx.try_iter());
                 for command in coalesce(batch) {
-                    session.handle(command, &mut |event| sink(event));
+                    let shutdown = matches!(command, Command::Shutdown);
+                    session.handle(command, &mut emit);
+                    if shutdown {
+                        break 'run;
+                    }
                 }
+                session.tick(Instant::now(), &mut emit);
             }
+            // Whatever the way out, a secret of ours does not outlive the thread.
+            session.handle(Command::Shutdown, &mut emit);
+            let (lock, condvar) = &*signal;
+            *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+            condvar.notify_all();
         })
         .expect("the worker thread starts");
-    Worker { tx }
+    Worker { tx, done }
 }
 
 /// Drop the commands that a later one in the batch makes pointless.
@@ -384,34 +840,35 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
     enum Kind {
         List,
         Detail,
+        Code,
+        File,
         Other,
     }
     fn kind(command: &Command) -> Kind {
         match command {
-            Command::ShowGroup(_) | Command::Search(_) => Kind::List,
+            Command::Browse(_) => Kind::List,
             Command::Select(_) => Kind::Detail,
+            Command::RefreshCode(_) => Kind::Code,
+            Command::CheckFile => Kind::File,
             _ => Kind::Other,
         }
     }
     // A command that changes who has the vault ends the stretch a later list could replace.
     let mut keep = vec![true; batch.len()];
-    let mut seen_list = false;
-    let mut seen_detail = false;
+    let mut seen = [false; 4];
     for (index, command) in batch.iter().enumerate().rev() {
-        match kind(command) {
-            Kind::List => {
-                keep[index] = !seen_list;
-                seen_list = true;
-            }
-            Kind::Detail => {
-                keep[index] = !seen_detail;
-                seen_detail = true;
-            }
+        let slot = match kind(command) {
+            Kind::List => 0,
+            Kind::Detail => 1,
+            Kind::Code => 2,
+            Kind::File => 3,
             Kind::Other => {
-                seen_list = false;
-                seen_detail = false;
+                seen = [false; 4];
+                continue;
             }
-        }
+        };
+        keep[index] = !seen[slot];
+        seen[slot] = true;
     }
     batch
         .into_iter()
@@ -423,45 +880,85 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::fake::FakeBoard;
     use std::sync::mpsc::channel;
-    use vault::{NewEntry, NewGroup};
+    use vault::{NewEntry, NewField, NewGroup};
 
     const PASSWORD: &str = "correct horse";
+    const OTP: &str = "otpauth://totp/Example:ann?secret=JBSWY3DPEHPK3PXP&issuer=Example";
 
-    /// A small database on disk: two groups, five entries, one with notes and a password.
-    fn database(dir: &std::path::Path) -> (PathBuf, Vec<GroupId>) {
+    struct Fixture {
+        path: PathBuf,
+        root: GroupId,
+        work: GroupId,
+        deep: GroupId,
+        wiki: EntryId,
+        mail: EntryId,
+        bin: GroupId,
+    }
+
+    /// root: Bank; Work: Git server, Wiki (notes, custom fields, an attachment); Deep (in Work):
+    /// Vault of secrets, Mail (a code); one entry in the recycle bin.
+    fn database(dir: &Path) -> Fixture {
         let creds = Credentials::password(PASSWORD);
         let mut vault = Vault::create(&creds, "Test").unwrap();
         let root = vault.groups().root.id;
         let work = vault.add_group(root, NewGroup::new("Work")).unwrap();
         let deep = vault.add_group(work, NewGroup::new("Deep")).unwrap();
+        let mut wiki = None;
+        let mut mail = None;
         for (group, title, user, url) in [
             (root, "Bank", "ann", "https://bank.example"),
             (work, "Git server", "ann@work", "https://git.example"),
-            (work, "Wiki", "ann", "https://wiki.example"),
+            (work, "Wiki", "ann", "ssh://wiki.example"),
             (deep, "Vault of secrets", "root", "https://deep.example"),
             (deep, "Mail", "ann@work", "https://mail.example"),
         ] {
             let mut new = NewEntry::new(title)
                 .with_user_name(user)
                 .with_url(url)
-                .with_password("hunter2-very-secret");
+                .with_password("hunter2-very-secret")
+                .with_tags(["tagged"]);
             if title == "Wiki" {
-                new = new.with_notes("line one\nline two");
+                new = new
+                    .with_notes("line one\nline two")
+                    .with_field(NewField::new("Pin", "1234", false))
+                    .with_field(NewField::new("Recovery", "r-e-c-o-v", true));
             }
-            vault.add_entry(group, new).unwrap();
+            if title == "Mail" {
+                new = new.with_totp(OTP);
+            }
+            let id = vault.add_entry(group, new).unwrap();
+            match title {
+                "Wiki" => wiki = Some(id),
+                "Mail" => mail = Some(id),
+                _ => {}
+            }
         }
+        let old = vault
+            .add_entry(root, NewEntry::new("Old").with_password("old-pw"))
+            .unwrap();
+        vault.delete_entry(old).unwrap();
+        let bin = vault.recycle_bin().unwrap();
         let path = dir.join("test.kdbx");
         vault.save_as(&path).unwrap();
-        (path, vec![root, work, deep])
+        Fixture {
+            path,
+            root,
+            work,
+            deep,
+            wiki: wiki.unwrap(),
+            mail: mail.unwrap(),
+            bin,
+        }
     }
 
     /// A scratch directory that is removed when it goes out of scope.
     struct TempDir(PathBuf);
 
     impl std::ops::Deref for TempDir {
-        type Target = std::path::Path;
-        fn deref(&self) -> &std::path::Path {
+        type Target = Path;
+        fn deref(&self) -> &Path {
             &self.0
         }
     }
@@ -479,12 +976,13 @@ mod tests {
         TempDir(dir)
     }
 
-    fn request(path: &std::path::Path, password: &str) -> UnlockRequest {
+    fn request(path: &Path, password: &str) -> UnlockRequest {
         UnlockRequest {
             id: 1,
             path: path.to_path_buf(),
             password: Zeroizing::new(password.to_string()),
             key_file: None,
+            allow_kdf: None,
             cancel: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -495,37 +993,102 @@ mod tests {
         events
     }
 
-    #[test]
-    fn unlocking_reports_the_tree_the_count_and_all_entries() {
-        let dir = temp_dir("unlock");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        let events = run(&mut session, Command::Unlock(request(&path, PASSWORD)));
+    fn session() -> (Session, FakeBoard) {
+        let board = FakeBoard::default();
+        (Session::with_board(Box::new(board.clone())), board)
+    }
+
+    fn unlocked(dir: &Path) -> (Session, FakeBoard, Fixture) {
+        let fixture = database(dir);
+        let (mut session, board) = session();
+        run(
+            &mut session,
+            Command::Unlock(request(&fixture.path, PASSWORD)),
+        );
         assert!(session.is_open());
+        (session, board, fixture)
+    }
+
+    fn view(scope: Scope, query: &str, everywhere: bool) -> Command {
+        Command::Browse(View {
+            scope,
+            query: query.into(),
+            everywhere,
+        })
+    }
+
+    fn list(events: Vec<Event>) -> Listing {
+        match events.into_iter().next() {
+            Some(Event::List(listing)) => listing,
+            other => panic!("expected a list, got {other:?}"),
+        }
+    }
+
+    fn titles(listing: &Listing) -> Vec<&str> {
+        let mut titles: Vec<_> = listing.entries.iter().map(|e| e.title.as_str()).collect();
+        titles.sort_unstable();
+        titles
+    }
+
+    #[test]
+    fn unlocking_reports_one_rule_for_every_count() {
+        let dir = temp_dir("unlock");
+        let fixture = database(&dir);
+        let (mut session, _) = session();
+        let events = run(
+            &mut session,
+            Command::Unlock(request(&fixture.path, PASSWORD)),
+        );
         let [Event::Unlocked(unlocked), Event::List(listing)] = &events[..] else {
             panic!("expected Unlocked then List, got {events:?}");
         };
         assert_eq!(unlocked.file_name, "test.kdbx");
-        assert_eq!(unlocked.total, 5);
+        assert_eq!(unlocked.path, fixture.path);
+        let side = &unlocked.sidebar;
+        // Five entries outside the recycle bin: the sidebar, the list and the scope agree.
+        assert_eq!(side.all, 5);
         assert_eq!(listing.entries.len(), 5);
-        let names: Vec<_> = unlocked
+        assert_eq!(listing.scope_count, 5);
+        assert_eq!(side.codes, 1);
+        assert_eq!(
+            side.tags,
+            [TagCount {
+                name: "tagged".into(),
+                count: 5
+            }]
+        );
+        assert_eq!(side.bin, Some((fixture.bin, 1)));
+        let names: Vec<_> = side
             .groups
             .iter()
-            .map(|g| (g.name.as_str(), g.depth, g.count))
+            .map(|g| (g.name.as_str(), g.depth, g.count, g.direct_only))
             .collect();
-        assert_eq!(names, [("Test", 0, 5), ("Work", 1, 4), ("Deep", 2, 2)]);
+        // The root's own entry (Bank) has a row, the groups follow, the bin is apart.
+        assert_eq!(
+            names,
+            [
+                ("Test", 0, 1, true),
+                ("Work", 0, 4, false),
+                ("Deep", 1, 2, false)
+            ]
+        );
+        assert!(side.groups[1].has_children && !side.groups[2].has_children);
     }
 
     #[test]
     fn a_wrong_password_is_reported_and_leaves_nothing_open() {
         let dir = temp_dir("wrong");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        let events = run(&mut session, Command::Unlock(request(&path, "nope")));
+        let fixture = database(&dir);
+        let (mut session, _) = session();
+        let events = run(
+            &mut session,
+            Command::Unlock(request(&fixture.path, "nope")),
+        );
         let [Event::UnlockFailed { id: 1, failure }] = &events[..] else {
             panic!("expected one failure, got {events:?}");
         };
         assert!(failure.wrong_credentials);
+        assert!(failure.kdf.is_none());
         assert_eq!(failure.message, "wrong password or key file");
         assert!(!session.is_open());
     }
@@ -533,7 +1096,7 @@ mod tests {
     #[test]
     fn other_errors_carry_the_vaults_message() {
         let dir = temp_dir("missing");
-        let mut session = Session::default();
+        let (mut session, _) = session();
         let events = run(
             &mut session,
             Command::Unlock(request(&dir.join("absent.kdbx"), PASSWORD)),
@@ -565,9 +1128,9 @@ mod tests {
     #[test]
     fn a_missing_key_file_is_reported_before_the_vault_is_touched() {
         let dir = temp_dir("keyfile");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        let mut req = request(&path, PASSWORD);
+        let fixture = database(&dir);
+        let (mut session, _) = session();
+        let mut req = request(&fixture.path, PASSWORD);
         req.key_file = Some(dir.join("no.key"));
         let events = run(&mut session, Command::Unlock(req));
         let [Event::UnlockFailed { failure, .. }] = &events[..] else {
@@ -580,9 +1143,9 @@ mod tests {
     #[test]
     fn a_cancelled_unlock_announces_nothing_and_keeps_nothing() {
         let dir = temp_dir("cancel");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        let req = request(&path, PASSWORD);
+        let fixture = database(&dir);
+        let (mut session, _) = session();
+        let req = request(&fixture.path, PASSWORD);
         req.cancel.store(true, Ordering::SeqCst);
         assert!(run(&mut session, Command::Unlock(req)).is_empty());
         assert!(!session.is_open());
@@ -591,9 +1154,7 @@ mod tests {
     #[test]
     fn discard_drops_only_the_named_attempt() {
         let dir = temp_dir("discard");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        run(&mut session, Command::Unlock(request(&path, PASSWORD)));
+        let (mut session, _, _) = unlocked(&dir);
         run(&mut session, Command::Discard(2));
         assert!(session.is_open());
         run(&mut session, Command::Discard(1));
@@ -601,109 +1162,492 @@ mod tests {
     }
 
     #[test]
-    fn groups_filter_deeply_and_search_covers_the_whole_vault() {
-        let dir = temp_dir("lists");
-        let (path, groups) = database(&dir);
-        let mut session = Session::default();
-        run(&mut session, Command::Unlock(request(&path, PASSWORD)));
-
-        let list = |events: Vec<Event>| match events.into_iter().next() {
-            Some(Event::List(listing)) => listing,
-            other => panic!("expected a list, got {other:?}"),
+    fn creating_a_database_writes_the_file_and_opens_it() {
+        let dir = temp_dir("create");
+        let path = dir.join("fresh.kdbx");
+        let (mut session, _) = session();
+        let events = run(
+            &mut session,
+            Command::Create(CreateRequest {
+                id: 7,
+                path: path.clone(),
+                password: Zeroizing::new("a new password".into()),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let [Event::Unlocked(unlocked), Event::List(listing)] = &events[..] else {
+            panic!("expected Unlocked then List, got {events:?}");
         };
-        let work = list(run(&mut session, Command::ShowGroup(Some(groups[1]))));
-        assert_eq!(work.entries.len(), 4);
-        assert_eq!(work.total, 5);
-        let deep = list(run(&mut session, Command::ShowGroup(Some(groups[2]))));
-        assert_eq!(deep.entries.len(), 2);
+        assert_eq!(unlocked.id, 7);
+        assert_eq!(unlocked.file_name, "fresh.kdbx");
+        assert_eq!(unlocked.sidebar.all, 0);
+        assert!(listing.entries.is_empty());
+        assert!(session.is_open());
+        // The file opens again with that password and not with another.
+        let (mut other, _) = session_pair();
+        assert!(matches!(
+            &run(
+                &mut other,
+                Command::Unlock(request(&path, "a new password"))
+            )[0],
+            Event::Unlocked(_)
+        ));
+        // A second create over the same file is refused and says why.
+        let events = run(
+            &mut session,
+            Command::Create(CreateRequest {
+                id: 8,
+                path,
+                password: Zeroizing::new("x".into()),
+                cancel: Arc::new(AtomicBool::new(false)),
+            }),
+        );
+        let [Event::UnlockFailed { id: 8, failure }] = &events[..] else {
+            panic!("expected a failure, got {events:?}");
+        };
+        assert!(!failure.message.is_empty());
+    }
 
-        // A query searches everything, whatever group is chosen; titles first.
-        let hits = list(run(&mut session, Command::Search("ann@work".into())));
-        let titles: Vec<_> = hits.entries.iter().map(|e| e.title.as_str()).collect();
-        assert_eq!(titles, ["Git server", "Mail"]);
-        // Clearing the query shows the chosen group again.
-        let back = list(run(&mut session, Command::Search("  ".into())));
-        assert_eq!(back.entries.len(), 2);
-        // Showing all entries forgets the group.
-        let all = list(run(&mut session, Command::ShowGroup(None)));
-        assert_eq!(all.entries.len(), 5);
+    fn session_pair() -> (Session, FakeBoard) {
+        session()
     }
 
     #[test]
-    fn the_detail_has_notes_but_never_the_password() {
+    fn scopes_filter_and_a_query_searches_within_the_scope_unless_widened() {
+        let dir = temp_dir("lists");
+        let (mut session, _, f) = unlocked(&dir);
+
+        let work = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.work,
+                    deep: true,
+                },
+                "",
+                false,
+            ),
+        ));
+        assert_eq!(work.entries.len(), 4);
+        assert_eq!(work.scope_count, 4);
+        let deep = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.deep,
+                    deep: true,
+                },
+                "",
+                false,
+            ),
+        ));
+        assert_eq!(deep.entries.len(), 2);
+        let direct = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.root,
+                    deep: false,
+                },
+                "",
+                false,
+            ),
+        ));
+        assert_eq!(titles(&direct), ["Bank"]);
+        let codes = list(run(&mut session, view(Scope::Codes, "", false)));
+        assert_eq!(titles(&codes), ["Mail"]);
+        let tagged = list(run(
+            &mut session,
+            view(Scope::Tag("TAGGED".into()), "", false),
+        ));
+        assert_eq!(tagged.entries.len(), 5);
+        let bin = list(run(&mut session, view(Scope::Bin(f.bin), "", false)));
+        assert_eq!(titles(&bin), ["Old"]);
+        assert_eq!(bin.scope_count, 1);
+
+        // "ann@work" is in Git server and Mail, both in Work; Bank's "ann" is not a match.
+        let within = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.deep,
+                    deep: true,
+                },
+                "ann@work",
+                false,
+            ),
+        ));
+        assert_eq!(titles(&within), ["Mail"]);
+        let wider = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.deep,
+                    deep: true,
+                },
+                "ann@work",
+                true,
+            ),
+        ));
+        assert_eq!(titles(&wider), ["Git server", "Mail"]);
+        assert_eq!(
+            wider.scope_count, 2,
+            "the count is the scope's, not the search's"
+        );
+        // A blank query is no query.
+        let blank = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.deep,
+                    deep: true,
+                },
+                "   ",
+                false,
+            ),
+        ));
+        assert_eq!(blank.entries.len(), 2);
+        // Showing all entries searches everything.
+        let all = list(run(&mut session, view(Scope::All, "bank", false)));
+        assert_eq!(titles(&all), ["Bank"]);
+    }
+
+    #[test]
+    fn the_detail_has_everything_but_secrets() {
         let dir = temp_dir("detail");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        let events = run(&mut session, Command::Unlock(request(&path, PASSWORD)));
-        let Event::List(listing) = &events[1] else {
-            panic!("no list");
-        };
-        let wiki = listing.entries.iter().find(|e| e.title == "Wiki").unwrap();
-        let events = run(&mut session, Command::Select(Some(wiki.id)));
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, Command::Select(Some(f.wiki)));
         let [Event::Detail(Some(detail))] = &events[..] else {
             panic!("expected a detail, got {events:?}");
         };
+        assert_eq!(detail.title, "Wiki");
+        assert_eq!(detail.group_path, "Work");
         assert_eq!(detail.notes, "line one\nline two");
         assert_eq!(detail.username, "ann");
-        assert!(!format!("{detail:?}").contains("hunter2"));
-        let events = run(&mut session, Command::Select(None));
-        assert!(matches!(&events[..], [Event::Detail(None)]));
+        assert_eq!(detail.tags, ["tagged"]);
+        assert!(detail.has_password);
+        assert!(detail.code.is_none());
+        assert_eq!(detail.versions, 0);
+        let fields: Vec<_> = detail
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.protected, f.value.as_str()))
+            .collect();
+        assert_eq!(fields, [("Pin", false, "1234"), ("Recovery", true, "")]);
+        let text = format!("{detail:?}");
+        assert!(
+            !text.contains("hunter2") && !text.contains("r-e-c-o-v"),
+            "{text}"
+        );
+        assert!(matches!(
+            &run(&mut session, Command::Select(None))[..],
+            [Event::Detail(None)]
+        ));
     }
 
     #[test]
-    fn locking_drops_the_vault_and_later_commands_do_nothing() {
+    fn an_entry_with_a_code_shows_it_grouped_with_the_seconds_left() {
+        let dir = temp_dir("code");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, Command::Select(Some(f.mail)));
+        let [Event::Detail(Some(detail))] = &events[..] else {
+            panic!("no detail");
+        };
+        let code = detail.code.as_ref().unwrap();
+        assert_eq!(code.text.len(), 7, "{code:?}");
+        assert_eq!(code.text.as_bytes()[3], b' ');
+        assert!((1..=30).contains(&code.seconds), "{code:?}");
+        let events = run(&mut session, Command::RefreshCode(f.mail));
+        assert!(matches!(&events[..], [Event::Code(c)] if c.entry == f.mail));
+        // An entry without a code gets no answer.
+        assert!(run(&mut session, Command::RefreshCode(f.wiki)).is_empty());
+    }
+
+    #[test]
+    fn reveal_reads_the_secret_when_asked_and_only_then() {
+        let dir = temp_dir("reveal");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(
+            &mut session,
+            Command::Reveal {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        let [
+            Event::Revealed {
+                secret,
+                field: Field::Password,
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("expected a secret, got {events:?}");
+        };
+        assert_eq!(secret.expose(), "hunter2-very-secret");
+        assert!(
+            !format!("{events:?}").contains("hunter2"),
+            "Debug must not show it"
+        );
+        let events = run(
+            &mut session,
+            Command::Reveal {
+                entry: f.wiki,
+                field: Field::Custom("Recovery".into()),
+            },
+        );
+        let [Event::Revealed { secret, .. }] = &events[..] else {
+            panic!("expected a secret");
+        };
+        assert_eq!(secret.expose(), "r-e-c-o-v");
+    }
+
+    #[test]
+    fn copy_puts_the_secret_on_the_clipboard_concealed_and_the_event_has_none_of_it() {
+        let dir = temp_dir("copy");
+        let (mut session, board, f) = unlocked(&dir);
+        let events = run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::Copied { field: Field::Password, clears_in }] if *clears_in == clipboard::CLEAR_AFTER
+        ));
+        assert!(!format!("{events:?}").contains("hunter2"));
+        assert_eq!(
+            board.0.borrow().text.as_deref(),
+            Some("hunter2-very-secret")
+        );
+        assert!(board.0.borrow().concealed);
+        assert!(session.deadline().is_some());
+
+        // The user name, and the code (digits without the space).
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::UserName,
+            },
+        );
+        assert_eq!(board.0.borrow().text.as_deref(), Some("ann"));
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.mail,
+                field: Field::Code,
+            },
+        );
+        let text = board.0.borrow().text.clone().unwrap();
+        assert_eq!(text.len(), 6);
+        assert!(text.bytes().all(|b| b.is_ascii_digit()));
+
+        // Nothing to copy, or no clipboard: said, not silent.
+        let events = run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Code,
+            },
+        );
+        assert!(matches!(&events[..], [Event::CopyFailed(_)]));
+        board.0.borrow_mut().fail = true;
+        let events = run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        assert!(matches!(&events[..], [Event::CopyFailed(m)] if m.contains("no clipboard")));
+    }
+
+    #[test]
+    fn the_clipboard_is_cleared_when_due_but_only_if_it_is_still_ours() {
+        let dir = temp_dir("clear");
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        let mut events = Vec::new();
+        session.tick(Instant::now(), &mut |e| events.push(e));
+        assert!(events.is_empty(), "not yet");
+        session.tick(Instant::now() + clipboard::CLEAR_AFTER, &mut |e| {
+            events.push(e)
+        });
+        assert!(matches!(
+            &events[..],
+            [Event::ClipboardCleared(Cleared::Yes)]
+        ));
+        assert_eq!(board.0.borrow().text, None);
+
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        board.0.borrow_mut().text = Some("mine".into());
+        let mut events = Vec::new();
+        session.tick(Instant::now() + clipboard::CLEAR_AFTER, &mut |e| {
+            events.push(e)
+        });
+        assert!(matches!(
+            &events[..],
+            [Event::ClipboardCleared(Cleared::NotOurs)]
+        ));
+        assert_eq!(board.0.borrow().text.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn locking_clears_our_clipboard_text_and_drops_the_vault() {
         let dir = temp_dir("lock");
-        let (path, _) = database(&dir);
-        let mut session = Session::default();
-        run(&mut session, Command::Unlock(request(&path, PASSWORD)));
+        let (mut session, board, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        let events = run(&mut session, Command::Lock);
+        assert!(matches!(
+            &events[..],
+            [Event::ClipboardCleared(Cleared::Yes), Event::Locked]
+        ));
+        assert_eq!(board.0.borrow().text, None);
+        assert!(!session.is_open());
+        // Later commands do nothing.
+        assert!(run(&mut session, view(Scope::All, "bank", false)).is_empty());
+        assert!(run(&mut session, Command::Select(Some(f.wiki))).len() == 1); // only "no detail"
+        assert!(
+            run(
+                &mut session,
+                Command::Copy {
+                    entry: f.wiki,
+                    field: Field::Password
+                }
+            )
+            .is_empty()
+        );
+        // A lock with nothing on the clipboard says only that it locked.
         assert!(matches!(
             &run(&mut session, Command::Lock)[..],
             [Event::Locked]
         ));
-        assert!(!session.is_open());
-        assert!(run(&mut session, Command::Search("bank".into())).is_empty());
-        assert!(run(&mut session, Command::ShowGroup(None)).is_empty());
     }
 
     #[test]
-    fn queued_lists_collapse_to_the_last_but_a_lock_in_between_is_kept() {
+    fn expanding_a_group_is_remembered_by_the_vault_and_is_not_a_change() {
+        let dir = temp_dir("expand");
+        let (mut session, _, f) = unlocked(&dir);
+        run(
+            &mut session,
+            Command::SetExpanded {
+                group: f.work,
+                expanded: true,
+            },
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty());
+        let side = open.sidebar();
+        assert!(
+            side.groups
+                .iter()
+                .find(|g| g.name == "Work")
+                .unwrap()
+                .expanded
+        );
+    }
+
+    #[test]
+    fn the_file_changing_or_going_away_is_noticed() {
+        let dir = temp_dir("file");
+        let (mut session, _, f) = unlocked(&dir);
+        let state = |session: &mut Session| match &run(session, Command::CheckFile)[..] {
+            [Event::FileState(state)] => *state,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(state(&mut session), FileState::Same);
+        let mut bytes = std::fs::read(&f.path).unwrap();
+        bytes.push(0);
+        std::fs::write(&f.path, bytes).unwrap();
+        assert_eq!(state(&mut session), FileState::Changed);
+        std::fs::remove_file(&f.path).unwrap();
+        assert_eq!(state(&mut session), FileState::Missing);
+        // The vault is still open and usable: nothing crashes.
+        assert!(!run(&mut session, view(Scope::All, "", false)).is_empty());
+    }
+
+    #[test]
+    fn queued_commands_collapse_to_the_last_of_their_kind_but_a_lock_in_between_is_kept() {
+        let browse = |q: &str| view(Scope::All, q, false);
         let batch = vec![
-            Command::Search("g".into()),
-            Command::Search("gi".into()),
+            browse("g"),
+            browse("gi"),
             Command::Select(None),
-            Command::Search("git".into()),
+            browse("git"),
+            Command::CheckFile,
             Command::Lock,
-            Command::Search("x".into()),
-            Command::Search("xy".into()),
+            browse("x"),
+            browse("xy"),
         ];
         let kept: Vec<String> = coalesce(batch)
             .into_iter()
             .map(|c| match c {
-                Command::Search(q) => format!("search {q}"),
+                Command::Browse(v) => format!("browse {}", v.query),
                 Command::Select(_) => "select".into(),
+                Command::CheckFile => "check".into(),
                 Command::Lock => "lock".into(),
                 _ => "other".into(),
             })
             .collect();
-        assert_eq!(kept, ["select", "search git", "lock", "search xy"]);
+        assert_eq!(kept, ["select", "browse git", "check", "lock", "browse xy"]);
     }
 
     #[test]
-    fn the_thread_answers_through_the_sink_and_stays_free_while_busy() {
+    fn the_thread_answers_through_the_sink_clears_the_clipboard_on_its_own_and_shuts_down() {
         let dir = temp_dir("thread");
-        let (path, _) = database(&dir);
+        let fixture = database(&dir);
         let (tx, rx) = channel();
-        let worker = spawn(move |event| {
-            let _ = tx.send(event);
-        });
+        // The fake clipboard is not Send; the session is made on the worker thread, and the
+        // clipboard's state is looked at through events only.
+        let worker = spawn_with(
+            move |event| {
+                let _ = tx.send(event);
+            },
+            || Session::with_board(Box::new(FakeBoard::default())),
+        );
         let started = Instant::now();
-        worker.send(Command::Unlock(request(&path, PASSWORD)));
+        worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
         // `send` returned at once; the key derivation runs on the other thread.
         assert!(started.elapsed() < Duration::from_millis(100));
         let first = rx.recv_timeout(Duration::from_secs(60)).unwrap();
         assert!(matches!(first, Event::Unlocked(_)));
         assert!(matches!(rx.recv().unwrap(), Event::List(_)));
-        worker.send(Command::Lock);
-        assert!(matches!(rx.recv().unwrap(), Event::Locked));
+        worker.send(Command::Copy {
+            entry: fixture.wiki,
+            field: Field::Password,
+        });
+        assert!(matches!(rx.recv().unwrap(), Event::Copied { .. }));
+        // Quitting with our text on the clipboard clears it before the thread ends.
+        assert!(worker.shutdown(Duration::from_secs(10)));
+        let mut rest = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            rest.push(event);
+        }
+        assert!(
+            rest.iter()
+                .any(|e| matches!(e, Event::ClipboardCleared(Cleared::Yes))),
+            "{rest:?}"
+        );
     }
 }

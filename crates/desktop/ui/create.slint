@@ -1,0 +1,144 @@
+import { Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Btn, Field, Icon, LinkText } from "components.slint";
+
+/// Create a database: a place and a master password, twice.
+export component CreateView inherits Rectangle {
+    in-out property <string> path;
+    in property <string> error;
+    in property <bool> busy;
+    callback choose-place;
+    callback create(password: string, again: string);
+    callback back;
+
+    init => {
+        pw.focus();
+    }
+
+    function submit() {
+        if (!root.busy) {
+            root.create(pw.text, again.text);
+        }
+    }
+
+    background: Theme.surface;
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 340px;
+                spacing: 6px;
+                Text {
+                    text: "Create a database";
+                    font-size: Theme.text-title;
+                    font-weight: 500;
+                    color: Theme.text;
+                }
+
+                Text {
+                    text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                Text {
+                    text: "Where";
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Field {
+                        text <=> root.path;
+                        placeholder: "/path/to/new.kdbx";
+                        enabled: !root.busy;
+                    }
+
+                    Btn {
+                        text: "Choose…";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.choose-place();
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Master password";
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                }
+
+                pw := Field {
+                    password: true;
+                    placeholder: "Master password";
+                    enabled: !root.busy;
+                    accepted => {
+                        again.focus();
+                    }
+                }
+
+                Text {
+                    text: "Again";
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                }
+
+                again := Field {
+                    password: true;
+                    placeholder: "Repeat the master password";
+                    enabled: !root.busy;
+                    accepted => {
+                        root.submit();
+                    }
+                }
+
+                if root.error != "": Text {
+                    text: root.error;
+                    color: Theme.danger;
+                    font-size: Theme.text-small;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    if root.busy: Spinner {
+                        indeterminate: true;
+                        width: 20px;
+                        height: 20px;
+                        y: 7px;
+                    }
+                    Btn {
+                        text: "Back";
+                        enabled: !root.busy;
+                        clicked => {
+                            root.back();
+                        }
+                    }
+
+                    Btn {
+                        text: "Create and open";
+                        primary: true;
+                        enabled: !root.busy;
+                        clicked => {
+                            root.submit();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

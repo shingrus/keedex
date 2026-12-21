@@ -38,6 +38,8 @@ fn the_window_passes_its_own_selftest() {
         .arg(&path)
         .env("KEEDEX_DESKTOP_SELFTEST", "1")
         .env("KEEDEX_PASSWORD", PASSWORD)
+        // The self-test writes the list of recent databases: into a folder of its own.
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"))
         .output()
         .expect("the app starts");
     let log = String::from_utf8_lossy(&output.stderr);

@@ -1,0 +1,173 @@
+import { Theme } from "theme.slint";
+import { Btn, Icon, LinkText } from "components.slint";
+
+component ActionCard inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <image> icon;
+    callback clicked;
+    height: 124px;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.line-strong : Theme.line;
+    border-radius: 12px;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.title;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 4px;
+        Icon {
+            source: root.icon;
+            size: 20px;
+        }
+
+        Text {
+            text: root.title;
+            font-weight: 500;
+            color: Theme.text;
+            font-size: Theme.text-normal;
+        }
+
+        Text {
+            text: root.note;
+            color: Theme.text-2;
+            font-size: Theme.text-small;
+            wrap: word-wrap;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// Screen 1: nothing is known yet. The drop area is the biggest target.
+export component FirstRunView inherits Rectangle {
+    in property <bool> has-recents;
+    in property <bool> drag-over;
+    callback open-database;
+    callback create-database;
+    callback back;
+
+    background: Theme.surface;
+    accessible-role: groupbox;
+
+    VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            VerticalLayout {
+                width: 400px;
+                spacing: 4px;
+                Text {
+                    text: "Your passwords, in a file you own";
+                    font-size: Theme.text-large;
+                    font-weight: 500;
+                    color: Theme.text;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Works with any KeePass database.";
+                    color: Theme.text-2;
+                    font-size: Theme.text-normal;
+                    horizontal-alignment: center;
+                }
+
+                Rectangle {
+                    height: 20px;
+                }
+
+                // Files dropped from the file manager arrive from the window system, not from
+                // Slint's own drag and drop; the Rust side tells us when one is being held over.
+                Rectangle {
+                    height: 96px;
+                    border-width: 1.5px;
+                    border-color: root.drag-over ? Theme.accent : Theme.line-strong;
+                    border-radius: 12px;
+                    background: root.drag-over ? Theme.hover : transparent;
+                    accessible-role: button;
+                    accessible-label: "Drop a .kdbx file here, or click to choose one";
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Icon {
+                            source: @image-url("icons/file-down.svg");
+                            size: 24px;
+                            x: (parent.width - self.width) / 2;
+                        }
+
+                        Text {
+                            text: "Drop a .kdbx file here";
+                            color: Theme.text-2;
+                            font-size: Theme.text-normal;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.open-database();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 8px;
+                }
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    ActionCard {
+                        width: 194px;
+                        title: "Open a database";
+                        note: "From this computer, Dropbox, iCloud, or Google Drive.";
+                        icon: @image-url("icons/folder-open.svg");
+                        clicked => {
+                            root.open-database();
+                        }
+                    }
+
+                    ActionCard {
+                        width: 194px;
+                        title: "Create a database";
+                        note: "Pick a place and a master password.";
+                        icon: @image-url("icons/plus.svg");
+                        clicked => {
+                            root.create-database();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 14px;
+                }
+
+                // Import comes later; it is shown, quietly, and cannot be used yet.
+                HorizontalLayout {
+                    alignment: center;
+                    LinkText {
+                        text: "Import from 1Password, Bitwarden, or a browser · later";
+                        icon: @image-url("icons/file-down.svg");
+                        tint: Theme.text-3;
+                        enabled: false;
+                    }
+                }
+
+                if root.has-recents: HorizontalLayout {
+                    alignment: center;
+                    LinkText {
+                        text: "Back to the last database";
+                        clicked => {
+                            root.back();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

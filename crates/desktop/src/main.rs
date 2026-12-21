@@ -1,9 +1,14 @@
 //! Keedex desktop: a Slint shell over the vault.
 //!
-//! `keedex-desktop [database.kdbx]` opens the window, with the path filled in. See the module
-//! docs of `worker` for how the vault is owned, and `selftest` for the hidden test mode.
+//! `keedex-desktop [database.kdbx]` opens the window: the first-run screen when no database is
+//! known, the unlock screen otherwise (for the file on the command line, or the one opened last).
+//! See the module docs of `worker` for how the vault is owned, and `selftest` for the hidden
+//! test mode.
 
 mod app;
+mod clipboard;
+mod present;
+mod recent;
 mod rows;
 mod selftest;
 mod worker;
@@ -25,20 +30,54 @@ fn main() -> ExitCode {
         }
     };
     let path = std::env::args_os().nth(1).map(Into::into);
-    let app = app::App::install(&ui, path);
-
+    // Read first: a self-test insists on a scratch settings folder before anything is written.
     let selftest = selftest::Plan::from_env();
+    let app = app::App::install(&ui, path);
+    #[cfg(feature = "winit-hooks")]
+    drop_files::install(&ui);
+
     if selftest.is_some() || std::env::var_os("KEEDEX_DESKTOP_TIMINGS").is_some() {
         selftest::report_first_frame(&ui, started);
     }
     let outcome = selftest.map(|plan| selftest::start(&ui, &app, plan, started));
 
-    if let Err(error) = ui.run() {
+    let result = ui.run();
+    // The window is closed: take our text off the clipboard and drop the vault before leaving.
+    if !app.quit() {
+        eprintln!("the worker did not finish in time");
+    }
+    if let Err(error) = result {
         eprintln!("the window failed: {error}");
         return ExitCode::FAILURE;
     }
     match outcome {
         Some(outcome) if !outcome.passed() => ExitCode::FAILURE,
         _ => ExitCode::SUCCESS,
+    }
+}
+
+/// Files dragged from the file manager onto the window. Slint's own drag and drop only moves data
+/// between Slint elements, so the window system's events are taken from the winit window through
+/// Slint's (unstable) accessor.
+#[cfg(feature = "winit-hooks")]
+mod drop_files {
+    use slint::ComponentHandle;
+    use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+
+    pub fn install(ui: &crate::MainWindow) {
+        ui.window().on_winit_window_event(|_, event| {
+            if let Some(app) = crate::app::current() {
+                match event {
+                    WindowEvent::HoveredFile(_) => app.set_drag_over(true),
+                    WindowEvent::HoveredFileCancelled => app.set_drag_over(false),
+                    WindowEvent::DroppedFile(path) => {
+                        app.set_drag_over(false);
+                        app.dropped(path.clone());
+                    }
+                    _ => {}
+                }
+            }
+            EventResult::Propagate
+        });
     }
 }

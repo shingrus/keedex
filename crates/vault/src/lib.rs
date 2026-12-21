@@ -36,7 +36,7 @@ pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
-    GroupTree, GroupView, HistoryInfo, HistoryRef, Icon, StandardField, Times,
+    GroupTree, GroupView, HistoryInfo, HistoryRef, Icon, StandardField, TagCount, Times,
 };
 pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;

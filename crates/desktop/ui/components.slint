@@ -1,0 +1,227 @@
+// The small parts the screens are made of.
+import { Theme, Icons } from "theme.slint";
+
+/// A single-colour icon.
+export component Icon inherits Image {
+    in property <color> tint: Theme.text-2;
+    in property <length> size: 16px;
+    width: size;
+    height: size;
+    colorize: tint;
+    image-fit: contain;
+}
+
+/// One-line text field. A password field masks its text.
+export component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> password: false;
+    in property <bool> enabled: true;
+    in property <bool> invalid: false;
+    out property <bool> has-focus <=> input.has-focus;
+    out property <bool> has-selection <=> input.has-selection;
+    /// Space at the right for a button laid over the field.
+    in property <length> right-inset: 0px;
+    in property <string> label;
+    callback accepted;
+    callback edited(text: string);
+    callback key-pressed(event: KeyEvent) -> EventResult;
+    callback capture-key-pressed(event: KeyEvent) -> EventResult;
+
+    forward-focus: input;
+    public function select-all() {
+        input.select-all();
+    }
+
+    height: 36px;
+    background: Theme.surface;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+    opacity: root.enabled ? 1 : 0.6;
+
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        capture-key-pressed(event) => {
+            return root.capture-key-pressed(event);
+        }
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            clicked => {
+                input.focus();
+            }
+        }
+
+        if input.text == "": Text {
+            x: 10px;
+            width: parent.width - 20px - root.right-inset;
+            text: root.placeholder;
+            color: Theme.text-3;
+            font-size: Theme.text-normal;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        input := TextInput {
+            x: 10px;
+            width: parent.width - 20px - root.right-inset;
+            height: parent.height;
+            vertical-alignment: center;
+            font-size: Theme.text-normal;
+            color: Theme.text;
+            selection-background-color: Theme.accent;
+            selection-foreground-color: Theme.surface;
+            enabled: root.enabled;
+            input-type: root.password ? InputType.password : InputType.text;
+            single-line: true;
+            accessible-placeholder-text: root.placeholder;
+            accessible-label: root.label;
+            accepted => {
+                root.accepted();
+            }
+            edited => {
+                root.edited(self.text);
+            }
+            key-pressed(event) => {
+                return root.key-pressed(event);
+            }
+        }
+    }
+}
+
+/// A button: `primary` is the filled one, otherwise it is a quiet outlined one.
+export component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <image> icon;
+    callback clicked;
+
+    height: 34px;
+    min-width: label.preferred-width + 28px;
+    border-radius: Theme.radius;
+    background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
+    border-width: root.primary ? 0px : 1px;
+    border-color: Theme.line-strong;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        padding-left: 14px;
+        padding-right: 14px;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            tint: root.primary ? Theme.on-primary : Theme.text-2;
+            y: (parent.height - self.height) / 2;
+        }
+        label := Text {
+            text: root.text;
+            color: root.primary ? Theme.on-primary : Theme.text;
+            font-size: Theme.text-normal;
+            font-weight: root.primary ? 500 : 400;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A small icon button without a frame (reveal, copy, open, close).
+export component IconBtn inherits Rectangle {
+    in property <image> source;
+    in property <string> label;
+    in property <color> tint: Theme.text-2;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-small;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Icon {
+        source: root.source;
+        tint: root.tint;
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The rounded square with the first letter of an entry's title (or an icon).
+export component Glyph inherits Rectangle {
+    in property <string> letter;
+    in property <length> size: 28px;
+    width: size;
+    height: size;
+    border-radius: size * 0.22;
+    background: Theme.neutral;
+    Text {
+        text: root.letter;
+        color: Theme.text-2;
+        font-size: root.size * 0.5;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+/// A quiet text link.
+export component LinkText inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.text-2;
+    callback clicked;
+    height: 24px;
+    width: row.preferred-width;
+    opacity: root.enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: root.text;
+    row := HorizontalLayout {
+        spacing: 4px;
+        if root.icon.width > 0: Icon {
+            source: root.icon;
+            tint: root.tint;
+            size: 14px;
+            y: (parent.height - self.height) / 2;
+        }
+        Text {
+            text: root.text;
+            color: touch.has-hover ? Theme.text : root.tint;
+            font-size: Theme.text-small;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}

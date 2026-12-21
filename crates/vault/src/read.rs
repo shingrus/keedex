@@ -9,8 +9,9 @@ use kdbx::db::{self, Entry, EntryRef, GroupRef, fields};
 use crate::ids::{EntryId, GroupId};
 use crate::model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,
-    GroupTree, GroupView, HistoryInfo, Icon, StandardField, Times,
+    GroupTree, GroupView, HistoryInfo, Icon, StandardField, TagCount, Times,
 };
+use crate::reveal::has_totp;
 use crate::vault::Vault;
 use crate::{Error, Result};
 
@@ -89,6 +90,9 @@ impl Vault {
                     self.collect(&self.db().root(), bin, &has_tag, &mut out);
                 }
             }
+            Filter::HasTotp => {
+                self.collect(&self.db().root(), bin, &has_totp, &mut out);
+            }
             Filter::InGroup(id) => {
                 if let Some(group) = self.db().group(id.to_kdbx()) {
                     let path = self.path_of(&group);
@@ -105,6 +109,56 @@ impl Vault {
             }
         }
         out
+    }
+
+    /// How many entries `entries(filter)` returns, without building them. One rule for every
+    /// count a shell shows ("All entries 214", a tag's number, a smart list's number).
+    ///
+    /// Note that a group's [`GroupNode::total_count`] counts what the file holds, so the root's
+    /// includes the recycle bin, while `count(&Filter::All)` does not.
+    pub fn count(&self, filter: &Filter) -> u32 {
+        let bin = self.bin_id();
+        match filter {
+            Filter::All => count_matching(&self.db().root(), bin, &|_| true),
+            Filter::Tag(tag) => {
+                let tag = tag.trim().to_lowercase();
+                if tag.is_empty() {
+                    return 0;
+                }
+                let has_tag = |e: &Entry| e.tags.iter().any(|t| t.trim().to_lowercase() == tag);
+                count_matching(&self.db().root(), bin, &has_tag)
+            }
+            Filter::HasTotp => count_matching(&self.db().root(), bin, &has_totp),
+            Filter::InGroup(id) => self
+                .db()
+                .group(id.to_kdbx())
+                .map_or(0, |group| count_to_u32(group.entry_ids().count())),
+            Filter::InGroupDeep(id) => self
+                .db()
+                .group(id.to_kdbx())
+                .map_or(0, |group| count_matching(&group, None, &|_| true)),
+        }
+    }
+
+    /// The tags in use by entries outside the recycle bin, each with its number of entries,
+    /// ordered by name ignoring case. The numbers are `count(&Filter::Tag(name))`.
+    pub fn tags(&self) -> Vec<TagCount> {
+        use std::collections::HashMap;
+        let mut found: HashMap<String, TagCount> = HashMap::new();
+        visit(&self.db().root(), self.bin_id(), &mut |entry| {
+            for tag in clean_tags(&entry.tags) {
+                found
+                    .entry(tag.to_lowercase())
+                    .or_insert_with(|| TagCount {
+                        name: tag.clone(),
+                        count: 0,
+                    })
+                    .count += 1;
+            }
+        });
+        let mut tags: Vec<_> = found.into_iter().collect();
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        tags.into_iter().map(|(_, tag)| tag).collect()
     }
 
     pub fn entry(&self, id: EntryId) -> Result<EntryView> {
@@ -214,6 +268,36 @@ fn walk(
         walk(&child, path, skip, keep, out);
         path.pop();
     }
+}
+
+/// Call `f` for every entry of `group` and everything below it, except under the `skip` group.
+pub(crate) fn visit(group: &GroupRef<'_>, skip: Option<db::GroupId>, f: &mut dyn FnMut(&Entry)) {
+    for entry in group.entries() {
+        f(&entry);
+    }
+    for child in group.groups() {
+        if Some(child.id()) != skip {
+            visit(&child, skip, f);
+        }
+    }
+}
+
+fn count_matching(
+    group: &GroupRef<'_>,
+    skip: Option<db::GroupId>,
+    keep: &dyn Fn(&Entry) -> bool,
+) -> u32 {
+    let mut n = 0u32;
+    visit(group, skip, &mut |entry| {
+        if keep(entry) {
+            n = n.saturating_add(1);
+        }
+    });
+    n
+}
+
+fn count_to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 fn node(group: &GroupRef<'_>, bin: Option<db::GroupId>) -> GroupNode {

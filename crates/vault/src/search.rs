@@ -29,11 +29,12 @@
 
 use std::sync::OnceLock;
 
-use kdbx::db::{EntryRef, fields};
+use kdbx::db::{Entry, EntryRef, GroupRef, fields};
 
 use crate::ids::{EntryId, GroupId};
-use crate::model::EntrySummary;
+use crate::model::{EntrySummary, Filter};
 use crate::read::{is_always_hidden, summarize};
+use crate::reveal::has_totp;
 use crate::vault::Vault;
 
 /// Separates the fields of one entry inside its indexed text. It is whitespace, and a search
@@ -181,6 +182,32 @@ fn index_entry(entry: &EntryRef<'_>) -> Indexed {
     )
 }
 
+/// Whether an entry (in `group`) belongs to the list `scope` names. Recycle bin and searchable
+/// groups are not judged here: the search index has already left those out.
+fn in_scope(entry: &Entry, group: &GroupRef<'_>, scope: &Filter) -> bool {
+    match scope {
+        Filter::All => true,
+        Filter::Tag(tag) => {
+            let tag = tag.trim().to_lowercase();
+            !tag.is_empty() && entry.tags.iter().any(|t| t.trim().to_lowercase() == tag)
+        }
+        Filter::HasTotp => has_totp(entry),
+        Filter::InGroup(id) => group.id() == id.to_kdbx(),
+        Filter::InGroupDeep(id) => {
+            let wanted = id.to_kdbx();
+            let db = group.database();
+            let mut current = Some(group.clone());
+            while let Some(group) = current {
+                if group.id() == wanted {
+                    return true;
+                }
+                current = group.parent().and_then(|parent| db.group(parent.id()));
+            }
+            false
+        }
+    }
+}
+
 impl Vault {
     /// Entries that match every word of `query`, best first.
     ///
@@ -200,6 +227,19 @@ impl Vault {
     /// Entries whose title contains a term come first; within that, results are ordered by
     /// title (ignoring case) and then by id, so the order is the same on every call.
     pub fn search(&self, query: &str) -> Vec<EntrySummary> {
+        self.search_in(query, &Filter::All)
+    }
+
+    /// Like [`Vault::search`], keeping only the matches that are also in `scope`, in the same
+    /// order. The scope is one of the lists [`Vault::entries`] knows: `Filter::All` is no
+    /// restriction; `InGroup` and `InGroupDeep` keep the entries directly in the group, or in it
+    /// and everything below; `Tag` keeps the entries with the tag; `HasTotp` those with a
+    /// one-time password configuration.
+    ///
+    /// A search never looks into the recycle bin or into groups where searching is off, so
+    /// `InGroupDeep` of the recycle bin (or of a group with searching off) finds nothing here
+    /// even though `entries` lists its content. A group that does not exist matches nothing.
+    pub fn search_in(&self, query: &str, scope: &Filter) -> Vec<EntrySummary> {
         let terms = query_terms(query);
         if terms.is_empty() {
             return Vec::new();
@@ -211,6 +251,9 @@ impl Vault {
             .filter_map(|id| {
                 let entry = self.db().entry(id.to_kdbx())?;
                 let group = entry.parent();
+                if !in_scope(&entry, &group, scope) {
+                    return None;
+                }
                 Some(summarize(
                     &entry,
                     GroupId::from_kdbx(group.id()),
