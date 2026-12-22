@@ -2473,6 +2473,7 @@ mod tests {
                 group(4, "Clients", 0, false),
             ],
             bin: Some((gid(9), 5)),
+            bin_enabled: true,
         }
     }
 
