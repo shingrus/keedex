@@ -32,12 +32,21 @@ export component MainWindow inherits Window {
     changed device-pixel => {
         Theme.phx = root.device-pixel;
     }
+    // The menu bar, on macOS only: in Slint 1.19 a menu bar that is not there (the condition is
+    // false) gets no native menu on Windows and no in-window bar anywhere else (`lower_menus.rs`:
+    // the in-window bar is `!native && condition`, and `MenuFromItemTree` with a false condition has
+    // no entries, so muda makes no menu).
+    //
+    // Every item calls what the window's own button or key calls, so that it does the same (the
+    // Rust side checks again what it checks for them). Lock and Find are enabled where their keys
+    // work in the window: the main screen with no question or settings over it (Find also not
+    // while the entry form is open); a key that the menu takes never reaches the window's own
+    // handler, so one key is never handled twice. Each activation counts as activity for the
+    // automatic lock.
+    //
     // The application menu's Quit is ours, so that Cmd+Q goes the way closing the window goes
     // (unsaved changes are saved first, or asked about) and not straight to the end of the
-    // process. The rest of the application menu is the system's. Only on macOS: in Slint 1.19 a
-    // menu bar that is not there (the condition is false) gets no native menu on Windows and no
-    // in-window bar anywhere else (`lower_menus.rs`: the in-window bar is `!native && condition`,
-    // and `MenuFromItemTree` with a false condition has no entries, so muda makes no menu).
+    // process. The rest of the application menu is the system's.
     if Platform.os == OperatingSystemType.macos: MenuBar {
         Menu {
             title: "Keedex";
@@ -54,6 +63,97 @@ export component MainWindow inherits Window {
                 role: quit;
                 activated => {
                     root.quit-requested();
+                }
+            }
+        }
+        Menu {
+            title: "File";
+            MenuItem {
+                title: "Lock";
+                shortcut: @keys(Control + L);
+                enabled: root.browsing;
+                activated => {
+                    root.activity();
+                    root.lock();
+                }
+            }
+            // The window's own close (the red button): the same handler.
+            MenuItem {
+                title: "Close Window";
+                shortcut: @keys(Control + W);
+                activated => {
+                    root.activity();
+                    root.menu-close-window();
+                }
+            }
+        }
+        // Cut, Copy, Paste and Select All act on the field that has the keyboard focus, by the keys
+        // that the window would be sent for them (see `app/menubar.rs`), so what a field refuses by
+        // key it refuses here: a master password field never copies or cuts.
+        Menu {
+            title: "Edit";
+            MenuItem {
+                title: "Cut";
+                shortcut: @keys(Control + X);
+                enabled: root.typing;
+                activated => {
+                    root.activity();
+                    root.menu-edit(0);
+                }
+            }
+            MenuItem {
+                title: "Copy";
+                shortcut: @keys(Control + C);
+                enabled: root.typing;
+                activated => {
+                    root.activity();
+                    root.menu-edit(1);
+                }
+            }
+            MenuItem {
+                title: "Paste";
+                shortcut: @keys(Control + V);
+                enabled: root.typing;
+                activated => {
+                    root.activity();
+                    root.menu-edit(2);
+                }
+            }
+            MenuItem {
+                title: "Select All";
+                shortcut: @keys(Control + A);
+                enabled: root.typing;
+                activated => {
+                    root.activity();
+                    root.menu-edit(3);
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
+                title: "Find";
+                shortcut: @keys(Control + F);
+                enabled: root.browsing && !root.editing;
+                activated => {
+                    root.activity();
+                    root.menu-find();
+                }
+            }
+        }
+        Menu {
+            title: "Window";
+            MenuItem {
+                title: "Minimize";
+                shortcut: @keys(Control + M);
+                activated => {
+                    root.menu-window(0);
+                }
+            }
+            // The compact window has one size.
+            MenuItem {
+                title: "Zoom";
+                enabled: !root.compact;
+                activated => {
+                    root.menu-window(1);
                 }
             }
         }
@@ -145,6 +245,11 @@ export component MainWindow inherits Window {
     /// the self-test).
     out property <bool> create-revealed;
     out property <bool> create-revealed-both;
+    /// What the menu bar may do now (see the menu bar above). The main screen, with no question
+    /// or settings over it.
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings;
+    /// A screen with a field to type in, and nothing in the way.
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// For the self-test: the busy spinner stands still.
@@ -179,6 +284,14 @@ export component MainWindow inherits Window {
     callback quit-requested;
     /// Open the settings (Cmd+, or Ctrl+, in the window, the app menu, the sidebar's gear).
     callback open-settings;
+    /// From the menu bar (macOS), what the window has no callback for: its Close (the red
+    /// button), Find (Cmd+F: the search field), an Edit item (0 Cut, 1 Copy, 2 Paste, 3 Select
+    /// All: the key that the platform has for it, sent to the field in focus), and a Window item
+    /// (0 Minimize, 1 Zoom).
+    callback menu-close-window;
+    callback menu-find;
+    callback menu-edit(which: int);
+    callback menu-window(which: int);
     callback close-settings;
     callback choose-idle(index: int);
     callback unlock(password: string, allow-kdf: bool);
@@ -231,6 +344,13 @@ export component MainWindow inherits Window {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
+    // The create screen is gone: what it said about showing the passwords goes with it.
+    changed screen => {
+        if (root.screen != Screen.create) {
+            root.create-revealed = false;
+            root.create-revealed-both = false;
+        }
+    }
     changed width => {
         root.window-resized();
     }

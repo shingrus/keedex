@@ -15,13 +15,13 @@ const TEST_NAMES: Names = Names {
     enabled_changed: "app.keedex.selftest.keyboard-enabled-changed",
 };
 
-const STRONG: &str = "Vq7#mPz2!Lw9&Kd4xRb";
+pub(super) const STRONG: &str = "Vq7#mPz2!Lw9&Kd4xRb";
 const FAIR: &str = "kd8vq2mz4ht";
 const FAIR_AGAIN: &str = "kd8vq2mz4";
 
 impl Runner {
     /// The create screen, new and empty (another screen and back).
-    async fn create_fresh(&self) {
+    pub(super) async fn create_fresh(&self) {
         let ui = self.ui();
         // Another screen and back, so that the fields are new and empty.
         self.app.show_first_run();
@@ -41,7 +41,7 @@ impl Runner {
     }
 
     /// The create screen as the mockup's 7a: a place, and the same password twice.
-    async fn create_with(&self, first: &str, second: &str) {
+    pub(super) async fn create_with(&self, first: &str, second: &str) {
         self.create_fresh().await;
         self.type_text(first);
         self.press(Key::Return);
@@ -113,7 +113,7 @@ impl Runner {
     /// in both and a place that is not a full path (nothing is ever made), the screen gets as far
     /// as the complaint about the place; a field that lost its text would stop it at the password
     /// (field 2) or at the repeat (field 3). Pressed in the second field.
-    async fn create_texts_kept(&self) -> bool {
+    pub(super) async fn create_texts_kept(&self) -> bool {
         let ui = self.ui();
         ui.set_error(slint::SharedString::new());
         ui.set_create_error_field(0);

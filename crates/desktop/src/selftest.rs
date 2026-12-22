@@ -15,6 +15,8 @@
 //! * `KEEDEX_DESKTOP_KEY_FILE=<file>` unlocks with that key file as well.
 //! * `KEEDEX_DESKTOP_SELFTEST=hold` stops at the end with the vault open (to look at, to measure).
 //! * `KEEDEX_DESKTOP_TIMINGS=1` adds frame and memory numbers.
+//! * `KEEDEX_DESKTOP_SELFTEST=menu` (macOS) reads and drives the native menu bar (see
+//!   `selftest/menu.rs`); `KEEDEX_DESKTOP_MENU_DUMP=<file>` writes its menus, per state, as text.
 //!
 //! The keys go through `Window::dispatch_event`, so they take the same route as keys from the
 //! keyboard: focus, the shortcut handling, the text field's own handling and the callbacks into
@@ -36,7 +38,9 @@ mod autolock;
 mod edit;
 mod formview;
 mod mainview;
+mod menu;
 mod minsize;
+mod nativemenu;
 mod overlayview;
 mod passwordview;
 mod settings;
@@ -84,6 +88,7 @@ impl Plan {
                     | "settings"
                     | "minsize"
                     | "mainview"
+                    | "menu"
                     | "formview"
                     | "passwordview"
                     | "overlayview"
@@ -296,6 +301,9 @@ impl Runner {
     }
 
     /// A shortcut with the platform's command key (Slint reports it as Control on every system).
+    /// On macOS a letter the menu bar has an enabled item for (Cmd+L, F, X, C, V, A, W, M) goes
+    /// to that item first, as a typed one does (the window system hands it to the menu; Slint
+    /// matches the menu's shortcuts in the window as well): this is what a person's key does.
     fn chord(&self, letter: &str) {
         let ui = self.ui();
         let window = ui.window();
@@ -563,6 +571,10 @@ impl Runner {
         }
         if scenario == "formview" {
             self.formview_scenario().await;
+            return;
+        }
+        if scenario == "menu" {
+            self.menu_scenario().await;
             return;
         }
         if scenario == "mainview" {

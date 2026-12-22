@@ -28,6 +28,7 @@ mod autolocking;
 mod closes;
 mod editing;
 mod keyboarding;
+mod menubar;
 pub use keyboarding::keyboard_notice;
 mod preferences;
 
@@ -408,6 +409,10 @@ pub struct App {
     auto_masked: Cell<bool>,
     #[cfg(feature = "selftest")]
     keep_window_on_quit: Cell<bool>,
+    /// How often the window said the person did something (the self-test counts the menu's and
+    /// the keys' share, to see that a key reaches the menu or the window and not both).
+    #[cfg(feature = "selftest")]
+    activity_count: Cell<u64>,
     /// The window's part of the next system notice panics (the self-test of `catch_unwind`).
     #[cfg(feature = "selftest")]
     panic_in_notice: Cell<bool>,
@@ -506,6 +511,8 @@ impl App {
             auto_masked: Cell::new(false),
             #[cfg(feature = "selftest")]
             keep_window_on_quit: Cell::new(false),
+            #[cfg(feature = "selftest")]
+            activity_count: Cell::new(0),
             #[cfg(feature = "selftest")]
             panic_in_notice: Cell::new(false),
             opening_system: Cell::new(None),
@@ -628,6 +635,7 @@ impl App {
             move || app.open_url()
         });
         Self::wire_editing(ui, &app);
+        Self::wire_menubar(ui, &app);
 
         APP.set(Some(app.clone()));
 

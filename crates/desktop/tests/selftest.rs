@@ -749,3 +749,51 @@ fn a_quit_signal_takes_the_copied_password_off_the_clipboard() {
         );
     }
 }
+
+/// The menu bar (macOS): the native menus read item by item on every screen, and driven by clicks
+/// and typed shortcuts; Edit in the master password fields (no copy, no cut); what each item does
+/// is what the window's own control does. `KEEDEX_DESKTOP_MENU_DUMP=<file>` keeps the menus of
+/// every state as text.
+#[test]
+#[ignore = "needs a display; overwrites the system clipboard"]
+#[cfg(target_os = "macos")]
+fn the_menu_bar_does_what_the_windows_own_controls_do() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("menu");
+    let path = dir.join("menu.kdbx");
+
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Menu").unwrap();
+    let root = vault.groups().root.id;
+    for i in 0..8 {
+        vault
+            .add_entry(
+                root,
+                NewEntry::new(format!("Mailbox {i}"))
+                    .with_user_name(format!("user{i}@example.org"))
+                    .with_password(format!("pw-{i}")),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "menu")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(dump) = std::env::var_os("KEEDEX_DESKTOP_MENU_DUMP") {
+        command.env("KEEDEX_DESKTOP_MENU_DUMP", dump);
+    }
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+}

@@ -97,6 +97,8 @@ impl App {
     /// The person did something in the window (a key, the mouse). Called for every mouse move, so
     /// it does as little as it can, and does nothing if the clock is in use at this very moment.
     pub fn activity(&self) {
+        #[cfg(feature = "selftest")]
+        self.activity_count.set(self.activity_count.get() + 1);
         self.person_back.set(true);
         if let Ok(mut auto) = self.auto.try_borrow_mut() {
             auto.activity(clock());

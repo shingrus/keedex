@@ -803,19 +803,19 @@ impl Runner {
                 .is_some(),
         );
         self.type_text("typed-user");
+        let found = self
+            .tab_until(|d| d.password.contains(Self::PROBE))
+            .is_some();
+        self.chord("a");
+        // (On macOS Select All comes from the menu bar, which acts a turn later.)
+        self.settle().await;
+        self.type_text("typed-secret-2");
         self.check(
             "Tab reaches the password; select all and typing replaces the generated one",
-            {
-                let found = self
-                    .tab_until(|d| d.password.contains(Self::PROBE))
-                    .is_some();
-                self.chord("a");
-                self.type_text("typed-secret-2");
-                found
-                    && self.form().password == "typed-secret-2"
-                    && self.form().password_loaded
-                    && self.form().strength_level > 0
-            },
+            found
+                && self.form().password == "typed-secret-2"
+                && self.form().password_loaded
+                && self.form().strength_level > 0,
         );
         ui.invoke_form_otp_action(1);
         self.settle().await;

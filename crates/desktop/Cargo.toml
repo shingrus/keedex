@@ -22,9 +22,10 @@ skia = ["slint/renderer-skia"]
 software = ["slint/renderer-software"]
 # The hidden, scripted self-test of the real window: the `KEEDEX_PASSWORD` and `KEEDEX_DESKTOP_*`
 # environment variables, the settings-folder override, the snapshots. Off by default: a normal
-# build has none of it (see `src/selftest.rs`). On macOS it also switches on the AppKit class that
-# the synthetic Caps Lock key event of `keyboard::post_for_test` names (`NSGraphicsContext`).
-selftest = ["objc2-app-kit/NSGraphicsContext"]
+# build has none of it (see `src/selftest.rs`). On macOS it also switches on the AppKit classes that
+# the synthetic Caps Lock key event of `keyboard::post_for_test` names (`NSGraphicsContext`) and that
+# the menu scenario reads the native menu bar with (`NSMenu`, `NSMenuItem`).
+selftest = ["objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSMenu", "objc2-app-kit/NSMenuItem"]
 # macOS release packaging: a Skia that cannot come from the verified archive stops the build
 # (see `skia-bindings` below and `scripts/package-macos.sh`). A no-op on other systems.
 pinned-skia = ["dep:skia-bindings"]
@@ -59,7 +60,7 @@ skia-bindings = { version = "=0.157.0", optional = true, default-features = fals
 # and Slint; only the parts of them that this uses are switched on.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSApplication", "NSEvent"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSApplication", "NSEvent", "NSWindow", "NSResponder", "NSView"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSObject", "NSProcessInfo"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession"] }
