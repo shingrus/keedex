@@ -156,6 +156,31 @@ impl MergeNotice {
         ))
     }
 
+    /// The line that the unlock screen says after an automatic lock whose save merged a file that
+    /// another program changed: only when entries were changed in both places (the person is
+    /// told what was decided for them, which they would otherwise never know). No title, no field.
+    pub fn lock_note(&self) -> Option<String> {
+        let n = self.conflicts();
+        if n == 0 {
+            return None;
+        }
+        let subject = if n == 1 {
+            "1 entry was".to_owned()
+        } else {
+            format!("{n} entries were")
+        };
+        let history = match (self.no_history, n) {
+            (true, 1) => "the other was not kept, because this database keeps no history",
+            (true, _) => "the others were not kept, because this database keeps no history",
+            (false, 1) => "the other is in its history",
+            (false, _) => "the other is in each entry’s history",
+        };
+        Some(format!(
+            "Changes from another program were merged before locking; {subject} changed in both \
+             places. The newer version was kept; {history}."
+        ))
+    }
+
     /// The text of the notice banner (conflicts, and times that were not believed), if there is
     /// one.
     pub fn banner(&self) -> Option<String> {
@@ -272,6 +297,36 @@ mod tests {
         assert_eq!(
             n.banner().as_deref(),
             Some("Some changes in the file are dated in the future and were not trusted.")
+        );
+    }
+
+    #[test]
+    fn the_lock_note_counts_conflicts_and_names_nothing() {
+        assert_eq!(with_conflicts(0).lock_note(), None);
+        let mut only_times = with_conflicts(0);
+        only_times.implausible_times = 1;
+        assert_eq!(only_times.lock_note(), None);
+        assert_eq!(
+            with_conflicts(1).lock_note().as_deref(),
+            Some(
+                "Changes from another program were merged before locking; 1 entry was changed \
+                 in both places. The newer version was kept; the other is in its history."
+            )
+        );
+        let mut two = with_conflicts(2);
+        assert_eq!(
+            two.lock_note().as_deref(),
+            Some(
+                "Changes from another program were merged before locking; 2 entries were \
+                 changed in both places. The newer version was kept; the other is in each \
+                 entry’s history."
+            )
+        );
+        two.no_history = true;
+        assert!(
+            two.lock_note()
+                .unwrap()
+                .ends_with("the others were not kept, because this database keeps no history.")
         );
     }
 

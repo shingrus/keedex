@@ -131,6 +131,8 @@ export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
     in property <string> where-line;
+    /// "Locked after 5 minutes without activity": why the database was locked by itself.
+    in property <string> lock-note;
     in property <string> key-file-name;
     in property <bool> busy;
     in property <string> error;
@@ -140,6 +142,8 @@ export component UnlockView inherits Rectangle {
     in property <[RecentItem]> recents;
     /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
+    /// Changed by the owner to put the focus back in the password field, as it is (not selected).
+    in property <int> refocus-ticket;
     /// Changed by the owner when the screen is for another database now: the typed text goes, and
     /// the field is hidden again.
     in property <int> reset-ticket;
@@ -168,6 +172,10 @@ export component UnlockView inherits Rectangle {
     changed reset-ticket => {
         pw.text = "";
         root.reveal = false;
+    }
+
+    changed refocus-ticket => {
+        pw.focus();
     }
 
     changed focus-ticket => {
@@ -244,8 +252,27 @@ export component UnlockView inherits Rectangle {
             }
         }
 
-        Rectangle {
+        // Why the database locked by itself, when it did: a quiet line, and under it (rarely) what
+        // was kept or dropped.
+        if root.lock-note != "": HorizontalLayout {
+            min-height: Math.max(30px, note-text.preferred-height + 12px);
+            preferred-height: Math.max(30px, note-text.preferred-height + 12px);
+            spacing: 8px;
+            note-text := Label {
+                text: root.lock-note;
+                color: Theme.text-2;
+                font-size: Theme.text-secondary;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                accessible-role: text;
+            }
+        }
+        if root.lock-note == "": Rectangle {
             height: 18px;
+        }
+        if root.lock-note != "": Rectangle {
+            height: 6px;
         }
 
         pw := Field {

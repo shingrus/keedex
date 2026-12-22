@@ -24,12 +24,17 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
+mod autolocking;
+mod closes;
 mod editing;
+mod preferences;
 
+use crate::autolock::{AutoLock, Reason};
 use crate::clipboard;
 use crate::panel::{Panel, REVEAL_FOR};
 use crate::present;
 use crate::recent::{self, Recent, Recents};
+use crate::settings::Settings;
 use crate::window_mode::{self, Mode};
 use crate::worker::{
     self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Intent,
@@ -65,6 +70,21 @@ const FULLSCREEN_POLLS: u32 = 50;
 /// How often the file on disk is looked at while a database is open.
 const FILE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
+/// Why a lock for a sleep was sent behind commands that were queued already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedWhy {
+    /// An unlock (or a create) was on its way.
+    Opening,
+    /// A lock or quit by hand was on its way.
+    BehindClose,
+    /// The form's own Save was on its way.
+    AfterSave,
+    /// The plan for the sleep sent no lock and none was on its way (nothing open in the window,
+    /// a lock that was blocked and is over, ...): the rule that a sleep is never answered without
+    /// a lock having gone to the worker sends one all the same.
+    Backstop,
+}
+
 /// What a shell test can watch for: one value per event the UI has applied. Only a build with the
 /// `selftest` feature has an observer to receive them.
 #[derive(Debug, Clone)]
@@ -94,6 +114,11 @@ pub enum Observed {
     FormClosed,
     EntrySaved,
     EntryRejected,
+    /// The form was given back to the person after a refused Save (or kept busy, because a lock
+    /// or quit is on its way).
+    FormBusy {
+        busy: bool,
+    },
     Mutated,
     /// The file that another program changed was merged into the vault.
     Merged,
@@ -112,6 +137,51 @@ pub enum Observed {
     Asked,
     /// A lock or quit could not save first.
     CloseBlocked,
+    /// The same, with an automatic lock behind it: no question was put up, the lock behind
+    /// answers.
+    CloseBlockedHeld,
+    // ---- the automatic lock
+    /// The worker took the form that went with the automatic lock: applied as it was, or kept as
+    /// a draft entry.
+    AutoLockFormTaken {
+        draft: bool,
+    },
+    /// The notice that the computer is going to sleep was answered. `waited`: a lock was on its
+    /// way and the answer waited for it; `outcome`: how the last lock ended, if none is still
+    /// pending (a vault that was dropped is `Dropped`).
+    SleepNoticeAnswered {
+        waited: bool,
+        outcome: Option<crate::worker::LockOutcome>,
+    },
+    /// A close could not be sent: the worker thread has ended.
+    WorkerStopped,
+    /// The notice was not handled by the window (its state was in use, or the window's part of
+    /// it panicked): the lock went to the worker straight. `panicked`: it was the second.
+    NoticeWithoutWindow {
+        panicked: bool,
+    },
+    /// A lock was sent to the worker at once for a sleep, behind what was queued before.
+    LockQueued {
+        why: QueuedWhy,
+    },
+    /// The form that went with the automatic lock could not be kept, not even as a draft; the
+    /// lock went on.
+    AutoLockFormLost,
+    /// A quit that was asked for while an automatic lock was on its way was carried out, the
+    /// lock being done.
+    QuitCarriedOut,
+    /// After an unlock: the draft that the automatic lock made was found, chosen, and told.
+    DraftAnnounced,
+    /// The automatic lock was due and could not drop the vault (not even a copy of what is
+    /// unsaved could be kept).
+    AutoLockBlocked,
+    // ---- the settings
+    SettingsOpened,
+    SettingsClosed,
+    /// A choice was written to the settings file.
+    SettingsSaved,
+    /// A choice could not be written (it stays for this run).
+    SettingsNotSaved,
 }
 
 type Observer = Box<dyn FnMut(Observed)>;
@@ -136,7 +206,12 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::Unlocked(_) | Event::UnlockFailed { .. } => true,
         Event::ClipboardCleared(_) | Event::Locked => true,
         // A save and the closing of the vault matter on any screen where a vault is open.
-        Event::Save(_) | Event::Closed(_) | Event::CloseBlocked { .. } => {
+        Event::Save(_)
+        | Event::AutoLockCopy { .. }
+        | Event::AutoLockForm(..)
+        | Event::AutoLockFormLost(_)
+        | Event::Closed(_)
+        | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
         }
         Event::FormOpened { .. }
@@ -146,9 +221,10 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Mutated { .. }
         | Event::Merged { .. }
         | Event::FormChecked { .. }
+        | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
-        | Event::CopySaved(_)
+        | Event::CopySaved { .. }
         | Event::EditFailed(_)
         | Event::ActionDone
         | Event::FormFailed { .. }
@@ -161,6 +237,59 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::CopyFailed(_)
         | Event::FileState(_) => matches!(phase, Phase::Open),
     }
+}
+
+/// What the system's notices (sleep, screen lock, ...) call. They arrive on the main thread,
+/// where the app is: it acts at once (a sleep is not answered before the vault is gone, see
+/// `App::system_notice`). On another thread the notice is handed to the event loop.
+///
+/// This is called from the system's own callback, so nothing may unwind out of it, and it may
+/// come while the app is in the middle of a callback of its own (a nested run of the event
+/// loop). If the app's state is in use at that moment, or anything in the way panics, the window
+/// is not touched at all: the lock goes to the worker straight (that needs no window state), the
+/// sleep waits for it, and the window is told afterwards, from the event loop.
+pub fn system_notice(reason: crate::autolock::Reason) {
+    let app = current();
+    let since = app
+        .as_ref()
+        .map(|app| app.worker.lock_signal().asked_total());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &app {
+        Some(app) if app.state_is_free() => app.system_notice(reason),
+        Some(app) => app.notice_without_window(reason, None, false),
+        None => {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = current() {
+                    app.system_event(reason);
+                }
+            });
+        }
+    }));
+    if outcome.is_err()
+        && let Some(app) = &app
+    {
+        // Something in the window's part of it panicked (the lock may have been sent already:
+        // the signal says so).
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.notice_without_window(reason, since, true)
+        }));
+    }
+}
+
+/// A draft that an automatic lock made, and the database it was made in.
+#[derive(Debug, Clone)]
+struct PendingDraft {
+    path: Option<PathBuf>,
+    draft: crate::worker::Draft,
+}
+
+/// A copy that an automatic lock kept of what could not be saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoKept {
+    name: String,
+    /// Beside the database (and not in the app's own folder).
+    beside: bool,
+    /// What was kept is only what a merge left that the file lacks (the person changed nothing).
+    owed_only: bool,
 }
 
 /// What a sidebar row selects.
@@ -237,6 +366,29 @@ pub struct App {
     toast_timer: Timer,
     code_timer: Timer,
     file_timer: Timer,
+    /// When the database locks by itself, and the timer that asks (see `autolocking`).
+    auto: RefCell<AutoLock>,
+    auto_timer: Timer,
+    /// The closes that were asked of the worker and are not answered yet, and what their
+    /// answers said (see `closes`).
+    closes: RefCell<closes::Closes>,
+    /// The draft that the last automatic lock made, for the person to be told after an unlock.
+    /// An entry id and a reason: nothing of the vault.
+    pending_draft: RefCell<Vec<PendingDraft>>,
+    /// The secrets were taken off the screen while a save is waited for (once).
+    auto_masked: Cell<bool>,
+    #[cfg(feature = "selftest")]
+    keep_window_on_quit: Cell<bool>,
+    /// The window's part of the next system notice panics (the self-test of `catch_unwind`).
+    #[cfg(feature = "selftest")]
+    panic_in_notice: Cell<bool>,
+    /// A sleep or screen lock that came while an unlock was running: applied once it is open.
+    opening_system: Cell<Option<Reason>>,
+    /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
+    /// writes the file, and whether a choice was made before the file was read.
+    settings_choices: RefCell<Vec<Option<Duration>>>,
+    settings_writer: RefCell<Option<preferences::SettingsWriter>>,
+    settings_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -313,6 +465,19 @@ impl App {
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             file_timer: Timer::default(),
+            auto: RefCell::new(AutoLock::new(Settings::default().idle)),
+            auto_timer: Timer::default(),
+            pending_draft: RefCell::new(Vec::new()),
+            closes: RefCell::default(),
+            auto_masked: Cell::new(false),
+            #[cfg(feature = "selftest")]
+            keep_window_on_quit: Cell::new(false),
+            #[cfg(feature = "selftest")]
+            panic_in_notice: Cell::new(false),
+            opening_system: Cell::new(None),
+            settings_choices: RefCell::new(Vec::new()),
+            settings_writer: RefCell::new(None),
+            settings_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -372,6 +537,22 @@ impl App {
             let app = app.clone();
             move || app.lock()
         });
+        ui.on_open_settings({
+            let app = app.clone();
+            move || app.open_settings()
+        });
+        ui.on_close_settings({
+            let app = app.clone();
+            move || app.close_settings()
+        });
+        ui.on_choose_idle({
+            let app = app.clone();
+            move |index| app.choose_idle(index)
+        });
+        ui.on_activity({
+            let app = app.clone();
+            move || app.activity()
+        });
         ui.on_side_clicked({
             let app = app.clone();
             move |index| app.side_clicked(index)
@@ -419,6 +600,7 @@ impl App {
             app.show_unlock(path);
         }
         app.load_recents();
+        app.load_settings();
         app
     }
 
@@ -587,6 +769,25 @@ impl App {
         &self.rows
     }
 
+    /// Hand the window an answer of the worker, as if it had come (the self-test: drafts that
+    /// two locks made before either was told).
+    #[cfg(feature = "selftest")]
+    pub fn test_apply(&self, event: Event) {
+        self.apply(event);
+    }
+
+    /// How many drafts that a lock made are waiting to be told.
+    #[cfg(feature = "selftest")]
+    pub fn test_pending_drafts(&self) -> usize {
+        self.pending_draft.borrow().len()
+    }
+
+    /// Ask the worker about the drafts that wait to be told (as an unlock does).
+    #[cfg(feature = "selftest")]
+    pub fn test_announce_drafts(&self) {
+        self.announce_pending_draft();
+    }
+
     /// Wait for the worker to finish what it does at the end: clear the clipboard if it is still
     /// ours, drop the vault. Called when the window is closed or the app quits.
     pub fn quit(&self) -> bool {
@@ -711,6 +912,8 @@ impl App {
         // lock) keeps the screen as it is.
         if self.path.borrow().as_ref() != Some(&path) {
             ui.set_reset_password_ticket(ui.get_reset_password_ticket().wrapping_add(1));
+            // The line about the last lock is about the database that was locked.
+            ui.set_lock_note(SharedString::new());
         }
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
@@ -892,6 +1095,8 @@ impl App {
 
     fn cancel_opening(&self) {
         let phase = std::mem::replace(&mut *self.phase.borrow_mut(), Phase::Closed);
+        self.opening_system.set(None);
+        self.closes.borrow_mut().end_session();
         if let Phase::Opening { cancel, .. } = phase {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -1042,6 +1247,8 @@ impl App {
         self.code_timer.stop();
         self.file_timer.stop();
         self.toast_timer.stop();
+        self.auto_closed();
+        self.close_settings_quietly(ui);
         self.reset_editing(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
@@ -1326,6 +1533,8 @@ impl App {
                     return;
                 }
                 *self.phase.borrow_mut() = Phase::Closed;
+                self.opening_system.set(None);
+                self.closes.borrow_mut().end_session();
                 ui.set_busy(false);
                 if failure.wrong_credentials {
                     ui.set_error("Wrong password or key file. Try again.".into());
@@ -1438,13 +1647,27 @@ impl App {
         ui.set_file_name(unlocked.file_name.as_str().into());
         ui.set_busy(false);
         ui.set_error(SharedString::new());
+        ui.set_lock_note(SharedString::new());
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
+        self.auto_opened();
         self.set_recovered(unlocked.recovered);
+        // The draft that an automatic lock made, if there is one for this database.
+        self.announce_pending_draft();
         self.start_file_timer();
         self.observe(Observed::Unlocked {
             open_time: unlocked.open_time,
         });
+        // A sleep or a screen lock that came while this was being unlocked: lock at once.
+        if let Some(reason) = self.opening_system.take() {
+            if self.closes.borrow().auto_reason().is_some() {
+                // The worker was asked to lock when the sleep came, and does it right after the
+                // unlock: the window only follows.
+                self.auto_lock_sent_already(ui, reason);
+            } else {
+                self.system_event(reason);
+            }
+        }
     }
 
     /// Look at the file on disk every few seconds while the database is open.
@@ -2145,7 +2368,10 @@ mod tests {
                 Event::CopyFailed("Cannot copy".into()),
                 Event::FileState(FileState::Changed),
                 Event::Notice("Cannot merge".into()),
-                Event::CopySaved(Err("no".into())),
+                Event::CopySaved {
+                    then: None,
+                    result: Err("no".into()),
+                },
                 Event::DiskKeyChanged,
                 Event::FormChecked {
                     serial: 1,

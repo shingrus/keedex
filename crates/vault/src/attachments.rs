@@ -45,6 +45,13 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether the vault would accept `name` for an attachment (see [`check_name`]): a caller that
+/// must keep an attachment whose name came from elsewhere (another program wrote it) gives it a
+/// name for which this holds.
+pub fn is_usable_attachment_name(name: &str) -> bool {
+    check_name(name).is_ok()
+}
+
 /// Point the attachment `name` of `target` at a pool item that holds `data`, sharing one the pool
 /// has and storing the data when it has none. A name the entry has is replaced (and keeps its
 /// place in the list); a new name goes to the end.
@@ -299,6 +306,16 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_usable_attachment_name_is_one_the_vault_accepts() {
+        for good in ["a.txt", "report 2.pdf", ".hidden", "..."] {
+            assert!(super::is_usable_attachment_name(good), "{good:?}");
+        }
+        for bad in ["", "  ", ".", "..", "a/b", "a\\b", "x\u{1}y", "x\u{FFFE}"] {
+            assert!(!super::is_usable_attachment_name(bad), "{bad:?}");
+        }
+    }
+
     use kdbx::db::Value;
 
     use super::*;

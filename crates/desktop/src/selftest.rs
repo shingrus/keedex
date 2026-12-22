@@ -30,8 +30,10 @@ use slint::platform::{Key, WindowEvent};
 use slint::{ComponentHandle, Model, Timer};
 use zeroize::Zeroizing;
 
+mod autolock;
 mod edit;
 mod minsize;
+mod settings;
 
 use crate::app::{App, Observed};
 use crate::window_mode;
@@ -71,6 +73,8 @@ impl Plan {
                     | "wrong-then-right"
                     | "kdf"
                     | "edit"
+                    | "autolock"
+                    | "settings"
                     | "minsize"
             )
             .then(|| mode.clone()),
@@ -208,6 +212,7 @@ struct Runner {
 }
 
 pub fn start(ui: &MainWindow, app: &Rc<App>, plan: Plan, started: Instant) -> Outcome {
+    crate::system_events::stay_awake_for_selftest();
     let runner = Rc::new(Runner {
         ui: ui.as_weak(),
         app: app.clone(),
@@ -320,10 +325,19 @@ impl Runner {
         }
     }
 
+    /// [`Self::observed`] for something that must happen: `limit` and, on a busy machine, more.
+    async fn observed_must<T>(
+        &self,
+        limit: Duration,
+        pick: impl Fn(&Observed) -> Option<T>,
+    ) -> Option<T> {
+        self.observed(limit + slack(), pick).await
+    }
+
     /// Wait for the list to be rebuilt, and for every further rebuild that typing queued up.
     async fn lists(&self) {
         let first = self
-            .observed(Duration::from_secs(10), |o| {
+            .observed_must(Duration::from_secs(10), |o| {
                 matches!(o, Observed::Listed { .. }).then_some(())
             })
             .await;
@@ -437,6 +451,9 @@ impl Runner {
     }
 
     async fn run(self: &Rc<Self>) {
+        if let Some(note) = crowd() {
+            eprintln!("selftest: note: {note}");
+        }
         if !self.window_draws().await {
             self.print_summary();
             let _ = slint::quit_event_loop();
@@ -481,6 +498,12 @@ impl Runner {
             for f in failures.iter() {
                 eprintln!("selftest:   - {f}");
             }
+            if let Some(note) = crowd() {
+                eprintln!(
+                    "selftest: note: {note}; a failed check above may be this and not the app \
+                     (the clipboard, the display and the clock are shared)"
+                );
+            }
         }
     }
 
@@ -497,6 +520,14 @@ impl Runner {
         );
         if scenario == "edit" {
             self.edit_scenario().await;
+            return;
+        }
+        if scenario == "settings" {
+            self.settings_scenario().await;
+            return;
+        }
+        if scenario == "autolock" {
+            self.autolock_scenario().await;
             return;
         }
         if scenario == "minsize" {
@@ -614,6 +645,8 @@ impl Runner {
                     })
                     .await;
                 self.check("unlocks", opened.is_some());
+                // The list comes after the unlock: a key pressed before it is in selects nothing.
+                self.lists().await;
                 self.settle().await;
                 self.down().await;
                 self.press(Key::Return);
@@ -649,7 +682,9 @@ impl Runner {
                     })
                     .await;
                 self.check("a password is on the clipboard", copied.is_some());
-                eprintln!("selftest: COPIED");
+                if copied.is_some() {
+                    eprintln!("selftest: COPIED");
+                }
                 sleep(Duration::from_secs(45)).await;
                 self.print_summary();
                 let _ = slint::quit_event_loop();
@@ -1854,6 +1889,64 @@ impl Runner {
         );
         self.app.reopen_command_line();
         self.settle().await;
+    }
+}
+
+/// More time to wait for something that must happen, when the machine is busy (see [`crowd`]).
+/// The waits for an event are upper bounds that end when it comes, so this slows nothing down on a
+/// quiet machine and changes no check: a check on how long something took is made on the time
+/// it took.
+fn slack() -> Duration {
+    static SLACK: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *SLACK.get_or_init(|| {
+        if crowd().is_some() {
+            Duration::from_secs(30)
+        } else {
+            Duration::ZERO
+        }
+    })
+}
+
+/// What else on this machine can disturb a window self-test, which shares the one clipboard, the
+/// display and the processors with everything else: a busy machine (the waits are timed) and
+/// other windows of this program (they copy passwords too). `None` when nothing is seen.
+fn crowd() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let mut parts = Vec::new();
+        let mut load = [0f64; 3];
+        // SAFETY: fills the three numbers it is given.
+        let got = unsafe { libc::getloadavg(load.as_mut_ptr(), 3) };
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        if got >= 1 && load[0] > cores as f64 {
+            parts.push(format!(
+                "the machine is busy: load average {:.1} on {cores} cores",
+                load[0]
+            ));
+        }
+        let own = std::process::id().to_string();
+        let others: Vec<String> = std::process::Command::new("pgrep")
+            .args(["-x", "keedex-desktop"])
+            .output()
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_whitespace()
+                    .filter(|pid| *pid != own)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !others.is_empty() {
+            parts.push(format!(
+                "another keedex-desktop is running (pid {})",
+                others.join(", ")
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+    #[cfg(not(unix))]
+    {
+        None
     }
 }
 

@@ -4,6 +4,7 @@
 //! `keepass` or `kdbx::db` type appears in the public API.
 
 mod attachments;
+pub use attachments::is_usable_attachment_name;
 mod edit;
 mod error;
 pub mod generator;
@@ -24,7 +25,9 @@ mod text;
 pub mod totp;
 mod vault;
 
-pub use edit::{Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange};
+pub use edit::{
+    Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_usable_field_name,
+};
 pub use error::{Error, MoveError, NameKind, NameLocation, Result};
 pub use generator::{
     GeneratorError, MAX_LENGTH as MAX_PASSWORD_LENGTH, PasswordPolicy, Strength, StrengthEstimate,
@@ -44,7 +47,7 @@ pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of
 pub use reveal::FieldRef;
 pub use save::{CredentialsSummary, PreparedSave, SaveOptions, SaveOutcome};
 pub use secret::{Secret, SecretBytes};
-pub use text::TextInput;
+pub use text::{TextInput, strip_unstorable};
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,
 };

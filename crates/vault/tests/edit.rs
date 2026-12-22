@@ -869,6 +869,101 @@ fn setting_a_totp_replaces_the_legacy_fields_and_clearing_removes_them() {
     assert!(!vault.entry(two).unwrap().summary.has_totp);
 }
 
+/// An entry with the fields of one one-time password setting, as another client wrote them.
+fn entry_with_otp_fields(fields: &[(&str, &str)]) -> (Vault, EntryId) {
+    let mut db = kdbx::new_database("Setting");
+    let id = {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_unprotected("Title", "with a code");
+        for (name, value) in fields {
+            entry.set_protected(*name, *value);
+        }
+        EntryId::from_uuid(entry.id().uuid())
+    };
+    let vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
+    (vault, id)
+}
+
+#[test]
+fn the_setting_of_a_code_is_a_value_that_makes_an_entry_with_the_same_codes() {
+    const SEED: &str = "JBSWY3DPEHPK3PXP";
+    let settings: &[(&str, &[(&str, &str)])] = &[
+        (
+            "native KeePass 2 fields, all four settings",
+            &[
+                ("TimeOtp-Secret-Base32", SEED),
+                ("TimeOtp-Length", "8"),
+                ("TimeOtp-Period", "60"),
+                ("TimeOtp-Algorithm", "HMAC-SHA-256"),
+            ],
+        ),
+        (
+            "a hex key and the defaults",
+            &[("TimeOtp-Secret-Hex", "48656c6c6f")],
+        ),
+        ("a plain-text key", &[("TimeOtp-Secret", "plain key")]),
+        (
+            "the legacy pair, with digits",
+            &[("TOTP Seed", SEED), ("TOTP Settings", "30;8")],
+        ),
+        (
+            "the legacy pair, Steam",
+            &[("TOTP Seed", SEED), ("TOTP Settings", "30;S")],
+        ),
+        (
+            "the otp field, a URI",
+            &[(
+                "otp",
+                "otpauth://totp/A:b?secret=JBSWY3DPEHPK3PXP&digits=7&algorithm=SHA512&period=45",
+            )],
+        ),
+        ("the otp field, a bare key", &[("otp", SEED)]),
+    ];
+    for (what, fields) in settings {
+        let (vault, id) = entry_with_otp_fields(fields);
+        let setting = vault.totp_setting(id).unwrap().expect(what);
+        // A new entry made from it has the same codes at every time.
+        let mut other = fresh();
+        let copy = other
+            .add_entry(
+                root(&other),
+                NewEntry::new("copy").with_totp(setting.clone()),
+            )
+            .unwrap();
+        for at in [59, 1_111_111_109, 1_700_000_000] {
+            let want = vault.totp_at(id, at).unwrap().unwrap();
+            let got = other.totp_at(copy, at).unwrap().unwrap();
+            assert_eq!(
+                (want.code(), want.digits(), want.period()),
+                (got.code(), got.digits(), got.period()),
+                "{what} at {at}"
+            );
+        }
+        // The `otp` field is returned as it is stored, the other settings as a URI.
+        let stored = fields.iter().any(|(name, _)| *name == "otp");
+        assert_eq!(
+            setting.expose().starts_with("otpauth://totp/Keedex?"),
+            !stored,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn the_setting_of_a_code_is_none_without_one_and_an_error_for_one_that_cannot_be_used() {
+    let mut vault = fresh();
+    let id = add(&mut vault, "none");
+    assert!(vault.totp_setting(id).unwrap().is_none());
+    let (vault, id) = entry_with_otp_fields(&[("TimeOtp-Secret-Base32", "not base32!")]);
+    assert!(matches!(vault.totp_setting(id), Err(Error::Totp(_))));
+    let missing = EntryId::from_uuid(uuid::Uuid::from_bytes([9; 16]));
+    assert!(matches!(
+        vault.totp_setting(missing),
+        Err(Error::EntryNotFound(_))
+    ));
+}
+
 #[test]
 fn the_icon_can_be_changed() {
     let mut vault = fresh();

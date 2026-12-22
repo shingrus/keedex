@@ -146,3 +146,226 @@ export component ConfirmDialog inherits Rectangle {
         cancel.focus();
     }
 }
+
+/// A group of settings under a quiet caption. Put rows in it; more sections go beside it.
+export component SettingsSection inherits Rectangle {
+    in property <string> title;
+    min-height: group.min-height;
+    preferred-height: group.preferred-height;
+    vertical-stretch: 0;
+    group := VerticalLayout {
+        spacing: 4px;
+        Label {
+            text: root.title;
+            color: Theme.text-2;
+            font-size: Theme.text-small;
+            font-weight: 500;
+        }
+
+        @children
+    }
+}
+
+/// One setting in a section: its name, the choices (one is chosen), and optionally a quiet line
+/// below. The group is one stop of the Tab order; Up and Down (or Left and Right) choose the
+/// neighbour, Home and End the first and the last, a click chooses the one it is on.
+export component SettingsChoice inherits Rectangle {
+    in property <string> title;
+    in property <[string]> labels;
+    in property <int> selected;
+    in property <string> hint;
+    /// A choice was made (its position in `labels`).
+    callback choose(index: int);
+    out property <bool> has-focus: scope.has-focus;
+    min-height: group.min-height;
+    preferred-height: group.preferred-height;
+    vertical-stretch: 0;
+    accessible-role: groupbox;
+    accessible-label: root.title;
+
+    forward-focus: scope;
+
+    function step(by: int) {
+        if (root.labels.length > 0) {
+            root.choose(Math.max(0, Math.min(root.labels.length - 1, root.selected + by)));
+        }
+    }
+
+    group := VerticalLayout {
+        spacing: 2px;
+        Label {
+            text: root.title;
+            color: Theme.text;
+            font-size: Theme.text-normal;
+            font-weight: 500;
+        }
+
+        for label[i] in root.labels: Rectangle {
+            height: 32px;
+            border-radius: Theme.radius-small;
+            border-width: scope.has-focus && i == root.selected ? 2px : 0px;
+            border-color: Theme.accent;
+            background: touch.has-hover ? Theme.hover : transparent;
+            accessible-role: radio-button;
+            accessible-label: label;
+            accessible-checked: i == root.selected;
+            accessible-action-default => {
+                root.choose(i);
+            }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 8px;
+                    border-width: 1.5px;
+                    border-color: i == root.selected ? Theme.accent : Theme.line-strong;
+                    Rectangle {
+                        width: 8px;
+                        height: 8px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: Theme.accent;
+                        visible: i == root.selected;
+                    }
+                }
+
+                Label {
+                    text: label;
+                    color: Theme.text;
+                    font-size: Theme.text-normal;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => {
+                    scope.focus();
+                    root.choose(i);
+                }
+            }
+        }
+        if root.hint != "": Label {
+            text: root.hint;
+            color: Theme.text-3;
+            font-size: Theme.text-small;
+            wrap: word-wrap;
+        }
+    }
+
+    scope := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.UpArrow || event.text == Key.LeftArrow) {
+                root.step(-1);
+                return accept;
+            }
+            if (event.text == Key.DownArrow || event.text == Key.RightArrow) {
+                root.step(1);
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.step(-1000);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.step(1000);
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+/// The settings, over everything else: a card with sections, and "Done". Esc closes it. The
+/// window under it does not get keys or the mouse while it is up. Sections are added to the card
+/// as `SettingsSection`s with `SettingsChoice`s (or other rows) in them.
+export component SettingsDialog inherits Rectangle {
+    /// The labels of the "lock after inactivity" choices, and the one that is chosen now.
+    in property <[string]> idle-labels;
+    in property <int> idle-selected;
+    callback choose-idle(index: int);
+    callback close;
+
+    background: #00000066;
+    accessible-role: groupbox;
+    accessible-label: "Settings";
+
+    /// The focus goes to the first choice when the dialog appears.
+    public function focus-first() {
+        idle.focus();
+    }
+
+    scope := FocusScope {
+        // Tab stays inside the card: from "Done" on to the first choice, and back.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Tab && done.has-focus) {
+                idle.focus();
+                return accept;
+            }
+            if (event.text == Key.Backtab && idle.has-focus) {
+                done.focus();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { }
+
+        Rectangle {
+            width: min(420px, parent.width - 48px);
+            height: card.preferred-height + 40px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-large;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.line-strong;
+            TouchArea { }
+
+            card := VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                Label {
+                    text: "Settings";
+                    color: Theme.text;
+                    font-size: Theme.text-title;
+                    font-weight: 500;
+                }
+
+                SettingsSection {
+                    title: "Security";
+                    idle := SettingsChoice {
+                        title: "Lock after inactivity";
+                        labels: root.idle-labels;
+                        selected: root.idle-selected;
+                        hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
+                        choose(index) => {
+                            root.choose-idle(index);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    done := Btn {
+                        text: "Done";
+                        primary: true;
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
