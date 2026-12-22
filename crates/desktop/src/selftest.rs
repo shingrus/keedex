@@ -844,20 +844,32 @@ impl Runner {
             self.window_is(compact).await,
         );
 
-        // The menu under "Open another database": Create a database is its last row, reached with
-        // End and chosen with Return.
-        let probe = ui.global::<SelectProbe>();
-        let opened = self.open_databases_menu().await;
+        // Nothing known but the actions: the list is its two rows alone, with no line.
+        {
+            let probe = ui.global::<SelectProbe>();
+            self.check(
+                &format!(
+                    "with no database to switch to the list is the two actions alone, with no line (height {})",
+                    probe.get_box_height()
+                ),
+                ui.get_recents().row_count() == 0
+                    && (probe.get_box_height() - (2.0 * 30.0 + 8.0)).abs() < 0.5
+                    && probe.get_list_height() == 0.0,
+            );
+        }
+        // The list of databases under the key file is in view with no click; Create a database is
+        // its last row, reached with Tab and End and chosen with Return.
+        let reached = self.focus_databases().await;
         self.check(
-            "Tab reaches the databases link and Space opens its menu",
-            opened,
+            "Tab reaches the list of databases, which was in view already",
+            reached,
         );
         self.press(Key::End);
         self.press(Key::Return);
         self.settle().await;
         self.check(
-            "Create a database, the menu's last row, opens the create screen and closes the menu",
-            ui.get_screen() == Screen::Create && !probe.get_open(),
+            "Create a database, the list's last row, opens the create screen",
+            ui.get_screen() == Screen::Create,
         );
         self.check(
             "the create screen keeps the compact window",
@@ -1038,7 +1050,7 @@ impl Runner {
             !ui.get_where_line().is_empty(),
         );
         self.snap("04-unlock").await;
-        self.databases_menu().await;
+        self.databases_list().await;
         // The states of the unlock screen that need no worker: a long name, a key file, the
         // longest message with everything else shown, and the busy state held still.
         let (name, place) = (ui.get_file_name(), ui.get_where_line());
@@ -1058,6 +1070,10 @@ impl Runner {
         self.snap("04-unlock-note-1-line").await;
         self.app.test_show_lock_note(2);
         self.snap("04-unlock-note-3-lines-draft").await;
+        self.check(
+            "the list of databases fits in the window under the longest lock note",
+            self.databases_list_fits().await,
+        );
         self.app.test_show_lock_note(3);
         self.snap("04-unlock-note-copy-kept").await;
         self.app.test_show_lock_note(0);
@@ -1079,6 +1095,18 @@ impl Runner {
                 .into(),
         );
         self.snap("04-unlock-largest").await;
+        // The most the screen above the list can hold at once: the longest lock note, the error,
+        // the second button and the Caps Lock line.
+        self.app.test_show_lock_note(2);
+        ui.set_caps_lock(true);
+        self.settle().await;
+        self.check(
+            "the list of databases fits in the window under the longest note, the error and Caps Lock",
+            self.databases_list_fits().await,
+        );
+        self.snap("04-unlock-largest-caps").await;
+        ui.set_caps_lock(false);
+        self.app.test_show_lock_note(0);
         ui.set_kdf_prompt(false);
         ui.set_error(slint::SharedString::new());
         ui.set_key_file_name(slint::SharedString::new());
@@ -1823,40 +1851,53 @@ impl Runner {
         self.compact_window_checks().await;
     }
 
-    /// The databases menu of the unlock screen, opened and closed with the keys: it opens on the
-    /// database the screen is for, Down and Up move the highlight, Esc closes it and the link has
-    /// the keys again (Space opens it once more), a click outside closes it, and switching it off
-    /// (the screen is busy) closes it.
-    async fn databases_menu(&self) {
+    /// The list of databases of the unlock screen: it is in view when the screen comes up, with the
+    /// database the screen is for checked and highlighted; Tab brings the keys to it (the password
+    /// field keeps the focus until then), Down, Up, End and Home move the highlight, and when the
+    /// focus leaves it the highlight goes back to the current database; switching it off (the
+    /// screen is busy) leaves it unusable.
+    async fn databases_list(&self) {
         let ui = self.ui();
         let probe = ui.global::<SelectProbe>();
         let recents: Vec<_> = ui.get_recents().iter().collect();
         let rows = recents.len() as i32 + 2;
-        let current = recents.iter().position(|r| r.current).unwrap_or(0) as i32;
+        let current = recents
+            .iter()
+            .position(|r| r.current)
+            .map_or(-1, |i| i as i32);
+        let separator = if recents.is_empty() { 0.0 } else { 9.0 };
         self.check(
-            "the menu is closed when the screen comes up",
-            !probe.get_open(),
+            &format!(
+                "the list of databases is in view when the screen comes up, with all its {rows} rows and no click (height {})",
+                probe.get_list_height()
+            ),
+            (probe.get_box_height() - (rows as f32 * 30.0 + separator + 8.0)).abs() < 0.5
+                && (probe.get_list_height() - (rows - 2) as f32 * 30.0).abs() < 0.5,
         );
-        let opened = self.open_databases_menu().await;
         self.check(
-            "Tab reaches the databases link and Space opens its menu",
-            opened,
+            "the list's highlight is on the current database, which is checked",
+            probe.get_highlight() == current && (recents.is_empty() || current >= 0),
         );
         self.check(
-            "the menu opens on the database the screen is for",
-            probe.get_highlight() == current,
+            "the password field has the focus, not the list",
+            !probe.get_focused(),
         );
-        self.snap("04-unlock-menu-open").await;
+        self.check(
+            "the list of databases fits in the window",
+            self.databases_list_fits().await,
+        );
+        let reached = self.focus_databases().await;
+        self.check("Tab reaches the list of databases", reached);
         self.press(Key::DownArrow);
         self.settle().await;
         self.check(
-            "Down moves the highlight in the menu",
-            probe.get_open() && probe.get_highlight() == (current + 1).min(rows - 1),
+            "Down moves the highlight in the list",
+            probe.get_highlight() == (current + 1).min(rows - 1),
         );
         self.press(Key::End);
         self.settle().await;
         self.check(
-            "End goes to the last row of the menu (Create a database)",
+            "End goes to the last row of the list (Create a database)",
             probe.get_highlight() == rows - 1,
         );
         self.press(Key::UpArrow);
@@ -1865,38 +1906,118 @@ impl Runner {
             "Up goes to the row before it (Open another file…)",
             probe.get_highlight() == rows - 2,
         );
-        self.press(Key::Escape);
+        self.snap("04-unlock-databases-keys").await;
+        self.press(Key::Home);
         self.settle().await;
-        self.check("Esc closes the menu", !probe.get_open());
-        self.type_text(" ");
-        self.settle().await;
+        self.check("Home goes to the first row", probe.get_highlight() == 0);
+        self.focus_password().await;
         self.check(
-            "the link has the keys again after Esc: Space opens the menu once more",
-            probe.get_open() && probe.get_highlight() == current,
+            "when the focus leaves the list, its highlight goes back to the current database",
+            !probe.get_focused() && probe.get_highlight() == current,
         );
-        // A click outside, in the corner of the window.
+        // Busy: neither the keys nor a click do anything.
+        ui.set_busy(true);
+        self.settle().await;
+        let name = ui.get_file_name();
+        if let Some(other) = recents.iter().position(|r| !r.current) {
+            self.click_database_row(other as i32).await;
+            self.check(
+                "a busy screen takes no click on the list of databases",
+                ui.get_file_name() == name,
+            );
+        }
+        ui.set_busy(false);
+        self.focus_password().await;
+        // A click on the row of the database that is open changes nothing.
+        if current >= 0 {
+            self.click_database_row(current).await;
+            self.check(
+                "a click on the open database's row changes nothing",
+                ui.get_file_name() == name && ui.get_screen() == Screen::Unlock,
+            );
+        }
+    }
+
+    /// Whether the list of databases ends inside the window.
+    async fn databases_list_fits(&self) -> bool {
+        self.settle().await;
+        let ui = self.ui();
+        let probe = ui.global::<SelectProbe>();
+        probe.get_list_y() + probe.get_box_height() <= self.window_size().1 as f32
+    }
+
+    /// The number of the first database other than the current one whose row is whole in view in
+    /// the list of databases (a long list is scrolled).
+    fn visible_other_database(&self) -> Option<i32> {
+        let ui = self.ui();
+        let probe = ui.global::<SelectProbe>();
+        let shown_from = -probe.get_scroll();
+        (0..ui.get_recents().row_count() as i32).find(|&i| {
+            let top = i as f32 * 30.0;
+            !ui.get_recents()
+                .row_data(i as usize)
+                .is_some_and(|r| r.current)
+                && top >= shown_from - 0.5
+                && top + 30.0 <= shown_from + probe.get_list_height() + 0.5
+        })
+    }
+
+    /// A click, with the pointer, on a row of the list of databases (the rows' numbers are those of
+    /// `recents`, then "Open another file…" and "Create a database").
+    async fn click_database_row(&self, index: i32) {
+        let ui = self.ui();
+        let probe = ui.global::<SelectProbe>();
+        // The scrolling rows move with the scroll; the actions stay under the scrolling part and
+        // the line (9 points, with recents) after it.
+        let recents = ui.get_recents().row_count() as i32;
+        let y = if index < recents {
+            probe.get_list_y() + 4.0 + probe.get_scroll() + index as f32 * 30.0
+        } else {
+            let separator = if recents > 0 { 9.0 } else { 0.0 };
+            probe.get_list_y()
+                + 4.0
+                + probe.get_list_height()
+                + separator
+                + (index - recents) as f32 * 30.0
+        };
+        let position = slint::LogicalPosition::new(self.window_size().0 as f32 / 2.0, y + 15.0);
         let window = ui.window();
-        let corner = slint::LogicalPosition::new(4.0, 4.0);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
         window.dispatch_event(WindowEvent::PointerPressed {
-            position: corner,
+            position,
             button: slint::platform::PointerEventButton::Left,
         });
         window.dispatch_event(WindowEvent::PointerReleased {
-            position: corner,
+            position,
             button: slint::platform::PointerEventButton::Left,
         });
+        self.pointer_away().await;
+    }
+
+    /// A wheel or trackpad scroll over the list of databases (positive: up).
+    async fn wheel(&self, delta_y: f32) {
+        let ui = self.ui();
+        let probe = ui.global::<SelectProbe>();
+        let position = slint::LogicalPosition::new(
+            self.window_size().0 as f32 / 2.0,
+            probe.get_list_y() + 4.0 + 30.0,
+        );
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position,
+            delta_x: 0.0,
+            delta_y,
+        });
+        self.pointer_away().await;
+    }
+
+    /// The pointer leaves the window, so that no row shows as under it in the next snapshot.
+    async fn pointer_away(&self) {
+        self.ui()
+            .window()
+            .dispatch_event(WindowEvent::PointerExited);
         self.settle().await;
-        sleep(Duration::from_millis(200)).await;
-        self.check("a click outside closes the menu", !probe.get_open());
-        // Switched off while it is open (the screen goes busy): it closes.
-        self.type_text(" ");
-        self.settle().await;
-        self.check("the menu opens again", probe.get_open());
-        ui.set_busy(true);
-        self.settle().await;
-        self.check("a busy screen takes the menu away", !probe.get_open());
-        ui.set_busy(false);
-        self.focus_password().await;
     }
 
     async fn unlock_now(&self) -> bool {
@@ -1912,21 +2033,17 @@ impl Runner {
         .is_some()
     }
 
-    /// Tab four times from the password field to "Open another database" (the eye, the Unlock
-    /// button, "Add key file", then the link) and open its menu with Space. Whether the menu is
-    /// open.
-    async fn open_databases_menu(&self) -> bool {
-        // From the password field: the eye, Unlock, "Add key file", then the link.
+    /// Tab four times from the password field to the list of databases (the eye, the Unlock
+    /// button, "Add key file", then the list). Whether the list has the keys.
+    async fn focus_databases(&self) -> bool {
         for _ in 0..4 {
             self.press(Key::Tab);
         }
-        self.type_text(" ");
         self.settle().await;
-        sleep(Duration::from_millis(300)).await;
-        self.ui().global::<SelectProbe>().get_open()
+        self.ui().global::<SelectProbe>().get_focused()
     }
 
-    /// Put the cursor back in the password field (after the keys went to the menu's link).
+    /// Put the cursor back in the password field (after the keys went to the list of databases).
     async fn focus_password(&self) {
         let ui = self.ui();
         ui.set_focus_password_ticket(ui.get_focus_password_ticket().wrapping_add(1));
@@ -2028,7 +2145,7 @@ impl Runner {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let home = dirs::home_dir().unwrap_or_default();
-        let others: Vec<_> = (1..=5)
+        let others: Vec<_> = (1..=9)
             .map(|i| {
                 (
                     home.join("Documents").join(format!("Archive {i}.kdbx")),
@@ -2040,41 +2157,90 @@ impl Runner {
         self.app.reopen_command_line();
         self.settle().await;
         let probe = ui.global::<SelectProbe>();
-        let rows = ui.get_recents().row_count() as i32 + 2;
-        let opened = self.open_databases_menu().await;
-        self.check(
-            "Tab reaches the databases link and Space opens its menu (many databases)",
-            opened,
-        );
-        // It opens on the database the screen is for, which is the last row but one here: the
-        // list is scrolled just far enough to show that row.
+        let recents = ui.get_recents().row_count() as i32;
+        let rows = recents + 2;
+        let row = 30.0;
+        // It is in view with no click, on the database the screen is for: the list is scrolled
+        // just far enough to show that row, by whole rows (no row cut at the top or the bottom).
         let current = ui
             .get_recents()
             .iter()
             .position(|r| r.current)
             .map_or(0.0, |i| i as f32);
-        let top = 4.0 + current * 30.0;
+        let top = current * row;
         let shown_from = -probe.get_scroll();
         self.check(
-            "the menu opens with the current database's row in view",
+            &format!(
+                "the current database is among the ten recents kept ({recents} rows, current {current})"
+            ),
+            recents > 0 && ui.get_recents().iter().any(|r| r.current),
+        );
+        self.check(
+            "the list of databases is in view with the current database's row in view (many databases)",
             probe.get_highlight() == current as i32
                 && top >= shown_from - 0.5
-                && top + 30.0 <= shown_from + probe.get_list_height() + 0.5,
+                && top + row <= shown_from + probe.get_list_height() + 0.5,
+        );
+        self.check(
+            &format!(
+                "the first scroll lands on whole rows: none cut at the top or the bottom (scroll {}, window {})",
+                probe.get_scroll(),
+                probe.get_list_height()
+            ),
+            (probe.get_scroll() / row).fract().abs() < 0.01
+                && (probe.get_list_height() / row).fract().abs() < 0.01,
         );
         self.snap("24-unlock-many-databases").await;
-        // The menu is as tall as its rows or the room under the link allows: with this many
-        // databases it scrolls inside its frame.
-        let row = 30.0;
+        // The list takes the rows the window has room for and scrolls inside its frame beyond
+        // that; the screen still fits the window, with "Open another file…" and "Create a
+        // database" under the scrolling rows.
         self.check(
-            "the list of the menu is shorter than all its rows: it scrolls",
-            probe.get_list_height() < rows as f32 * row + 8.0,
+            &format!(
+                "the list of databases is shorter than all its rows: it scrolls (window {} of {} rows)",
+                probe.get_list_height(),
+                recents
+            ),
+            probe.get_list_height() < recents as f32 * row && probe.get_scroll() < 0.0,
+        );
+        self.check(
+            "the list shows more than five whole rows in the compact window",
+            probe.get_list_height() > 5.0 * row,
+        );
+        self.check(
+            "the list of databases fits in the window (many databases)",
+            self.databases_list_fits().await,
+        );
+        self.check(
+            "the actions stay in view under the scrolling rows (many databases)",
+            probe.get_list_y() + probe.get_box_height() <= self.window_size().1 as f32
+                && probe.get_box_height() >= probe.get_list_height() + 2.0 * row + 9.0,
+        );
+        let reached = self.focus_databases().await;
+        self.check(
+            "Tab reaches the list of databases (many databases)",
+            reached,
         );
         self.press(Key::End);
         self.settle().await;
-        sleep(Duration::from_millis(200)).await;
         self.check(
-            "End scrolls the last row into view inside the menu",
-            probe.get_highlight() == rows - 1 && probe.get_scroll() < 0.0,
+            "End goes to Create a database, which is in view with the other action",
+            probe.get_highlight() == rows - 1,
+        );
+        self.press(Key::UpArrow);
+        self.press(Key::UpArrow);
+        self.settle().await;
+        sleep(Duration::from_millis(200)).await;
+        let shown_from = -probe.get_scroll();
+        self.check(
+            &format!(
+                "Up from Open another file… goes into the last database row, which scrolls into view (highlight {} of {rows}, scroll {}, focused {})",
+                probe.get_highlight(),
+                probe.get_scroll(),
+                probe.get_focused()
+            ),
+            probe.get_highlight() == recents - 1
+                && (recents as f32 * row - (shown_from + probe.get_list_height())).abs() < 0.5
+                && (probe.get_scroll() / row).fract().abs() < 0.01,
         );
         self.snap("24-unlock-many-databases-end").await;
         self.press(Key::Home);
@@ -2083,8 +2249,34 @@ impl Runner {
             "Home scrolls back to the first row",
             probe.get_highlight() == 0 && probe.get_scroll() == 0.0,
         );
-        self.press(Key::Escape);
+        // The wheel moves the list by whole rows, as far as its ends.
+        self.wheel(-60.0).await;
+        self.check(
+            &format!(
+                "a wheel scroll moves the list by whole rows (scroll {})",
+                probe.get_scroll()
+            ),
+            probe.get_scroll() < 0.0 && (probe.get_scroll() / row).fract().abs() < 0.01,
+        );
+        self.wheel(60.0).await;
+        self.check(
+            "scrolling back stops at the first row",
+            probe.get_scroll() == 0.0,
+        );
+        // A busy screen: the keys do nothing.
+        ui.set_busy(true);
         self.settle().await;
+        let before = probe.get_highlight();
+        self.press(Key::DownArrow);
+        self.press(Key::End);
+        self.settle().await;
+        self.check(
+            "a busy screen takes no key in the list of databases",
+            probe.get_highlight() == before,
+        );
+        ui.set_busy(false);
+        self.settle().await;
+        self.focus_password().await;
 
         // Typed text does not follow the screen to another database: choose one with the keys.
         self.app.reopen_command_line();
@@ -2196,16 +2388,31 @@ impl Runner {
             "shown once more for the switch of database below",
             ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
         );
+        // One click on another database's row switches to it: the field is emptied and hidden
+        // again, and the cursor is in it (typing goes there).
+        let name = ui.get_file_name();
+        let other = self.visible_other_database();
+        self.check("the list shows another database to click", other.is_some());
+        self.click_database_row(other.unwrap_or(0)).await;
+        self.check(
+            "one click on another database in the list switches to it, empties the field and hides it again",
+            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !ui.get_unlock_revealed(),
+        );
+        self.type_text("ab");
+        self.settle().await;
+        self.check(
+            "the cursor is in the password field after the switch",
+            ui.get_unlock_typed() == 2 && !probe.get_focused(),
+        );
+        // The same with the keys: Tab to the list, Down to a row, Return.
         let name = ui.get_file_name();
         let other = ui
             .get_recents()
             .iter()
             .position(|r| !r.current)
             .map_or(0, |i| i as i32);
-        // The keys are on the eye now: back to the field, then the way to the link.
-        self.focus_password().await;
-        let opened = self.open_databases_menu().await;
-        self.check("the menu opens for choosing a database", opened);
+        let reached = self.focus_databases().await;
+        self.check("Tab reaches the list of databases for the switch", reached);
         self.press(Key::Home);
         for _ in 0..other {
             self.press(Key::DownArrow);
@@ -2213,11 +2420,14 @@ impl Runner {
         self.press(Key::Return);
         self.settle().await;
         self.check(
-            "choosing another database in the menu switches to it, empties the field and hides it again",
-            ui.get_file_name() != name
-                && ui.get_unlock_typed() == 0
-                && !ui.get_unlock_revealed()
-                && !probe.get_open(),
+            "choosing another database in the list with the keys switches to it and empties the field",
+            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !probe.get_focused(),
+        );
+        self.type_text("c");
+        self.settle().await;
+        self.check(
+            "the cursor is in the password field after the switch with the keys",
+            ui.get_unlock_typed() == 1,
         );
         self.app.reopen_command_line();
         self.settle().await;

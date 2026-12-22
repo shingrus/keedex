@@ -784,8 +784,6 @@ export component Glyph inherits Rectangle {
 export component LinkText inherits Rectangle {
     in property <string> text;
     in property <image> icon;
-    /// A picture after the text (the chevron of a link that opens a menu).
-    in property <image> trailing-icon;
     in property <bool> enabled: true;
     in property <color> tint: Theme.text-2;
     in property <length> font-size: Theme.text-small;
@@ -797,15 +795,13 @@ export component LinkText inherits Rectangle {
     in property <length> text-lift: 0px;
     /// The line pitch as a multiple of the font size (see `Label.line-ratio`); 0 keeps Slint's own.
     in property <float> line-ratio: 0;
-    /// More text after the main one (after a gap); the main one is cut short (with "…") to keep this in view.
+    /// More text after the main one (after a gap); the main one is cut short (with "…") to keep
+    /// this in view.
     in property <string> suffix;
     /// The widest it gets; a longer text is cut short with "…".
     in property <length> max-text-width: 10000px;
     /// What a screen reader says, when it is not the text and the suffix.
     in property <string> accessible-name;
-    /// The link opens something (a menu), which it is `expanded` while it is open.
-    in property <bool> expandable: false;
-    in property <bool> expanded: false;
     callback clicked;
     forward-focus: key-focus;
     height: root.font-size + 12px;
@@ -814,8 +810,6 @@ export component LinkText inherits Rectangle {
     accessible-role: button;
     accessible-label: root.accessible-name != "" ? root.accessible-name : root.text + root.suffix;
     accessible-enabled: root.enabled;
-    accessible-expandable: root.expandable;
-    accessible-expanded: root.expanded;
     accessible-action-default => {
         if (root.enabled) {
             root.clicked();
@@ -847,13 +841,6 @@ export component LinkText inherits Rectangle {
             font-size: root.font-size;
             line-ratio: root.line-ratio;
             vertical-alignment: center;
-        }
-
-        if root.trailing-icon.width > 0: Icon {
-            source: root.trailing-icon;
-            tint: root.tint;
-            size: root.icon-size;
-            y: (parent.height - self.height) / 2 - root.icon-lift;
         }
     }
 
@@ -1170,19 +1157,27 @@ export component Pill inherits Rectangle {
     }
 }
 
-/// What the open list of the select on screen shows, for the self-test (it writes here, nothing
-/// reads it in the app; there is one select on a screen at a time): whether the list is open, which
-/// row is highlighted, how far the list is scrolled and how tall it is, the last two as the list
-/// itself has them.
+/// What the open list of the select on screen (or the list of databases on the unlock screen, which
+/// is always open and leaves `open` alone) shows, for the self-test (it writes here, nothing reads it
+/// in the app; there is one such list on a screen at a time): whether the list is open, which row is
+/// highlighted, how far the list is scrolled and how tall it is, the last two as the list itself has
+/// them.
 export global SelectProbe {
     in-out property <bool> open;
     in-out property <int> highlight;
     in-out property <length> scroll;
     in-out property <length> list-height;
+    /// The always-open list of databases: where its top is in the window (the self-test clicks on
+    /// its rows), and whether it has the keyboard focus.
+    in-out property <length> list-y;
+    /// How tall the whole list of databases is (its scrolling rows, the line and the actions); the
+    /// `list-height` above is the scrolling part alone.
+    in-out property <length> box-height;
+    in-out property <bool> focused;
 }
 
-/// One row of a `ChoiceList`: the text, a muted detail after it, a check mark when it is the
-/// chosen one. The keyboard's row is darker than the one the pointer is over.
+/// One row of a `ChoiceList` or `ChoiceBox`: the text, a muted detail after it, a check mark when it
+/// is the chosen one. The keyboard's row is darker than the one the pointer is over.
 export component ChoiceItem inherits Rectangle {
     in property <string> text;
     /// A muted second text on the row's line; it is the first to be cut short.
@@ -1251,7 +1246,8 @@ export component ChoiceItem inherits Rectangle {
     }
 }
 
-/// The line that sets the rows after it apart from the rows before it, in a `ChoiceList`.
+/// The line that sets the rows after it apart from the rows before it, in a `ChoiceList` or
+/// `ChoiceBox`.
 export component ChoiceSeparator inherits Rectangle {
     height: 2 * Theme.choice-separator-space + 1px;
     Rectangle {
@@ -1261,13 +1257,13 @@ export component ChoiceSeparator inherits Rectangle {
     }
 }
 
-/// A list of rows that opens under a control (the group select of the form, the databases menu of
-/// the unlock screen): the mockup's `.sl` with its `.o` rows. This is the box it opens from, which
-/// has no looks of its own and is as big as the control (put it over the control); the list opens
-/// under it, at the width of the box or `list-width` if that is more, towards the left. It takes the
-/// keys while open: Up, Down, Home and End move the highlight, Return or Space chooses it, Esc
-/// closes; a click outside closes it. A list with more rows than `visible-rows` (or than
-/// `list-max-height` allows) scrolls, with a thin bar at its edge.
+/// A list of rows that opens under a control (the group select of the form): the mockup's `.sl` with
+/// its `.o` rows. This is the box it opens from, which has no looks of its own and is as big as the
+/// control (put it over the control); the list opens under it, at the width of the box or
+/// `list-width` if that is more, towards the left. It takes the keys while open: Up, Down, Home and
+/// End move the highlight, Return or Space chooses it, Esc closes; a click outside closes it. A list
+/// with more rows than `visible-rows` (or than `list-max-height` allows) scrolls, with a thin bar at
+/// its edge.
 ///
 /// The rows are its children: `count` of them (`ChoiceItem`s, which call `choose(index)` when
 /// clicked), and, if `separator-at` is not negative, a `ChoiceSeparator` before the row with that
@@ -1471,6 +1467,262 @@ export component ChoiceList inherits Rectangle {
                     background: Theme.text-3;
                 }
             }
+        }
+    }
+}
+
+/// A list of rows that is always in view, in the flow of its screen (the databases of the unlock
+/// screen): the looks of a `ChoiceList`'s open list (its frame, its rows, its thin scroll bar), with
+/// no popup and no control to open it.
+///
+/// Its children are the rows that scroll: `count` of them (`ChoiceItem`s, which call
+/// `choose(index)` when clicked, with `position` and `count: total`). Under them, set apart by a
+/// line and always in view whatever the scrolling, come the `actions` (the rows after the scrolling
+/// ones, numbered on from them). The scrolling part shows as many whole rows as `room` leaves
+/// room for (the list as a whole is never taller), and moves only by whole rows, so that no row is cut
+/// at its top or bottom edge.
+///
+/// The row with the number `start` is the one the list is about (the database that is open); it is
+/// highlighted, and in view, until the keys move the highlight. The list takes the keys only while
+/// it has the focus, which a click on it does not give it (a click chooses at once, and the focus
+/// stays where it was): Tab brings it there, and then Up, Down, Home and End move the highlight
+/// (across the actions too), Return or Space chooses it. When the focus leaves, the highlight goes
+/// back to `start`.
+export component ChoiceBox inherits Rectangle {
+    /// The number of scrolling rows (the children).
+    in property <int> count;
+    /// The rows that stay in view under them, numbered from `count` on; and what a screen reader
+    /// says about each.
+    in property <[string]> actions;
+    in property <[string]> action-labels;
+    in property <bool> enabled: true;
+    /// The row that is highlighted when the keys are not in the list; -1 for none.
+    in property <int> start: -1;
+    /// The tallest the whole list may be (the room the window has).
+    in property <length> room: Theme.unbounded;
+    /// What a screen reader says about the list.
+    in property <string> label;
+    /// The row the keyboard is on.
+    out property <int> highlight: -1;
+    /// All the rows: the scrolling ones and the actions.
+    out property <int> total: root.count + root.actions.length;
+    out property <bool> has-focus: keys.has-focus;
+    /// A row was chosen (by a click or by the keys).
+    callback chosen(index: int);
+
+    property <length> row-height: Theme.choice-row;
+    property <length> pad: Theme.choice-padding;
+    property <length> separator-height: 2 * Theme.choice-separator-space + 1px;
+    /// What is not the scrolling part: the padding, the line, the actions.
+    property <length> fixed-height: 2 * root.pad + (root.count > 0 ? root.separator-height : 0px) + root.actions.length * root.row-height;
+    /// How many scrolling rows are in view: as many as fit under `room`, but one at least.
+    property <int> rows: min(root.count, max(1, floor((root.room - root.fixed-height) / root.row-height)));
+    /// The height of the scrolling part: whole rows.
+    property <length> window-height: root.rows * root.row-height;
+    /// How far the scrolling part is scrolled (zero or less), as the Flickable's `content-y`; always
+    /// a whole number of rows.
+    property <length> scroll-y;
+    /// The first scrolling row that is in view.
+    property <int> first-row: max(0, ceil(-root.scroll-y / root.row-height - 0.001));
+    /// How much of a wheel or trackpad scroll is not yet a whole row.
+    property <length> wheel-rest;
+
+    property <length> top: self.absolute-position.y;
+
+    height: root.fixed-height + root.window-height;
+    opacity: root.enabled ? 1 : 0.5;
+
+    init => {
+        SelectProbe.list-y = root.top;
+        SelectProbe.box-height = root.height;
+        SelectProbe.focused = root.has-focus;
+        root.show-start();
+    }
+    changed top => {
+        SelectProbe.list-y = root.top;
+    }
+    changed height => {
+        SelectProbe.box-height = root.height;
+    }
+    changed has-focus => {
+        SelectProbe.focused = root.has-focus;
+    }
+    changed start => {
+        root.show-start();
+    }
+    changed count => {
+        root.show-start();
+    }
+    changed rows => {
+        root.show-start();
+    }
+    changed enabled => {
+        if (!root.enabled) {
+            root.show-start();
+        }
+    }
+
+    /// Puts the highlight on the row the list is about, and that row in view (the list stays where
+    /// it is if the row is in view already, and is never scrolled past its end).
+    function show-start() {
+        root.scroll-y = -max(0, min(root.count - root.rows, root.first-row)) * root.row-height;
+        root.move-to(root.start);
+    }
+
+    /// Move the highlight, and scroll the scrolling part by whole rows so that its row is in view
+    /// (the actions are always in view).
+    function move-to(index: int) {
+        root.highlight = index;
+        SelectProbe.highlight = index;
+        if (index < 0 || index >= root.count) {
+            return;
+        }
+        if (index < root.first-row) {
+            root.scroll-y = -index * root.row-height;
+        } else if (index >= root.first-row + root.rows) {
+            root.scroll-y = -(index - root.rows + 1) * root.row-height;
+        }
+    }
+
+    /// Scroll by this many rows (positive: further down the list), as far as its ends.
+    function scroll-by(rows: int) {
+        root.scroll-y = -max(0, min(root.count - root.rows, root.first-row + rows)) * root.row-height;
+    }
+
+    public function choose(index: int) {
+        if (root.enabled && index >= 0 && index < root.total) {
+            root.chosen(index);
+        }
+    }
+
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: list;
+        accessible-label: root.label;
+        accessible-enabled: root.enabled;
+        key-pressed(event) => {
+            if (!root.enabled) {
+                return reject;
+            }
+            if (event.text == Key.DownArrow) {
+                root.move-to(min(root.highlight + 1, root.total - 1));
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.move-to(max(root.highlight - 1, 0));
+                return accept;
+            }
+            if (event.text == Key.Home) {
+                root.move-to(0);
+                return accept;
+            }
+            if (event.text == Key.End) {
+                root.move-to(root.total - 1);
+                return accept;
+            }
+            if (event.text == "\n" || event.text == " ") {
+                // Holding the key must not choose again and again.
+                if (!event.repeat) {
+                    root.choose(root.highlight);
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        // The window losing its activation (another program in front, a dialog of the system)
+        // takes the focus away only for a while: the highlight stays where it is.
+        focus-changed-event(reason) => {
+            if (!self.has-focus && reason != FocusReason.window-activation && reason != FocusReason.popup-activation) {
+                root.show-start();
+            }
+        }
+
+        Rectangle {
+            background: Theme.surface;
+            border-radius: Theme.radius;
+            border-width: 1px;
+            border-color: keys.has-focus ? Theme.accent : Theme.line-strong;
+
+            // The scrolling rows, in a window of whole rows. A wheel or a trackpad moves them by
+            // whole rows (the Flickable itself is not moved by the pointer, which would stop on a
+            // part of a row).
+            TouchArea {
+                x: 0px;
+                y: root.pad;
+                width: parent.width;
+                height: root.window-height;
+                scroll-event(event) => {
+                    root.wheel-rest += event.delta-y;
+                    if (abs(root.wheel-rest) >= root.row-height / 2) {
+                        // Scrolling up (a positive delta) moves the list down, to the first rows.
+                        root.scroll-by(root.wheel-rest > 0px ? -1 : 1);
+                        root.wheel-rest = 0px;
+                    }
+                    return accept;
+                }
+
+                Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    interactive: false;
+                    content-y <=> root.scroll-y;
+                    content-height: root.count * root.row-height;
+                    // What the list really shows, as the self-test sees it.
+                    init => {
+                        SelectProbe.scroll = self.content-y;
+                        SelectProbe.list-height = self.height;
+                    }
+                    changed content-y => {
+                        SelectProbe.scroll = self.content-y;
+                    }
+                    changed height => {
+                        SelectProbe.list-height = self.height;
+                    }
+                    VerticalLayout {
+                        padding-left: root.pad;
+                        padding-right: root.pad;
+                        @children
+                    }
+                }
+            }
+
+            // The line and the actions, under the scrolling part, never scrolled.
+            VerticalLayout {
+                x: 0px;
+                y: root.pad + root.window-height;
+                width: parent.width;
+                padding-left: root.pad;
+                padding-right: root.pad;
+                spacing: 0px;
+                if root.count > 0: ChoiceSeparator { }
+                for action[index] in root.actions: ChoiceItem {
+                    text: action;
+                    label: root.action-labels[index];
+                    highlighted: root.count + index == root.highlight;
+                    position: root.count + index;
+                    count: root.total;
+                    clicked => {
+                        root.choose(root.count + index);
+                    }
+                }
+            }
+
+            // A thin bar at the right edge of the scrolling part says that it goes on, and where in
+            // it the rows shown are.
+            if root.count > root.rows: Rectangle {
+                x: parent.width - 7px;
+                width: 4px;
+                height: max(18px, root.rows / root.count * (root.window-height - 8px));
+                // Along the track and never past its end.
+                y: root.pad + 4px + max(0, min(1, (-root.scroll-y) / (root.count - root.rows) / root.row-height)) * (root.window-height - 8px - self.height);
+                border-radius: 2px;
+                background: Theme.text-3;
+            }
+
+            // A list that is switched off takes no clicks (and shows no row under the pointer).
+            if !root.enabled: TouchArea { }
         }
     }
 }

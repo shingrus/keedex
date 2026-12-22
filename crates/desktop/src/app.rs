@@ -1019,8 +1019,11 @@ impl App {
     fn fill_recents(&self, current: &Path, home: Option<&Path>) {
         let items = recent_items(self.recents.borrow().items(), current, home, now_unix());
         if let Some(ui) = self.ui.upgrade() {
-            let place = items.iter().position(|r| r.current).unwrap_or(0);
-            ui.set_current_recent(place as i32);
+            let place = items
+                .iter()
+                .position(|r| r.current)
+                .map_or(-1, |i| i as i32);
+            ui.set_current_recent(place);
         }
         self.recents_model.set_vec(items);
     }

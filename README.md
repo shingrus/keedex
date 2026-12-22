@@ -85,7 +85,8 @@ without it. The first build takes a few minutes.
 
 To build the macOS app and `.dmg`, run `scripts/package-macos.sh`. By default it makes an ad-hoc signed
 build for your own Mac. Developer ID signing and notarization are options; see
-[docs/packaging.md](docs/packaging.md).
+[docs/packaging.md](docs/packaging.md). The steps to publish a release are in
+[docs/releasing.md](docs/releasing.md).
 
 ## Security
 

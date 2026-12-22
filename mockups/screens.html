@@ -154,6 +154,9 @@ button.sq.off{color:var(--tm)}
 .sl .vp>div{margin-top:-34px}
 .sl .o{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border-radius:6px}
 .sl .o .i{margin-left:auto;font-size:14px;color:var(--accent)}
+.sl .o .d{flex:1;min-width:0;font-size:12px;color:var(--ts);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sl .sep{height:1px;margin:4px 0;background:var(--b)}
+.sl.db{box-shadow:none;margin-top:16px;text-align:left}
 .sl .thumb{position:absolute;right:3px;top:26px;width:4px;height:140px;border-radius:2px;background:var(--tm)}
 .attach{display:flex;align-items:center;gap:8px;height:36px;padding-top:8px}
 .attach .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -270,7 +273,7 @@ button.sq.off{color:var(--tm)}
 
 
 <h2 id="unlock">2. Unlock</h2>
-<p class="note">Cursor starts in the password field, Enter unlocks. After the first unlock, biometrics become the default. A wrong password keeps the typed text. The master password field also carries the keyboard it is typed on: a quiet two-letter badge (EN, RU, DE …) at its right end, not clickable, shown only when the Mac has more than one keyboard layout enabled; and, while Caps Lock is on, an arrow icon beside the badge and the line “Caps Lock is on” under the field. The line sits where the wrong-password line sits (the error above, the Caps Lock line below it); nothing above the field moves when it appears, the buttons under it move down by one line. The same holds for every unlock state of screen 8 and for both password fields of screen 7.</p>
+<p class="note">Cursor starts in the password field, Enter unlocks. The databases opened before are always in view under the key file, one row each (name, its folder in a quieter colour); the open one is checked and highlighted, and one click on another row switches to it, with no menu to open first. Set apart under them: “Open another file…” and “Create a database”. With a long list the box shows as many whole rows as the window has room for (never a row cut at its top or bottom edge) and only those rows scroll, starting on the open database; the line and the two actions under them stay in view. Tab goes from the key file to the list; Up, Down, Home and End move the highlight, Enter or Space chooses. After the first unlock, biometrics become the default. A wrong password keeps the typed text. The master password field also carries the keyboard it is typed on: a quiet two-letter badge (EN, RU, DE …) at its right end, not clickable, shown only when the Mac has more than one keyboard layout enabled; and, while Caps Lock is on, an arrow icon beside the badge and the line “Caps Lock is on” under the field. The line sits where the wrong-password line sits (the error above, the Caps Lock line below it); nothing above the field moves when it appears, the buttons under it move down by one line. The same holds for every unlock state of screen 8 and for both password fields of screen 7.</p>
 <h3 class="st"><b>2a</b>One keyboard layout, Caps Lock off: the show-password eye only</h3>
 <div class="win center">
   <div style="width:280px;text-align:center">
@@ -280,10 +283,8 @@ button.sq.off{color:var(--tm)}
     <div class="pf e" style="margin-bottom:8px"><input type="password" placeholder="Master password" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div>
   </div>
 </div>
 
@@ -298,10 +299,8 @@ button.sq.off{color:var(--tm)}
     </div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>2c</b>Caps Lock on: icon beside the badge, the line under the field</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -313,10 +312,8 @@ button.sq.off{color:var(--tm)}
     </div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>2d</b>Wrong password while Caps Lock is on: the error, then the Caps Lock line</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -329,10 +326,8 @@ button.sq.off{color:var(--tm)}
     </div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>2e</b>One layout, Caps Lock on: the icon alone in the field; the lock note above stays where it is</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -345,10 +340,21 @@ button.sq.off{color:var(--tm)}
     </div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
+</div>
+<h3 class="st"><b>2f</b>Only one database known: the list is the two actions alone</h3>
+<div class="win center">
+  <div style="width:280px;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
+    <div class="pf e" style="margin-bottom:8px"><input type="password" placeholder="Master password" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div>
+  </div>
 </div>
 
 
@@ -593,10 +599,8 @@ button.sq.off{color:var(--tm)}
     <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>8b</b>Locked after inactivity, a draft kept</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -606,10 +610,8 @@ button.sq.off{color:var(--tm)}
     <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>8c</b>Locked after inactivity, a copy kept</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -619,10 +621,8 @@ button.sq.off{color:var(--tm)}
     <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 <div><h3 class="st"><b>8d</b>Locked by the system</h3>
 <div class="win center"><div style="width:280px;max-width:100%;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -632,10 +632,8 @@ button.sq.off{color:var(--tm)}
     <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
-    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
-      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
-    </div></div></div></div>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 </div>
 
 <h2 id="main-states">9. Main window states</h2>

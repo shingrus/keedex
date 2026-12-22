@@ -111,11 +111,11 @@ export global Theme {
     out property <length> unlock-note-icon-space: 5px;
     /// How far the icon sits above the middle of the line (the mockup's `vertical-align: -2px`).
     out property <length> unlock-note-icon-lift: Theme.phx-round(0.5px);
-    /// The gap between the field and the buttons, between the buttons, and above the bottom row.
+    /// The gap between the field and the buttons, between the buttons, and above the key file row.
     out property <length> unlock-field-gap: 8px;
     out property <length> unlock-row-gap: 16px;
-    /// The bottom row of the unlock screen (the key file, the other databases): the height of its
-    /// 12 px line at a line height of 1.4, rounded up to a whole point.
+    /// The key file row of the unlock screen: the height of its 12 px line at a line height of 1.4,
+    /// rounded up to a whole point.
     out property <length> unlock-row-height: 17px;
     /// Where the text of a text field starts: the mockups' `input` has a 1 px border and 10 px of
     /// padding.
@@ -141,15 +141,11 @@ export global Theme {
     out property <length> strength-bar-drop: 6.4px;
     /// A 12 px line at a line height of 1.4, as the mockups lay it out (not rounded up).
     out property <length> small-line: 16.8px;
-    /// The least space between the two links of the unlock screen's bottom row.
-    out property <length> unlock-row-spacing: 8px;
-    /// What the unlock screen's menu leaves free under it at the bottom of the window.
-    out property <length> unlock-menu-margin: 12px;
-    /// The rows of a list that opens under a control (the select's list, the unlock screen's menu):
-    /// the mockup's `.sl` and `.o`.
+    /// The rows of the select's list and of the unlock screen's list of databases: the mockup's `.sl`
+    /// and `.o`.
     out property <length> choice-row: 30px;
     out property <length> choice-padding: 4px;
-    /// The space above and below the line that sets the menu's actions apart.
+    /// The space above and below the line that sets the list's actions apart.
     out property <length> choice-separator-space: 4px;
     out property <length> control-large: 36px;
     out property <length> radius-large: 12px;
