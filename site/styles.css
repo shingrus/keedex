@@ -22,6 +22,7 @@ h1{font-size:clamp(28px,6vw,40px);line-height:1.2;font-weight:600;margin:16px 0 
 .btn.primary{background:var(--primary);color:var(--onprimary);border-color:transparent}
 .btn:hover{border-color:var(--tp)}
 .note{color:var(--ts);font-size:14px;margin:16px 0 0}
+.note+.note{margin-top:6px}
 section{padding:36px 0}
 h2{font-size:24px;line-height:1.25;font-weight:600;margin:0 0 8px}
 .sub{color:var(--ts);margin:0 0 24px}

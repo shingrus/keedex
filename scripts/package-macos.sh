@@ -1,8 +1,26 @@
 #!/usr/bin/env bash
-# Builds an UNSIGNED (ad-hoc signed only) macOS app bundle and a .dmg of the desktop app, for
-# running on your own Mac. Nothing is uploaded, notarized or published.
+# Builds the macOS app bundle and a .dmg of the desktop app. By default the build is local: the app
+# is only ad-hoc signed, for running on your own Mac, and NOTHING is sent anywhere. With
+# KEEDEX_SIGN_IDENTITY it is signed with a Developer ID; with KEEDEX_NOTARY_PROFILE as well, the app
+# and the dmg are SENT TO APPLE'S NOTARY SERVICE, and the tickets are stapled.
 #
-#   scripts/package-macos.sh
+#   scripts/package-macos.sh                                  ad-hoc signed, nothing leaves the Mac
+#   KEEDEX_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
+#       scripts/package-macos.sh                              Developer ID signed, not notarized
+#   KEEDEX_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" KEEDEX_NOTARY_PROFILE=keedex \
+#       scripts/package-macos.sh                              signed, notarized and stapled
+#
+# Environment:
+#   KEEDEX_SIGN_IDENTITY   a Developer ID Application identity, by name or SHA-1 hash (see
+#                          `security find-identity -v -p codesigning`); any other kind of identity is
+#                          refused. Unset: ad-hoc signature.
+#   KEEDEX_NOTARY_PROFILE  a keychain profile made once with `xcrun notarytool store-credentials`.
+#                          Only allowed together with KEEDEX_SIGN_IDENTITY. Unset: no notarization.
+#   KEEDEX_NOTARY_TIMEOUT  how long to wait for Apple, per submission: seconds, or a number with s, m
+#                          or h (notarytool's --timeout). Default 1h.
+#   The settings are checked before the build starts: the identity must be a valid Developer ID
+#   Application one, codesign must be able to use its key and reach Apple's timestamp server (a
+#   probe signature of a copy of /usr/bin/true), and the notary profile must work.
 #
 # Output, under dist/ (git-ignored):
 #   dist/Keedex.app                         the bundle
@@ -19,13 +37,26 @@
 #   2. Assembles dist/Keedex.app: the binary, Info.plist (the version comes from the crate, the
 #      minimum macOS version from the built binary), Keedex.icns (committed, see
 #      crates/desktop/packaging/macos/make-icon.sh) and the LICENSE.
-#   3. Signs it ad hoc (`codesign -s -`), which is what lets it run on Apple Silicon, and checks
-#      the signature. Gatekeeper still rejects it as unnotarized: see docs/packaging.md.
-#   4. Builds the dmg with hdiutil and prints its path, size and SHA-256.
+#   3. Signs it. Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple
+#      Silicon; Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an
+#      identity: Developer ID, hardened runtime (`--options runtime`, no entitlements: the app needs
+#      none), secure timestamp, no `--deep` (one executable, nothing nested). Then checks the
+#      signature, including that the authority is a Developer ID Application one.
+#   4. With a notary profile: zips the app, submits it to Apple and waits (up to the timeout); on
+#      Invalid or Rejected prints Apple's log and stops; if the wait ran out ("In Progress") it
+#      stops with the submission id and says how to follow it (the script has no resume step, a
+#      rerun submits again). On Accepted: staples the ticket to the app, BEFORE the app is
+#      copied into the dmg, so a copy dragged out of the dmg opens offline.
+#   5. Builds the dmg with hdiutil. With an identity: signs the dmg (identifier
+#      app.keedex.desktop.dmg); with a notary profile: submits it, staples it and validates it.
+#   6. With an identity: Gatekeeper checks (spctl) of the app and the dmg; a failure stops the
+#      script when notarized, and is only shown when not (rejection is expected then).
+#   7. Prints the dmg's path, size and SHA-256, and how the build was signed.
 #
-# Needs only cargo (rustup's, for the target check) and what macOS ships: lipo, vtool, plutil,
-# codesign, spctl, hdiutil, shasum, curl. Works offline when cargo's cache has the dependencies and
-# dist/skia-binaries/ already holds the verified Skia archive.
+# Needs only cargo (rustup's, for the target check) and what macOS and Xcode's command line tools
+# ship: lipo, vtool, plutil, codesign, spctl, hdiutil, shasum, ditto, curl, and for the signed build
+# security, xcrun (notarytool, stapler). Works offline when cargo's cache has the dependencies and
+# dist/skia-binaries/ already holds the verified Skia archive (not when notarizing).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -41,10 +72,92 @@ copyright_year="2026"
 die() { echo "package-macos: $*" >&2; exit 1; }
 
 [[ "$(uname -s)" == "Darwin" ]] || die "this builds a macOS app and must run on macOS"
-for tool in cargo rustc lipo vtool plutil codesign hdiutil shasum; do
+for tool in cargo rustc lipo vtool plutil codesign hdiutil shasum ditto; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 [[ -f "$mac_dir/Keedex.icns" ]] || die "$mac_dir/Keedex.icns is missing (run make-icon.sh there)"
+
+# Everything temporary lives here and goes away with the script, whatever way it ends.
+work="$(mktemp -d "${TMPDIR:-/tmp}/keedex-package.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+
+# Signing and notarization settings, checked before the long build so a mistake costs nothing.
+sign_identity="${KEEDEX_SIGN_IDENTITY:-}"
+notary_profile="${KEEDEX_NOTARY_PROFILE:-}"
+notary_timeout="${KEEDEX_NOTARY_TIMEOUT:-1h}"
+if [[ -n "$notary_profile" && -z "$sign_identity" ]]; then
+    die "KEEDEX_NOTARY_PROFILE needs KEEDEX_SIGN_IDENTITY: Apple only notarizes Developer ID signed code"
+fi
+if [[ -n "$sign_identity" ]]; then
+    for tool in security xcrun; do
+        command -v "$tool" >/dev/null || die "$tool not found (needed for a signed build)"
+    done
+    # Captured first and searched with here-strings: no pipe into `grep -q`, which would end the
+    # writer with SIGPIPE and fail under pipefail.
+    identities="$(security find-identity -v -p codesigning)" || die "security find-identity failed"
+    matching="$(grep -F -- "$sign_identity" <<<"$identities" || true)"
+    [[ -n "$matching" ]] \
+        || die "no valid code signing identity matching '$sign_identity' in the keychains (see: security find-identity -v -p codesigning)"
+    # The value may be a name or a hash, so the matching line is what is checked, not the value.
+    grep -qF '"Developer ID Application:' <<<"$matching" \
+        || die "'$sign_identity' is not a Developer ID Application identity (only that kind can be notarized and opens on other Macs); the match was: $matching"
+    # Can codesign use the key (a locked keychain, for one, makes it fail, as over SSH) and reach
+    # Apple's timestamp server? Better to learn it now than after the cargo build.
+    cp /usr/bin/true "$work/probe"
+    if ! probe_out="$(codesign --force --options runtime --timestamp -s "$sign_identity" "$work/probe" 2>&1)"; then
+        echo "$probe_out" >&2
+        die "codesign cannot sign with '$sign_identity': the keychain may be locked (for example over SSH) or Apple's timestamp service is unreachable (codesign's message is above)"
+    fi
+fi
+if [[ -n "$notary_profile" ]]; then
+    xcrun --find notarytool >/dev/null 2>&1 || die "xcrun notarytool not found (install Xcode or its command line tools)"
+    xcrun --find stapler >/dev/null 2>&1 || die "xcrun stapler not found (install Xcode or its command line tools)"
+    # `history` asks Apple's service with the stored credentials, so this also proves they work.
+    if ! history_out="$(xcrun notarytool history --keychain-profile "$notary_profile" 2>&1)"; then
+        echo "$history_out" >&2
+        die "the notarytool keychain profile '$notary_profile' does not work (create it once with: xcrun notarytool store-credentials $notary_profile --apple-id <id> --team-id <team>)"
+    fi
+fi
+if [[ -z "$sign_identity" ]]; then
+    sign_mode="ad-hoc"
+elif [[ -z "$notary_profile" ]]; then
+    sign_mode="Developer ID, not notarized"
+else
+    sign_mode="Developer ID, notarized and stapled"
+fi
+
+# notarize FILE: sends FILE to Apple's notary service and waits, at most $notary_timeout. Returns only
+# if it was Accepted. If the wait ran out (status "In Progress", which is not a failure) it stops
+# with the submission id and how to follow it; on any other status it prints Apple's log (when there
+# is a submission id) and stops.
+notarize() {
+    local file="$1" out="" rc=0 id="" status=""
+    echo "==> notarytool submit $(basename "$file") (waits for Apple, usually a few minutes)"
+    out="$(xcrun notarytool submit "$file" --keychain-profile "$notary_profile" --wait --timeout "$notary_timeout" --output-format json)" || rc=$?
+    id="$(plutil -extract id raw -o - - <<<"$out" 2>/dev/null || true)"
+    status="$(plutil -extract status raw -o - - <<<"$out" 2>/dev/null || true)"
+    if [[ "$status" == "In Progress" ]]; then
+        echo "$out" >&2
+        die "Apple was still working on $(basename "$file") after $notary_timeout; this is not a failure and the submission goes on at Apple. Submission id: ${id:-unknown}
+  Follow it:  xcrun notarytool wait ${id:-<id>} --keychain-profile $notary_profile
+  (or: xcrun notarytool info ${id:-<id>} --keychain-profile $notary_profile)
+  This script has no resume step: when it says Accepted, run the script again, which builds and submits again (a longer wait: KEEDEX_NOTARY_TIMEOUT)."
+    fi
+    if [[ "$status" != "Accepted" ]]; then
+        echo "$out" >&2
+        if [[ -n "$id" ]]; then
+            echo "==> notarytool log $id" >&2
+            xcrun notarytool log "$id" --keychain-profile "$notary_profile" >&2 || true
+        fi
+        die "notarization of $(basename "$file") failed (status: ${status:-unknown}, notarytool exit code $rc)"
+    fi
+    echo "notarized: $(basename "$file") (submission $id): $status"
+}
+
+# show_signature PATH: the codesign lines that matter for a release.
+show_signature() {
+    codesign -dvv "$1" 2>&1 | grep -E '^(Identifier|Format|CodeDirectory|Authority|Timestamp|TeamIdentifier)' || true
+}
 
 # Without the version nothing below is worth doing. `cargo pkgid` ends in `#keedex-desktop@x.y.z`.
 pkgid="$(cargo pkgid -p keedex-desktop --offline 2>/dev/null || cargo pkgid -p keedex-desktop)"
@@ -158,22 +271,76 @@ cat >"$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 
-# --- sign (ad hoc) -----------------------------------------------------------------------------
-echo "==> codesign (ad hoc)"
-codesign --force --deep -s - "$app"
-codesign --verify --deep --strict --verbose=2 "$app"
-# Expected to be rejected: there is no Developer ID and no notarization. Not an error here.
-spctl -a -vv "$app" || true
+# --- sign --------------------------------------------------------------------------------------
+if [[ -z "$sign_identity" ]]; then
+    echo "==> codesign (ad hoc)"
+    codesign --force --deep -s - "$app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+    # Expected to be rejected: there is no Developer ID and no notarization. Not an error here.
+    spctl -a -vv "$app" || true
+else
+    # Hardened runtime and a secure timestamp are what notarization requires. No entitlements: the
+    # app needs none. No --deep: it is deprecated for signing, and there is no nested code.
+    echo "==> codesign (Developer ID: $sign_identity)"
+    codesign --force --options runtime --timestamp -s "$sign_identity" "$app"
+    codesign --verify --strict --verbose=2 "$app"
+    show_signature "$app"
+    app_info="$(codesign -dvv "$app" 2>&1)"
+    grep -q 'flags=0x[0-9a-f]*(.*runtime' <<<"$app_info" || die "the app is not signed with the hardened runtime"
+    grep -q '^Timestamp=' <<<"$app_info" || die "the app's signature has no secure timestamp"
+    grep -q '^Authority=Developer ID Application: ' <<<"$app_info" || die "the app is not signed by a Developer ID Application authority"
+fi
+
+# --- notarize and staple the app ----------------------------------------------------------------
+# Before the app is copied into the dmg, so that a copy dragged out of the dmg carries the ticket.
+if [[ -n "$notary_profile" ]]; then
+    ditto -c -k --keepParent "$app" "$work/$name-app.zip"
+    notarize "$work/$name-app.zip"
+    echo "==> stapler staple $app"
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    # Stapling adds a file to the bundle; the signature must still hold.
+    codesign --verify --strict --verbose=2 "$app"
+fi
 
 # --- dmg ---------------------------------------------------------------------------------------
 dmg="$dist/$name-$version-$arch_label.dmg"
-stage="$(mktemp -d "${TMPDIR:-/tmp}/keedex-dmg.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
+stage="$work/dmg"
+mkdir "$stage"
 ditto "$app" "$stage/$name.app"
 ln -s /Applications "$stage/Applications"
 rm -f "$dmg"
 echo "==> hdiutil create"
 hdiutil create -quiet -volname "$name" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$dmg"
+
+if [[ -n "$sign_identity" ]]; then
+    echo "==> codesign the dmg"
+    codesign --force --timestamp --identifier "$bundle_id.dmg" -s "$sign_identity" "$dmg"
+    codesign --verify --strict --verbose=2 "$dmg"
+    show_signature "$dmg"
+fi
+if [[ -n "$notary_profile" ]]; then
+    notarize "$dmg"
+    echo "==> stapler staple $dmg"
+    xcrun stapler staple "$dmg"
+    xcrun stapler validate "$dmg"
+fi
+
+# --- Gatekeeper --------------------------------------------------------------------------------
+# A real check when notarized; when only signed, the rejection is expected and only shown.
+if [[ -n "$sign_identity" ]]; then
+    echo "==> spctl (Gatekeeper)"
+    app_ok=0
+    dmg_ok=0
+    app_out="$(spctl -a -vv -t exec "$app" 2>&1)" && grep -q 'source=Notarized Developer ID' <<<"$app_out" && app_ok=1
+    dmg_out="$(spctl -a -vv -t open --context context:primary-signature "$dmg" 2>&1)" && grep -q 'source=Notarized Developer ID' <<<"$dmg_out" && dmg_ok=1
+    echo "$app_out"
+    echo "$dmg_out"
+    if [[ -n "$notary_profile" ]]; then
+        ((app_ok)) || die "Gatekeeper does not accept the app as Notarized Developer ID"
+        ((dmg_ok)) || die "Gatekeeper does not accept the dmg as Notarized Developer ID"
+    fi
+fi
 
 size="$(stat -f %z "$dmg")"
 sha="$(shasum -a 256 "$dmg" | awk '{ print $1 }')"
@@ -183,3 +350,10 @@ echo "dmg:    $dmg"
 echo "size:   $size bytes"
 echo "sha256: $sha"
 echo "arch:   $arch_label    minimum macOS: $min_macos"
+echo "signing: $sign_mode"
+if [[ -n "$sign_identity" ]]; then
+    echo "identity: $sign_identity"
+fi
+if [[ -n "$sign_identity" && -z "$notary_profile" ]]; then
+    echo "NOT notarized: Gatekeeper will reject it on other Macs. Set KEEDEX_NOTARY_PROFILE to notarize."
+fi
