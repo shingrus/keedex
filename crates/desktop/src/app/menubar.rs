@@ -206,6 +206,9 @@ impl App {
         {
             return;
         }
+        // Like the `find-key` callback: a list copy key that is still waiting for a listing is
+        // dropped, so the copy does not land after the user has moved on to the search.
+        self.list_sync.borrow_mut().drop_pending();
         ui.set_focus_search_ticket(ui.get_focus_search_ticket().wrapping_add(1));
     }
 
