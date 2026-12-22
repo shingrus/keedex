@@ -309,6 +309,7 @@ export component MainWindow inherits Window {
     callback side-clicked(index: int);
     callback side-toggled(index: int);
     callback side-move(delta: int);
+    callback side-key(right: bool);
     callback query-edited(query: string);
     callback widen;
     callback row-selected(index: int);
@@ -586,6 +587,9 @@ export component MainWindow inherits Window {
             }
             side-move(delta) => {
                 root.side-move(delta);
+            }
+            side-key(right) => {
+                root.side-key(right);
             }
             query-edited(query) => {
                 root.query-edited(query);
