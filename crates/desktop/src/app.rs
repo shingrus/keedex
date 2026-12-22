@@ -703,8 +703,7 @@ impl App {
             move |text| app.form_password_edited(&text)
         });
         wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
-        wire!(on_form_generate, form_generate);
-        wire!(on_form_toggle_generator, form_toggle_generator);
+        wire!(on_form_toggle_generator, form_toggle_generator, 1);
         wire!(on_form_generator_changed, form_generator_changed, 1);
         wire!(on_form_use_generated, form_use_generated);
         wire!(on_form_otp_action, form_otp_action, 1);

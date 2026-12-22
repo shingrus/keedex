@@ -248,6 +248,12 @@ impl FormState {
 
 // ---- the generator ----------------------------------------------------------------------------
 
+/// Whether a click on the dice of `clicked` opens the generator there (a new panel, or one that
+/// moves from another field) rather than closing the one that is there already.
+pub fn dice_opens(open: bool, target: i32, clicked: i32) -> bool {
+    !open || target != clicked
+}
+
 /// The generator's settings as the form's panel shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratorSettings {
@@ -566,6 +572,16 @@ mod tests {
             ..settings
         };
         assert!(vault::generate_password(&none.policy()).is_err());
+    }
+
+    #[test]
+    fn a_dice_closes_only_the_generator_that_is_at_its_own_field() {
+        assert!(dice_opens(false, 0, 0));
+        assert!(dice_opens(false, 2, 2));
+        assert!(!dice_opens(true, 0, 0));
+        assert!(!dice_opens(true, 2, 2));
+        assert!(dice_opens(true, 0, 2));
+        assert!(dice_opens(true, 2, 0));
     }
 
     #[test]

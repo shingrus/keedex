@@ -136,6 +136,8 @@ export struct FormData {
     strength-text: string,
     // the generator's panel
     gen-open: bool,
+    /// Where the panel is: 0 the password, 1 + n custom field n.
+    gen-target: int,
     gen-length: int,
     gen-lower: bool,
     gen-upper: bool,

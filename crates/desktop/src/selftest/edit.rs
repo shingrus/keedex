@@ -302,8 +302,8 @@ impl Runner {
                 .collect::<Vec<_>>()
                 == ["home", "network"],
         );
-        // The generator: open it, change it, use what it shows.
-        ui.invoke_form_toggle_generator();
+        // The generator: open it, change it, accept what it shows.
+        ui.invoke_form_toggle_generator(0);
         self.settle().await;
         let preview = self.form().gen_preview.to_string();
         self.check(
@@ -339,7 +339,7 @@ impl Runner {
         self.settle().await;
         let generated = self.form().password.to_string();
         self.check(
-            "using the generated password puts it in the field, shown, with its strength",
+            "accepting the generated password puts it in the field, shown, with its strength",
             generated.chars().count() == 20
                 && self.form().password_loaded
                 && self.form().password_shown
@@ -366,10 +366,45 @@ impl Runner {
                 d.fields.set_row_data(1, f);
             }
         });
+        // The generator on a custom field: it moves between the dice, and Accept fills the value.
+        ui.invoke_form_toggle_generator(0);
+        ui.invoke_form_toggle_generator(1);
+        let offered = self.form().gen_preview.to_string();
+        self.check(
+            "the dice of a protected field moves the generator there",
+            self.form().gen_open && self.form().gen_target == 1 && !offered.is_empty(),
+        );
+        ui.invoke_form_use_generated();
+        self.check(
+            "Accept puts the preview in that field's value, shown",
+            !self.form().gen_open
+                && self
+                    .form()
+                    .fields
+                    .row_data(0)
+                    .is_some_and(|f| f.value == offered.as_str() && f.loaded && f.shown),
+        );
+        // Masked again, with the value the rest of the scenario expects.
+        ui.invoke_form_toggle_reveal(100);
+        self.set_form(|d| {
+            if let Some(mut f) = d.fields.row_data(0) {
+                f.value = "SN-001".into();
+                d.fields.set_row_data(0, f);
+            }
+        });
+        ui.invoke_form_toggle_generator(1);
+        ui.invoke_form_toggle_generator(1);
+        self.check(
+            "a second click on the same dice closes the generator",
+            !self.form().gen_open && self.form().gen_preview.is_empty(),
+        );
+        ui.invoke_form_toggle_generator(1);
         ui.invoke_form_remove_field(1);
         self.check(
-            "a field that was added and removed is gone",
-            self.form().fields.row_count() == 1,
+            "a field that was added and removed is gone, and the generator on a field with it",
+            self.form().fields.row_count() == 1
+                && !self.form().gen_open
+                && self.form().gen_preview.is_empty(),
         );
         ui.invoke_form_otp_action(1);
         self.set_form(|d| d.otp_text = "JBSWY3DPEHPK3PXP".into());

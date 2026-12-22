@@ -278,7 +278,7 @@ impl Runner {
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Applied by the lock");
         ui.invoke_form_toggle_reveal(1);
-        ui.invoke_form_toggle_generator();
+        ui.invoke_form_toggle_generator(0);
         self.settle().await;
         self.check(
             "the form shows its password and the generator's preview",

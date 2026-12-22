@@ -331,8 +331,7 @@ export component MainWindow inherits Window {
     callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
-    callback form-generate;
-    callback form-toggle-generator;
+    callback form-toggle-generator(target: int);
     callback form-generator-changed(what: int);
     callback form-use-generated;
     callback form-otp-action(what: int);
@@ -525,11 +524,8 @@ export component MainWindow inherits Window {
             form-toggle-reveal(w) => {
                 root.form-toggle-reveal(w);
             }
-            form-generate => {
-                root.form-generate();
-            }
-            form-toggle-generator => {
-                root.form-toggle-generator();
+            form-toggle-generator(n) => {
+                root.form-toggle-generator(n);
             }
             form-generator-changed(w) => {
                 root.form-generator-changed(w);

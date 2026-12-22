@@ -149,7 +149,7 @@ impl Runner {
             "opens it for the generator",
             self.form_open("Production database").await,
         );
-        ui.invoke_form_toggle_generator();
+        ui.invoke_form_toggle_generator(0);
         self.settle().await;
         // The mockup shows the look-alike pill off (the app has it on until it is told otherwise).
         ui.invoke_form_generator_changed(7);
@@ -157,7 +157,7 @@ impl Runner {
         self.form_snap("63-form-10b-generator").await;
         ui.invoke_form_use_generated();
         self.settle().await;
-        self.form_snap("63-form-10b-use-this").await;
+        self.form_snap("63-form-10b-accept").await;
         self.form_close().await;
 
         // 10c and 10c': the one-time code row in its states.

@@ -21,7 +21,7 @@ use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
-    with_tag,
+    dice_opens, with_tag,
 };
 use crate::worker::{
     AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
@@ -476,6 +476,13 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
     }
 }
 
+/// The panel is gone, and with it the password it was showing.
+fn shut_generator(d: &mut FormData) {
+    d.gen_open = false;
+    d.gen_preview = SharedString::new();
+    d.gen_info = SharedString::new();
+}
+
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
@@ -556,6 +563,7 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
         strength_level: stored_strength.0,
         strength_text: stored_strength.1.as_str().into(),
         gen_open: false,
+        gen_target: 0,
         gen_length: settings.length as i32,
         gen_lower: settings.lowercase,
         gen_upper: settings.uppercase,
@@ -1298,8 +1306,12 @@ impl App {
         let mut item = item;
         item.protected = !item.protected;
         item.shown = false;
+        let unprotected = !item.protected;
         d.fields.set_row_data(i, item);
         self.forget_field_reveal(i);
+        if unprotected {
+            self.close_field_generator(&ui);
+        }
     }
 
     pub(super) fn form_add_field(&self) {
@@ -1332,6 +1344,7 @@ impl App {
         }
         // Later fields moved up: what was revealed is hidden again rather than followed.
         self.hide_all_form_reveals(&ui);
+        self.close_field_generator(&ui);
     }
 
     pub(super) fn form_add_tag(&self, text: &str) {
@@ -1608,6 +1621,7 @@ impl App {
                     item.protected = false;
                     item.shown = false;
                     d.fields.set_row_data(i, item);
+                    self.close_field_generator(ui);
                 } else {
                     item.shown = true;
                     d.fields.set_row_data(i, item);
@@ -1760,21 +1774,6 @@ impl App {
         vault::generate_password(&policy).map_err(|e| crate::worker::capitalised(&e.to_string()))
     }
 
-    pub(super) fn form_generate(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if !self.form_is_open() {
-            return;
-        }
-        match self.generated() {
-            Ok(secret) => self.set_new_password(&ui, secret.expose()),
-            Err(message) => {
-                let mut d = ui.get_form();
-                d.password_error = message.as_str().into();
-                ui.set_form(d);
-            }
-        }
-    }
-
     fn set_new_password(&self, ui: &MainWindow, text: &str) {
         let mut d = ui.get_form();
         d.password = text.into();
@@ -1788,17 +1787,29 @@ impl App {
         self.note_reveal(Reveal::Password);
     }
 
-    pub(super) fn form_toggle_generator(&self) {
+    /// The dice of the password (0) or of custom field `target - 1`: the generator opens there
+    /// with a new preview, or closes if it already is there.
+    pub(super) fn form_toggle_generator(&self, target: i32) {
         let Some(ui) = self.ui.upgrade() else { return };
         let mut d = ui.get_form();
-        d.gen_open = !d.gen_open;
-        if d.gen_open {
+        if dice_opens(d.gen_open, d.gen_target, target) {
+            d.gen_open = true;
+            d.gen_target = target;
             self.fill_preview(&mut d);
         } else {
-            d.gen_preview = SharedString::new();
-            d.gen_info = SharedString::new();
+            shut_generator(&mut d);
         }
         ui.set_form(d);
+    }
+
+    /// A custom field moved or stopped being protected: a generator that is open on one closes
+    /// rather than following it.
+    fn close_field_generator(&self, ui: &MainWindow) {
+        let mut d = ui.get_form();
+        if d.gen_open && d.gen_target > 0 {
+            shut_generator(&mut d);
+            ui.set_form(d);
+        }
     }
 
     fn fill_preview(&self, d: &mut FormData) {
@@ -1845,17 +1856,32 @@ impl App {
 
     pub(super) fn form_use_generated(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let d = ui.get_form();
+        let mut d = ui.get_form();
         if d.gen_preview.is_empty() {
             return;
         }
         let text = d.gen_preview.to_string();
-        let mut d = d;
-        d.gen_open = false;
-        d.gen_preview = SharedString::new();
-        d.gen_info = SharedString::new();
+        let field = usize::try_from(d.gen_target - 1).ok();
+        shut_generator(&mut d);
         ui.set_form(d);
-        self.set_new_password(&ui, &text);
+        match field {
+            Some(i) => self.set_new_field_value(&ui, i, &text),
+            None => self.set_new_password(&ui, &text),
+        }
+    }
+
+    /// As typing into the value of custom field `i`, and shown, as a generated password is.
+    fn set_new_field_value(&self, ui: &MainWindow, i: usize, text: &str) {
+        let d = ui.get_form();
+        let Some(mut item) = d.fields.row_data(i) else {
+            return;
+        };
+        item.value = text.into();
+        item.loaded = true;
+        item.shown = true;
+        item.error = SharedString::new();
+        d.fields.set_row_data(i, item);
+        self.note_reveal(Reveal::Field(i));
     }
 
     // ---- entry actions -----------------------------------------------------------------------
@@ -2944,9 +2970,7 @@ impl App {
         let mut d = ui.get_form();
         d.password_shown = false;
         d.otp_shown = false;
-        d.gen_open = false;
-        d.gen_preview = SharedString::new();
-        d.gen_info = SharedString::new();
+        shut_generator(&mut d);
         ui.set_form(d);
     }
 
