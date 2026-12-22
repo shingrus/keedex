@@ -277,6 +277,7 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
         "Refused twice (unsaved draft)",
         "Mailbox 6 (typed) (unsaved draft)",
         "Mailbox 7 (typed) (unsaved draft)",
+        "Draft while blocked (unsaved draft)",
     ] {
         assert!(has(draft), "{draft}");
     }
@@ -296,9 +297,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
             .expose(),
         "not a valid code!!"
     );
-    // 12 and "External one", "Applied by the lock", "Idle with a form", the four drafts, less
-    // "Mailbox 7".
-    assert_eq!(all.len(), 12 + 3 + 4 - 1);
+    // 12 and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
+    // that a blocked lock made is saved by the "Try again" at the end), less "Mailbox 7".
+    assert_eq!(all.len(), 12 + 3 + 5 - 1);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()

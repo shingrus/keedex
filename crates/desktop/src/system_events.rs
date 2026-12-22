@@ -272,6 +272,58 @@ pub fn post_for_test(what: Posted, names: Names) {
 #[cfg(all(feature = "selftest", not(target_os = "macos")))]
 pub fn post_for_test(_what: Posted, _names: Names) {}
 
+/// While a database is open, the idle lock must come when it is due. macOS slows the timers of a
+/// program that is in the background and not in use (App Nap): the idle clock would then run tens
+/// of seconds late. This holds an activity for as long as a database is open (see
+/// [`end_open_activity`]).
+///
+/// The options are `NSActivityUserInitiatedAllowingIdleSystemSleep`: the user-initiated set
+/// (which is what keeps App Nap and timer coalescing off) without `NSActivityIdleSystemSleepDisabled`
+/// and without `NSActivityIdleDisplaySleepDisabled`. Those two are the bits that make a power
+/// assertion against idle system sleep and display sleep; without them the Mac sleeps, and the
+/// display sleeps, exactly when it would without Keedex.
+#[cfg(target_os = "macos")]
+pub fn begin_open_activity() {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    OPEN_ACTIVITY.with(|held| {
+        if held.borrow().is_some() {
+            return;
+        }
+        let reason = NSString::from_str("a database is open and its idle lock is timed");
+        let token = NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep,
+            &reason,
+        );
+        *held.borrow_mut() = Some(token);
+    });
+}
+
+/// The database is locked: App Nap may take the program again.
+#[cfg(target_os = "macos")]
+pub fn end_open_activity() {
+    use objc2_foundation::NSProcessInfo;
+    OPEN_ACTIVITY.with(|held| {
+        if let Some(token) = held.borrow_mut().take() {
+            // SAFETY: the token is what `beginActivityWithOptions:reason:` gave.
+            unsafe { NSProcessInfo::processInfo().endActivity(&token) };
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The activity, on the main thread (where the app opens and locks).
+    static OPEN_ACTIVITY: std::cell::RefCell<
+        Option<objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn begin_open_activity() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn end_open_activity() {}
+
 /// A window self-test is timed (the idle lock, the waits): macOS slows the timers of a program
 /// whose window is covered by others (App Nap), and a step then takes tens of seconds. This asks
 /// it not to, for as long as the process lives.

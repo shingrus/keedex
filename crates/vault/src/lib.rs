@@ -4,6 +4,7 @@
 //! `keepass` or `kdbx::db` type appears in the public API.
 
 mod attachments;
+pub use attachments::is_usable_attachment_name;
 mod edit;
 mod error;
 pub mod generator;

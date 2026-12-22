@@ -97,14 +97,9 @@ fn main() -> ExitCode {
 
 /// Lock when the computer goes to sleep or the screen is locked (see `system_events`).
 fn watch_system() {
-    system_events::watch(|reason| {
-        // On the main queue already; the event loop is where the app is used.
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(app) = app::current() {
-                app.system_event(reason);
-            }
-        });
-    });
+    // The notices come on the main thread, where the app is used: a sleep is answered once the
+    // vault is gone (see `App::system_notice`).
+    system_events::watch(app::system_notice);
 }
 
 /// What the window system tells the window, taken from the winit window through Slint's
@@ -131,16 +126,29 @@ mod window_events {
     pub(crate) fn is_activity(event: &WindowEvent, focused: bool) -> bool {
         match event {
             WindowEvent::CursorMoved { .. } => cfg!(target_os = "macos") || focused,
+            // A key that the window system made up (a key held down when the window got the
+            // focus) is not a person at work.
+            WindowEvent::KeyboardInput { is_synthetic, .. } => counts_as_key(*is_synthetic),
+            // Typing with an input method is (what is being composed, or what it commits); the
+            // input method being switched on or off is not (it happens when the focus moves).
+            WindowEvent::Ime(ime) => !matches!(
+                ime,
+                slint::winit_030::winit::event::Ime::Enabled
+                    | slint::winit_030::winit::event::Ime::Disabled
+            ),
             _ => matches!(
                 event,
-                WindowEvent::KeyboardInput { .. }
-                    | WindowEvent::Ime(_)
-                    | WindowEvent::MouseInput { .. }
+                WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::Touch(_)
                     | WindowEvent::TouchpadPressure { .. }
             ),
         }
+    }
+
+    /// Whether a key event is a key that a person pressed.
+    pub(crate) fn counts_as_key(is_synthetic: bool) -> bool {
+        !is_synthetic
     }
 
     pub fn install(ui: &crate::MainWindow) {
@@ -169,7 +177,7 @@ mod window_events {
         use super::*;
         use slint::winit_030::winit::dpi::PhysicalPosition;
         use slint::winit_030::winit::event::{
-            DeviceId, ElementState, MouseButton, MouseScrollDelta, TouchPhase,
+            DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase,
         };
         use slint::winit_030::winit::keyboard::ModifiersState;
 
@@ -210,6 +218,20 @@ mod window_events {
                 &WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
                 true
             ));
+            // The input method being switched on or off is the focus moving; text composed or
+            // committed is typing. A synthetic key is the window system's, not a person's.
+            assert!(!is_activity(&WindowEvent::Ime(Ime::Enabled), true));
+            assert!(!is_activity(&WindowEvent::Ime(Ime::Disabled), true));
+            assert!(is_activity(
+                &WindowEvent::Ime(Ime::Commit("a".into())),
+                true
+            ));
+            assert!(is_activity(
+                &WindowEvent::Ime(Ime::Preedit("a".into(), None)),
+                true
+            ));
+            assert!(counts_as_key(false));
+            assert!(!counts_as_key(true));
             for not in [
                 WindowEvent::Focused(true),
                 WindowEvent::Focused(false),

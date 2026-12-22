@@ -345,6 +345,9 @@ pub enum Event {
     /// The form that went with the automatic lock was taken (so the window can let go of it): it
     /// was applied as it was (`None`), or a draft was made of it. Said before the save.
     AutoLockForm(Option<Draft>),
+    /// The form that went with the automatic lock could not be applied, and not even a draft of
+    /// what was typed was taken by the vault. The lock went on all the same.
+    AutoLockFormLost,
     /// The answer to [`Command::FindDraft`]: the draft's title if it is in the vault (and not in
     /// the recycle bin).
     DraftFound {
@@ -473,6 +476,52 @@ pub struct Session {
     /// Where a copy goes that cannot go next to its database (see the `recovery` module), and
     /// where copies are looked for besides.
     recovery_folder: Option<PathBuf>,
+    /// Told when an automatic lock is over (see [`LockSignal`]).
+    lock_signal: Option<Arc<LockSignal>>,
+}
+
+/// How many automatic locks were asked of the worker and how many it has finished (locked, or
+/// blocked). The sleep notice is answered by the shell on the UI thread, which waits for this
+/// (bounded) so that the vault is gone before the computer sleeps: the worker's events reach the
+/// UI thread through its event loop, which does not run while it waits, so this is the way the
+/// worker tells it directly.
+#[derive(Debug, Default)]
+pub struct LockSignal {
+    state: std::sync::Mutex<(u64, u64)>,
+    changed: std::sync::Condvar,
+}
+
+impl LockSignal {
+    fn state(&self) -> std::sync::MutexGuard<'_, (u64, u64)> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A lock was sent to the worker.
+    pub fn asked(&self) {
+        self.state().0 += 1;
+    }
+
+    /// The worker has finished a lock, whatever its end.
+    pub fn finished(&self) {
+        self.state().1 += 1;
+        self.changed.notify_all();
+    }
+
+    /// A lock was asked for and is not finished.
+    pub fn pending(&self) -> bool {
+        let state = self.state();
+        state.0 > state.1
+    }
+
+    /// Wait until no lock is pending, at most `limit`. Whether none is.
+    pub fn wait_idle(&self, limit: Duration) -> bool {
+        let guard = self.state();
+        let (guard, _) = self
+            .changed
+            .wait_timeout_while(guard, limit, |state| state.0 > state.1)
+            .unwrap_or_else(|e| e.into_inner());
+        guard.0 <= guard.1
+    }
 }
 
 impl Default for Session {
@@ -563,6 +612,7 @@ impl Session {
             open: None,
             clip: Clip::new(board),
             recovery_folder: folder,
+            lock_signal: None,
         }
     }
 
@@ -1120,10 +1170,20 @@ pub struct Worker {
     queued: Arc<AtomicUsize>,
     /// The vault held unsaved changes at the end of the thread's last batch.
     dirty: Arc<AtomicBool>,
+    /// Automatic locks asked and finished.
+    lock_signal: Arc<LockSignal>,
 }
 
 impl Worker {
+    /// What tells that the automatic locks that were sent are over.
+    pub fn lock_signal(&self) -> &Arc<LockSignal> {
+        &self.lock_signal
+    }
+
     pub fn send(&self, command: Command) {
+        if matches!(command, Command::AutoLock { .. }) {
+            self.lock_signal.asked();
+        }
         // A command that will change the vault is counted from here until the thread has run it
         // and saved after it, so that something queued is never missed by `has_unsaved`.
         let changes = changes_vault(&command);
@@ -1185,10 +1245,13 @@ pub fn spawn_with(
     let queued_count = queued.clone();
     let dirty = Arc::new(AtomicBool::new(false));
     let dirty_flag = dirty.clone();
+    let lock_signal = Arc::new(LockSignal::default());
+    let lock_signal_for_thread = lock_signal.clone();
     thread::Builder::new()
         .name("vault-worker".into())
         .spawn(move || {
             let mut session = make();
+            session.lock_signal = Some(lock_signal_for_thread);
             let mut emit = |event| sink(event);
             // At most one file check is in flight: a mount that does not answer costs one
             // short-lived thread, not one every few seconds.
@@ -1243,6 +1306,7 @@ pub fn spawn_with(
         done,
         queued,
         dirty,
+        lock_signal,
     }
 }
 
@@ -1344,6 +1408,7 @@ mod tests {
     use super::*;
     use crate::clipboard::fake::FakeBoard;
     use std::sync::mpsc::channel;
+    use std::thread;
     use vault::{NewEntry, NewField, NewGroup};
 
     const PASSWORD: &str = "correct horse";
@@ -4443,6 +4508,350 @@ mod tests {
             "kept in the copy"
         );
         assert!(!session.is_open());
+    }
+
+    // ---- a draft that cannot be refused: what the entry holds is cleaned like what was typed -------
+
+    /// What an entry written by another program can hold that this vault would refuse to write.
+    #[derive(Clone, Copy, Default)]
+    struct Odd {
+        /// A control character in the password (protected values may hold one in a file).
+        password: bool,
+        /// The same in a protected custom field.
+        field: bool,
+        /// An attachment named `a/b`, and one named `..`.
+        attachment: bool,
+        /// A one-time code that is not one.
+        code: bool,
+    }
+
+    /// A database with one entry, "Odd", as `odd` says; the session over it, and the entry.
+    fn odd_session(dir: &Path, odd: Odd) -> (Session, PathBuf, EntryId) {
+        use kdbx::db::Value;
+        let mut db = kdbx::new_database("Odd");
+        let id = db
+            .root_mut()
+            .add_entry()
+            .edit(|e| {
+                e.set_unprotected("Title", "Odd");
+                e.set_unprotected("UserName", "ann");
+                let password = if odd.password { "pa\u{1}ss" } else { "plain" };
+                e.fields
+                    .insert("Password".to_owned(), Value::protected(password));
+                let secret = if odd.field { "x\u{1}y" } else { "xy" };
+                e.fields
+                    .insert("Secret".to_owned(), Value::protected(secret));
+                if odd.attachment {
+                    e.add_attachment("a/b", Value::protected(b"one".to_vec()));
+                    e.add_attachment("..", Value::protected(b"two".to_vec()));
+                } else {
+                    e.add_attachment("a.txt", Value::protected(b"one".to_vec()));
+                }
+                if odd.code {
+                    e.fields
+                        .insert("otp".to_owned(), Value::protected("not a valid code!!"));
+                }
+            })
+            .id();
+        let creds = Credentials::password(PASSWORD);
+        let path = dir.join("odd.kdbx");
+        std::fs::write(&path, kdbx::save(&db, &creds).unwrap()).unwrap();
+        let (mut session, _) = session();
+        run(&mut session, Command::Unlock(request(&path, PASSWORD)));
+        assert!(session.is_open());
+        (session, path, EntryId::from_uuid(id.uuid()))
+    }
+
+    fn attachment_names(file: &Vault, id: EntryId) -> Vec<String> {
+        let mut names: Vec<String> = file
+            .entry(id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The other program renames the entry, and this session learns it (a form made before is
+    /// stale).
+    fn entry_changed_elsewhere(session: &mut Session, path: &Path, entry: EntryId) {
+        other_program_renames(path, entry, "Theirs, a longer title");
+        file_checked(session, path);
+    }
+
+    #[test]
+    fn values_taken_from_the_entry_are_cleaned_and_the_draft_is_taken_for_a_stale_form() {
+        for (which, odd) in [
+            (
+                "password",
+                Odd {
+                    password: true,
+                    ..Odd::default()
+                },
+            ),
+            (
+                "field",
+                Odd {
+                    field: true,
+                    ..Odd::default()
+                },
+            ),
+            (
+                "attachment",
+                Odd {
+                    attachment: true,
+                    ..Odd::default()
+                },
+            ),
+        ] {
+            let dir = temp_dir(&format!("draft-odd-stale-{which}"));
+            let (mut session, path, id) = odd_session(&dir, odd);
+            let submit = same_as(&session, id);
+            entry_changed_elsewhere(&mut session, &path, id);
+            let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+            let draft = made_draft(&events);
+            assert_eq!(draft.reason, DraftReason::Changed, "{which}");
+            let file = reopened(&path);
+            let d = draft.entry;
+            // (What the merge of the other program's change made of the original depends on the
+            // clocks of the two writers, which tick in whole seconds: the draft is what is seen.)
+            assert_eq!(
+                text_of(&file, d, FieldRef::Password),
+                if odd.password { "pass" } else { "plain" }
+            );
+            assert_eq!(text_of(&file, d, FieldRef::Custom("Secret".into())), "xy");
+            let expected: &[&str] = if odd.attachment {
+                &["a_b", "attachment"]
+            } else {
+                &["a.txt"]
+            };
+            assert_eq!(attachment_names(&file, d), expected, "{which}");
+            assert_eq!(draft.skipped_attachments, 0, "{which}");
+        }
+    }
+
+    #[test]
+    fn values_taken_from_the_entry_are_cleaned_and_the_draft_is_taken_for_a_refused_text() {
+        let dir = temp_dir("draft-odd-refused");
+        let odd = Odd {
+            password: true,
+            field: true,
+            attachment: true,
+            code: false,
+        };
+        let (mut session, path, id) = odd_session(&dir, odd);
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        let draft = made_draft(&events);
+        let DraftReason::Adjusted(spots) = &draft.reason else {
+            panic!("{draft:?}");
+        };
+        for spot in [
+            DraftSpot::Notes,
+            DraftSpot::Password,
+            DraftSpot::Fields,
+            DraftSpot::Attachments,
+        ] {
+            assert!(spots.contains(&spot), "{spot:?} in {spots:?}");
+        }
+        let file = reopened(&path);
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Password), "pass");
+        assert_eq!(
+            text_of(&file, draft.entry, FieldRef::Custom("Secret".into())),
+            "xy"
+        );
+        assert_eq!(
+            attachment_names(&file, draft.entry),
+            ["a_b".to_owned(), "attachment".to_owned()]
+        );
+        assert_eq!(
+            file.attachment(draft.entry, "a_b").unwrap().expose(),
+            b"one"
+        );
+        // The entry itself is not touched.
+        assert_eq!(text_of(&file, id, FieldRef::Notes), "");
+    }
+
+    #[test]
+    fn a_broken_code_of_the_entry_is_dropped_alone_and_the_added_files_stay() {
+        let dir = temp_dir("draft-broken-code");
+        let (mut session, path, id) = odd_session(
+            &dir,
+            Odd {
+                code: true,
+                ..Odd::default()
+            },
+        );
+        let good = dir.join("added.txt");
+        std::fs::write(&good, b"added").unwrap();
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        submit.added_attachments = vec![good, dir.join("missing.bin")];
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        let draft = made_draft(&events);
+        let DraftReason::Adjusted(spots) = &draft.reason else {
+            panic!("{draft:?}");
+        };
+        let file = reopened(&path);
+        assert!(spots.contains(&DraftSpot::Code), "{spots:?}");
+        assert!(!file.entry(draft.entry).unwrap().summary.has_totp);
+        // The file that could be read stays, with the entry's own file; the one that could not
+        // is counted once.
+        assert_eq!(
+            attachment_names(&file, draft.entry),
+            ["a.txt".to_owned(), "added.txt".to_owned()]
+        );
+        assert_eq!(draft.skipped_attachments, 1);
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "badnotes");
+    }
+
+    #[test]
+    fn when_the_vault_refuses_the_draft_the_last_draft_is_the_typed_texts_alone() {
+        let dir = temp_dir("draft-last");
+        let (mut session, path, id) = odd_session(&dir, Odd::default());
+        let good = dir.join("added.txt");
+        std::fs::write(&good, b"added").unwrap();
+        let mut submit = same_as(&session, id);
+        submit.notes = "typed notes\u{1}".into();
+        submit.added_attachments = vec![good, dir.join("missing.bin")];
+        draft::REFUSE_NEXT.with(|n| n.set(1));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        let file = reopened(&path);
+        let d = draft.entry;
+        assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
+        assert_eq!(text_of(&file, d, FieldRef::UserName), "ann");
+        // Nothing of the entry: not its password, not its protected field, not its file; not the
+        // added file either.
+        assert_eq!(text_of(&file, d, FieldRef::Password), "");
+        assert_eq!(text_of(&file, d, FieldRef::Custom("Secret".into())), "");
+        assert!(attachment_names(&file, d).is_empty());
+        // The file that could not be read, the one added, the one of the entry: each once.
+        assert_eq!(draft.skipped_attachments, 3);
+    }
+
+    #[test]
+    fn when_not_even_the_last_draft_is_taken_the_lock_goes_on_and_says_so() {
+        let dir = temp_dir("draft-lost");
+        let (mut session, path, id) = odd_session(&dir, Odd::default());
+        let before = reopened(&path).entry(id).unwrap().summary.title;
+        let mut submit = same_as(&session, id);
+        submit.notes = "typed notes\u{1}".into();
+        draft::REFUSE_NEXT.with(|n| n.set(2));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        assert!(
+            events.iter().any(|e| matches!(e, Event::AutoLockFormLost)),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::CloseBlocked { .. })),
+            "a form never holds the lock back: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Closed(Intent::Lock)))
+        );
+        assert!(!session.is_open());
+        let file = reopened(&path);
+        assert_eq!(file.entry(id).unwrap().summary.title, before);
+        assert_eq!(
+            file.entries(vault::Filter::All).len(),
+            1,
+            "no draft was made"
+        );
+    }
+
+    #[test]
+    fn a_file_that_another_program_changed_a_moment_ago_is_looked_at_before_the_form_is_applied() {
+        let dir = temp_dir("draft-merge-first");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "typed".into();
+        // The other program changes the entry; no look at the file has happened since.
+        other_program_renames(&f.path, f.wiki, "Theirs, in the last seconds");
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        let draft = made_draft(&events);
+        assert_eq!(draft.reason, DraftReason::Changed);
+        let file = reopened(&f.path);
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Title),
+            "Theirs, in the last seconds"
+        );
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Notes),
+            "line one\nline two"
+        );
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "typed");
+    }
+
+    #[test]
+    fn the_automatic_lock_keeps_its_copy_in_the_folder_of_its_session() {
+        let dir = temp_dir("auto-lock-session-folder");
+        let app = temp_dir("auto-lock-session-folder-app");
+        let fixture = database(&dir);
+        let board = FakeBoard::default();
+        let mut session = Session::with_recovery_folder(Box::new(board), Some(app.to_path_buf()));
+        run(
+            &mut session,
+            Command::Unlock(request(&fixture.path, PASSWORD)),
+        );
+        let mut submit = same_as(&session, fixture.wiki);
+        submit.title = "Kept in the session's folder".into();
+        save_entry(&mut session, FormTarget::Edit(fixture.wiki), submit);
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        let events = run(&mut session, Command::AutoLock { form: None });
+        read_only(&dir, false);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockCopy { beside: false, .. })),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn whoever_waits_for_a_lock_is_told_when_the_worker_has_finished_it() {
+        let signal = Arc::new(LockSignal::default());
+        // Nothing asked: nothing to wait for.
+        assert!(!signal.pending());
+        assert!(signal.wait_idle(Duration::from_millis(1)));
+        // A lock that is asked for and not finished: the wait runs out.
+        signal.asked();
+        assert!(signal.pending());
+        assert!(!signal.wait_idle(Duration::from_millis(30)));
+        // The worker finishes it from its own thread: the wait ends with the answer.
+        let worker = signal.clone();
+        let finisher = thread::spawn(move || worker.finished());
+        assert!(signal.wait_idle(Duration::from_secs(20)));
+        finisher.join().unwrap();
+        assert!(!signal.pending());
+    }
+
+    #[test]
+    fn the_worker_tells_that_an_automatic_lock_is_finished_whatever_its_end() {
+        let (events_tx, _events) = channel::<Event>();
+        let worker = spawn_with(
+            move |event| {
+                let _ = events_tx.send(event);
+            },
+            || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
+        );
+        worker.send(Command::AutoLock { form: None });
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
+        assert!(!worker.lock_signal().pending());
     }
 
     #[test]

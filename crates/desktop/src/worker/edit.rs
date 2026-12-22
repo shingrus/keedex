@@ -585,25 +585,49 @@ impl Session {
 
     /// The automatic lock (see `Command::AutoLock`).
     pub(super) fn auto_lock(&mut self, form: Option<Box<AutoForm>>, emit: &mut dyn FnMut(Event)) {
-        self.auto_lock_with(recovery::app_folder().as_deref(), form, emit);
+        let folder = self.recovery_folder.clone();
+        self.auto_lock_with(folder.as_deref(), form, emit);
     }
 
-    /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file.
+    /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file. Whatever
+    /// the way it ends (locked, or blocked), whoever waits for the lock is told (see
+    /// [`super::LockSignal`]).
     ///
     /// The form with changes, if there is one, is applied like a Save, or made into a draft entry
     /// when it cannot be (see `draft`): what was typed is in the vault before the save, and so in
-    /// the file or, if the save fails, in the copy. The save is the ordinary one: a file that
-    /// another program changed is merged and written, and the vault is dropped (what the merge
-    /// told is the shell's to hold, see `Event::Merged`). Only a save that really fails (a folder
-    /// that cannot be written, a master key that another program changed) keeps a copy; and only
-    /// when not even that works does the vault stay open.
+    /// the file or, if the save fails, in the copy. The file is looked at first: a change another
+    /// program made in the last moments is merged in, so that a form for an entry it changed is a
+    /// draft and is not applied over it. The save is the ordinary one: a file that another program
+    /// changed is merged and written, and the vault is dropped (what the merge told is the
+    /// shell's to hold, see `Event::Merged`). Only a save that really fails (a folder that cannot
+    /// be written, a master key that another program changed) keeps a copy; and only when not
+    /// even that works does the vault stay open. A form is never the reason for that: if not even
+    /// the last draft is taken, the lock goes on and the shell is told
+    /// ([`Event::AutoLockFormLost`]).
     pub(super) fn auto_lock_with(
         &mut self,
         fallback: Option<&std::path::Path>,
         form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
+        self.auto_lock_steps(fallback, form, emit);
+        if let Some(signal) = &self.lock_signal {
+            signal.finished();
+        }
+    }
+
+    fn auto_lock_steps(
+        &mut self,
+        fallback: Option<&std::path::Path>,
+        form: Option<Box<AutoForm>>,
+        emit: &mut dyn FnMut(Event),
+    ) {
         if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
+            if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
+                && stamp_of(&path) != open.stamp
+            {
+                open.merge_from_disk(emit);
+            }
             match open.apply_form(form.target.clone(), form.submit.clone()) {
                 Ok(_) => {
                     open.wants_save = true;
@@ -612,19 +636,9 @@ impl Session {
                 }
                 Err(rejection) => match open.make_draft(&form, &rejection) {
                     Ok(draft) => emit(Event::AutoLockForm(Some(draft))),
-                    Err(why) => {
-                        // Not even a draft: nothing was changed, the form stays in the window,
-                        // and the vault stays open.
-                        emit(Event::CloseBlocked {
-                            intent: Intent::Lock,
-                            failure: SaveFailure {
-                                kind: FailureKind::Other,
-                                message: format!("What you typed could not be kept: {why}"),
-                                owed_only: false,
-                            },
-                        });
-                        return;
-                    }
+                    // Not even the last draft: nothing was changed, and the lock goes on all the
+                    // same.
+                    Err(_) => emit(Event::AutoLockFormLost),
                 },
             }
         }

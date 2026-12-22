@@ -61,7 +61,7 @@ impl Settings {
 
     pub fn parse(bytes: &[u8]) -> Self {
         let mut settings = Self::default();
-        for line in bytes.split(|b| *b == b'\n') {
+        for line in without_bom(bytes).split(|b| *b == b'\n') {
             let Ok(line) = std::str::from_utf8(line) else {
                 continue;
             };
@@ -80,6 +80,12 @@ impl Settings {
     }
 }
 
+/// The file without the byte-order mark that some editors put at its start (it is no part of the
+/// first line: `trim` does not take it away).
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
 /// The lines of the settings file with the idle setting written as `idle`: other lines stay as
 /// they are, every line of the setting itself is replaced by one (in the place of the last), and
 /// when there was none, one is added at the end.
@@ -93,7 +99,7 @@ pub fn with_idle(old: &[u8], idle: Option<Duration>) -> Vec<u8> {
             .is_some_and(|(key, _)| key.trim() == "idle_minutes")
             && !line.trim_ascii_start().starts_with(b"#")
     };
-    let mut lines: Vec<&[u8]> = old.split(|b| *b == b'\n').collect();
+    let mut lines: Vec<&[u8]> = without_bom(old).split(|b| *b == b'\n').collect();
     if lines.last().is_some_and(|line| line.is_empty()) {
         lines.pop();
     }
@@ -373,6 +379,17 @@ mod tests {
         }
         // A later bad value does not keep an earlier good one: it is the file that is unclear.
         assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), five());
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_no_part_of_the_first_line() {
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(b"idle_minutes = 8\nother = 1\n");
+        assert_eq!(Settings::parse(&bytes).idle, minutes(8));
+        // Writing the setting again does not leave a second line of it behind the mark.
+        let written = with_idle(&bytes, minutes(12));
+        assert_eq!(written, b"idle_minutes = 12\nother = 1\n");
+        assert_eq!(Settings::parse(&written).idle, minutes(12));
     }
 
     #[test]

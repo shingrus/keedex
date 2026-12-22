@@ -215,10 +215,17 @@ impl AutoLock {
 
     /// The lock that was asked for could not happen. It is tried again one idle interval after
     /// `at`, if it is still due.
+    ///
+    /// Except when a system event (sleep, a screen lock) came while that lock was on its way, for
+    /// a reason of its own: that is a new chance, and it is not made to wait an idle interval.
     pub fn blocked(&mut self, at: Duration, reason: Reason) {
         if self.open {
             self.rebase(at);
-            self.blocked = Some((at, reason));
+            self.blocked = if self.system.is_some_and(|system| system != reason) {
+                None
+            } else {
+                Some((at, reason))
+            };
         }
     }
 
@@ -522,6 +529,27 @@ mod tests {
         lock.blocked(at + t(5 * MIN), idle(5));
         assert_eq!(lock.tick(at + t(9 * MIN)), Decision::Wait);
         assert_eq!(lock.tick(at + t(10 * MIN)), Decision::Lock(idle(5)));
+    }
+
+    #[test]
+    fn a_system_event_during_a_lock_that_ends_blocked_is_not_made_to_wait() {
+        let mut lock = five();
+        let at = t(1000 + 5 * MIN);
+        assert_eq!(lock.tick(at), Decision::Lock(idle(5)));
+        // The computer goes to sleep while the idle lock is on its way; the lock is refused.
+        assert_eq!(
+            lock.system_event(at + t(1), Reason::Sleep),
+            Decision::Lock(Reason::Sleep)
+        );
+        lock.blocked(at + t(2), idle(5));
+        assert_eq!(lock.tick(at + t(3)), Decision::Lock(Reason::Sleep));
+        // A lock for the system's own reason that is refused is retried after the interval.
+        lock.blocked(at + t(4), Reason::Sleep);
+        assert_eq!(lock.tick(at + t(5)), Decision::Wait);
+        assert_eq!(
+            lock.tick(at + t(4 + 5 * MIN)),
+            Decision::Lock(Reason::Sleep)
+        );
     }
 
     #[test]

@@ -79,13 +79,8 @@ impl Runner {
             .await,
         );
         self.app.test_set_idle(Some(IDLE));
-        system_events::watch_with(TEST_NAMES, |reason| {
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(app) = crate::app::current() {
-                    app.system_event(reason);
-                }
-            });
-        });
+        // The same function as the real watch calls, so that the real path is what is seen.
+        system_events::watch_with(TEST_NAMES, crate::app::system_notice);
 
         // ---- idle: it locks by itself, a key press postpones it ---------------------------------
         if !self.open_database().await {
@@ -171,9 +166,19 @@ impl Runner {
         ] {
             self.check("unlocks", self.open_database().await);
             self.forget_seen();
+            let before = (ui.get_screen() == Screen::Main, ui.get_lock_note());
             system_events::post_for_test(what, TEST_NAMES);
             let locked = self.locks_within(Duration::from_secs(5)).await;
             self.settle().await;
+            if locked.is_none() || ui.get_lock_note() != note {
+                eprintln!(
+                    "selftest: {what:?}: before (main, note) {before:?}, locked {}, note {:?}, screen unlock {}, seen {:?}",
+                    locked.is_some(),
+                    ui.get_lock_note(),
+                    ui.get_screen() == Screen::Unlock,
+                    self.seen.borrow()
+                );
+            }
             self.check(
                 &format!("{what:?} locks at once and the unlock screen says why"),
                 locked.is_some() && ui.get_screen() == Screen::Unlock && ui.get_lock_note() == note,
@@ -211,6 +216,18 @@ impl Runner {
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        // The notice was answered only when the vault was gone: the window has not even heard of
+        // it yet (its events come through the event loop, which was not running).
+        let answered = self
+            .saw(Duration::from_secs(25), |o| {
+                matches!(
+                    o,
+                    Observed::SleepNoticeAnswered {
+                        vault_dropped: true
+                    }
+                )
+            })
+            .await;
         let applying = self
             .saw(Duration::from_secs(5), |o| {
                 matches!(o, Observed::AutoLockFormTaken { draft: false })
@@ -218,6 +235,10 @@ impl Runner {
             .await;
         let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
+        self.check(
+            "the notice of the sleep was answered only after the vault was dropped (a form was open)",
+            answered,
+        );
         self.check(
             "the lock applied the form first, locked, and has nothing more to say than why",
             applying
@@ -351,13 +372,22 @@ impl Runner {
         self.lock_now().await;
 
         // ---- the idle lock applies a changed form too -------------------------------------------------
-        self.app.test_set_idle(Some(IDLE));
         self.check("unlocks", self.open_database().await);
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Idle with a form");
+        // The idle time is set only now: a slow unlock on a busy machine must not use it up.
+        self.app.test_set_idle(Some(IDLE));
         self.forget_seen();
         let locked = self.locks_within(LOCKED_BY).await;
         self.settle().await;
+        if locked.is_none() || ui.get_lock_note() != IDLE_NOTE || ui.get_editing() {
+            eprintln!(
+                "selftest: idle lock with a form: locked {:?}, note {:?}, editing {}",
+                locked.is_some(),
+                ui.get_lock_note(),
+                ui.get_editing()
+            );
+        }
         self.check(
             "the idle lock applied the form and locked",
             locked.is_some() && ui.get_lock_note() == IDLE_NOTE && !ui.get_editing(),
@@ -503,6 +533,16 @@ impl Runner {
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
+        let answered = self
+            .saw(Duration::from_secs(25), |o| {
+                matches!(
+                    o,
+                    Observed::SleepNoticeAnswered {
+                        vault_dropped: true
+                    }
+                )
+            })
+            .await;
         let kept = self
             .saw(Duration::from_secs(5), |o| {
                 matches!(o, Observed::AutoLockFormTaken { draft: true })
@@ -511,8 +551,8 @@ impl Runner {
         let locked = self.locks_within(Duration::from_secs(8)).await;
         self.settle().await;
         self.check(
-            "a system event with a form that asks about a changed entry locks at once and keeps the form as a draft",
-            kept && locked.is_some()
+            "a system event with a form that asks about a changed entry locks at once and keeps the form as a draft; the sleep notice was answered after the vault was dropped",
+            kept && answered && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && !ui.get_editing()
                 && ui.get_lock_note() == format!("{SLEEP_NOTE}\n{DRAFT_LINE}"),
@@ -796,6 +836,62 @@ impl Runner {
             "Cancel leaves the vault open, with the banner",
             !ui.get_has_confirm() && ui.get_screen() == Screen::Main && ui.get_banner().kind == 2,
         );
+        // A lock by hand (Cmd+L) asked for while the automatic lock is on its way is not lost
+        // either: the lock cannot happen, so the usual way follows, which asks.
+        self.forget_seen();
+        self.app.system_event(Reason::Sleep);
+        ui.invoke_lock();
+        let blocked = self
+            .saw(Duration::from_secs(5), |o| {
+                matches!(o, Observed::AutoLockBlocked)
+            })
+            .await;
+        let asked = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CloseBlocked)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "a lock by hand asked for during the automatic lock is not dropped when that ends blocked: it asks",
+            blocked && asked && ui.get_has_confirm() && ui.get_screen() == Screen::Main,
+        );
+        ui.invoke_confirm_answer(0);
+        self.settle().await;
+        self.press(Key::Shift);
+        self.settle().await;
+
+        // A form that the blocked lock made a draft of is told at once (the vault is open), and
+        // is not on the line of the next lock that succeeds.
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Draft while blocked");
+        self.set_form(|d| d.username = "bad\u{1}name".into());
+        ui.invoke_form_typed(2);
+        self.forget_seen();
+        self.app.system_event(Reason::Sleep);
+        let kept = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::AutoLockFormTaken { draft: true })
+            })
+            .await;
+        let blocked = self
+            .saw(Duration::from_secs(25), |o| {
+                matches!(o, Observed::AutoLockBlocked)
+            })
+            .await;
+        let told = self
+            .until(Duration::from_secs(15), || {
+                ui.get_has_detail()
+                    && ui.get_detail().title == "Draft while blocked (unsaved draft)"
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the lock was blocked after a draft was made: the vault is open, the draft is chosen at once",
+            kept && blocked && told && ui.get_screen() == Screen::Main && !ui.get_editing(),
+        );
+        self.press(Key::Shift);
+        self.settle().await;
         // The folder can be written again and the other program puts the key back: Try again saves,
         // and the next idle lock is a plain one.
         set_writable(&folder, true);

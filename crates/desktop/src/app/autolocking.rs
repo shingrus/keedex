@@ -107,6 +107,30 @@ impl App {
         self.act_on(&ui, decision);
     }
 
+    /// The system's notice that the computer is going to sleep or the screen was locked, on the
+    /// main thread (see `system_events`). A sleep is not answered before the vault is gone: the
+    /// computer sleeps when the notice is answered, and a vault that was still open then would
+    /// be decrypted in memory all the time it sleeps. The lock is carried out here, and this waits
+    /// for the worker to say that it has dropped the vault (or could not), at most
+    /// [`SLEEP_WAIT`]; the worker's events reach the window through the event loop, which does
+    /// not run meanwhile, so it says so through [`crate::worker::LockSignal`], and the window
+    /// catches up with the ordinary events afterwards. If the time is up, the notice is
+    /// answered and the ordinary path finishes the lock. A screen lock, a sleeping display and a
+    /// switch of user do not wait: they do not make the memory of the machine reachable.
+    pub fn system_notice(&self, reason: Reason) {
+        self.system_event(reason);
+        if reason != Reason::Sleep {
+            return;
+        }
+        let signal = self.worker.lock_signal();
+        if signal.pending() {
+            signal.wait_idle(SLEEP_WAIT);
+        }
+        self.observe(Observed::SleepNoticeAnswered {
+            vault_dropped: !signal.pending(),
+        });
+    }
+
     /// A tick of the timer that runs while a database is open.
     fn auto_tick(&self) {
         self.auto_check();
@@ -206,6 +230,7 @@ impl App {
     /// The idle clock starts, with a tick that suits the idle time.
     pub(super) fn auto_opened(&self) {
         self.auto_masked.set(false);
+        system_events::begin_open_activity();
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
     }
@@ -213,10 +238,13 @@ impl App {
     /// The database is gone: nothing is due, nothing ticks.
     pub(super) fn auto_closed(&self) {
         self.auto.borrow_mut().closed();
+        system_events::end_open_activity();
         self.auto_closing.set(None);
         self.auto_masked.set(false);
         self.quit_after_auto.set(false);
         self.auto_draft.set(false);
+        self.auto_form_lost.set(false);
+        self.lock_after_auto.set(false);
         *self.auto_kept.borrow_mut() = None;
         self.auto_timer.stop();
     }
@@ -290,8 +318,14 @@ impl App {
 }
 
 /// The one line of the unlock screen about a draft: nothing of the entry in it.
+/// The longest a sleep notice waits for the lock.
+const SLEEP_WAIT: Duration = Duration::from_secs(20);
+
 pub(super) const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. \
                                      What you typed was kept as a separate draft entry.";
+
+/// The line of the unlock screen when not even a draft of a form could be kept.
+pub(super) const FORM_LOST_LINE: &str = "What you were typing in one entry could not be kept.";
 
 /// What the unlock screen says about a lock that was not asked for. It is made of fixed words, a
 /// count and the name of a file of copies: no title, user name or any other text of the database
@@ -301,6 +335,7 @@ pub(super) fn lock_note(
     merged: Option<&MergeNotice>,
     kept: Option<AutoKept>,
     draft: bool,
+    form_lost: bool,
 ) -> String {
     let mut note = reason.note();
     if let Some(line) = merged.and_then(MergeNotice::lock_note) {
@@ -324,6 +359,10 @@ pub(super) fn lock_note(
         note.push('\n');
         note.push_str(DRAFT_LINE);
     }
+    if form_lost {
+        note.push('\n');
+        note.push_str(FORM_LOST_LINE);
+    }
     note
 }
 
@@ -344,7 +383,7 @@ mod tests {
             beside: false,
             owed_only: false,
         };
-        let note = lock_note(Reason::Sleep, Some(&merged), Some(kept), true);
+        let note = lock_note(Reason::Sleep, Some(&merged), Some(kept), true, true);
         assert_eq!(
             note,
             "Locked when the computer went to sleep\n\
@@ -353,11 +392,14 @@ mod tests {
              Unsaved changes were kept in a copy in Keedex's own folder: \
              work.recovered-20260101-120000.kdbx\n\
              One entry you were editing could not be saved as it was. What you typed was kept \
-             as a separate draft entry."
+             as a separate draft entry.\n\
+             What you were typing in one entry could not be kept."
         );
         // The draft line is the same whatever the draft was: it has no variable part.
         assert_eq!(
-            lock_note(Reason::Sleep, None, None, true).lines().count(),
+            lock_note(Reason::Sleep, None, None, true, false)
+                .lines()
+                .count(),
             2
         );
     }

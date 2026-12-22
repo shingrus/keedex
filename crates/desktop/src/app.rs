@@ -122,6 +122,14 @@ pub enum Observed {
     AutoLockFormTaken {
         draft: bool,
     },
+    /// The notice that the computer is going to sleep was answered; whether the vault was
+    /// already dropped by then.
+    SleepNoticeAnswered {
+        vault_dropped: bool,
+    },
+    /// The form that went with the automatic lock could not be kept, not even as a draft; the
+    /// lock went on.
+    AutoLockFormLost,
     /// A quit that was asked for while an automatic lock was on its way was carried out, the
     /// lock being done.
     QuitCarriedOut,
@@ -164,6 +172,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::Save(_)
         | Event::AutoLockCopy { .. }
         | Event::AutoLockForm(_)
+        | Event::AutoLockFormLost
         | Event::Closed(_)
         | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
@@ -190,6 +199,21 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Copied { .. }
         | Event::CopyFailed(_)
         | Event::FileState(_) => matches!(phase, Phase::Open),
+    }
+}
+
+/// What the system's notices (sleep, screen lock, ...) call. They arrive on the main thread,
+/// where the app is: it acts at once (a sleep is not answered before the vault is gone, see
+/// `App::system_notice`). On another thread the notice is handed to the event loop.
+pub fn system_notice(reason: crate::autolock::Reason) {
+    if let Some(app) = current() {
+        app.system_notice(reason);
+    } else {
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = current() {
+                app.system_event(reason);
+            }
+        });
     }
 }
 
@@ -291,6 +315,10 @@ pub struct App {
     auto_closing: Cell<Option<Reason>>,
     /// The lock that is on its way made a draft of a form: the unlock screen says so.
     auto_draft: Cell<bool>,
+    /// The same, when not even a draft could be kept: the unlock screen says so, in a fixed line.
+    auto_form_lost: Cell<bool>,
+    /// A lock by hand that was asked for while an automatic lock was on its way.
+    lock_after_auto: Cell<bool>,
     /// The draft that the last automatic lock made, for the person to be told after an unlock.
     /// An entry id and a reason: nothing of the vault.
     pending_draft: RefCell<Option<PendingDraft>>,
@@ -390,6 +418,8 @@ impl App {
             auto_timer: Timer::default(),
             auto_closing: Cell::new(None),
             auto_draft: Cell::new(false),
+            auto_form_lost: Cell::new(false),
+            lock_after_auto: Cell::new(false),
             pending_draft: RefCell::new(None),
             auto_kept: RefCell::new(None),
             quit_after_auto: Cell::new(false),

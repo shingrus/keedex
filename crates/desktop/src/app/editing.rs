@@ -286,7 +286,7 @@ fn draft_message(notice: &DraftNotice) -> String {
     let skipped = notice.draft.skipped_attachments;
     if skipped > 0 {
         text.push_str(&format!(
-            " {skipped} {} could not be read and {} left out.",
+            " {skipped} {} could not be kept and {} left out.",
             if skipped == 1 { "file" } else { "files" },
             if skipped == 1 { "was" } else { "were" }
         ));
@@ -1937,6 +1937,16 @@ impl App {
 
     // ---- the draft that the automatic lock made ---------------------------------------------
 
+    /// The worker could not keep even a draft of the form: the lock went on, and the unlock
+    /// screen says so in one fixed line.
+    fn auto_form_lost(&self, ui: &MainWindow) {
+        if self.form_is_open() {
+            self.close_form(ui);
+        }
+        self.auto_form_lost.set(true);
+        self.observe(Observed::AutoLockFormLost);
+    }
+
     /// The form that went with the automatic lock was taken by the worker: applied as it was, or
     /// kept as a draft. The window lets go of it (nothing is asked), and what is needed to tell
     /// the person after the next unlock is kept: an entry id and a reason, nothing of the vault.
@@ -1971,6 +1981,11 @@ impl App {
     /// The worker found the draft in the open vault (`None`: it is not there, because the save
     /// went to a copy): it is chosen in "All entries" and the banner says why it is there.
     fn draft_found(&self, ui: &MainWindow, draft: Draft, title: Option<String>) {
+        // A lock that is on its way (a sleep came while the database was being unlocked) takes
+        // the database away again: the draft stays to be told until an unlock that stays open.
+        if self.editing.borrow().closing.is_some() {
+            return;
+        }
         *self.pending_draft.borrow_mut() = None;
         let Some(title) = title else { return };
         let entry = draft.entry;
@@ -2189,8 +2204,13 @@ impl App {
             if e.closing.is_some() {
                 // A quit asked for while an automatic lock is on its way is not lost: it is done
                 // when the lock has answered.
-                if intent == Intent::Quit && self.auto_closing.get().is_some() {
-                    self.quit_after_auto.set(true);
+                if self.auto_closing.get().is_some() {
+                    match intent {
+                        Intent::Quit => self.quit_after_auto.set(true),
+                        // A lock by hand asked for meanwhile: nothing more is needed when the
+                        // automatic one succeeds; when it is blocked, the usual way follows.
+                        Intent::Lock => self.lock_after_auto.set(true),
+                    }
                 }
                 return;
             }
@@ -2268,6 +2288,7 @@ impl App {
                 // A quit that was asked for while the lock was on its way: taken before the
                 // screen is closed (which forgets what belongs to the lock).
                 let quit_after = self.quit_after_auto.take();
+                self.lock_after_auto.set(false);
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 // What a merge told while the lock was on its way is not shown on the unlock
                 // screen (nothing about entries stays on view), except what was decided for the
@@ -2275,8 +2296,9 @@ impl App {
                 let merged = self.editing.borrow_mut().held_merge.take();
                 let kept = self.auto_kept.take();
                 let draft = self.auto_draft.take();
+                let lost = self.auto_form_lost.take();
                 let note = self.auto_closing.take().map(|reason| {
-                    super::autolocking::lock_note(reason, merged.as_ref(), kept, draft)
+                    super::autolocking::lock_note(reason, merged.as_ref(), kept, draft, lost)
                 });
                 self.close_main(ui);
                 ui.set_lock_note(note.unwrap_or_default().as_str().into());
@@ -2387,6 +2409,7 @@ impl App {
                 });
             }
             Event::AutoLockForm(draft) => self.auto_form_taken(ui, draft),
+            Event::AutoLockFormLost => self.auto_form_lost(ui),
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
@@ -2401,12 +2424,27 @@ impl App {
                     }
                     self.release_held_merge();
                     self.refresh_chrome();
+                    // The lock did not happen: what the unlock screen would have said about it
+                    // is not for the next one.
+                    self.auto_draft.set(false);
+                    if self.auto_form_lost.take() {
+                        self.toast("What you were typing in one entry could not be kept.");
+                    }
+                    *self.auto_kept.borrow_mut() = None;
                     self.auto_lock_blocked(ui, reason);
                     // A draft that was made lives in the open vault: it is told now.
                     self.announce_pending_draft();
-                    // A quit that was asked for meanwhile takes the usual way (it asks).
+                    // A quit or a lock by hand that was asked for meanwhile takes the usual way
+                    // (it asks).
                     if self.quit_after_auto.take() {
+                        self.lock_after_auto.set(false);
                         self.leave(Intent::Quit);
+                    } else if self.lock_after_auto.take() {
+                        self.leave(Intent::Lock);
+                    } else {
+                        // A sleep or a screen lock that came while this lock was on its way
+                        // is not waited for: it is tried at once.
+                        self.auto_check();
                     }
                     return;
                 }
