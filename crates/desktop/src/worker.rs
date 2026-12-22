@@ -125,7 +125,7 @@ impl Scope {
 }
 
 /// What the list shows: a scope, and what is typed in the search box. A query searches the whole
-/// database, or only the recycle bin when that is the scope.
+/// database, or only the scope when that is the recycle bin or a group with searching off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub scope: Scope,
@@ -438,6 +438,8 @@ pub struct Listing {
     pub view: View,
     /// How many entries the scope has, whatever is typed.
     pub scope_count: u32,
+    /// A query was looked for only in the scope, not in the whole database.
+    pub in_place: bool,
     /// How long the vault call took.
     pub took: Duration,
 }
@@ -1059,9 +1061,17 @@ impl Open {
         let started = Instant::now();
         let filter = view.scope.filter();
         let query = view.query.trim();
+        // A plain search leaves out the recycle bin and a group with searching off (its own
+        // setting or an inherited one): a query typed there looks in that place.
+        let in_place = !query.is_empty()
+            && match &view.scope {
+                Scope::Bin(_) => true,
+                Scope::Group { id, .. } => self.vault.group(*id).is_ok_and(|g| !g.searchable),
+                _ => false,
+            };
         let entries = if query.is_empty() {
             self.vault.entries(filter.clone())
-        } else if matches!(view.scope, Scope::Bin(_)) {
+        } else if in_place {
             self.vault.search_in(query, &filter)
         } else {
             // A typed name is looked for in the whole database, wherever the person stands.
@@ -1070,6 +1080,7 @@ impl Open {
         Listing {
             entries,
             scope_count: self.vault.count(&filter),
+            in_place,
             took: started.elapsed(),
             view,
         }
@@ -1730,6 +1741,32 @@ mod tests {
         let mut titles: Vec<_> = listing.entries.iter().map(|e| e.title.as_str()).collect();
         titles.sort_unstable();
         titles
+    }
+
+    #[test]
+    fn a_query_in_a_group_with_searching_off_looks_in_that_group() {
+        let dir = temp_dir("search-off");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mut off = vault::GroupChanges::default();
+        off.searching = Some(vault::GroupSetting::Disabled);
+        let open = session.open.as_mut().unwrap();
+        open.vault.update_group(f.work, off).unwrap();
+        let group = |id| Scope::Group { id, deep: true };
+
+        // Work has it off, and Deep inherits that.
+        for id in [f.work, f.deep] {
+            let found = list(run(&mut session, view(group(id), "mail")));
+            assert_eq!(titles(&found), ["Mail"]);
+            assert!(found.in_place);
+        }
+        // From anywhere else the plain search leaves it out.
+        for scope in [Scope::All, group(f.root)] {
+            let found = list(run(&mut session, view(scope, "mail")));
+            assert!(found.entries.is_empty());
+            assert!(!found.in_place);
+        }
+        let empty = list(run(&mut session, view(group(f.work), "  ")));
+        assert!(!empty.in_place, "nothing typed, nothing searched");
     }
 
     #[test]

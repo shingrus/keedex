@@ -1352,9 +1352,18 @@ impl App {
     }
 
     fn select_target(&self, target: Target) {
-        self.browsing.borrow_mut().scope_target = Some(target);
+        {
+            let mut b = self.browsing.borrow_mut();
+            b.scope_target = Some(target);
+            // A place picked by hand is listed: what was typed goes.
+            b.query.clear();
+        }
         // A copy key that was waiting for the list of the old scope is not for the new one.
         self.list_sync.borrow_mut().drop_pending();
+        // The search box is emptied too (it keeps its own text).
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
+        }
         self.rebuild_side();
         self.browse_search();
     }
@@ -1973,7 +1982,11 @@ impl App {
         }
         {
             let b = self.browsing.borrow();
-            ui.set_in_bin_list(matches!(b.scope_target, Some(Target::Bin(_))));
+            // The bin's whole list, not the matches of a query (spaces alone are none).
+            ui.set_in_bin_list(
+                matches!(b.scope_target, Some(Target::Bin(_)))
+                    && listing.view.query.trim().is_empty(),
+            );
             ui.set_bin_has_entries(b.sidebar.bin.is_some_and(|(_, count)| count > 0));
         }
         ui.set_count_text(count.as_str().into());
@@ -2302,8 +2315,8 @@ fn list_texts(listing: &Listing, scope_label: &str) -> (String, String) {
         return (present::entries_text(listing.scope_count as usize), empty);
     }
     let found = format!("{} found", present::format_count(shown));
-    // Only a query typed in the recycle bin is limited to where the person stands.
-    if matches!(listing.view.scope, Scope::Bin(_)) {
+    // A query that was limited to where the person stands names the place.
+    if listing.in_place {
         (
             format!("{found} in {scope_label}"),
             format!("Nothing matches “{query}” in {scope_label}."),
@@ -2515,6 +2528,7 @@ mod tests {
                 seq: 0,
             },
             scope_count: 0,
+            in_place: false,
             took: Duration::ZERO,
         }
     }
@@ -2536,16 +2550,23 @@ mod tests {
         assert_eq!(empty, "The recycle bin is empty.");
 
         // A query searches everything, so a selected group is not named.
-        for (scope, label) in [(Scope::All, "All entries"), (work, "Work")] {
+        for (scope, label) in [(Scope::All, "All entries"), (work.clone(), "Work")] {
             let (count, empty) = list_texts(&listing(0, scope, "zzz"), label);
             assert_eq!(
                 (count.as_str(), empty.as_str()),
                 ("0 found", "Nothing matches “zzz”.")
             );
         }
-        let (count, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), "zzz"), "Recycle Bin");
-        assert_eq!(count, "0 found in Recycle Bin");
-        assert_eq!(empty, "Nothing matches “zzz” in Recycle Bin.");
+        // A search that was limited to the place (the bin, a group with searching off) names it.
+        for (scope, label) in [(Scope::Bin(gid(9)), "Recycle Bin"), (work, "Work")] {
+            let limited = Listing {
+                in_place: true,
+                ..listing(0, scope, "zzz")
+            };
+            let (count, empty) = list_texts(&limited, label);
+            assert_eq!(count, format!("0 found in {label}"));
+            assert_eq!(empty, format!("Nothing matches “zzz” in {label}."));
+        }
     }
 
     // ---- state decisions without a window ------------------------------------------------

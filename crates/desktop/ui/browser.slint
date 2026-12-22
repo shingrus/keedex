@@ -39,7 +39,7 @@ export component BrowserView inherits Rectangle {
     /// What the sidebar's footer says about saving.
     in property <string> save-text;
     in property <bool> save-problem;
-    /// The recycle bin is shown: offer to empty it.
+    /// The recycle bin is shown, not the matches of a query: offer to empty it.
     in property <bool> in-bin-list;
     /// There is something in the list that "empty" would delete.
     in property <bool> bin-has-entries;
@@ -598,7 +598,7 @@ export component BrowserView inherits Rectangle {
                     }
 
                     // The link sits on the count's line (a lift of its own, as the count's).
-                    if root.in-bin-list && root.bin-has-entries && search.text == "": Rectangle {
+                    if root.in-bin-list && root.bin-has-entries: Rectangle {
                         width: bin-link.width - Theme.tracking(Theme.text-small);
                         bin-link := LinkText {
                             y: -Theme.lift-small;

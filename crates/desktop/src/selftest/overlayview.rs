@@ -129,10 +129,13 @@ impl Runner {
 
         // 11: the questions.
         if self.overlay_group("confirm") {
+            // The questions of the hooks are about the list's first entry.
+            let first = ui.get_entries().row_data(0).map(|row| row.title);
+            let for_good = format!("Delete “{}” for good?", first.unwrap_or_default());
             self.question(
                 "confirm-bin",
                 "70-confirm-11a-delete-in-bin",
-                "Delete this entry for good?",
+                &for_good,
                 "It is removed from the Recycle Bin and cannot be brought back.",
                 &["Cancel", "Delete permanently"],
             )
@@ -140,7 +143,7 @@ impl Runner {
             self.question(
             "confirm-no-bin",
             "70-confirm-11b-delete-no-bin",
-            "Delete this entry for good?",
+            &for_good,
             "This database has no recycle bin, so the entry would be deleted for good and cannot \
              be brought back.",
             &["Cancel", "Delete permanently"],
