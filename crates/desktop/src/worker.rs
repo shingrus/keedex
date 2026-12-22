@@ -1637,6 +1637,11 @@ mod tests {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
             }
+            // (Only when some test has denied a folder: icacls is a program to start.)
+            #[cfg(windows)]
+            if ACL_DENIED.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = icacls_write_deny(&self.0, false);
+            }
             let _ = std::fs::remove_dir_all(&self.0);
             // The run's folder goes with the last test (it is not removed while it holds one).
             let _ = std::fs::remove_dir(tests_root());
@@ -3200,6 +3205,10 @@ mod tests {
         );
     }
 
+    /// Make a folder that cannot be written (`on`), or writable again: permission bits on Unix, a
+    /// deny entry for Everyone in the folder's ACL on Windows. A test that uses it checks that
+    /// the folder really is unwritable and ends early if it is not (root, or an administrator
+    /// whose rights go past the entry).
     #[cfg(unix)]
     fn read_only(dir: &Path, on: bool) {
         use std::os::unix::fs::PermissionsExt;
@@ -3208,7 +3217,45 @@ mod tests {
             .unwrap_or_else(|e| panic!("cannot set {mode:o} on {}: {e}", dir.display()));
     }
 
-    #[cfg(unix)]
+    #[cfg(windows)]
+    fn read_only(dir: &Path, on: bool) {
+        icacls_write_deny(dir, on).unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    /// Whether any test has put a deny entry on a folder in this run.
+    #[cfg(windows)]
+    static ACL_DENIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Deny (or allow again) adding files and folders to `dir` for Everyone (`*S-1-1-0`, the
+    /// well-known id, whatever the language of the system). Only those two rights, and only on the
+    /// folder itself (the entry is not inherited), so that the test can still delete it.
+    #[cfg(windows)]
+    fn icacls_write_deny(dir: &Path, on: bool) -> Result<(), String> {
+        if on {
+            ACL_DENIED.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let args: [&str; 2] = if on {
+            ["/deny", "*S-1-1-0:(WD,AD)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        };
+        let output = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(args)
+            .output()
+            .map_err(|e| format!("cannot run icacls: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(format!(
+            "icacls {args:?} on {} failed ({}): {}{}",
+            dir.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
     #[test]
     fn a_save_that_fails_stays_failed_until_retry_and_is_not_tried_by_every_batch() {
         let dir = temp_dir("save-fail");
@@ -3681,7 +3728,6 @@ mod tests {
         assert!(open.vault.is_dirty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn lock_and_quit_save_first_and_when_that_fails_the_vault_stays_open() {
         let dir = temp_dir("close");
@@ -4090,7 +4136,6 @@ mod tests {
         assert!(found.iter().any(|r| r.name == name && r.beside));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_copy_that_cannot_go_beside_the_file_goes_to_the_app_folder_and_says_so() {
         let dir = temp_dir("auto-lock-copy-far");
@@ -4729,7 +4774,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_draft_whose_save_fails_is_in_the_copy_and_never_only_in_memory() {
         let dir = temp_dir("draft-copy");
@@ -5928,7 +5972,6 @@ mod tests {
         let saved = reopened(&f.path);
         assert_eq!(saved.entry(f.wiki).unwrap().summary.title, "Mine");
         assert_eq!(saved.count(&vault::Filter::All), 6);
-        #[cfg(unix)]
         assert!(recovered_copies(&dir_b).is_empty(), "no copy was needed");
     }
 
@@ -6192,7 +6235,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_way_out_saves_after_an_earlier_failure_of_another_kind() {
         let dir = temp_dir("way-out-other");
@@ -6243,7 +6285,6 @@ mod tests {
             .unwrap_or_else(|e| panic!("cannot open {} with the new key: {e}", path.display()))
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_way_out_never_overwrites_a_file_whose_key_changed_and_keeps_a_copy_next_to_it() {
         let dir = temp_dir("way-out-key");
@@ -6753,7 +6794,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_copy_that_cannot_go_beside_the_database_goes_to_the_apps_folder() {
         let dir = temp_dir("recovery-fallback");

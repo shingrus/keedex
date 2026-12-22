@@ -1,0 +1,118 @@
+name: Windows
+
+# Builds and tests the workspace on Windows, and builds the desktop app in release mode.
+# The window self-test (the `selftest` feature) is not run here: it needs a display that is awake.
+
+on:
+  push:
+    # Remove `windows-client` once that branch is merged.
+    branches: [master, windows-client]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # No debug info in the CI builds: smaller target folder, smaller cache, faster links.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  RUST_BACKTRACE: 1
+
+jobs:
+  windows:
+    name: Build and test
+    # A pull request from `windows-client` of this repository is not run twice: the push to that
+    # branch already runs on the same commit. Pull requests from other branches and from forks run.
+    if: >-
+      ${{ !(github.event_name == 'pull_request'
+      && github.head_ref == 'windows-client'
+      && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner image has rustup. The workspace needs Rust 1.96 or later (see README.md).
+      - name: Install the stable Rust toolchain
+        id: rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Restore the cargo and target caches
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-cargo-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            windows-cargo-${{ hashFiles('Cargo.lock') }}-
+
+      # Each step below runs even when an earlier one failed (but not when the run was cancelled
+      # or the setup failed), so that one failure does not hide the others. The job is red if any
+      # step failed. The test steps build every crate of the workspace, so there is no separate
+      # build step.
+      - name: Test kdbx
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p kdbx
+
+      - name: Test vault
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p vault
+
+      - name: Test share
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p share
+
+      - name: Test the command-line tool
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p keedex-cli
+
+      - name: Test the desktop app
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo test --locked --no-fail-fast -p keedex-desktop
+
+      - name: Build the desktop app in release mode
+        id: release
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' }}
+        run: cargo build --release --locked -p keedex-desktop
+
+      # A test build for debugging, not a release. It is uploaded even when tests failed. Not for
+      # pull requests, so that a build of a fork's code never appears under our name.
+      - name: Upload the desktop app
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && github.event_name != 'pull_request' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: keedex-desktop-windows-x64-ci-test-build
+          path: target/release/keedex-desktop.exe
+          if-no-files-found: error
+          retention-days: 14
+
+      # Saved even when a step failed, so that the next run starts warm.
+      - name: Save the cargo and target caches
+        if: ${{ !cancelled() && steps.rust.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-cargo-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
