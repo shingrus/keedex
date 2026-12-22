@@ -43,13 +43,15 @@ getrandom.workspace = true
 # stays as the fallback.
 slint = { version = "1.19.1", default-features = false, features = ["renderer-skia"] }
 
-# Sleep and screen lock notifications (see `system_events.rs`). Already in the tree, through winit
+# Sleep and screen lock notifications (see `system_events.rs`), and the keyboard layout and Caps Lock
+# (see `keyboard.rs`; the Text Input Sources are declared there, they come from the system's Carbon
+# framework). Already in the tree, through winit
 # and Slint; only the parts of them that this uses are switched on.
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSApplication", "NSEvent", "NSGraphicsContext"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSObject", "NSProcessInfo"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFString", "CFNumber"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession"] }
 
 [target.'cfg(unix)'.dependencies]

@@ -27,6 +27,8 @@ use zeroize::Zeroizing;
 mod autolocking;
 mod closes;
 mod editing;
+mod keyboarding;
+pub use keyboarding::keyboard_notice;
 mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
@@ -529,6 +531,10 @@ impl App {
             let app = app.clone();
             move |password, again| app.create(&password, &again)
         });
+        ui.on_create_password_edited({
+            let app = app.clone();
+            move |text| app.create_password_edited(&text)
+        });
         ui.on_back({
             let app = app.clone();
             move || app.back()
@@ -933,6 +939,7 @@ impl App {
         self.pending_kdf.set(None);
         self.fill_recents(&path, home.as_deref());
         *self.path.borrow_mut() = Some(path);
+        self.refresh_keyboard();
         self.set_screen(&ui, Screen::Unlock);
         bump_focus(&ui);
     }
@@ -987,6 +994,10 @@ impl App {
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_new_path(SharedString::new());
+        ui.set_create_error_field(0);
+        ui.set_create_strength_level(0);
+        ui.set_create_strength_text(SharedString::new());
+        self.refresh_keyboard();
         self.set_screen(&ui, Screen::Create);
     }
 
@@ -1117,20 +1128,24 @@ impl App {
         }
         let path = ui.get_new_path().trim().to_owned();
         if path.is_empty() {
+            ui.set_create_error_field(1);
             ui.set_error("Choose where to keep the new database.".into());
             return;
         }
         if password.is_empty() {
+            ui.set_create_error_field(2);
             ui.set_error("Type a master password.".into());
             return;
         }
         if password != again {
+            ui.set_create_error_field(3);
             ui.set_error("The two passwords are not the same.".into());
             return;
         }
         let path = match new_database_path(&path) {
             Ok(path) => path,
             Err(message) => {
+                ui.set_create_error_field(1);
                 ui.set_error(message.into());
                 return;
             }
@@ -1554,6 +1569,8 @@ impl App {
                         .into(),
                     );
                 } else {
+                    // On the create screen what fails is the file: the place is framed.
+                    ui.set_create_error_field(1);
                     ui.set_error(failure.message.as_str().into());
                 }
                 // The text stays in the field, selected, ready to be typed over.

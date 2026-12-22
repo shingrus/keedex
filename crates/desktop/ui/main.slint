@@ -75,6 +75,10 @@ export component MainWindow inherits Window {
     /// The same note, a line each (the unlock screen sets them out one under the other).
     in property <[string]> lock-note-lines;
     in property <string> key-file-name;
+    /// The keyboard layout in use as two letters (empty: one layout enabled, or not known) and
+    /// whether Caps Lock is on: the master password fields show them.
+    in property <string> keyboard-badge;
+    in property <bool> caps-lock;
     in property <[RecentItem]> recents;
     /// The place in `recents` of the database the unlock screen is for.
     in property <int> current-recent;
@@ -84,6 +88,12 @@ export component MainWindow inherits Window {
     in property <bool> has-recents;
     in property <bool> drag-over;
     in-out property <string> new-path;
+    /// The field that the error on the create screen is about (1 place, 2 password, 3 repeat).
+    in property <int> create-error-field;
+    /// How strong the new master password looks, and the words for it.
+    in property <int> create-strength-level;
+    in property <string> create-strength-text;
+    callback create-password-edited(text: string);
     // main
     in property <[SideRow]> side;
     in property <string> status-text;
@@ -119,6 +129,8 @@ export component MainWindow inherits Window {
     out property <int> unlock-typed;
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
+    /// For the self-test: the busy spinner stands still.
+    in-out property <bool> still <=> Theme.still;
 
     /// 0, or (self-test only) 1 or 2: the window is held at the compact or at the main size
     /// whatever the screen, as a window system that refuses every resize would.
@@ -252,6 +264,8 @@ export component MainWindow inherits Window {
             lock-note-lines: root.lock-note-lines;
             refocus-ticket: root.refocus-ticket;
             key-file-name: root.key-file-name;
+            keyboard-badge: root.keyboard-badge;
+            caps-lock: root.caps-lock;
             busy: root.busy;
             error: root.error;
             kdf-prompt: root.kdf-prompt;
@@ -287,12 +301,20 @@ export component MainWindow inherits Window {
         if root.screen == Screen.create && root.content-visible: CreateView {
             path <=> root.new-path;
             error: root.error;
+            error-field: root.create-error-field;
             busy: root.busy;
+            keyboard-badge: root.keyboard-badge;
+            caps-lock: root.caps-lock;
+            strength-level: root.create-strength-level;
+            strength-text: root.create-strength-text;
             choose-place => {
                 root.choose-new-place();
             }
             create(password, again) => {
                 root.create(password, again);
+            }
+            password-edited(text) => {
+                root.create-password-edited(text);
             }
             back => {
                 root.back();

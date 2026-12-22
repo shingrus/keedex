@@ -300,6 +300,84 @@ export component Icon inherits Image {
     image-fit: contain;
 }
 
+/// The busy spinner of the mockups (`.spin`): a ring of 2 px in the strong line colour and a
+/// quarter of it, the arc on top, in the text colour; the arc turns once a second. Slint's own
+/// `Spinner` is a blue arc of the system's colour, which the mockups do not have.
+export component Spin inherits Rectangle {
+    in property <length> size: 20px;
+    /// The ring's width (the mockup's 2 px border).
+    in property <length> thickness: 2px;
+    in property <color> ring: Theme.line-strong;
+    in property <color> arc: Theme.text;
+    // The arc runs through the middle of the stroke.
+    property <length> r: (root.size - root.thickness) / 2;
+    // Where the arc starts: 45 degrees left of the top, a turn a second on from there.
+    property <angle> start: -135deg + (Theme.still ? 0deg : mod(animation-tick() / 1s, 1) * 360deg);
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-radius: self.width / 2;
+        border-width: root.thickness;
+        border-color: root.ring;
+    }
+
+    // The arc is drawn again as it turns (Slint turns only images and texts): from `start` a quarter
+    // of the circle on.
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 2 * root.r / 1px;
+        viewbox-height: 2 * root.r / 1px;
+        stroke: root.arc;
+        stroke-width: root.thickness;
+        commands: "M \{(root.r + root.r * cos(root.start)) / 1px} \{(root.r + root.r * sin(root.start)) / 1px} A \{root.r / 1px} \{root.r / 1px} 0 0 1 \{(root.r + root.r * cos(root.start + 90deg)) / 1px} \{(root.r + root.r * sin(root.start + 90deg)) / 1px}";
+    }
+}
+
+/// How strong a password is: a bar and the words after it, right-aligned (the mockups' `.strength`;
+/// the edit form draws the same line itself). `level` is 1 to 4, the words are the vault's.
+export component StrengthLine inherits Rectangle {
+    in property <int> level;
+    in property <string> text;
+    height: Theme.strength-line;
+    property <color> word-color: root.level >= 4 ? Theme.ok : (root.level >= 3 ? Theme.accent : (root.level == 2 ? Theme.warn : Theme.danger));
+    property <color> fill-color: root.level >= 4 ? Theme.ok-fill : (root.level >= 3 ? Theme.accent : (root.level == 2 ? Theme.warn : Theme.danger));
+    words := FitLabel {
+        x: parent.width - self.width;
+        y: -Theme.lift-small;
+        width: self.preferred-width;
+        text: root.text;
+        font-size: Theme.text-small;
+        line-ratio: Theme.line-ratio;
+        color: root.word-color;
+    }
+
+    // The bar is a box of its own: it lands on the pixel grid where its own top is.
+    Snap {
+        visible: root.level > 0;
+        x: 0px;
+        y: Theme.strength-bar-drop;
+        width: max(0px, words.x - 8px);
+        height: 4px;
+        Rectangle {
+            border-radius: 2px;
+            background: Theme.neutral;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.level / 4;
+                border-radius: 2px;
+                background: root.fill-color;
+            }
+        }
+    }
+}
+
 /// One-line text field. A password field masks its text.
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
@@ -317,11 +395,24 @@ export component Field inherits Rectangle {
     /// here it is set smaller, and spaced out to the width of a letter of the mono face.
     in property <bool> dots: false;
     in property <bool> enabled: true;
+    /// The text can be selected and copied but not changed, and the field keeps its look (a
+    /// field that is `enabled: false` is dimmed).
+    in property <bool> read-only: false;
     in property <bool> invalid: false;
     out property <bool> has-focus <=> input.has-focus;
     out property <bool> has-selection <=> input.has-selection;
     /// Space at the right for a button laid over the field.
     in property <length> right-inset: 0px;
+    /// Master password fields: the two-letter name of the keyboard layout in use, in a quiet badge
+    /// at the right end of the field (empty: none), and the Caps Lock arrow beside it. Neither
+    /// takes the pointer or the keys; a screen reader gets them as the field's description.
+    in property <string> layout-badge;
+    in property <bool> caps-lock: false;
+    /// What the badge and the arrow take from the right end, and the room the text keeps clear of
+    /// them: nothing for a field without either.
+    property <length> adornment: (root.layout-badge != "" ? Theme.kb-width : 0px) + (root.caps-lock ? Theme.kb-icon + (root.layout-badge != "" ? Theme.kb-icon-gap : 0px) : 0px);
+    property <length> adornment-room: root.adornment > 0px ? root.adornment + Theme.kb-text-gap : 0px;
+    property <string> adornment-description: (root.layout-badge != "" ? "Keyboard: " + root.layout-badge : "") + (root.layout-badge != "" && root.caps-lock ? ". " : "") + (root.caps-lock ? "Caps Lock is on" : "");
     in property <string> label;
     /// The bigger field of the compact screens.
     in property <bool> large: false;
@@ -363,7 +454,7 @@ export component Field inherits Rectangle {
             x: Theme.field-inset;
             y: root.text-drop;
             height: parent.height;
-            width: parent.width - 2 * Theme.field-inset - root.right-inset;
+            width: parent.width - 2 * Theme.field-inset - root.right-inset - root.adornment-room;
             text: root.placeholder;
             color: root.placeholder-color;
             font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
@@ -374,7 +465,7 @@ export component Field inherits Rectangle {
         }
         input := TextInput {
             x: Theme.field-inset + (root.password && root.dots ? Theme.dot-lead : 0px);
-            width: parent.width - 2 * Theme.field-inset - root.right-inset - (root.password && root.dots ? Theme.dot-lead : 0px);
+            width: parent.width - 2 * Theme.field-inset - root.right-inset - root.adornment-room - (root.password && root.dots ? Theme.dot-lead : 0px);
             height: parent.height;
             vertical-alignment: center;
             y: (root.password && root.dots ? Theme.dot-drop : 0px) + root.text-drop;
@@ -388,10 +479,12 @@ export component Field inherits Rectangle {
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
             enabled: root.enabled;
+            read-only: root.read-only;
             input-type: root.password ? InputType.password : InputType.text;
             single-line: true;
             accessible-placeholder-text: root.placeholder-label;
             accessible-label: root.label;
+            accessible-description: root.adornment-description;
             accepted => {
                 root.accepted();
             }
@@ -401,6 +494,62 @@ export component Field inherits Rectangle {
             key-pressed(event) => {
                 return root.key-pressed(event);
             }
+        }
+        // The badge and the arrow are drawn over the field and answer nothing: a click on them is
+        // a click on the field.
+        if root.layout-badge != "": Rectangle {
+            x: parent.width - Theme.field-inset - Theme.kb-width;
+            y: (parent.height - Theme.kb-height) / 2;
+            width: Theme.kb-width;
+            height: Theme.kb-height;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: Theme.kb-radius;
+            background: Theme.side;
+            Label {
+                width: parent.width;
+                height: parent.height;
+                text: root.layout-badge;
+                font-size: Theme.kb-text;
+                font-weight: 600;
+                color: Theme.text-2;
+                letter-spacing: Theme.tracking(self.font-size) + Theme.kb-spacing;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+        if root.caps-lock: Icon {
+            x: parent.width - Theme.field-inset - root.adornment;
+            y: (parent.height - self.height) / 2;
+            source: @image-url("icons/arrow-big-up-line.svg");
+            size: Theme.kb-icon;
+            tint: Theme.warn;
+            accessible-role: none;
+        }
+    }
+}
+
+/// The line under a master password field while Caps Lock is on: where the error line of the
+/// field sits (4 px under it), in the colour of a warning.
+export component CapsLockLine inherits Rectangle {
+    /// The line is 16.8 px high as the mockups lay it out, and on the pixel grid (see
+    /// `Column.fine`); otherwise it is rounded up to a whole point.
+    in property <bool> fine: false;
+    height: root.fine ? Theme.caps-line-gap + Theme.small-line : Theme.caps-line;
+    accessible-role: text;
+    accessible-label: line.text;
+    Snap {
+        active: root.fine;
+        y: Theme.caps-line-gap;
+        height: Theme.small-line;
+        line := FitLabel {
+            y: -Theme.lift-small;
+            width: parent.width;
+            text: "Caps Lock is on";
+            font-size: Theme.text-small;
+            color: Theme.warn;
+            line-ratio: Theme.line-ratio;
         }
     }
 }
@@ -718,10 +867,17 @@ export component Column inherits Rectangle {
     /// Puts the whole block in the middle of the window instead of at the top. Its top lands on
     /// a whole point, so that 1 pt borders in it are crisp.
     in property <bool> centered: false;
+    /// With `centered`: the top lands on a whole physical pixel, not a whole point, for a screen
+    /// whose rows are laid out in fractions of a point and brought to the pixel grid one by one
+    /// (`Snap`).
+    in property <bool> fine: false;
+    /// Height that the centring leaves out of the block, so that what appears at its end (the Caps
+    /// Lock line of a password field) moves nothing above it.
+    in property <length> center-exclude: 0px;
     stack := VerticalLayout {
         width: min(root.content-width, root.width - 2 * root.margin);
         x: round((root.width - self.width) / 1px / 2) * 1px;
-        y: root.centered ? max(root.space-top, round((root.height - stack.preferred-height) / 1px / 2) * 1px) : root.space-top;
+        y: root.centered ? max(root.space-top, root.fine ? round((root.height - (stack.preferred-height - root.center-exclude)) / 2 / 1phx) * 1phx : round((root.height - (stack.preferred-height - root.center-exclude)) / 1px / 2) * 1px) : root.space-top;
         height: root.centered ? stack.preferred-height : root.height - root.space-top - root.space-bottom;
         spacing: 0px;
         @children

@@ -437,7 +437,7 @@ fn strings(items: &[String]) -> ModelRc<SharedString> {
 }
 
 /// What the strength bar says about a text: its level (0 for none) and its words.
-fn strength_of(text: &str) -> (i32, String) {
+pub(super) fn strength_of(text: &str) -> (i32, String) {
     strength_words(vault::estimate_strength(text))
 }
 

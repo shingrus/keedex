@@ -5,6 +5,9 @@ import { Palette } from "std-widgets.slint";
 export global Theme {
     /// 0 = follow the system, 1 = light, 2 = dark. Only the self-test sets it.
     in-out property <int> force-scheme: 0;
+    /// Only the self-test sets it: the busy spinner holds its arc at the top, so that pictures of it
+    /// can be compared.
+    in-out property <bool> still: false;
     out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
 
     // surfaces
@@ -71,6 +74,12 @@ export global Theme {
     /// The mockups' line height (CSS `line-height: 1.4`) as a multiple of the font size; used with
     /// `Label.line-ratio`.
     out property <float> line-ratio: 1.4;
+    /// The line pitch of the create screen's two-line introduction, 18.5 pt where 18.2 are due (see
+    /// there).
+    out property <float> intro-ratio: 1.4230769;
+    /// The create screen's column (the mockup's 340 px) and its side margins in the 440 px window.
+    out property <length> create-width: 340px;
+    out property <length> create-margin: 20px;
     /// The unlock screen's column (the mockup's 280 px).
     out property <length> unlock-width: 280px;
     /// The lock tile above the database's name, and the icon in it.
@@ -101,6 +110,27 @@ export global Theme {
     /// Where the text of a text field starts: the mockups' `input` has a 1 px border and 10 px of
     /// padding.
     out property <length> field-inset: 11px;
+    /// A master password field's keyboard badge (the mockup's `.kb`: 28 x 18, a 1 px frame, 4 px
+    /// corners, 11 px text at weight 600 spaced .02em) and Caps Lock arrow (16 px, 6 px before the
+    /// badge); the text stays 8 px clear of them. The line under the field ("Caps Lock is on") is
+    /// 4 px under it.
+    out property <length> kb-width: 28px;
+    out property <length> kb-height: 18px;
+    out property <length> kb-radius: 4px;
+    out property <length> kb-text: 11px;
+    out property <length> kb-spacing: 0.22px;
+    out property <length> kb-icon: 16px;
+    out property <length> kb-icon-gap: 6px;
+    out property <length> kb-text-gap: 8px;
+    out property <length> caps-line-gap: 4px;
+    /// Its height: the gap and a 12 px line at 1.4 (16.8 px), up to a whole point.
+    out property <length> caps-line: 21px;
+    /// The strength line under a new master password (16.8 px), and how far down its bar sits (the
+    /// mockup's 6.4 px).
+    out property <length> strength-line: 16.8px;
+    out property <length> strength-bar-drop: 6.4px;
+    /// A 12 px line at a line height of 1.4, as the mockups lay it out (not rounded up).
+    out property <length> small-line: 16.8px;
     /// The least space between the two links of the unlock screen's bottom row.
     out property <length> unlock-row-spacing: 8px;
     /// What the unlock screen's menu leaves free under it at the bottom of the window.
@@ -186,6 +216,8 @@ export global Theme {
     /// measured: 12 px texts in a box of their line, the titles and sub-titles of the list.
     out property <length> lift-small: 0.5px;
     out property <length> list-title-lift: 0px;
+    /// The same for an 18 px title on a compact screen.
+    out property <length> lift-title: 0.5px;
     out property <length> list-sub-lift: 0.5px;
     /// The icon in a button (the mockup's `button` sets 13 px text, and an icon is 1em).
     out property <length> button-icon: 13px;

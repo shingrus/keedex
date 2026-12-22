@@ -9,6 +9,7 @@ mod app;
 mod autolock;
 mod clipboard;
 mod form;
+mod keyboard;
 mod panel;
 mod present;
 mod recent;
@@ -130,6 +131,8 @@ fn watch_system() {
     // The notices come on the main thread, where the app is used: a sleep is answered once the
     // vault is gone (see `App::system_notice`).
     system_events::watch(app::system_notice);
+    // The keyboard layout and Caps Lock, for the master password fields (see `keyboard`).
+    keyboard::watch(app::keyboard_notice);
 }
 
 /// What the window system tells the window, taken from the winit window through Slint's

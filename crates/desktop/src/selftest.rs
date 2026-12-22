@@ -35,6 +35,7 @@ mod edit;
 mod formview;
 mod mainview;
 mod minsize;
+mod passwordview;
 mod settings;
 
 use crate::app::{App, Observed};
@@ -80,6 +81,7 @@ impl Plan {
                     | "minsize"
                     | "mainview"
                     | "formview"
+                    | "passwordview"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -443,6 +445,8 @@ impl Runner {
         };
         let light_only =
             std::env::var_os("KEEDEX_DESKTOP_SNAPSHOT_LIGHT_ONLY").is_some_and(|v| !v.is_empty());
+        // A turning spinner would make every picture of it different.
+        self.ui().set_still(true);
         for (look, scheme) in [("light", 1), ("dark", 2)] {
             if light_only && scheme == 2 {
                 continue;
@@ -456,6 +460,7 @@ impl Runner {
             );
         }
         self.ui().set_force_scheme(0);
+        self.ui().set_still(false);
         self.settle().await;
     }
 
@@ -541,6 +546,10 @@ impl Runner {
         }
         if scenario == "minsize" {
             self.minsize_scenario().await;
+            return;
+        }
+        if scenario == "passwordview" {
+            self.passwordview_scenario().await;
             return;
         }
         if scenario == "formview" {

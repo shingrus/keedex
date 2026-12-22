@@ -1,6 +1,5 @@
-import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, ChoiceItem, ChoiceList, ChoiceSeparator, Column, Field, FitLabel, Icon, LinkText, Label, WholeStack } from "components.slint";
+import { Btn, CapsLockLine, ChoiceItem, ChoiceList, ChoiceSeparator, Column, Field, FitLabel, Icon, LinkText, Label, Spin, WholeStack } from "components.slint";
 import { RecentItem } from "types.slint";
 
 /// Screen 2: one database, one password field; the other databases in a menu under the link at the
@@ -14,6 +13,9 @@ export component UnlockView inherits Rectangle {
     /// The same note, a line each (the first has a small lock before it).
     in property <[string]> lock-note-lines;
     in property <string> key-file-name;
+    /// The keyboard layout in use as two letters, empty with one layout; and Caps Lock (see `Field`).
+    in property <string> keyboard-badge;
+    in property <bool> caps-lock;
     in property <bool> busy;
     in property <string> error;
     /// The file needs a more expensive key derivation than allowed; offer to go on anyway.
@@ -72,6 +74,9 @@ export component UnlockView inherits Rectangle {
         space-bottom: 24px;
         content-width: Theme.unlock-width;
         centered: true;
+        // The Caps Lock line is not counted in the centring: it appears under the field and
+        // moves nothing above it.
+        center-exclude: root.caps-lock ? Theme.caps-line : 0px;
         // The database this screen opens: a lock tile, its name, then where it is and when it
         // changed.
         WholeStack {
@@ -107,13 +112,19 @@ export component UnlockView inherits Rectangle {
                 overflow: elide;
             }
 
-            FitLabel {
-                text: root.where-line;
-                font-size: Theme.text-small;
-                color: Theme.text-2;
-                line-ratio: Theme.line-ratio;
-                horizontal-alignment: center;
-                overflow: elide;
+            // Half a point higher in its line than the layout puts it, where the browser's is.
+            Rectangle {
+                height: where.exact-height;
+                where := FitLabel {
+                    y: -Theme.lift-small;
+                    width: parent.width;
+                    text: root.where-line;
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                    line-ratio: Theme.line-ratio;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
             }
         }
 
@@ -137,25 +148,33 @@ export component UnlockView inherits Rectangle {
                 if index > 0: Rectangle {
                     height: Theme.unlock-note-gap;
                 }
-                if index == 0: HorizontalLayout {
-                    alignment: center;
-                    spacing: Theme.unlock-note-icon-space;
-                    Rectangle {
-                        width: Theme.unlock-note-icon;
-                        Icon {
-                            source: @image-url("icons/lock.svg");
-                            size: Theme.unlock-note-icon;
-                            y: (parent.height - self.height) / 2 - Theme.unlock-note-icon-lift;
+                // Half a point higher in its line than the layout puts it, where the browser's
+                // is (the icon stays where it was).
+                if index == 0: Rectangle {
+                    height: first-row.preferred-height;
+                    first-row := HorizontalLayout {
+                        y: -Theme.lift-small;
+                        width: parent.width;
+                        height: parent.height;
+                        alignment: center;
+                        spacing: Theme.unlock-note-icon-space;
+                        Rectangle {
+                            width: Theme.unlock-note-icon;
+                            Icon {
+                                source: @image-url("icons/lock.svg");
+                                size: Theme.unlock-note-icon;
+                                y: (parent.height - self.height) / 2 - Theme.unlock-note-icon-lift + Theme.lift-small;
+                            }
                         }
-                    }
 
-                    FitLabel {
-                        text: line;
-                        font-size: Theme.text-small;
-                        color: Theme.text-2;
-                        line-ratio: Theme.line-ratio;
-                        horizontal-alignment: center;
-                        wrap: word-wrap;
+                        FitLabel {
+                            text: line;
+                            font-size: Theme.text-small;
+                            color: Theme.text-2;
+                            line-ratio: Theme.line-ratio;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
                     }
                 }
                 if index > 0: FitLabel {
@@ -178,6 +197,8 @@ export component UnlockView inherits Rectangle {
             enabled: !root.busy;
             invalid: root.error != "";
             label: "Master password";
+            layout-badge: root.keyboard-badge;
+            caps-lock: root.caps-lock;
             accepted => {
                 root.submit(false);
             }
@@ -188,15 +209,22 @@ export component UnlockView inherits Rectangle {
                 height: 4px;
             }
 
-            FitLabel {
-                text: root.error;
-                color: Theme.danger;
-                font-size: Theme.text-small;
-                line-ratio: Theme.line-ratio;
-                wrap: word-wrap;
-                accessible-role: text;
+            Rectangle {
+                height: problem.exact-height;
+                problem := FitLabel {
+                    y: -Theme.lift-small;
+                    width: parent.width;
+                    text: root.error;
+                    color: Theme.danger;
+                    font-size: Theme.text-small;
+                    line-ratio: Theme.line-ratio;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
             }
         }
+
+        if root.caps-lock: CapsLockLine { }
 
         Rectangle {
             height: Theme.unlock-field-gap;
@@ -225,10 +253,8 @@ export component UnlockView inherits Rectangle {
         if root.busy: HorizontalLayout {
             spacing: 12px;
             height: Theme.control-large;
-            Spinner {
-                indeterminate: true;
-                width: 24px;
-                height: 24px;
+            Spin {
+                size: 24px;
                 y: (parent.height - self.height) / 2;
             }
 

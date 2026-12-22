@@ -1,14 +1,40 @@
-import { Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Brand, Btn, Column, Field, Label } from "components.slint";
+import { Btn, CapsLockLine, Column, Field, FitLabel, Snap, Spin, StrengthLine } from "components.slint";
 
-/// Create a database: a place and a master password, twice.
+/// The caption over a field (the mockup's `.ef label`: 12 px, muted, 16.8 px high).
+component Caption inherits Snap {
+    in property <string> text;
+    height: Theme.small-line;
+    FitLabel {
+        y: -Theme.lift-small;
+        width: parent.width;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.text-2;
+        line-ratio: Theme.line-ratio;
+    }
+}
+
+/// Screen 7: create a database. A place and a master password, twice, with how strong the
+/// password looks under the first.
 export component CreateView inherits Rectangle {
     in-out property <string> path;
     in property <string> error;
+    /// The field the error is about: 1 the place, 2 the password, 3 the repeat; 0 none. It is
+    /// framed in red.
+    in property <int> error-field;
     in property <bool> busy;
+    /// The keyboard layout in use as two letters, empty with one layout; and Caps Lock (see
+    /// `Field`).
+    in property <string> keyboard-badge;
+    in property <bool> caps-lock;
+    /// How strong the typed password looks (1 to 4, 0 for none yet) and the words for it.
+    in property <int> strength-level;
+    in property <string> strength-text;
     callback choose-place;
     callback create(password: string, again: string);
+    /// The first password was typed in; the owner works out how strong it is.
+    callback password-edited(text: string);
     callback back;
 
     init => {
@@ -26,156 +52,226 @@ export component CreateView inherits Rectangle {
     Column {
         space-top: 24px;
         space-bottom: 24px;
-        Brand { }
+        content-width: Theme.create-width;
+        margin: Theme.create-margin;
+        centered: true;
+        fine: true;
+        // The error and the Caps Lock line come under the last field: they are not counted in the
+        // centring, so that nothing above them moves when they appear.
+        center-exclude: lines.preferred-height;
+        // The title and what the screen is for: 18 px and 13 px at a line height of 1.4, 4 px
+        // apart, then 14 px to the first caption. Every box of the screen is as the mockup's CSS
+        // lays it out, in fractions of a point, and brought to the pixel grid where its own top
+        // is, as the browser does.
+        Snap {
+            // The title sits half a point lower in its line than the browser's does.
+            height: title.exact-height;
+            title := FitLabel {
+                y: -Theme.lift-title;
+                width: parent.width;
+                text: "Create a database";
+                font-size: Theme.text-large;
+                font-weight: 500;
+                color: Theme.text;
+                line-ratio: Theme.line-ratio;
+                horizontal-alignment: center;
+            }
+        }
 
         Rectangle {
-            height: 22px;
+            height: 4px;
         }
 
-        Label {
-            text: "Create a database";
-            font-size: Theme.text-heading;
-            font-weight: 600;
-            color: Theme.text;
+        Snap {
+            // Two lines of 18.2 px. The browser puts the second one 37 device pixels under the first,
+            // where 36.4 are due, because it sets each line on a whole pixel; the lines are spaced
+            // 18.5 pt apart here for the same, while the box keeps the mockup's height.
+            height: intro.exact-height * Theme.line-ratio / Theme.intro-ratio;
+            intro := FitLabel {
+                y: 0.1px;
+                width: parent.width;
+                text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
+                font-size: Theme.text-body;
+                color: Theme.text-2;
+                line-ratio: Theme.intro-ratio;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
         }
 
+        Rectangle {
+            height: 14px;
+        }
+
+        Caption {
+            text: "Where";
+        }
+
+        Rectangle {
+            height: 4px;
+        }
+
+        Snap {
+            height: Theme.control-large;
+            HorizontalLayout {
+                spacing: 8px;
+                Field {
+                    mono: true;
+                    text <=> root.path;
+                    placeholder: "/path/to/new.kdbx";
+                    read-only: root.busy;
+                    invalid: root.error != "" && root.error-field == 1;
+                    label: "Where to keep the new database";
+                }
+
+                Btn {
+                    text: "Choose…";
+                    pad: Theme.button-pad;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.choose-place();
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            height: 12px;
+        }
+
+        Caption {
+            text: "Master password";
+        }
+
+        Rectangle {
+            height: 4px;
+        }
+
+        Snap {
+            height: Theme.control-large;
+            pw := Field {
+                mono: true;
+                dots: true;
+                password: true;
+                placeholder: "Master password";
+                label: "Master password";
+                read-only: root.busy;
+                invalid: root.error != "" && root.error-field == 2;
+                layout-badge: root.keyboard-badge;
+                caps-lock: root.caps-lock;
+                edited(text) => {
+                    root.password-edited(text);
+                }
+                accepted => {
+                    again.focus();
+                }
+            }
+        }
+
+        // The room for the strength line is kept while nothing is typed, so that the second field
+        // does not drop away under the first letter.
         Rectangle {
             height: 6px;
         }
 
-        Label {
-            text: "A new KeePass database, in a file you choose. The master password cannot be recovered.";
-            font-size: Theme.text-secondary;
-            color: Theme.text-2;
-            wrap: word-wrap;
+        Snap {
+            height: Theme.strength-line;
+            StrengthLine {
+                level: root.strength-level;
+                text: root.strength-text;
+            }
         }
 
+        Rectangle {
+            height: 12px;
+        }
+
+        Caption {
+            text: "Again";
+        }
+
+        Rectangle {
+            height: 4px;
+        }
+
+        Snap {
+            height: Theme.control-large;
+            again := Field {
+                mono: true;
+                dots: true;
+                password: true;
+                placeholder: "Repeat the master password";
+                label: "Master password, again";
+                read-only: root.busy;
+                invalid: root.error != "" && root.error-field == 3;
+                layout-badge: root.keyboard-badge;
+                caps-lock: root.caps-lock;
+                accepted => {
+                    root.submit();
+                }
+            }
+        }
+
+        // One error line, then the Caps Lock line: 4 px under the last field each.
+        lines := VerticalLayout {
+            alignment: start;
+            spacing: 0px;
+            if root.error != "": VerticalLayout {
+                Rectangle {
+                    height: Theme.caps-line-gap;
+                }
+
+                Snap {
+                    height: problem.exact-height;
+                    problem := FitLabel {
+                        y: -Theme.lift-small;
+                        width: parent.width;
+                        text: root.error;
+                        color: Theme.danger;
+                        font-size: Theme.text-small;
+                        line-ratio: Theme.line-ratio;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
+                }
+            }
+            if root.caps-lock: CapsLockLine {
+                fine: true;
+            }
+        }
+
+        // The mockup's 20 px.
         Rectangle {
             height: 20px;
         }
 
-        Label {
-            text: "Where";
-            font-size: Theme.text-secondary;
-            font-weight: 500;
-            color: Theme.text;
-        }
-
-        Rectangle {
-            height: 6px;
-        }
-
-        HorizontalLayout {
-            spacing: 8px;
-            Field {
-                large: true;
-                text <=> root.path;
-                placeholder: "/path/to/new.kdbx";
-                enabled: !root.busy;
-                label: "Where to keep the new database";
-            }
-
-            Btn {
-                large: true;
-                text: "Choose…";
-                enabled: !root.busy;
-                clicked => {
-                    root.choose-place();
+        Snap {
+            height: Theme.control-large;
+            HorizontalLayout {
+                spacing: 8px;
+                height: Theme.control-large;
+                if root.busy: Spin {
+                    size: 20px;
+                    y: (parent.height - self.height) / 2;
                 }
-            }
-        }
-
-        Rectangle {
-            height: 16px;
-        }
-
-        Label {
-            text: "Master password";
-            font-size: Theme.text-secondary;
-            font-weight: 500;
-            color: Theme.text;
-        }
-
-        Rectangle {
-            height: 6px;
-        }
-
-        pw := Field {
-            large: true;
-            password: true;
-            placeholder: "Master password";
-            label: "Master password";
-            enabled: !root.busy;
-            accepted => {
-                again.focus();
-            }
-        }
-
-        Rectangle {
-            height: 16px;
-        }
-
-        Label {
-            text: "Again";
-            font-size: Theme.text-secondary;
-            font-weight: 500;
-            color: Theme.text;
-        }
-
-        Rectangle {
-            height: 6px;
-        }
-
-        again := Field {
-            large: true;
-            password: true;
-            placeholder: "Repeat the master password";
-            label: "Master password, again";
-            enabled: !root.busy;
-            accepted => {
-                root.submit();
-            }
-        }
-
-        if root.error != "": Label {
-            text: root.error;
-            color: Theme.danger;
-            font-size: Theme.text-secondary;
-            wrap: word-wrap;
-            accessible-role: text;
-        }
-
-        Rectangle {
-            vertical-stretch: 1;
-            min-height: 16px;
-        }
-
-        HorizontalLayout {
-            spacing: 10px;
-            if root.busy: Spinner {
-                indeterminate: true;
-                width: 24px;
-                height: 24px;
-                y: (parent.height - self.height) / 2;
-            }
-            Btn {
-                large: true;
-                text: "Back";
-                enabled: !root.busy;
-                horizontal-stretch: 0;
-                clicked => {
-                    root.back();
+                Btn {
+                    text: "Back";
+                    pad: Theme.button-pad;
+                    enabled: !root.busy;
+                    horizontal-stretch: 0;
+                    clicked => {
+                        root.back();
+                    }
                 }
-            }
 
-            Btn {
-                large: true;
-                text: "Create and open";
-                primary: true;
-                enabled: !root.busy;
-                horizontal-stretch: 1;
-                clicked => {
-                    root.submit();
+                Btn {
+                    text: "Create and open";
+                    primary: true;
+                    enabled: !root.busy;
+                    horizontal-stretch: 1;
+                    clicked => {
+                        root.submit();
+                    }
                 }
             }
         }

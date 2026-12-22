@@ -176,6 +176,16 @@ button.sq.off{color:var(--tm)}
 .kw .sb,.kw2 .sb{font-size:13px}
 
 .spin{width:20px;height:20px;border-radius:50%;border:2px solid var(--bs);border-top-color:var(--tp);flex:none}
+/* master password fields: the keyboard badge and the Caps Lock icon sit inside the field at its right end, 11px from the edge (the text's own inset); the text area ends before them */
+.pf{position:relative}
+.pf>input{width:100%}
+.pf.k>input{padding-right:46px}
+.pf.c>input{padding-right:34px}
+.pf.k.c>input{padding-right:68px}
+.pf .kb{position:absolute;right:11px;top:50%;margin-top:-9px;width:28px;height:18px;border:1px solid var(--b);border-radius:4px;background:var(--s0);color:var(--ts);font-size:11px;font-weight:600;line-height:16px;letter-spacing:.02em;text-align:center;pointer-events:none;user-select:none}
+.pf .cl{position:absolute;right:11px;top:50%;margin-top:-8px;font-size:16px;color:var(--warn);pointer-events:none}
+.pf.k .cl{right:45px}
+.caps{font-size:12px;color:var(--warn);margin-top:4px;text-align:left}
 .kw .ls .em{min-height:120px}
 </style>
 </head>
@@ -220,6 +230,7 @@ button.sq.off{color:var(--tm)}
 <symbol id="i-search" viewBox="0 0 24 24"><path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6"/></symbol>
 <symbol id="i-shield-lock" viewBox="0 0 24 24"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1-8.5 15a12 12 0 0 1-8.5-15a12 12 0 0 0 8.5-3"/><circle cx="12" cy="11" r="1"/><path d="M12 12v2.5"/></symbol>
 <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0M10 11l0 6M14 11l0 6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/></symbol>
+<symbol id="i-arrow-big-up-line" viewBox="0 0 24 24"><path d="M9 12h-3.586a1 1 0 0 1 -.707 -1.707l6.586 -6.586a1 1 0 0 1 1.414 0l6.586 6.586a1 1 0 0 1 -.707 1.707h-3.586v3h-6v-3zM9 21h6"/></symbol>
 <symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065zM9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></symbol>
 </defs></svg>
 <main>
@@ -248,7 +259,8 @@ button.sq.off{color:var(--tm)}
 
 
 <h2 id="unlock">2. Unlock</h2>
-<p class="note">Cursor starts in the password field, Enter unlocks. After the first unlock, biometrics become the default. A wrong password keeps the typed text.</p>
+<p class="note">Cursor starts in the password field, Enter unlocks. After the first unlock, biometrics become the default. A wrong password keeps the typed text. The master password field also carries the keyboard it is typed on: a quiet two-letter badge (EN, RU, DE …) at its right end, not clickable, shown only when the Mac has more than one keyboard layout enabled; and, while Caps Lock is on, an arrow icon beside the badge and the line “Caps Lock is on” under the field. The line sits where the wrong-password line sits (the error above, the Caps Lock line below it); nothing above the field moves when it appears, the buttons under it move down by one line. The same holds for every unlock state of screen 8 and for both password fields of screen 7.</p>
+<h3 class="st"><b>2a</b>One keyboard layout, Caps Lock off: nothing extra (the field as it always was)</h3>
 <div class="win center">
   <div style="width:280px;text-align:center">
     <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
@@ -262,6 +274,70 @@ button.sq.off{color:var(--tm)}
       <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
     </div>
   </div>
+</div>
+
+<div class="pair">
+<div><h3 class="st"><b>2b</b>Two or more keyboard layouts: the badge shows the current one</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
+    <div style="margin-bottom:8px">
+      <div class="pf k"><input type="password" placeholder="Master password" aria-label="Master password" aria-description="Keyboard: EN"><span class="kb" aria-hidden="true">EN</span></div>
+    </div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>2c</b>Caps Lock on: icon beside the badge, the line under the field</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
+    <div style="margin-bottom:8px">
+      <div class="pf k c"><input type="password" placeholder="Master password" aria-label="Master password" aria-description="Keyboard: EN. Caps Lock is on" class="foc"><span class="kb" aria-hidden="true">EN</span><svg aria-hidden="true" class="i cl"><use href="#i-arrow-big-up-line"/></svg></div>
+      <div class="caps">Caps Lock is on</div>
+    </div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>2d</b>Wrong password while Caps Lock is on: the error, then the Caps Lock line</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
+    <div style="margin-bottom:8px">
+      <div class="pf k c"><input type="password" placeholder="Master password" aria-label="Master password" aria-description="Keyboard: RU. Caps Lock is on" class="foc inv"><span class="kb" aria-hidden="true">RU</span><svg aria-hidden="true" class="i cl"><use href="#i-arrow-big-up-line"/></svg></div>
+      <div class="prob" style="text-align:left">Wrong password or key file. Try again.</div>
+      <div class="caps">Caps Lock is on</div>
+    </div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>2e</b>One layout, Caps Lock on: the icon alone in the field; the lock note above stays where it is</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked after 5 minutes without activity</div>
+    <div style="margin-bottom:8px">
+      <div class="pf c"><input type="password" placeholder="Master password" aria-label="Master password" aria-description="Keyboard: . Caps Lock is on" class="foc"><svg aria-hidden="true" class="i cl"><use href="#i-arrow-big-up-line"/></svg></div>
+      <div class="caps">Caps Lock is on</div>
+    </div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
 </div>
 
 
@@ -394,7 +470,7 @@ button.sq.off{color:var(--tm)}
 
 
 <h2 id="create">7. Create a database</h2>
-<p class="note">Reached from "Create a database" on the first-run and unlock screens. A place for the file, the master password twice, and a strength hint under the first password, worded and coloured like the strength line of the edit form. Create and open derives the key; until it is done the buttons wait. The error line is single and sits under the last field.</p>
+<p class="note">Reached from "Create a database" on the first-run and unlock screens. A place for the file, the master password twice, and a strength hint under the first password, worded and coloured like the strength line of the edit form. Create and open derives the key; until it is done the buttons wait. The error line is single and sits under the last field. Both password fields carry the keyboard badge (when the Mac has more than one layout enabled) and, while Caps Lock is on, the Caps Lock icon: both, because it is the state of the keyboard, not of one field, so nothing moves with the focus. The warning “Caps Lock is on” is one line under the last field, in the error line’s slot (the error above it, when there is one); as on screen 2, nothing above it moves and the buttons move down by one line.</p>
 <div class="pair">
 <div><h3 class="st"><b>7a</b>Filled in</h3>
 <div class="win center"><div style="width:340px;max-width:100%">
@@ -434,7 +510,7 @@ button.sq.off{color:var(--tm)}
   <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
   <div class="ef" style="padding:0;max-width:none">
     <label>Where</label>
-    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button class="dis">Choose…</button></div>
     <label>Master password</label>
     <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
@@ -457,6 +533,38 @@ button.sq.off{color:var(--tm)}
     <label>Again</label>
     <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
     <div class="prob">A file with this name already exists. Choose another name.</div>
+  </div>
+  <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
+</div></div></div>
+<div><h3 class="st"><b>7e</b>Two or more keyboard layouts: the badge in both password fields</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <div class="pf k"><input type="text" value="•••••••••••••••••••" aria-label="Master password" aria-description="Keyboard: EN" class="mono"><span class="kb" aria-hidden="true">EN</span></div>
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>Again</label>
+    <div class="pf k"><input type="text" value="•••••••••••••••••••" aria-label="Master password, again" aria-description="Keyboard: EN" class="mono"><span class="kb" aria-hidden="true">EN</span></div>
+    
+  </div>
+  <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
+</div></div></div>
+<div><h3 class="st"><b>7f</b>Caps Lock on: the icon in both fields, one line under the second</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <div class="pf k c"><input type="text" value="•••••••••••••••••••" aria-label="Master password" aria-description="Keyboard: EN. Caps Lock is on" class="mono"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg></div>
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>Again</label>
+    <div class="pf k c"><input type="text" value="•••••••••••••••••••" aria-label="Master password, again" aria-description="Keyboard: EN. Caps Lock is on" class="mono foc"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg></div>
+    <div class="caps">Caps Lock is on</div>
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
 </div></div></div>
