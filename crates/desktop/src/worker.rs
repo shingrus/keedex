@@ -414,6 +414,8 @@ pub struct Sidebar {
     /// The groups, depth-first; the recycle bin is not among them.
     pub groups: Vec<GroupItem>,
     pub bin: Option<(GroupId, u32)>,
+    /// Deleting moves to the recycle bin (also while no bin group has been made yet).
+    pub bin_enabled: bool,
 }
 
 /// One group of the tree.
@@ -1049,6 +1051,7 @@ impl Open {
             tags: self.vault.tags(),
             groups,
             bin,
+            bin_enabled: self.vault.recycle_bin_enabled(),
         }
     }
 
@@ -6124,6 +6127,10 @@ mod tests {
         session.open.as_mut().unwrap().wants_save = true;
         flushed(&mut session);
         assert!(!session.has_unsaved());
+        assert!(
+            !session.open.as_ref().unwrap().sidebar().bin_enabled,
+            "the window is told, and asks the question for good at once"
+        );
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         assert!(
             matches!(&events[..], [Event::NoRecycleBin { entry }] if *entry == f.wiki),

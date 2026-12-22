@@ -603,8 +603,21 @@ impl Runner {
         // delete what the first put in the bin.
         self.chord_backspace();
         self.chord_backspace();
-        // And Cmd+E before the answer is in: the entry is not edited (it is going to the bin).
-        self.chord("e");
+        let asked = self
+            .until(Duration::from_secs(5), || ui.get_has_confirm())
+            .await;
+        self.check(
+            "Cmd+Backspace asks before it moves the entry to the bin",
+            asked
+                && self
+                    .app
+                    .test_pending_confirm()
+                    .is_some_and(|c| c.contains("DeleteToBin")),
+        );
+        ui.invoke_confirm_answer(1);
+        // And an edit before the worker's answer is in: the entry is not edited (it is going to
+        // the bin).
+        ui.invoke_edit_entry();
         let moved = self
             .saw(Duration::from_secs(5), |o| matches!(o, Observed::Mutated))
             .await;
@@ -617,7 +630,7 @@ impl Runner {
                 && !self.titles().iter().any(|t| t.starts_with("A very long")),
         );
         self.check(
-            "Cmd+E pressed while the delete was on its way did not open a form",
+            "an edit asked for while the delete was on its way did not open a form",
             !ui.get_editing(),
         );
         self.snap("40-after-delete-toast").await;
@@ -665,6 +678,7 @@ impl Runner {
         );
         self.forget_seen();
         ui.invoke_delete_entry();
+        ui.invoke_confirm_answer(1);
         let _ = self
             .saw(Duration::from_secs(5), |o| matches!(o, Observed::Mutated))
             .await;

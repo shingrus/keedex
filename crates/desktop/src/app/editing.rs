@@ -153,6 +153,8 @@ pub(super) enum SaveStatus {
 pub(super) enum Confirm {
     /// The form has changes; then do `After`.
     DiscardForm(After),
+    /// "Move to the Recycle Bin": asked, so that one slip does not move an entry.
+    DeleteToBin(EntryId),
     DeleteForever(EntryId),
     /// "Move to the Recycle Bin" in a database that has none: deleting would be for good.
     DeleteNoBin(EntryId),
@@ -1866,7 +1868,13 @@ impl App {
             return;
         }
         if let Some(id) = self.shown_entry() {
-            self.send_action(EntryAction::Delete(id));
+            // Without a Recycle Bin the one question is the one that says it is for good.
+            let recycles = self.browsing.borrow().sidebar.bin_enabled;
+            self.ask(if recycles {
+                Confirm::DeleteToBin(id)
+            } else {
+                Confirm::DeleteNoBin(id)
+            });
         }
     }
 
@@ -2341,6 +2349,14 @@ impl App {
                 cancel: "Keep editing".into(),
                 danger: true,
             },
+            Confirm::DeleteToBin(_) => ConfirmData {
+                title: "Move this entry to the Recycle Bin?".into(),
+                message: "You can restore it from the Recycle Bin.".into(),
+                primary: "Move to Recycle Bin".into(),
+                secondary: SharedString::new(),
+                cancel: "Cancel".into(),
+                danger: false,
+            },
             Confirm::DeleteForever(_) => ConfirmData {
                 title: "Delete this entry for good?".into(),
                 message: "It is removed from the Recycle Bin and cannot be brought back.".into(),
@@ -2472,6 +2488,7 @@ impl App {
                 self.close_form(&ui);
                 self.begin_close(intent);
             }
+            Confirm::DeleteToBin(entry) => self.send_action(EntryAction::Delete(entry)),
             Confirm::DeleteForever(entry) => self.send_action(EntryAction::DeleteForever {
                 entry,
                 why: ForeverWhy::InBin,
@@ -3177,6 +3194,7 @@ impl App {
         };
         match which {
             "saved" => self.editing.borrow_mut().save = saved,
+            "confirm-to-bin" => self.ask(Confirm::DeleteToBin(id)),
             "confirm-bin" => self.ask(Confirm::DeleteForever(id)),
             "confirm-no-bin" => self.ask(Confirm::DeleteNoBin(id)),
             "confirm-empty-bin" => self.ask(Confirm::EmptyBin),
