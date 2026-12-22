@@ -215,6 +215,7 @@ export component MainWindow inherits Window {
     in property <DetailData> detail;
     in property <int> clear-search-ticket;
     in property <int> focus-search-ticket;
+    in property <int> reveal-row-ticket;
     in-out property <int> current-row: -1;
     // editing and saving
     in property <bool> editing;
@@ -313,6 +314,8 @@ export component MainWindow inherits Window {
     callback widen;
     callback row-selected(index: int);
     callback copy(what: int);
+    callback list-copy(what: int, first-if-none: bool) -> bool;
+    callback find-key;
     callback toggle-reveal(what: int);
     callback open-url;
     callback new-entry;
@@ -573,6 +576,7 @@ export component MainWindow inherits Window {
             }
             clear-search-ticket: root.clear-search-ticket;
             focus-search-ticket: root.focus-search-ticket;
+            reveal-row-ticket: root.reveal-row-ticket;
             lock => {
                 root.lock();
             }
@@ -599,6 +603,12 @@ export component MainWindow inherits Window {
             }
             copy(what) => {
                 root.copy(what);
+            }
+            list-copy(what, first-if-none) => {
+                return root.list-copy(what, first-if-none);
+            }
+            find-key => {
+                root.find-key();
             }
             toggle-reveal(what) => {
                 root.toggle-reveal(what);

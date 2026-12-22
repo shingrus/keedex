@@ -28,7 +28,8 @@ fn main() -> ExitCode {
     }
 }
 
-fn make(path: &str, password: &str) -> vault::Result<()> {
+/// Also used by the window tests (`tests/selftest.rs`), which include this file.
+pub fn make(path: &str, password: &str) -> vault::Result<()> {
     let mut vault = Vault::create(&Credentials::password(password), "Work")?;
     let root = vault.groups().root.id;
     let servers = vault.add_group(root, NewGroup::new("Servers"))?;

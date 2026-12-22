@@ -492,6 +492,9 @@ impl App {
     /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
     /// What is left on view: the lists (titles of entries, groups, tags, the search text).
     pub(super) fn auto_empty_entry_view(&self, ui: &MainWindow) {
+        // A copy key that was waiting for a listing must not put a password on the clipboard after
+        // the lock took everything off the screen.
+        self.list_sync.borrow_mut().drop_pending();
         self.set_selected(None);
         self.panel.borrow_mut().nothing_shown();
         self.reveal_timer.stop();

@@ -34,7 +34,9 @@ mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
 use crate::clipboard;
-use crate::panel::{Panel, REVEAL_FOR};
+use crate::panel::{
+    AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, after_list, picks_top_match,
+};
 use crate::present;
 use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
@@ -373,6 +375,9 @@ pub struct App {
     browsing: RefCell<Browsing>,
     /// Which entry is chosen and which one the panel shows, and what is revealed on it.
     panel: RefCell<Panel>,
+    /// Which list request the list on screen answers, and the copy key that waits for the newest
+    /// one (see `panel::ListSync`).
+    list_sync: RefCell<ListSync>,
     #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     observer: RefCell<Option<Observer>>,
     switch_timer: Timer,
@@ -490,6 +495,7 @@ impl App {
             recents: RefCell::new(Recents::in_memory()),
             browsing: RefCell::default(),
             panel: RefCell::default(),
+            list_sync: RefCell::default(),
             observer: RefCell::default(),
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
@@ -618,6 +624,10 @@ impl App {
             let app = app.clone();
             move || app.toggle_widen()
         });
+        ui.on_find_key({
+            let app = app.clone();
+            move || app.list_sync.borrow_mut().drop_pending()
+        });
         ui.on_row_selected({
             let app = app.clone();
             move |index| app.select_row(index)
@@ -625,6 +635,10 @@ impl App {
         ui.on_copy({
             let app = app.clone();
             move |what| app.copy(what)
+        });
+        ui.on_list_copy({
+            let app = app.clone();
+            move |what, first_if_none| app.list_copy(what, first_if_none)
         });
         ui.on_toggle_reveal({
             let app = app.clone();
@@ -1305,6 +1319,7 @@ impl App {
         self.side.set_vec(Vec::new());
         *self.browsing.borrow_mut() = Browsing::default();
         self.panel.borrow_mut().reset();
+        self.list_sync.borrow_mut().reset();
         self.reveal_timer.stop();
         self.code_timer.stop();
         self.file_timer.stop();
@@ -1341,8 +1356,10 @@ impl App {
             b.scope_target = Some(target);
             b.everywhere = false;
         }
+        // A copy key that was waiting for the list of the old scope is not for the new one.
+        self.list_sync.borrow_mut().drop_pending();
         self.rebuild_side();
-        self.browse();
+        self.browse_search();
     }
 
     fn side_toggled(&self, index: i32) {
@@ -1387,7 +1404,10 @@ impl App {
                 b.everywhere = false;
             }
         }
-        self.browse();
+        // Any edit of the search text takes back a copy key that was waiting for a list: the person
+        // typed on, so they moved on, and a copy they did not press Enter for is worse than none.
+        self.list_sync.borrow_mut().drop_pending();
+        self.browse_search();
     }
 
     fn toggle_widen(&self) {
@@ -1395,24 +1415,64 @@ impl App {
             let mut b = self.browsing.borrow_mut();
             b.everywhere = !b.everywhere;
         }
-        self.browse();
+        self.list_sync.borrow_mut().drop_pending();
+        self.browse_search();
     }
 
+    /// Ask for the list again as it is (after a save, a deletion, a merge): the selection stays if
+    /// it is listed and nothing is chosen for the person.
     fn browse(&self) {
+        self.request_list(false);
+    }
+
+    /// Ask for a list because what is searched changed (a letter typed, another scope, the search
+    /// widened): its answer may highlight the top match (see `panel::after_list`).
+    fn browse_search(&self) {
+        self.request_list(true);
+    }
+
+    fn request_list(&self, search_change: bool) {
         let view = {
             let b = self.browsing.borrow();
             View {
                 scope: b.scope(),
                 query: b.query.clone(),
                 everywhere: b.everywhere,
+                seq: if search_change {
+                    self.list_sync.borrow_mut().ask_search()
+                } else {
+                    self.list_sync.borrow_mut().ask()
+                },
             }
         };
         self.worker.send(Command::Browse(view));
     }
 
     fn select_row(&self, index: i32) {
+        // A row chosen by hand (a click, Up, Down, Esc) is the person's answer to what is on the
+        // screen: a copy key that was waiting for a list is not carried out after it.
+        self.list_sync.borrow_mut().drop_pending();
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
         self.set_selected(id);
+    }
+
+    /// The shell chooses a row itself, as if the person had pressed Down onto it: the row is
+    /// highlighted, its details are asked for, and the list is scrolled so that it is in view.
+    /// As with Down, the entry view keeps showing the old entry until the new one's details
+    /// arrive.
+    fn highlight_row(&self, ui: &MainWindow, row: usize) {
+        let Some(id) = self.rows.id_at(row) else {
+            return;
+        };
+        ui.set_current_row(i32::try_from(row).unwrap_or(0));
+        self.set_selected(Some(id));
+        self.scroll_to_current_row(ui);
+    }
+
+    /// Scroll the list so that the current row is in view (the owner chose it, not a key in the
+    /// list, which does it itself).
+    fn scroll_to_current_row(&self, ui: &MainWindow) {
+        ui.set_reveal_row_ticket(ui.get_reveal_row_ticket().wrapping_add(1));
     }
 
     fn set_selected(&self, id: Option<EntryId>) {
@@ -1490,13 +1550,78 @@ impl App {
     }
 
     fn copy(&self, what: i32) {
+        // A button of the entry view is a different answer to the screen than the key that waits.
+        self.list_sync.borrow_mut().drop_pending();
         let (Some(entry), Some(field)) = (self.shown_entry(), self.field_for(what)) else {
             return;
         };
         self.worker.send(Command::Copy { entry, field });
     }
 
+    /// A copy key of the list (Enter, Shift+Enter and the Cmd+ chords). Unlike the buttons of the
+    /// entry view, which act on the entry the panel shows, these act on the row that is
+    /// highlighted: that is the entry the person is looking at in the list, it is known at once
+    /// (the details of it may still be on their way), and the copy needs no details. Returns
+    /// whether the key was taken (Enter with an empty list that is not about to change is left
+    /// alone).
+    ///
+    /// When the list on screen is not yet the answer to the latest request (the person typed and
+    /// pressed Enter before the vault answered) the copy is not carried out on the old list: it is
+    /// kept and carried out when the answer is applied (see `panel::ListSync` for the rules).
+    fn list_copy(&self, what: i32, first_if_none: bool) -> bool {
+        let Some(field) = self.field_for(what) else {
+            return false;
+        };
+        if !matches!(*self.phase.borrow(), Phase::Open) {
+            return false;
+        }
+        let (waiting, listed) = (
+            !self.list_sync.borrow().is_current(),
+            self.rows.id_at(0).is_some(),
+        );
+        let had_row = self.panel.borrow().selected().is_some();
+        let ready = self.list_sync.borrow_mut().copy_asked(ListCopy {
+            field,
+            first_if_none,
+            had_row,
+        });
+        if let Some(copy) = ready {
+            self.run_list_copy(copy);
+        }
+        waiting || listed
+    }
+
+    /// Carry out a copy key of the list on the row that is highlighted now.
+    fn run_list_copy(&self, copy: ListCopy) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        // The form, the settings and a question have the keys while they are up, and the list is
+        // not what the person is using.
+        if ui.get_editing() || ui.get_has_settings() || ui.get_has_confirm() {
+            return;
+        }
+        // Read the selection first: a borrow held in the `match` head would still be held in the
+        // arms, and highlighting a row borrows the panel again.
+        let selected = self.panel.borrow().selected();
+        let entry = match copy.target(selected) {
+            CopyTarget::Selected(entry) => entry,
+            CopyTarget::FirstRow => {
+                // Enter with nothing highlighted takes the first row, as Down would.
+                self.highlight_row(&ui, 0);
+                let Some(entry) = self.panel.borrow().selected() else {
+                    return;
+                };
+                entry
+            }
+            CopyTarget::Nothing => return,
+        };
+        self.worker.send(Command::Copy {
+            entry,
+            field: copy.field,
+        });
+    }
+
     fn toggle_reveal(&self, what: i32) {
+        self.list_sync.borrow_mut().drop_pending();
         let (Some(entry), Some(field)) = (self.shown_entry(), self.field_for(what)) else {
             return;
         };
@@ -1545,6 +1670,7 @@ impl App {
     }
 
     fn open_url(&self) {
+        self.list_sync.borrow_mut().drop_pending();
         let Some(ui) = self.ui.upgrade() else { return };
         // The address of the panel (the entry it shows), checked again here.
         let url = ui.get_detail().url.to_string();
@@ -1698,6 +1824,8 @@ impl App {
             return;
         }
         *self.phase.borrow_mut() = Phase::Open;
+        // The list that opens a database is request number 0 (see `panel::ListSync`).
+        self.list_sync.borrow_mut().reset();
         self.remember(&unlocked.path);
         *self.path.borrow_mut() = Some(unlocked.path.clone());
         {
@@ -1746,6 +1874,13 @@ impl App {
                     app.worker.send(Command::CheckFile);
                 }
             });
+    }
+
+    /// Ask for the list again as it is, the way a save or a deletion does (the self-test: what a
+    /// list that is only refreshed does to the selection).
+    #[cfg(feature = "selftest")]
+    pub fn refresh_list(&self) {
+        self.browse();
     }
 
     /// Stop looking at the file by itself, and start again (the self-test: a change that has to
@@ -1810,13 +1945,29 @@ impl App {
             let b = self.browsing.borrow();
             list_texts(&listing, &b.scope_label())
         };
+        // A lock that is on its way (or blocked) must not get a row chosen, nor a password put
+        // on the clipboard, by a listing that was in flight: the entry view was emptied for it.
+        let closing = self.closing();
+        let answers_search = self.list_sync.borrow_mut().picks(listing.view.seq);
+        let search_change = picks_top_match(answers_search, closing, &listing.view.query);
+        let seq = listing.view.seq;
+        let found = listing.entries.len();
         self.rows.replace(listing.entries);
-        // Keep the selection if the entry is still in the list; otherwise there is none.
+        // Keep the selection if the entry is still in the list; otherwise there is none. When the
+        // person changed what is searched, the top match is chosen for them (see `after_list`).
         let selected = self.panel.borrow().selected();
         let kept = selected.and_then(|id| self.rows.position_of(id));
-        match kept {
-            Some(row) => ui.set_current_row(row as i32),
-            None => {
+        match after_list(kept, search_change, found) {
+            AfterList::Keep(row) => {
+                ui.set_current_row(row as i32);
+                if answers_search {
+                    self.scroll_to_current_row(ui);
+                }
+            }
+            // The entry view is not blanked: the old entry stays until the new one's details
+            // arrive, as when Down is pressed.
+            AfterList::First => self.highlight_row(ui, 0),
+            AfterList::Nothing => {
                 ui.set_current_row(-1);
                 if selected.is_some() {
                     self.forget_revealed();
@@ -1825,6 +1976,18 @@ impl App {
                     self.code_timer.stop();
                 }
             }
+        }
+        // A copy key that was waiting for this list runs on the row that is highlighted now,
+        // unless a lock is on its way.
+        let due = {
+            let mut sync = self.list_sync.borrow_mut();
+            sync.arrived(seq);
+            sync.due()
+        };
+        if let Some(copy) = due
+            && !closing
+        {
+            self.run_list_copy(copy);
         }
         {
             let b = self.browsing.borrow();
@@ -2381,6 +2544,7 @@ mod tests {
                 scope,
                 query: query.into(),
                 everywhere,
+                seq: 0,
             },
             scope_count: 0,
             took: Duration::ZERO,

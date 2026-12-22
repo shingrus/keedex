@@ -131,6 +131,10 @@ pub struct View {
     pub query: String,
     /// Search everything, not only the scope.
     pub everywhere: bool,
+    /// Which request this is: the shell numbers its requests and the listing carries the number
+    /// back, so the shell can tell whether the list on screen answers the latest one (see
+    /// `panel::ListSync`). The worker only copies it; the list that opens a database is number 0.
+    pub seq: u64,
 }
 
 pub enum Command {
@@ -1001,6 +1005,7 @@ impl Session {
             scope: Scope::All,
             query: String::new(),
             everywhere: false,
+            seq: 0,
         });
         let recovered = recovery::find(&path, self.recovery_folder.as_deref());
         emit(Event::Unlocked(Unlocked {
@@ -1709,6 +1714,7 @@ mod tests {
             scope,
             query: query.into(),
             everywhere,
+            seq: 0,
         })
     }
 
@@ -2644,6 +2650,34 @@ mod tests {
             })
             .collect();
         assert_eq!(kept, ["select", "browse git", "check", "lock", "browse xy"]);
+    }
+
+    #[test]
+    fn a_listing_carries_the_number_of_the_request_it_answers() {
+        let dir = temp_dir("seq");
+        let (mut session, _, _) = unlocked(&dir);
+        let numbered = |query: &str, seq: u64| {
+            Command::Browse(View {
+                scope: Scope::All,
+                query: query.into(),
+                everywhere: false,
+                seq,
+            })
+        };
+        // Three requests queue up and only the last is answered: the answer says which it is, so
+        // that the shell knows the list on screen is the latest one.
+        let kept = coalesce(vec![
+            numbered("w", 1),
+            numbered("wi", 2),
+            numbered("wik", 3),
+        ]);
+        assert_eq!(kept.len(), 1);
+        let events = run(&mut session, kept.into_iter().next().unwrap());
+        let listing = list(events);
+        assert_eq!((listing.view.seq, listing.view.query.as_str()), (3, "wik"));
+        // A request made after is answered with its own number.
+        let listing = list(run(&mut session, numbered("", 4)));
+        assert_eq!(listing.view.seq, 4);
     }
 
     #[test]
