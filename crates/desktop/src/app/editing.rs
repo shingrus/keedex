@@ -692,6 +692,8 @@ impl App {
         ui.set_form(data);
         ui.set_form_busy(false);
         ui.set_editing(true);
+        // A copy key of the list that was waiting for a listing is not carried out behind the form.
+        self.list_sync.borrow_mut().drop_pending();
         match seed.target {
             FormTarget::Edit(id) if seed.has_totp => self.start_form_code(ui, id),
             _ => self.stop_form_code(ui),
@@ -2179,6 +2181,8 @@ impl App {
             b.query.clear();
             b.everywhere = false;
         }
+        // A copy key of the list that was waiting for a listing is not carried out after this.
+        self.list_sync.borrow_mut().drop_pending();
         // The search box is emptied too (it keeps its own text).
         ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
         self.rebuild_side();
@@ -2279,6 +2283,7 @@ impl App {
             b.query.clear();
             b.everywhere = false;
         }
+        self.list_sync.borrow_mut().drop_pending();
         ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
         self.rebuild_side();
         self.set_selected(Some(entry));
@@ -2400,6 +2405,8 @@ impl App {
         self.editing.borrow_mut().confirm = Some(what);
         ui.set_confirm(data);
         ui.set_has_confirm(true);
+        // Nor behind a question.
+        self.list_sync.borrow_mut().drop_pending();
         self.observe(Observed::Asked);
     }
 

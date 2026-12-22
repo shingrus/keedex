@@ -13,6 +13,13 @@ use vault::{Credentials, Filter, NewEntry, NewGroup, Vault};
 
 const PASSWORD: &str = "selftest-password";
 
+/// The demo database of `examples/make_demo_vault.rs` (the screens of the mockup: groups, tags,
+/// codes, notes, an attachment, a bin), included here so that the window self-test can rely on
+/// its contents (`KEEDEX_DESKTOP_DEMO=1`). The example's own `main` is not used here.
+#[allow(dead_code)]
+#[path = "../examples/make_demo_vault.rs"]
+mod demo_vault;
+
 /// A folder that only this run uses: its name is new every time (not only the process id, which a
 /// killed run can leave behind), nothing of an earlier run is in it, and it is removed when the
 /// test ends, also when it fails, also when a scenario left a part of it read-only.
@@ -204,6 +211,39 @@ fn the_window_passes_its_own_selftest() {
         crowded_note(&log)
     );
     assert!(log.contains("selftest: PASSED"), "{log}");
+}
+
+/// The window self-test on the demo database: the checks that rely on what is in it (the entry
+/// view, reveal, the copy keys, and searching and copying with the keyboard alone: Enter right
+/// after the last letter, the top match highlighted, a copy that is dropped when the person moves
+/// on).
+#[test]
+#[ignore = "needs a display; overwrites the system clipboard"]
+fn the_window_passes_its_own_selftest_on_the_demo_database() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("demo");
+    let path = dir.join("demo.kdbx");
+    demo_vault::make(path.to_str().unwrap(), PASSWORD).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "1")
+        .env("KEEDEX_DESKTOP_DEMO", "1")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+    assert!(
+        log.contains("Enter right after typing copies the top match's password"),
+        "the keyboard-only checks did not run:\n{log}"
+    );
 }
 
 /// The automatic lock in the real window: idle time from the settings file, a key press that

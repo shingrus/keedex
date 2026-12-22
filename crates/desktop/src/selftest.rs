@@ -295,6 +295,19 @@ impl Runner {
         key(self.ui().window(), &special(k));
     }
 
+    /// A key with Shift held down.
+    fn press_shifted(&self, k: Key) {
+        let ui = self.ui();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: special(Key::Shift).into(),
+        });
+        key(window, &special(k));
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: special(Key::Shift).into(),
+        });
+    }
+
     /// A shortcut with the platform's command key (Slint reports it as Control on every system).
     fn chord(&self, letter: &str) {
         let ui = self.ui();
@@ -1318,13 +1331,21 @@ impl Runner {
         self.click_side("All entries").await;
 
         // The entry view.
+        self.forget_seen();
         self.type_text("production");
         self.lists().await;
-        self.down().await;
+        // The top match is highlighted by itself: no Down is needed (see the keyboard-only copy
+        // checks below); the entry view fills when its details arrive.
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
         let detail = ui.get_detail();
         self.check(
             &format!(
-                "Down selects the first row and the entry view fills (shows {:?}, row {}, {} rows)",
+                "typing highlights the first row and the entry view fills (shows {:?}, row {}, {} rows)",
                 detail.title,
                 ui.get_current_row(),
                 self.app.rows().len()
@@ -1433,9 +1454,13 @@ impl Runner {
         );
 
         // Copy.
+        self.check(
+            "another entry than the one searched for is selected before the copy checks (so that a pass cannot come from the old selection)",
+            ui.get_has_detail() && ui.get_detail().title != "Production database",
+        );
         self.type_text("production");
         self.lists().await;
-        self.down().await;
+        self.settle().await;
         self.press(Key::Return);
         let copied = self
             .observed(Duration::from_secs(5), |o| {
@@ -1510,6 +1535,8 @@ impl Runner {
         );
         self.snap("16-main-nothing-selected").await;
 
+        self.copy_with_the_keyboard_only().await;
+
         // Cmd+F focuses the search box; Cmd+L locks and takes our text off the clipboard.
         self.chord("f");
         self.type_text("zzzz-nothing");
@@ -1522,6 +1549,290 @@ impl Runner {
         self.snap("17-main-nothing-matches-everywhere").await;
         self.press(Key::Escape);
         self.lists().await;
+    }
+
+    /// Search and copy with the keyboard alone: the person types in the search box and presses
+    /// Enter (the password) or Shift+Enter (the user name). The entry copied is the top match they
+    /// can see, with no arrow key pressed first and without waiting for the list.
+    async fn copy_with_the_keyboard_only(&self) {
+        let ui = self.ui();
+        let put = |text: &str| {
+            if let Ok(mut board) = arboard::Clipboard::new() {
+                let _ = board.set_text(text.to_owned());
+            }
+        };
+
+        // Enter at once after the last letter, before the list has answered.
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("globex");
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter right after typing copies the top match's password (no Down, no waiting)",
+            copied.is_some() && clipboard_text().as_deref() == Some("pw-Globex VPN"),
+        );
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "after typing the top match is the highlighted row and its details are shown",
+            ui.get_current_row() == 0
+                && ui.get_has_detail()
+                && ui.get_detail().title == "Globex VPN",
+        );
+
+        // The same with Shift+Enter: the user name.
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("github");
+        self.press_shifted(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Shift+Enter right after typing copies the top match's user name",
+            copied.is_some() && clipboard_text().as_deref() == Some("deploy-bot"),
+        );
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+
+        // An entry is selected, then a query that does not list it: Enter before the new list
+        // has arrived copies the new top match, never the entry that was selected.
+        self.check(
+            "an entry is selected before the next search",
+            ui.get_current_row() == 0 && ui.get_detail().title == "GitHub",
+        );
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("globex");
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter before the new list arrives copies the new top match, not the selected entry",
+            copied.is_some() && clipboard_text().as_deref() == Some("pw-Globex VPN"),
+        );
+        self.lists().await;
+        self.settle().await;
+
+        // Many letters, one by one, then Enter: the last list is the one that counts.
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("payments dashboard");
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter after a long fast query copies the top match of the whole query",
+            copied.is_some() && clipboard_text().as_deref() == Some("pw-Payments dashboard"),
+        );
+        self.lists().await;
+        self.settle().await;
+
+        // The pick of an earlier letter does not stay: "prod" puts "Production database" on top,
+        // and the list of "prod c" has "Cloud console" on top (a title match ranks first) with
+        // "Production database" still listed below it. Each letter's list is applied before the
+        // next letter, as with a person who types at a normal speed.
+        self.chord("f");
+        self.forget_seen();
+        self.type_text("prod");
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the top match of the first letters is highlighted",
+            ui.get_current_row() == 0 && ui.get_detail().title == "Production database",
+        );
+        self.forget_seen();
+        put("before the copy");
+        self.type_text(" c");
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "after more letters the new top match is highlighted, not the old pick that is still listed lower down",
+            ui.get_current_row() == 0
+                && ui.get_detail().title == "Cloud console"
+                && self.app.rows().len() > 1,
+        );
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter copies the entry that is highlighted, not an earlier pick",
+            copied.is_some() && clipboard_text().as_deref() == Some("pw-Cloud console"),
+        );
+
+        // A row chosen by hand before the search is not what the person is after once they type:
+        // "Cloud console" matches "prod" (a tag) but ranks below "Production database".
+        ui.invoke_query_edited("".into());
+        self.lists().await;
+        self.settle().await;
+        let row = ui
+            .get_entries()
+            .iter()
+            .position(|r| r.title == "Cloud console");
+        if let Some(row) = row {
+            self.forget_seen();
+            ui.set_current_row(row as i32);
+            ui.invoke_row_selected(row as i32);
+            let _ = self
+                .observed(Duration::from_secs(5), |o| {
+                    matches!(o, Observed::Detailed).then_some(())
+                })
+                .await;
+            self.settle().await;
+        }
+        self.check(
+            "a row is chosen by hand that is not the top match of the coming search",
+            row.is_some_and(|r| r > 0) && ui.get_detail().title == "Cloud console",
+        );
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("prod");
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "after Cmd+F and a new search Enter copies the top match, not the row chosen by hand",
+            copied.is_some() && clipboard_text().as_deref() == Some("v7#Kq2-mTz9!rLw4@Yc"),
+        );
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the top match is highlighted, not the row chosen by hand",
+            ui.get_current_row() == 0 && ui.get_detail().title == "Production database",
+        );
+
+        // Typing on after Enter is moving on: nothing from the first text is copied.
+        self.chord("f");
+        self.forget_seen();
+        put("marker text");
+        self.type_text("glo");
+        self.press(Key::Return);
+        self.type_text("b");
+        self.lists().await;
+        self.settle().await;
+        let copied = self
+            .observed(Duration::from_millis(500), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter, then another letter before the list arrives: nothing is copied",
+            copied.is_none() && clipboard_text().as_deref() == Some("marker text"),
+        );
+
+        // A copy that is waiting for its list is dropped when the person empties the search.
+        self.chord("f");
+        self.forget_seen();
+        put("before the copy");
+        self.type_text("zzz-nothing");
+        self.press(Key::Return);
+        self.press(Key::Escape);
+        self.lists().await;
+        self.settle().await;
+        let copied = self
+            .observed(Duration::from_millis(500), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter, then Esc before the list arrives: nothing is copied (not the first entry of the whole list)",
+            copied.is_none() && clipboard_text().as_deref() == Some("before the copy"),
+        );
+
+        // A list that is only refreshed (as after a save or a deletion) does not choose a row for
+        // the person: with a search active and no row selected, none is selected afterwards.
+        self.chord("f");
+        self.forget_seen();
+        self.type_text("prod");
+        self.lists().await;
+        let _ = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Detailed).then_some(())
+            })
+            .await;
+        ui.set_current_row(-1);
+        ui.invoke_row_selected(-1);
+        self.settle().await;
+        self.app.refresh_list();
+        self.lists().await;
+        self.settle().await;
+        self.check(
+            "a list that only refreshes does not highlight the top match",
+            ui.get_current_row() == -1 && self.app.rows().len() > 1,
+        );
+
+        // Enter with no row highlighted takes the first one, as Down would. (It also leaves our
+        // own text on the clipboard, which the check of the lock further on needs.)
+        self.forget_seen();
+        self.press(Key::Return);
+        let copied = self
+            .observed(Duration::from_secs(5), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Enter with no row highlighted copies the first row's password",
+            copied.is_some() && clipboard_text().as_deref() == Some("v7#Kq2-mTz9!rLw4@Yc"),
+        );
+
+        // Esc, Esc: back to nothing selected and nothing typed.
+        self.press(Key::Escape);
+        self.lists().await;
+        self.press(Key::Escape);
+        self.settle().await;
+        self.check(
+            "Esc clears the search, a second Esc clears the selection (the highlighted top match too)",
+            !ui.get_has_detail() && ui.get_current_row() == -1,
+        );
     }
 
     /// Numbers for the renderer comparison, with a long list: keystroke to frame, and how smoothly

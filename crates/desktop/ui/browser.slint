@@ -23,6 +23,8 @@ export component BrowserView inherits Rectangle {
     in property <int> clear-search-ticket;
     /// Changed by the owner to focus the search field.
     in property <int> focus-search-ticket;
+    /// Changed by the owner after it chose a row itself: scroll to the current row.
+    in property <int> reveal-row-ticket;
 
     /// The entry form is open: it takes the place of the list and the entry.
     in property <bool> editing;
@@ -83,6 +85,12 @@ export component BrowserView inherits Rectangle {
     callback widen;
     callback row-selected(index: int);
     callback copy(what: int);
+    /// A copy key of the list: 1 password, 2 code, 3 user name, of the highlighted row. With
+    /// `first-if-none` (Enter) the first row is taken when none is highlighted. Says whether the
+    /// key was taken.
+    callback list-copy(what: int, first-if-none: bool) -> bool;
+    /// Cmd+F was pressed: the person is about to type a new search.
+    callback find-key;
     callback toggle-reveal(what: int);
     callback open-url;
 
@@ -95,6 +103,12 @@ export component BrowserView inherits Rectangle {
     changed focus-search-ticket => {
         search.focus();
         search.select-all();
+    }
+
+    changed reveal-row-ticket => {
+        if (root.current-row >= 0 && root.current-row < root.entries.length) {
+            list.ensure-row-visible(root.current-row, ScrollBehavior.instant);
+        }
     }
 
     changed refocus-ticket => {
@@ -191,6 +205,7 @@ export component BrowserView inherits Rectangle {
                     return accept;
                 }
                 if (event.text == "f") {
+                    root.find-key();
                     search.focus();
                     search.select-all();
                     return accept;
@@ -200,15 +215,15 @@ export component BrowserView inherits Rectangle {
                     return accept;
                 }
                 if (event.text == "c" && !search.has-selection) {
-                    root.copy(1);
+                    root.list-copy(1, false);
                     return accept;
                 }
                 if (event.text == "b") {
-                    root.copy(3);
+                    root.list-copy(3, false);
                     return accept;
                 }
                 if (event.text == "t") {
-                    root.copy(2);
+                    root.list-copy(2, false);
                     return accept;
                 }
                 if (event.text == "o") {
@@ -240,13 +255,13 @@ export component BrowserView inherits Rectangle {
                 root.select-row(root.current-row - 1);
                 return accept;
             }
-            if (event.text == Key.Return && root.entries.length > 0) {
-                if (root.current-row < 0) {
-                    root.select-row(0);
+            if (event.text == Key.Return) {
+                // Enter copies the password, Shift+Enter the user name (as in quick search), of
+                // the highlighted row, or of the first one when none is. The shell does it: it
+                // knows whether the list on screen is the answer to what was typed last.
+                if (root.list-copy(event.modifiers.shift ? 3 : 1, true)) {
+                    return accept;
                 }
-                // Enter copies the password, Shift+Enter the user name (as in quick search).
-                root.copy(event.modifiers.shift ? 3 : 1);
-                return accept;
             }
             reject
         }
