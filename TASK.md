@@ -2,19 +2,17 @@
 
 Keedex is a working name. Written 2026-12-20.
 
+This is the original brief. What has shipped and what is planned now is on the roadmap: <https://keedex.app/#roadmap>.
+
 ## What we are building
 
 A KeePass-compatible password manager that:
 
-- looks and feels as polished as 1Password,
+- looks and feels polished,
 - is very light and extremely fast,
 - runs on Windows, macOS, Android, iOS and as a CLI,
 - syncs without conflict files,
 - shares an entry as a one-time [1time.io](https://1time.io) link.
-
-Why there is room for it: no existing client covers all five platforms well, and the
-Windows desktop choices (KeePass 2, KeePassXC) have dated interfaces. Design references
-are Strongbox and KeePassium.
 
 ## Architecture (decided)
 
@@ -34,7 +32,7 @@ Rules:
 - **Decrypted data lives only in Rust-side memory.** The UI gets what is on screen and nothing more; copying a password happens on the Rust side.
 - **All logic sits in `vault`.** CLI, desktop and mobile are shells with no logic of their own.
 - **Desktop UI is Slint** (Rust-native, no web view), chosen for low memory and fast start.
-- **Sync is the user's own `.kdbx` file plus an entry-level merge** on open and save. In version 1, Dropbox or iCloud are ordinary synced folders. Hosted storage for teams is a later paid add-on.
+- **Sync is the user's own `.kdbx` file plus an entry-level merge** on open and save. In version 1, Dropbox or iCloud are ordinary synced folders.
 - **Mobile is native Kotlin and Swift shells** over the same core, because system autofill providers must be native.
 - **`share` is a Rust port of the 1time crypto**, verified against test vectors from the canonical `frontend/src/lib/protocol.mjs` in the 1time.io repository (AES-256-GCM + HKDF-SHA256, key only in the URL fragment). Read that file; never edit the 1time.io repository from this project.
 
@@ -60,7 +58,7 @@ In:
 
 Next (1.x): public CLI release, Auto-Type, passkeys, hardware keys, entry templates, import from 1Password and Bitwarden.
 
-Later: Android, then iOS; built-in cloud connectors; hosted storage.
+Later: Android, then iOS; built-in cloud connectors.
 
 Out: plugins, KeeShare, KDBX older than 3.1.
 
@@ -103,9 +101,8 @@ Done means: the workspace builds, the round-trip tests run, and there is a repor
 source client of what survived and what was lost, with a recommendation: build on
 `keepass-rs`, patch it, or write the writer ourselves.
 
-## Not verified yet
+## Settled since
 
-- Whether `keepass-rs` writes KDBX 4 completely (as of 2026-12-19: 184 stars, last push 2026-12-14).
-- Slint's current state; knowledge of it dates from mid-2026.
-- The name: `keedex.app` and `keedex.io` showed no nameserver and GitHub had no repository of that name on 2026-12-19, but `keedex.com` is taken, and trademarks and app stores were not checked.
-- The licence for this project is not chosen. Slint's free terms and the other clients (mostly GPL-3.0) both bear on it.
+- The license is GPL-3.0-only (`Cargo.toml`, `LICENSE`).
+- `kdbx` wraps `keepass-rs`: our own fork, pinned to one commit, with the fixes listed in `crates/kdbx/Cargo.toml`. It is the only crate that touches `keepass-rs`. Data survival is tested by round-trip tests (`crates/kdbx/tests/roundtrip.rs`) over the sample databases in `samples/`: open, add one entry, save, reopen, and compare everything else with the original.
+- Slint is version 1.19.1 (`crates/desktop/Cargo.toml`, `Cargo.lock`).
