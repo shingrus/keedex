@@ -4,7 +4,180 @@ import { Theme, Icons, Tiles } from "theme.slint";
 /// All text of the app: the system font as Slint sets it is tighter than the browser's text face
 /// of the mockups, so every size gets a little letter spacing (see `Theme.tracking`).
 export component Label inherits Text {
+    /// The line pitch as a multiple of the font size (the mockups' CSS `line-height`, 1.4);
+    /// 0 keeps Slint's own (the font's natural line height). Slint's `line-height-factor` is
+    /// relative to the natural line height, so the factor is worked out from the font's metrics
+    /// (the natural height is ascent less descent, plus a line gap that the system fonts do not
+    /// have).
+    in property <float> line-ratio: 0;
+    /// The height of the text's lines as they are laid out: Slint reports a text's height rounded
+    /// up to whole points (25.2 becomes 26); the number of lines is that over the pitch. Only
+    /// meaningful with a `line-ratio` (see `FitLabel`).
+    out property <length> exact-height: root.line-ratio > 0 ? round(self.preferred-height / (root.line-ratio * self.font-size)) * root.line-ratio * self.font-size : self.preferred-height;
     letter-spacing: self.font-family == Theme.mono ? 0px : Theme.tracking-for(self.font-size, self.text);
+    line-height-factor: root.line-ratio > 0 && self.font-metrics.ascent - self.font-metrics.descent > 0px ? root.line-ratio * self.font-size / (self.font-metrics.ascent - self.font-metrics.descent) : 1;
+}
+
+/// A `Label` with a `line-ratio`, held in a layout to the exact height of its lines. The
+/// mockups' CSS boxes keep the fractions (a 25.2 pt line); a stack of texts that Slint rounds up
+/// to whole points drifts down from them. Plain `Label`s keep Slint's own sizing.
+export component FitLabel inherits Label {
+    min-height: root.exact-height;
+    max-height: root.exact-height;
+}
+
+/// A stack of texts, as tall as its content rounded up to a whole point (see `Theme.whole`):
+/// the exact heights of the labels (`Label.exact-height`) leave fractions of a point.
+export component WholeStack inherits Rectangle {
+    height: Theme.whole(stack.preferred-height);
+    stack := VerticalLayout {
+        alignment: start;
+        spacing: 0px;
+        @children
+    }
+}
+
+/// One rounded corner of a `DashedFrame`: a quarter of a circle, drawn as short arcs.
+component DashedCorner inherits Rectangle {
+    in property <color> line-color;
+    in property <length> radius;
+    in property <length> thickness;
+    in property <length> dash;
+    in property <length> gap;
+    /// The arc's centre, in this box.
+    in property <length> cx;
+    in property <length> cy;
+    /// Where the quarter begins (clockwise angles, 0 = right).
+    in property <angle> start;
+    width: root.radius;
+    height: root.radius;
+    // the line runs along the middle of the stroke
+    property <length> r: root.radius - root.thickness / 2;
+    property <length> arc: 1.5707964 * root.r;
+    property <int> count: max(1, round(root.arc / (root.dash + root.gap)));
+    property <length> period: root.arc / root.count;
+    /// The angle of a point this far along the arc.
+    pure function at(along: length) -> angle {
+        return root.start + along / root.r * 57.29578deg;
+    }
+
+    for i in root.count: Path {
+        x: 0px;
+        y: 0px;
+        width: root.radius;
+        height: root.radius;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: root.radius / 1px;
+        viewbox-height: root.radius / 1px;
+        stroke: root.line-color;
+        stroke-width: root.thickness;
+        commands: "M \{(root.cx + root.r * cos(root.at(i * root.period + root.gap / 2))) / 1px} \{(root.cy + root.r * sin(root.at(i * root.period + root.gap / 2))) / 1px} A \{root.r / 1px} \{root.r / 1px} 0 0 1 \{(root.cx + root.r * cos(root.at((i + 1) * root.period - root.gap / 2))) / 1px} \{(root.cy + root.r * sin(root.at((i + 1) * root.period - root.gap / 2))) / 1px}";
+    }
+}
+
+/// A 1 px dashed border with rounded corners (Slint has none): the straight edges are rows of
+/// thin rectangles, the corners are short arcs. The dashes are spread evenly over each run, with
+/// half a gap at both ends of it, so that two dashes never touch where a corner meets an edge.
+export component DashedFrame inherits Rectangle {
+    in property <color> line-color: Theme.line-strong;
+    in property <length> radius: Theme.radius-large;
+    in property <length> thickness: 1px;
+    in property <length> dash: Theme.dash-length;
+    in property <length> gap: Theme.dash-gap;
+    property <length> run-x: root.width - 2 * root.radius;
+    property <length> run-y: root.height - 2 * root.radius;
+    property <int> count-x: max(1, round(root.run-x / (root.dash + root.gap)));
+    property <int> count-y: max(1, round(root.run-y / (root.dash + root.gap)));
+    property <length> period-x: root.run-x / root.count-x;
+    property <length> period-y: root.run-y / root.count-y;
+
+    // top and bottom edges
+    for i in root.count-x: Rectangle {
+        x: root.radius + round((i * root.period-x + root.gap / 2) / 1px) * 1px;
+        y: 0px;
+        width: root.radius + round(((i + 1) * root.period-x - root.gap / 2) / 1px) * 1px - self.x;
+        height: root.thickness;
+        background: root.line-color;
+    }
+
+    for i in root.count-x: Rectangle {
+        x: root.radius + round((i * root.period-x + root.gap / 2) / 1px) * 1px;
+        y: root.height - root.thickness;
+        width: root.radius + round(((i + 1) * root.period-x - root.gap / 2) / 1px) * 1px - self.x;
+        height: root.thickness;
+        background: root.line-color;
+    }
+
+    // left and right edges
+    for i in root.count-y: Rectangle {
+        x: 0px;
+        y: root.radius + round((i * root.period-y + root.gap / 2) / 1px) * 1px;
+        width: root.thickness;
+        height: root.radius + round(((i + 1) * root.period-y - root.gap / 2) / 1px) * 1px - self.y;
+        background: root.line-color;
+    }
+
+    for i in root.count-y: Rectangle {
+        x: root.width - root.thickness;
+        y: root.radius + round((i * root.period-y + root.gap / 2) / 1px) * 1px;
+        width: root.thickness;
+        height: root.radius + round(((i + 1) * root.period-y - root.gap / 2) / 1px) * 1px - self.y;
+        background: root.line-color;
+    }
+
+    // corners: the arc's centre is at (cx, cy) in the corner's box, angles run clockwise
+    DashedCorner {
+        x: 0px;
+        y: 0px;
+        radius: root.radius;
+        thickness: root.thickness;
+        dash: root.dash;
+        gap: root.gap;
+        line-color: root.line-color;
+        cx: root.radius;
+        cy: root.radius;
+        start: 180deg;
+    }
+
+    DashedCorner {
+        x: root.width - root.radius;
+        y: 0px;
+        radius: root.radius;
+        thickness: root.thickness;
+        dash: root.dash;
+        gap: root.gap;
+        line-color: root.line-color;
+        cx: 0px;
+        cy: root.radius;
+        start: 270deg;
+    }
+
+    DashedCorner {
+        x: root.width - root.radius;
+        y: root.height - root.radius;
+        radius: root.radius;
+        thickness: root.thickness;
+        dash: root.dash;
+        gap: root.gap;
+        line-color: root.line-color;
+        cx: 0px;
+        cy: 0px;
+        start: 0deg;
+    }
+
+    DashedCorner {
+        x: 0px;
+        y: root.height - root.radius;
+        radius: root.radius;
+        thickness: root.thickness;
+        dash: root.dash;
+        gap: root.gap;
+        line-color: root.line-color;
+        cx: root.radius;
+        cy: 0px;
+        start: 90deg;
+    }
 }
 
 /// A single-colour icon.
@@ -66,8 +239,8 @@ export component Field inherits Rectangle {
         }
 
         if input.text == "": Label {
-            x: root.large ? 14px : 10px;
-            width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
+            x: Theme.field-inset;
+            width: parent.width - 2 * Theme.field-inset - root.right-inset;
             text: root.placeholder;
             color: Theme.text-3;
             font-size: root.large ? Theme.text-body : Theme.text-normal;
@@ -75,8 +248,8 @@ export component Field inherits Rectangle {
             overflow: elide;
         }
         input := TextInput {
-            x: root.large ? 14px : 10px;
-            width: parent.width - (root.large ? 28px : 20px) - root.right-inset;
+            x: Theme.field-inset;
+            width: parent.width - 2 * Theme.field-inset - root.right-inset;
             height: parent.height;
             vertical-alignment: center;
             font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
@@ -149,7 +322,8 @@ export component Btn inherits Rectangle {
             text: root.text;
             color: root.primary ? Theme.on-primary : Theme.text;
             font-size: root.large ? Theme.text-body : Theme.text-normal;
-            font-weight: root.primary ? 500 : 400;
+            // The mockups' buttons are all at the regular weight, the filled one too.
+            font-weight: 400;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -257,33 +431,54 @@ export component Glyph inherits Rectangle {
 export component LinkText inherits Rectangle {
     in property <string> text;
     in property <image> icon;
+    /// A picture after the text (the chevron of a link that opens a menu).
+    in property <image> trailing-icon;
     in property <bool> enabled: true;
     in property <color> tint: Theme.text-2;
     in property <length> font-size: Theme.text-small;
     in property <length> icon-size: 14px;
-    /// More text after the main one, which is cut short (with "…") to keep this in view.
+    /// How far the pictures sit above the middle of the link's height.
+    in property <length> icon-lift: 0px;
+    /// The line pitch as a multiple of the font size (see `Label.line-ratio`); 0 keeps Slint's own.
+    in property <float> line-ratio: 0;
+    /// More text after the main one (after a gap); the main one is cut short (with "…") to keep this in view.
     in property <string> suffix;
     /// The widest it gets; a longer text is cut short with "…".
     in property <length> max-text-width: 10000px;
+    /// What a screen reader says, when it is not the text and the suffix.
+    in property <string> accessible-name;
+    /// The link opens something (a menu), which it is `expanded` while it is open.
+    in property <bool> expandable: false;
+    in property <bool> expanded: false;
     callback clicked;
+    forward-focus: key-focus;
     height: root.font-size + 12px;
     width: min(row.preferred-width, root.max-text-width);
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: button;
-    accessible-label: root.text + root.suffix;
+    accessible-label: root.accessible-name != "" ? root.accessible-name : root.text + root.suffix;
+    accessible-enabled: root.enabled;
+    accessible-expandable: root.expandable;
+    accessible-expanded: root.expanded;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
     row := HorizontalLayout {
         spacing: 4px;
         if root.icon.width > 0: Icon {
             source: root.icon;
             tint: root.tint;
             size: root.icon-size;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 - root.icon-lift;
         }
         Label {
             text: root.text;
             color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
             font-size: root.font-size;
             font-weight: key-focus.has-focus ? 500 : 400;
+            line-ratio: root.line-ratio;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -292,7 +487,15 @@ export component LinkText inherits Rectangle {
             text: root.suffix;
             color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
             font-size: root.font-size;
+            line-ratio: root.line-ratio;
             vertical-alignment: center;
+        }
+
+        if root.trailing-icon.width > 0: Icon {
+            source: root.trailing-icon;
+            tint: root.tint;
+            size: root.icon-size;
+            y: (parent.height - self.height) / 2 - root.icon-lift;
         }
     }
 
@@ -329,16 +532,14 @@ export component AppMark inherits Image {
     accessible-label: "Keedex";
 }
 
-/// The name of the app with its mark: the top of a compact screen. `hero` makes it the big,
-/// stacked one of the first-run screen.
+/// The name of the app with its mark: the top of a compact screen.
 export component Brand inherits Rectangle {
-    in property <bool> hero: false;
     // At least as tall as the mark (28 px), so that it does not hang over the row.
-    height: root.hero ? 64px + 12px + 36px : 28px;
+    height: 28px;
     accessible-role: groupbox;
     accessible-label: "Keedex";
 
-    if !root.hero: HorizontalLayout {
+    HorizontalLayout {
         alignment: center;
         spacing: 10px;
         AppMark {
@@ -354,24 +555,6 @@ export component Brand inherits Rectangle {
             vertical-alignment: center;
         }
     }
-    if root.hero: VerticalLayout {
-        alignment: center;
-        spacing: 12px;
-        HorizontalLayout {
-            alignment: center;
-            AppMark {
-                size: 64px;
-            }
-        }
-
-        Label {
-            text: "Keedex";
-            color: Theme.text;
-            font-size: Theme.text-display;
-            font-weight: 600;
-            horizontal-alignment: center;
-        }
-    }
 }
 
 /// The content of a compact screen: a column of at most `Theme.column-width`, centred in whatever
@@ -382,18 +565,17 @@ export component Column inherits Rectangle {
     in property <length> space-top: 24px;
     in property <length> space-bottom: 24px;
     in property <length> content-width: Theme.column-width;
-    HorizontalLayout {
-        alignment: center;
-        padding-left: Theme.screen-margin;
-        padding-right: Theme.screen-margin;
-        padding-top: root.space-top;
-        padding-bottom: root.space-bottom;
-        VerticalLayout {
-            preferred-width: root.content-width;
-            max-width: root.content-width;
-            spacing: 0px;
-            @children
-        }
+    in property <length> margin: Theme.screen-margin;
+    /// Puts the whole block in the middle of the window instead of at the top. Its top lands on
+    /// a whole point, so that 1 pt borders in it are crisp.
+    in property <bool> centered: false;
+    stack := VerticalLayout {
+        width: min(root.content-width, root.width - 2 * root.margin);
+        x: round((root.width - self.width) / 1px / 2) * 1px;
+        y: root.centered ? max(root.space-top, round((root.height - stack.preferred-height) / 1px / 2) * 1px) : root.space-top;
+        height: root.centered ? stack.preferred-height : root.height - root.space-top - root.space-bottom;
+        spacing: 0px;
+        @children
     }
 }
 
@@ -617,9 +799,262 @@ export global SelectProbe {
     in-out property <length> list-height;
 }
 
-/// A select: a framed box with the chosen text and a chevron, and a list that opens under it. Up and
-/// Down change the choice while it has the focus; Space or Return opens the list, in which Up, Down,
-/// Return and Esc work too.
+/// One row of a `ChoiceList`: the text, a muted detail after it, a check mark when it is the
+/// chosen one. The keyboard's row is darker than the one the pointer is over.
+export component ChoiceItem inherits Rectangle {
+    in property <string> text;
+    /// A muted second text on the row's line; it is the first to be cut short.
+    in property <string> detail;
+    /// What a screen reader says.
+    in property <string> label;
+    in property <bool> checked;
+    in property <bool> highlighted;
+    /// Where the row is in the list, and how many rows the list has (for a screen reader).
+    in property <int> position;
+    in property <int> count;
+    callback clicked;
+
+    height: Theme.choice-row;
+    border-radius: Theme.radius-small;
+    background: root.highlighted ? Theme.selected : (touch.has-hover ? Theme.hover : transparent);
+    accessible-role: list-item;
+    accessible-label: root.label;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.highlighted;
+    accessible-item-index: root.position;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.clicked();
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Label {
+            text: root.text;
+            color: Theme.text;
+            font-size: Theme.text-normal;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: root.detail == "" ? 1 : 0;
+            // With a detail beside it the name keeps its room (up to a point) and the detail
+            // gives way.
+            min-width: root.detail == "" ? 0px : min(self.preferred-width, 150px);
+        }
+
+        if root.detail != "": Label {
+            text: root.detail;
+            color: Theme.text-2;
+            font-size: Theme.text-small;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.checked: Icon {
+            source: @image-url("icons/check.svg");
+            size: 14px;
+            tint: Theme.accent;
+            y: (parent.height - self.height) / 2;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The line that sets the rows after it apart from the rows before it, in a `ChoiceList`.
+export component ChoiceSeparator inherits Rectangle {
+    height: 2 * Theme.choice-separator-space + 1px;
+    Rectangle {
+        y: Theme.choice-separator-space;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+/// A list of rows that opens under a control (the group select of the form, the databases menu of
+/// the unlock screen): the mockup's `.sl` with its `.o` rows. This is the box it opens from, which
+/// has no looks of its own and is as big as the control (put it over the control); the list opens
+/// under it, at the width of the box or `list-width` if that is more, towards the left. It takes the
+/// keys while open: Up, Down, Home and End move the highlight, Return or Space chooses it, Esc
+/// closes; a click outside closes it. A list with more rows than `visible-rows` (or than
+/// `list-max-height` allows) scrolls, with a thin bar at its edge.
+///
+/// The rows are its children: `count` of them (`ChoiceItem`s, which call `choose(index)` when
+/// clicked), and, if `separator-at` is not negative, a `ChoiceSeparator` before the row with that
+/// number. A row is highlighted when its number is `highlight`.
+export component ChoiceList inherits Rectangle {
+    in property <int> count;
+    /// The number of the first row that is set apart from the ones before it by a line; -1 for none.
+    in property <int> separator-at: -1;
+    in property <bool> enabled: true;
+    /// The width of the open list (at least the box's own).
+    in property <length> list-width: 180px;
+    /// The most rows the list shows without scrolling.
+    in property <int> visible-rows: 7;
+    /// The tallest the list gets (the room the window has under the control).
+    in property <length> list-max-height: Theme.unbounded;
+    /// The space between the control and the list.
+    in property <length> gap: 2px;
+    /// The list is open (it was opened, and has not been closed since: by a choice, Esc, a click
+    /// outside or `close()`).
+    out property <bool> is-open: popup.is-open;
+    /// The row the keyboard is on.
+    out property <int> highlight;
+    /// A row was chosen (by a click or by the keys); the list is closed.
+    callback chosen(index: int);
+    /// The list was closed by Esc or by a choice: the owner takes the keys back.
+    callback done;
+
+    property <length> row-height: Theme.choice-row;
+    property <length> pad: Theme.choice-padding;
+    property <length> separator-height: 2 * Theme.choice-separator-space + 1px;
+    property <length> extra: root.separator-at >= 0 && root.separator-at < root.count ? root.separator-height : 0px;
+    property <length> content-height: root.count * root.row-height + root.extra + 2 * root.pad;
+    property <length> list-height: min(root.content-height, min(root.list-max-height, min(root.count, root.visible-rows) * root.row-height + root.extra + 2 * root.pad));
+    /// How far the list is scrolled (zero or less), as the Flickable's `content-y`.
+    property <length> scroll-y;
+
+    changed enabled => {
+        // A list that is switched off while open goes away.
+        if (!root.enabled) {
+            root.close();
+        }
+    }
+    changed is-open => {
+        SelectProbe.open = root.is-open;
+    }
+
+    /// The top of a row, from the top of the first one.
+    pure function top-of(index: int) -> length {
+        return index * root.row-height + (root.separator-at >= 0 && index >= root.separator-at ? root.separator-height : 0px);
+    }
+
+    /// Opens the list with this row highlighted.
+    public function open(start: int) {
+        if (root.enabled && root.count > 0) {
+            root.scroll-y = 0px;
+            root.move-to(max(0, min(start, root.count - 1)));
+            SelectProbe.open = true;
+            popup.show();
+        }
+    }
+    public function close() {
+        // Told here as well as by `changed is-open`: the list can go with its screen before that
+        // runs.
+        SelectProbe.open = false;
+        popup.close();
+    }
+    /// Move the highlight, and scroll the list so that its row is in view.
+    function move-to(index: int) {
+        root.highlight = index;
+        // The top of the row in the list, and its bottom with the padding below it.
+        if (root.top-of(index) < -root.scroll-y) {
+            root.scroll-y = -root.top-of(index);
+        } else if (root.pad + root.top-of(index) + root.row-height + root.pad > -root.scroll-y + root.list-height) {
+            root.scroll-y = -(root.pad + root.top-of(index) + root.row-height + root.pad - root.list-height);
+        }
+        SelectProbe.highlight = index;
+    }
+    public function choose(index: int) {
+        root.close();
+        root.chosen(index);
+        root.done();
+    }
+
+    popup := PopupWindow {
+        x: root.width - self.width;
+        y: root.height + root.gap;
+        width: max(root.width, root.list-width);
+        height: root.list-height;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if (!root.enabled) {
+                    return reject;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.move-to(min(root.highlight + 1, root.count - 1));
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.move-to(max(root.highlight - 1, 0));
+                    return accept;
+                }
+                if (event.text == Key.Home) {
+                    root.move-to(0);
+                    return accept;
+                }
+                if (event.text == Key.End) {
+                    root.move-to(root.count - 1);
+                    return accept;
+                }
+                if (event.text == "\n" || event.text == " ") {
+                    // Holding the key that opened the list must not also choose from it.
+                    if (!event.repeat) {
+                        root.choose(root.highlight);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    root.close();
+                    root.done();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+                Flickable {
+                    content-y <=> root.scroll-y;
+                    content-height: root.content-height;
+                    // What the list really shows, as the self-test sees it.
+                    init => {
+                        SelectProbe.scroll = self.content-y;
+                        SelectProbe.list-height = self.height;
+                    }
+                    changed content-y => {
+                        SelectProbe.scroll = self.content-y;
+                    }
+                    changed height => {
+                        SelectProbe.list-height = self.height;
+                    }
+                    VerticalLayout {
+                        padding: root.pad;
+                        @children
+                    }
+                }
+
+                // A thin bar at the right edge says that the list goes on, and where in it the
+                // rows shown are.
+                if root.content-height > root.list-height: Rectangle {
+                    x: parent.width - 7px;
+                    width: 4px;
+                    height: max(18px, root.list-height / root.content-height * (parent.height - 8px));
+                    // Along the track and never past its end.
+                    y: 4px + max(0, min(1, (-root.scroll-y) / (root.content-height - root.list-height))) * (parent.height - 8px - self.height);
+                    border-radius: 2px;
+                    background: Theme.text-3;
+                }
+            }
+        }
+    }
+}
+
+/// A select: a framed box with the chosen text and a chevron, and a list that opens under it (see
+/// `ChoiceList`). Up and Down change the choice while it has the focus; Space or Return opens the
+/// list, in which Up, Down, Return and Esc work too.
 export component Select inherits Rectangle {
     in property <[string]> model;
     /// What the closed select says for each choice, when it is not the same as in the list (the list
@@ -633,16 +1068,6 @@ export component Select inherits Rectangle {
     in property <bool> invalid: false;
     /// The width of the open list (at least the select's own); it opens towards the left.
     in property <length> list-width: 180px;
-    property <int> highlight;
-    property <length> row-height: 30px;
-    /// The most rows the list shows without scrolling.
-    property <int> visible-rows: 7;
-    property <length> list-height: min(root.model.length, root.visible-rows) * root.row-height + 8px;
-    property <length> content-height: root.model.length * root.row-height + 8px;
-    /// How far the list is scrolled (zero or less), as the Flickable's `content-y`.
-    property <length> scroll-y;
-    /// The list is open (it was opened, and has not lost the keys yet).
-    property <bool> is-open;
 
     forward-focus: key-focus;
     height: 36px;
@@ -656,47 +1081,38 @@ export component Select inherits Rectangle {
     accessible-value: root.full-labels.length == root.model.length ? root.full-labels[root.current-index] : root.model[root.current-index];
     accessible-enabled: root.enabled;
     accessible-expandable: true;
-    accessible-expanded: root.is-open;
+    accessible-expanded: list.is-open;
     accessible-action-expand => {
         root.open();
     }
 
-    // A select that is switched off while its list is open takes the list away.
-    changed enabled => {
-        if (!root.enabled) {
-            root.close-list();
-        }
+    function open() {
+        list.open(max(0, root.current-index));
     }
 
-    function open() {
-        if (root.enabled && root.model.length > 0) {
-            root.scroll-y = 0px;
-            root.move-to(max(0, root.current-index));
-            root.is-open = true;
-            SelectProbe.open = true;
-            popup.show();
+    list := ChoiceList {
+        width: parent.width;
+        height: parent.height;
+        count: root.model.length;
+        enabled: root.enabled;
+        list-width: root.list-width;
+        chosen(index) => {
+            root.current-index = index;
         }
-    }
-    function close-list() {
-        root.is-open = false;
-        SelectProbe.open = false;
-        popup.close();
-    }
-    /// Move the highlight, and scroll the list so that its row is in view.
-    function move-to(index: int) {
-        root.highlight = index;
-        // The top of the row in the list, and its bottom with the padding below it.
-        if (4px + index * root.row-height - 4px < -root.scroll-y) {
-            root.scroll-y = -(index * root.row-height);
-        } else if (4px + (index + 1) * root.row-height + 4px > -root.scroll-y + root.list-height) {
-            root.scroll-y = -(4px + (index + 1) * root.row-height + 4px - root.list-height);
+        done => {
+            key-focus.focus();
         }
-        SelectProbe.highlight = index;
-    }
-    function choose(index: int) {
-        root.current-index = index;
-        root.close-list();
-        key-focus.focus();
+        for item[index] in root.model: ChoiceItem {
+            text: item;
+            label: root.full-labels.length == root.model.length ? root.full-labels[index] : item;
+            checked: index == root.current-index;
+            highlighted: index == list.highlight;
+            position: index;
+            count: root.model.length;
+            clicked => {
+                list.choose(index);
+            }
+        }
     }
 
     HorizontalLayout {
@@ -753,138 +1169,6 @@ export component Select inherits Rectangle {
         clicked => {
             key-focus.focus();
             root.open();
-        }
-    }
-
-    popup := PopupWindow {
-        x: root.width - self.width;
-        y: root.height + 2px;
-        width: max(root.width, root.list-width);
-        height: root.list-height;
-        close-policy: close-on-click-outside;
-        forward-focus: keys;
-
-        keys := FocusScope {
-            // The list that lost the keys is not open any more (a click outside closes it).
-            changed has-focus => {
-                if (!self.has-focus) {
-                    root.is-open = false;
-                    SelectProbe.open = false;
-                }
-            }
-            key-pressed(event) => {
-                if (!root.enabled) {
-                    return reject;
-                }
-                if (event.text == Key.DownArrow) {
-                    root.move-to(min(root.highlight + 1, root.model.length - 1));
-                    return accept;
-                }
-                if (event.text == Key.UpArrow) {
-                    root.move-to(max(root.highlight - 1, 0));
-                    return accept;
-                }
-                if (event.text == Key.Home) {
-                    root.move-to(0);
-                    return accept;
-                }
-                if (event.text == Key.End) {
-                    root.move-to(root.model.length - 1);
-                    return accept;
-                }
-                if (event.text == "\n" || event.text == " ") {
-                    // Holding the key that opened the list must not also choose from it.
-                    if (!event.repeat) {
-                        root.choose(root.highlight);
-                    }
-                    return accept;
-                }
-                if (event.text == Key.Escape) {
-                    root.close-list();
-                    key-focus.focus();
-                    return accept;
-                }
-                return reject;
-            }
-
-            Rectangle {
-                background: Theme.surface;
-                border-radius: Theme.radius;
-                border-width: 1px;
-                border-color: Theme.line-strong;
-                Flickable {
-                    content-y <=> root.scroll-y;
-                    content-height: root.content-height;
-                    // What the list really shows, as the self-test sees it.
-                    init => {
-                        SelectProbe.scroll = self.content-y;
-                        SelectProbe.list-height = self.height;
-                    }
-                    changed content-y => {
-                        SelectProbe.scroll = self.content-y;
-                    }
-                    changed height => {
-                        SelectProbe.list-height = self.height;
-                    }
-                    VerticalLayout {
-                        padding: 4px;
-                        for item[index] in root.model: Rectangle {
-                            height: root.row-height;
-                            border-radius: Theme.radius-small;
-                            // The keyboard's row is darker than the one the pointer is over.
-                            background: index == root.highlight ? Theme.selected : (row-touch.has-hover ? Theme.hover : transparent);
-                            accessible-role: list-item;
-                            accessible-label: root.full-labels.length == root.model.length ? root.full-labels[index] : item;
-                            accessible-item-selectable: true;
-                            accessible-item-selected: index == root.highlight;
-                            accessible-item-index: index;
-                            accessible-item-count: root.model.length;
-                            accessible-action-default => {
-                                root.choose(index);
-                            }
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 6px;
-                                Label {
-                                    text: item;
-                                    color: Theme.text;
-                                    font-size: Theme.text-normal;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                    horizontal-stretch: 1;
-                                }
-
-                                if index == root.current-index: Icon {
-                                    source: @image-url("icons/check.svg");
-                                    size: 14px;
-                                    tint: Theme.accent;
-                                    y: (parent.height - self.height) / 2;
-                                }
-                            }
-
-                            row-touch := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => {
-                                    root.choose(index);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // A thin bar at the right edge says that the list goes on, and where in it the
-                // rows shown are.
-                if root.model.length > root.visible-rows: Rectangle {
-                    x: parent.width - 7px;
-                    width: 4px;
-                    height: max(18px, root.list-height / root.content-height * (parent.height - 8px));
-                    // Along the track and never past its end.
-                    y: 4px + (root.content-height > root.list-height ? max(0, min(1, (-root.scroll-y) / (root.content-height - root.list-height))) : 0) * (parent.height - 8px - self.height);
-                    border-radius: 2px;
-                    background: Theme.text-3;
-                }
-            }
         }
     }
 }

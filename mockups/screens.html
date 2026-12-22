@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex screen mockups</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css">
 <style>
-:root{--page:#ececea;--s0:#f4f4f2;--s1:#fff;--neutral:#ececea;--tp:#1a1a1a;--ts:#666;--tm:#8a8a8a;--b:rgba(0,0,0,.1);--bs:rgba(0,0,0,.2);--sel:rgba(0,0,0,.08);--accent:#185fa5;--ok:#3b6d11;--okfill:#639922;--primary:#191919;--onprimary:#fff;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-@media (prefers-color-scheme:dark){:root{--page:#0f0f0f;--s0:#161616;--s1:#1f1f1f;--neutral:#2a2a2a;--tp:#eee;--ts:#a0a0a0;--tm:#808080;--b:rgba(255,255,255,.1);--bs:rgba(255,255,255,.2);--sel:rgba(255,255,255,.12);--accent:#85b7eb;--ok:#97c459;--primary:#efefef;--onprimary:#191919}}
+:root{--page:#ececea;--s0:#f4f4f2;--s1:#fff;--neutral:#ececea;--tp:#1a1a1a;--ts:#666;--tm:#8a8a8a;--b:rgba(0,0,0,.1);--bs:rgba(0,0,0,.2);--sel:rgba(0,0,0,.08);--accent:#185fa5;--ok:#3b6d11;--okfill:#639922;--primary:#191919;--onprimary:#fff;--danger:#a32d2d;--warn:#8a5a00;--dangerfill:#fbeaea;--warnfill:#fdf3dc;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--page:#0f0f0f;--s0:#161616;--s1:#1f1f1f;--neutral:#2a2a2a;--tp:#eee;--ts:#a0a0a0;--tm:#808080;--b:rgba(255,255,255,.1);--bs:rgba(255,255,255,.2);--sel:rgba(255,255,255,.12);--accent:#85b7eb;--ok:#97c459;--primary:#efefef;--onprimary:#191919;--danger:#f09595;--warn:#e5b85c;--dangerfill:#3a1f1f;--warnfill:#33291a}}
+:root[data-theme=dark]{--page:#0f0f0f;--s0:#161616;--s1:#1f1f1f;--neutral:#2a2a2a;--tp:#eee;--ts:#a0a0a0;--tm:#808080;--b:rgba(255,255,255,.1);--bs:rgba(255,255,255,.2);--sel:rgba(255,255,255,.12);--accent:#85b7eb;--ok:#97c459;--primary:#efefef;--onprimary:#191919;--danger:#f09595;--warn:#e5b85c;--dangerfill:#3a1f1f;--warnfill:#33291a}
 *{box-sizing:border-box}
 body{margin:0;padding:32px 16px 64px;background:var(--page);color:var(--tp);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
 main{max-width:720px;margin:0 auto}
@@ -18,7 +18,7 @@ input,select,textarea,button{font:inherit;color:inherit;background:var(--s1);bor
 textarea{height:auto;padding:8px 10px;resize:vertical}
 button{cursor:pointer}
 button.primary{background:var(--primary);color:var(--onprimary);border-color:transparent}
-.win{background:var(--s1);border:1px solid var(--bs);border-radius:12px;overflow:hidden}
+.win{background:var(--s1);border:1px solid var(--bs);border-radius:12px;overflow:hidden;position:relative}
 .center{display:flex;justify-content:center;padding:40px 16px}
 .mono{font-family:var(--mono)}
 .muted{color:var(--ts)}
@@ -30,11 +30,11 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
 .tag{font-size:12px;padding:2px 8px;border-radius:8px;background:var(--neutral);color:var(--ts)}
 .g{display:flex;gap:8px;align-items:center}
 
-.kw{display:grid;grid-template-columns:156px 210px minmax(0,1fr)}
-.kw .sb{background:var(--s0);border-right:1px solid var(--b);padding:10px 8px}
-.kw .ls{border-right:1px solid var(--b)}
+.kw{display:grid;grid-template-columns:176px 230px minmax(0,1fr)}
+.kw .sb{background:var(--s0);border-right:1px solid var(--b);padding:10px 8px;display:flex;flex-direction:column}
+.kw .ls{border-right:1px solid var(--b);display:flex;flex-direction:column}
 .kw .it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px}
-.kw .it i{font-size:16px;color:var(--ts)}
+.kw .it .i{font-size:16px;color:var(--ts)}
 .kw .it .n{margin-left:auto;color:var(--tm);font-size:12px}
 .kw .cap{font-size:12px;color:var(--tm);padding:12px 8px 4px}
 .kw .row{display:flex;gap:10px;align-items:center;padding:8px 10px;border-bottom:1px solid var(--b)}
@@ -59,12 +59,173 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
 .sd .o .v{margin-left:auto;font-family:var(--mono);font-size:12px;color:var(--ts);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
 .dim{background:rgba(0,0,0,.45);border-radius:12px;display:flex;align-items:center;justify-content:center;padding:40px 16px}
 .card{border:1px solid var(--bs);border-radius:12px;padding:12px 14px}
+
+/* ---- added for screens 7-15: same variables, same radii, same control sizes ---- */
+.i{width:1em;height:1em;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-.15em}
+.idx{columns:2;column-gap:24px;margin:12px 0 0;padding:0;list-style:none;color:var(--ts)}
+.idx li{padding:1px 0}
+.idx a{color:var(--tp);text-decoration:none}
+.idx a:hover{text-decoration:underline}
+.idx .n{display:inline-block;width:22px;color:var(--tm)}
+h3.st{font-size:12px;font-weight:500;color:var(--ts);margin:20px 0 6px}
+h3.st b{color:var(--tm);font-weight:500;margin-right:6px}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.pair>div>h3.st:first-child{margin-top:0}
+.pair .center{padding:28px 16px}
+.stack>*+*{margin-top:12px}
+.wide{width:860px;max-width:none;position:relative;left:50%;transform:translateX(-50%)}
+.fx{display:flex}
+.fx1{flex:1;min-width:0}
+
+.selw{position:relative;display:inline-block}
+.selw select{-webkit-appearance:none;appearance:none;width:100%;padding-right:28px}
+.selw .i{position:absolute;right:9px;top:50%;margin-top:-7px;font-size:14px;color:var(--ts);pointer-events:none}
+input.foc,select.foc,.foc>input{border-color:var(--accent)}
+input.inv{border-color:var(--danger)}
+button.dis{opacity:.45;cursor:default}
+button.foc{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+button.sm{height:26px;padding:0 10px;font-size:12px}
+button.sq.on{color:var(--accent)}
+button.sq.off{color:var(--tm)}
+.prob{font-size:12px;color:var(--danger);margin-top:4px}
+.lnk{display:inline-flex;align-items:center;gap:4px;color:var(--ts)}
+.lnk .i{font-size:16px}
+.lnk.a{color:var(--accent);font-size:12px}
+.lnk.d{color:var(--danger);font-size:12px}
+.bar{display:flex;gap:8px;align-items:center;justify-content:flex-end}
+
+.kw .it.q{color:var(--ts)}
+.kw .sb .hd{font-weight:500}
+.kw .sb .hd .lk{margin-left:auto;color:var(--ts)}
+.kw .sb .hd .lk .i{color:var(--ts)}
+.kw .ftr{margin-top:auto;color:var(--ts);font-size:12px;white-space:nowrap}
+.kw .ftr.bad{color:var(--danger)}
+.kw .ftr.bad .i{color:var(--danger)}
+.kw .ftr .gear{margin-left:auto;font-size:16px}
+.kw .sr{padding:10px 10px 6px;display:flex;gap:8px}
+.cnt{display:flex;align-items:center;gap:8px;height:20px;padding:0 10px;margin-bottom:8px;font-size:12px;color:var(--ts)}
+.cnt span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cnt .lnk{margin-left:auto;white-space:nowrap;flex:none}
+.kw .hr{border-top:1px solid var(--b)}
+.kw .ls .em{flex:1;display:flex;align-items:center;justify-content:center;text-align:center;padding:20px;color:var(--ts);min-height:120px}
+.kw .pane{min-width:0;position:relative}
+.kw .pane .nosel{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--tm)}
+.ic b{font-weight:500;font-size:14px}
+.ic.l36 b{font-size:18px}
+
+.bn{display:flex;align-items:center;gap:10px;padding:8px 12px 8px 14px;background:var(--warnfill);border-bottom:1px solid var(--bs)}
+.bn.bad{background:var(--dangerfill)}
+.bn>.i{font-size:16px;color:var(--warn)}
+.bn.bad>.i{color:var(--danger)}
+.bn .tx{flex:1;min-width:0}
+.bn button{flex:none}
+
+.toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);height:34px;padding:0 16px;border-radius:17px;background:var(--primary);color:var(--onprimary);font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.toast.s{position:static;transform:none;display:inline-flex}
+.toasts{padding:16px 18px;display:grid;gap:10px;justify-items:start}
+.toasts .cap2{font-size:12px;color:var(--tm);margin-bottom:-4px}
+
+.ov{position:absolute;inset:0;background:rgba(0,0,0,.4);display:flex;align-items:center;justify-content:center;padding:16px}
+.dlg{width:420px;max-width:100%;background:var(--s1);border:1px solid var(--bs);border-radius:12px;padding:20px}
+.dlg h4{font-size:16px;font-weight:500;margin:0 0 8px}
+.dlg p{color:var(--ts);margin:0}
+.dlg .bt{display:flex;justify-content:flex-end;gap:8px;padding-top:12px;flex-wrap:wrap}
+.dlg .cp{font-size:12px;font-weight:500;color:var(--ts);margin:14px 0 4px}
+.dlg .sec{font-size:13px;font-weight:500;margin:0 0 2px}
+.rdo{display:flex;align-items:center;gap:10px;height:32px;padding:0 10px;border-radius:6px}
+.rdo.foc{box-shadow:inset 0 0 0 2px var(--accent)}
+.rd{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--bs);flex:none;display:flex;align-items:center;justify-content:center}
+.rd.on{border-color:var(--accent)}
+.rd.on:after{content:"";width:8px;height:8px;border-radius:50%;background:var(--accent)}
+.hint{font-size:12px;color:var(--tm);margin-top:2px}
+.slot{border:1px dashed var(--bs);border-radius:8px;color:var(--tm);font-size:12px;padding:10px 12px;text-align:center}
+
+.pill{display:inline-flex;align-items:center;height:26px;padding:0 11px;border-radius:13px;border:1px solid var(--bs);font-size:12px;background:var(--s1);white-space:nowrap}
+.pill.on{background:var(--primary);color:var(--onprimary);border-color:var(--primary)}
+.gen{background:var(--s0);border:1px solid var(--bs);border-radius:8px;padding:12px;margin-top:8px}
+.gen>*+*{margin-top:8px}
+
+.strength{display:flex;gap:8px;align-items:center;margin-top:6px}
+.strength .bar4{flex:1;height:4px;border-radius:2px;background:var(--neutral);overflow:hidden}
+.strength .bar4 i{display:block;height:100%;border-radius:2px}
+
+.sl{background:var(--s1);border:1px solid var(--bs);border-radius:8px;padding:4px;position:relative;box-shadow:0 6px 18px rgba(0,0,0,.12)}
+.sl .vp{height:210px;overflow:hidden}
+.sl .vp>div{margin-top:-34px}
+.sl .o{display:flex;align-items:center;gap:6px;height:30px;padding:0 8px;border-radius:6px}
+.sl .o .i{margin-left:auto;font-size:14px;color:var(--accent)}
+.sl .thumb{position:absolute;right:3px;top:26px;width:4px;height:140px;border-radius:2px;background:var(--tm)}
+.attach{display:flex;align-items:center;gap:8px;height:36px;padding-top:8px}
+.attach .nm{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.attach .z{font-size:12px;color:var(--tm);white-space:nowrap}
+.attach.gone .nm,.attach.gone .i{color:var(--tm)}
+.formbar{display:flex;gap:8px;align-items:center;justify-content:flex-end;margin-top:16px}
+.kw2{display:grid;grid-template-columns:176px minmax(0,1fr)}
+.kw2 .sb{background:var(--s0);border-right:1px solid var(--b);padding:10px 8px;display:flex;flex-direction:column}
+.kw2 .it{display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px}
+.kw2 .it .i{font-size:16px;color:var(--ts)}
+.kw2 .it .n{margin-left:auto;color:var(--tm);font-size:12px}
+.kw2 .cap{font-size:12px;color:var(--tm);padding:12px 8px 4px}
+.kw2 .hd{font-weight:500}
+.kw2 .hd .lk{margin-left:auto}
+.kw2 .ftr{margin-top:auto;color:var(--ts);font-size:12px;white-space:nowrap}
+.kw2 .ftr .gear{margin-left:auto}
+.kw2 .it.q{color:var(--ts)}
+.kw2 .pane{min-width:0}
+.kw2 .pane .ef{padding-top:14px}
+.kw .sb,.kw2 .sb{font-size:13px}
+
+.spin{width:20px;height:20px;border-radius:50%;border:2px solid var(--bs);border-top-color:var(--tp);flex:none}
+.kw .ls .em{min-height:120px}
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-brand-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2c2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2a4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0c-2.4-1.6-3.5-1.3-3.5-1.3a4.2 4.2 0 0 0-.1 3.2a4.6 4.6 0 0 0-1.3 3.2c0 4.6 2.7 5.7 5.5 6c-.6.6-.6 1.2-.5 2v3.5"/></symbol>
+<symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="8" rx="3"/><rect x="3" y="12" width="18" height="8" rx="3"/><path d="M7 8v.01M7 16v.01"/></symbol>
+<symbol id="i-cloud" viewBox="0 0 24 24"><path d="M6.657 18c-2.572 0-4.657-2.007-4.657-4.483c0-2.475 2.085-4.482 4.657-4.482c.393-1.762 1.794-3.2 3.675-3.773c1.88-.572 3.956-.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.913 0 3.464 1.56 3.464 3.486c0 1.927-1.551 3.487-3.465 3.487h-11.878"/></symbol>
+<symbol id="i-cloud-check" viewBox="0 0 24 24"><path d="M11 18.004h-4.343c-2.572 -.004 -4.657 -2.011 -4.657 -4.487c0 -2.475 2.085 -4.482 4.657 -4.482c.393 -1.762 1.794 -3.2 3.675 -3.773c1.88 -.572 3.956 -.193 5.444 1c1.488 1.19 2.162 3.007 1.77 4.769h.99c1.37 0 2.56 .8 3.147 1.97M15 19l2 2l4 -4"/></symbol>
+<symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6l9-6"/></symbol>
+<symbol id="i-credit-card" viewBox="0 0 24 24"><path d="M3 5m0 3a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v8a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3zM3 10l18 0M7 15l.01 0M11 15l2 0"/></symbol>
+<symbol id="i-wifi" viewBox="0 0 24 24"><path d="M12 18h.01"/><path d="M9.172 15.172a4 4 0 0 1 5.656 0"/><path d="M6.343 12.343a8 8 0 0 1 11.314 0"/><path d="M3.515 9.515c4.686-4.687 12.284-4.687 17 0"/></symbol>
+<symbol id="i-key" viewBox="0 0 24 24"><path d="M16.555 3.843l3.602 3.602a2.877 2.877 0 0 1 0 4.069l-2.643 2.643a2.877 2.877 0 0 1 -4.069 0l-.301 -.301l-6.558 6.558a2 2 0 0 1 -1.239 .578l-.175 .008h-1.172a1 1 0 0 1 -.993 -.883l-.007 -.117v-1.172a2 2 0 0 1 .467 -1.284l.119 -.13l.414 -.414h2v-2h2v-2l2.144 -2.144l-.301 -.301a2.877 2.877 0 0 1 0 -4.069l2.643 -2.643a2.877 2.877 0 0 1 4.069 0zM15 9h.01"/></symbol>
+<symbol id="i-star" viewBox="0 0 24 24"><path d="M12 17.75l-6.172 3.245l1.179 -6.873l-5 -4.867l6.9 -1l3.086 -6.253l3.086 6.253l6.9 1l-5 4.867l1.179 6.873z"/></symbol>
+<symbol id="i-edit" viewBox="0 0 24 24"><path d="M7 7h-1a2 2 0 0 0 -2 2v9a2 2 0 0 0 2 2h9a2 2 0 0 0 2 -2v-1M20.385 6.585a2.1 2.1 0 0 0 -2.97 -2.97l-8.415 8.385v3h3l8.385 -8.415zM16 5l3 3"/></symbol>
+<symbol id="i-copy" viewBox="0 0 24 24"><path d="M7 7m0 2.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667zM4.012 16.737a2.005 2.005 0 0 1 -1.012 -1.737v-10c0 -1.1 .9 -2 2 -2h10c.75 0 1.158 .385 1.5 1"/></symbol>
+<symbol id="i-eye" viewBox="0 0 24 24"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></symbol>
+<symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87M3 3l18 18"/></symbol>
+<symbol id="i-external-link" viewBox="0 0 24 24"><path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6M11 13l9 -9M15 4h5v5"/></symbol>
+<symbol id="i-clock" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0M12 7v5l3 3"/></symbol>
+<symbol id="i-alert-triangle" viewBox="0 0 24 24"><path d="M12 9v4M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0zM12 16h.01"/></symbol>
+<symbol id="i-tag" viewBox="0 0 24 24"><path d="M7.5 7.5m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M3 6v5.172a2 2 0 0 0 .586 1.414l7.71 7.71a2.41 2.41 0 0 0 3.408 0l5.592 -5.592a2.41 2.41 0 0 0 0 -3.408l-7.71 -7.71a2 2 0 0 0 -1.414 -.586h-5.172a3 3 0 0 0 -3 3z"/></symbol>
+<symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6l11 0M9 12l11 0M9 18l11 0M5 6l0 .01M5 12l0 .01M5 18l0 .01"/></symbol>
+<symbol id="i-database" viewBox="0 0 24 24"><path d="M12 6m-8 0a8 3 0 1 0 16 0a8 3 0 1 0 -16 0M4 6v6a8 3 0 0 0 16 0v-6M4 12v6a8 3 0 0 0 16 0v-6"/></symbol>
+<symbol id="i-folder" viewBox="0 0 24 24"><path d="M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2"/></symbol>
+<symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M5 19l2.757 -7.351a1 1 0 0 1 .936 -.649h12.307a1 1 0 0 1 .986 1.164l-.996 5.211a2 2 0 0 1 -1.964 1.625h-14.026a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h4l3 3h7a2 2 0 0 1 2 2v2"/></symbol>
+<symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="M6 9l6 6l6 -6"/></symbol>
+<symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5l10 -10"/></symbol>
+<symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5l0 14M5 12l14 0"/></symbol>
+<symbol id="i-send" viewBox="0 0 24 24"><path d="M10 14l11 -11M21 3l-6.5 18a.55 .55 0 0 1 -1 0l-3.5 -7l-7 -3.5a.55 .55 0 0 1 0 -1l18 -6.5"/></symbol>
+<symbol id="i-adjustments" viewBox="0 0 24 24"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M6 4v4M6 12v8M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M12 4v10M12 18v2M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0M18 4v1M18 9v11"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></symbol>
+<symbol id="i-qrcode" viewBox="0 0 24 24"><path d="M4 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM7 17l0 .01M14 4m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM7 7l0 .01M4 14m0 1a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v4a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1zM17 7l0 .01M14 14l3 0M20 14l0 .01M14 14l0 3M14 20l3 0M17 17l3 0M20 17l0 3"/></symbol>
+<symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M15 7l-6.5 6.5a1.5 1.5 0 0 0 3 3l6.5 -6.5a3 3 0 0 0 -6 -6l-6.5 6.5a4.5 4.5 0 0 0 9 9l6.5 -6.5"/></symbol>
+<symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6l-12 12M6 6l12 12"/></symbol>
+<symbol id="i-file-download" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4M17 21h-10a2 2 0 0 1 -2 -2v-14a2 2 0 0 1 2 -2h7l5 5v11a2 2 0 0 1 -2 2zM12 17v-6M9.5 14.5l2.5 2.5l2.5 -2.5"/></symbol>
+<symbol id="i-arrow-bar-to-down" viewBox="0 0 24 24"><path d="M12 4v11M12 15l4 -4M12 15l-4 -4M4 20h16"/></symbol>
+<symbol id="i-lock" viewBox="0 0 24 24"><path d="M5 13a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-6zM11 16a1 1 0 1 0 2 0a1 1 0 0 0 -2 0M8 11v-4a4 4 0 1 1 8 0v4"/></symbol>
+<symbol id="i-lock-open" viewBox="0 0 24 24"><path d="M5 11m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v6a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2zM12 16m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0M8 11v-5a4 4 0 0 1 8 0"/></symbol>
+<symbol id="i-fingerprint" viewBox="0 0 24 24"><path d="M18.9 7a8 8 0 0 1 1.1 5v1a6 6 0 0 0 .8 3"/><path d="M8 11a4 4 0 0 1 8 0v1a10 10 0 0 0 2 6"/><path d="M12 11v2a14 14 0 0 0 2.5 8"/><path d="M8 15a18 18 0 0 0 1.8 6"/><path d="M4.9 19a22 22 0 0 1-.9-7v-1a8 8 0 0 1 12-6.95"/></symbol>
+<symbol id="i-file-certificate" viewBox="0 0 24 24"><path d="M14 3v4a1 1 0 0 0 1 1h4"/><path d="M5 8v-3a2 2 0 0 1 2-2h7l5 5v11a2 2 0 0 1-2 2h-5"/><circle cx="6" cy="14" r="3"/><path d="M4.5 17l-1.5 5l3-1.5l3 1.5l-1.5-5"/></symbol>
+<symbol id="i-search" viewBox="0 0 24 24"><path d="M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0M21 21l-6 -6"/></symbol>
+<symbol id="i-shield-lock" viewBox="0 0 24 24"><path d="M12 3a12 12 0 0 0 8.5 3a12 12 0 0 1-8.5 15a12 12 0 0 1-8.5-15a12 12 0 0 0 8.5-3"/><circle cx="12" cy="11" r="1"/><path d="M12 12v2.5"/></symbol>
+<symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7l16 0M10 11l0 6M14 11l0 6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/></symbol>
+<symbol id="i-settings" viewBox="0 0 24 24"><path d="M10.325 4.317c.426 -1.756 2.924 -1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543 -.94 3.31 .826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756 .426 1.756 2.924 0 3.35a1.724 1.724 0 0 0 -1.066 2.573c.94 1.543 -.826 3.31 -2.37 2.37a1.724 1.724 0 0 0 -2.572 1.065c-.426 1.756 -2.924 1.756 -3.35 0a1.724 1.724 0 0 0 -2.573 -1.066c-1.543 .94 -3.31 -.826 -2.37 -2.37a1.724 1.724 0 0 0 -1.065 -2.572c-1.756 -.426 -1.756 -2.924 0 -3.35a1.724 1.724 0 0 0 1.066 -2.573c-.94 -1.543 .826 -3.31 2.37 -2.37c1 .608 2.296 .07 2.572 -1.065zM9 12a3 3 0 1 0 6 0a3 3 0 0 0 -6 0"/></symbol>
+</defs></svg>
 <main>
 <h1>Keedex screen mockups</h1>
-<p class="note">Six approved screens. Layout and wording are the reference; exact colours and spacing are not.</p>
+<p class="note">Screens 1 to 6 are the approved ones; 7 to 15 are every other state the app has or will have. Layout and wording are the reference; exact colours and spacing are not.</p>
+<ol class="idx"><li><span class="n">1</span><a href="#first-run">First run</a></li><li><span class="n">2</span><a href="#unlock">Unlock</a></li><li><span class="n">3</span><a href="#main">Main window</a></li><li><span class="n">4</span><a href="#edit">Edit form</a></li><li><span class="n">5</span><a href="#quick-search">Quick search (not built yet)</a></li><li><span class="n">6</span><a href="#share">Share dialog (not built yet)</a></li><li><span class="n">7</span><a href="#create">Create a database</a></li><li><span class="n">8</span><a href="#unlock-note">Unlock with a note</a></li><li><span class="n">9</span><a href="#main-states">Main window states</a></li><li><span class="n">10</span><a href="#edit-states">Edit form states</a></li><li><span class="n">11</span><a href="#confirm">Confirm dialogs</a></li><li><span class="n">12</span><a href="#banners">Banners and toasts</a></li><li><span class="n">13</span><a href="#settings">Settings sheet</a></li><li><span class="n">14</span><a href="#draft">After-unlock draft banner</a></li><li><span class="n">15</span><a href="#small-window">Small window</a></li></ol>
 
 <h2 id="first-run">1. First run</h2>
 <p class="note">Dropping a file is the biggest target. No account, sign-up or tour. Import is a quiet link.</p>
@@ -73,99 +234,79 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
     <div style="font-size:18px;font-weight:500;text-align:center">Your passwords, in a file you own</div>
     <div class="muted" style="text-align:center;margin:4px 0 20px">Works with any KeePass database.</div>
     <div class="muted" style="border:1px dashed var(--bs);border-radius:12px;padding:22px 12px;text-align:center;margin-bottom:12px">
-      <i class="ti ti-file-download" style="font-size:24px"></i>
+      <svg class="i" style="font-size:24px"><use href="#i-file-download"/></svg>
       <div style="margin-top:4px">Drop a .kdbx file here</div>
     </div>
     <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">
-      <div class="card"><i class="ti ti-folder-open muted" style="font-size:20px"></i><div style="font-weight:500;margin-top:6px">Open a database</div><div class="muted small">From this computer, Dropbox, iCloud, or Google Drive.</div></div>
-      <div class="card"><i class="ti ti-plus muted" style="font-size:20px"></i><div style="font-weight:500;margin-top:6px">Create a database</div><div class="muted small">Pick a place and a master password.</div></div>
+      <div class="card"><svg class="i muted" style="font-size:20px"><use href="#i-folder-open"/></svg><div style="font-weight:500;margin-top:6px">Open a database</div><div class="muted small">From this computer, Dropbox, iCloud, or Google Drive.</div></div>
+      <div class="card"><svg class="i muted" style="font-size:20px"><use href="#i-plus"/></svg><div style="font-weight:500;margin-top:6px">Create a database</div><div class="muted small">Pick a place and a master password.</div></div>
     </div>
-    <div class="muted small" style="text-align:center;margin-top:18px"><i class="ti ti-arrow-bar-to-down" style="font-size:14px;vertical-align:-2px;margin-right:4px"></i>Import from 1Password, Bitwarden, or a browser</div>
+    <div class="muted small" style="text-align:center;margin-top:18px"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-arrow-bar-to-down"/></svg>Import from 1Password, Bitwarden, or a browser</div>
   </div>
 </div>
+
+
 
 <h2 id="unlock">2. Unlock</h2>
 <p class="note">Cursor starts in the password field, Enter unlocks. After the first unlock, biometrics become the default. A wrong password keeps the typed text.</p>
 <div class="win center">
   <div style="width:280px;text-align:center">
-    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><i class="ti ti-lock" style="font-size:24px"></i></div>
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
     <div style="font-size:16px;font-weight:500">Work.kdbx</div>
     <div class="muted small" style="margin-bottom:18px">Dropbox · changed 2 hours ago</div>
     <input type="password" placeholder="Master password" aria-label="Master password" style="width:100%;margin-bottom:8px">
     <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
-    <button style="width:100%"><i class="ti ti-fingerprint" style="margin-right:6px"></i>Use Touch ID</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
     <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
-      <span><i class="ti ti-file-certificate" style="font-size:14px;vertical-align:-2px;margin-right:4px"></i>Add key file</span>
-      <span>Open another database<i class="ti ti-chevron-down" style="font-size:14px;vertical-align:-2px;margin-left:4px"></i></span>
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
     </div>
   </div>
 </div>
 
+
+
 <h2 id="main">3. Main window</h2>
-<p class="note">Three panes, no toolbar. Search on top of the list has focus on open. The entry view is read-first; "Share as one-time link" is its only button. Attachments, custom fields and history appear as extra rows only when present.</p>
-<div class="win kw">
-  <div class="sb">
-    <div class="it" style="font-weight:500"><i class="ti ti-database"></i>Work.kdbx<i class="ti ti-chevron-down" style="margin-left:auto;font-size:14px"></i></div>
-    <div class="cap">Library</div>
-    <div class="it sel"><i class="ti ti-list"></i>All entries<span class="n">214</span></div>
-    <div class="it"><i class="ti ti-star"></i>Favourites<span class="n">12</span></div>
-    <div class="it"><i class="ti ti-clock"></i>Codes<span class="n">31</span></div>
-    <div class="it"><i class="ti ti-alert-triangle"></i>Weak or reused<span class="n">7</span></div>
-    <div class="cap">Groups</div>
-    <div class="it"><i class="ti ti-folder"></i>Servers<span class="n">48</span></div>
-    <div class="it"><i class="ti ti-folder"></i>Clients<span class="n">96</span></div>
-    <div class="it"><i class="ti ti-folder"></i>Personal<span class="n">70</span></div>
-    <div class="cap">Tags</div>
-    <div class="it"><i class="ti ti-tag"></i>prod</div>
-    <div class="it"><i class="ti ti-tag"></i>billing</div>
-    <div class="it muted" style="margin-top:28px"><i class="ti ti-cloud-check"></i>Synced just now</div>
-  </div>
-  <div class="ls">
-    <div style="padding:10px;display:flex;gap:8px;border-bottom:1px solid var(--b)">
-      <input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px">
-      <button aria-label="New entry" style="height:30px;width:30px;padding:0"><i class="ti ti-plus"></i></button>
-    </div>
-    <div class="row"><div class="ic"><i class="ti ti-brand-github"></i></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div>
-    <div class="row sel"><div class="ic"><i class="ti ti-server"></i></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div>
-    <div class="row"><div class="ic"><i class="ti ti-cloud"></i></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
-    <div class="row"><div class="ic"><i class="ti ti-mail"></i></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div>
-    <div class="row"><div class="ic"><i class="ti ti-credit-card"></i></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div>
-    <div class="row"><div class="ic"><i class="ti ti-key"></i></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div>
-    <div class="row" style="border-bottom:none"><div class="ic"><i class="ti ti-wifi"></i></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div>
-  </div>
-  <div style="padding:14px 16px">
-    <div class="g" style="gap:10px;margin-bottom:6px">
-      <div class="ic" style="width:36px;height:36px;font-size:20px"><i class="ti ti-server"></i></div>
-      <div style="min-width:0"><div style="font-size:16px;font-weight:500">Production database</div><div class="s">Servers</div></div>
-      <div class="ib"><i class="ti ti-star"></i><i class="ti ti-edit"></i></div>
-    </div>
-    <div class="f"><div><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><i class="ti ti-copy"></i></div></div>
-    <div class="f"><div><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><i class="ti ti-eye"></i><i class="ti ti-copy"></i></div></div>
-    <div class="f"><div><div class="l">One-time code</div><div class="mono">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· 18 s</span></div></div><div class="ib"><i class="ti ti-copy"></i></div></div>
-    <div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><i class="ti ti-external-link"></i></div></div>
-    <div class="f"><div><div class="l">Notes</div><div>Rotate every 90 days.</div></div></div>
-    <div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div>
-    <button style="width:100%;height:32px"><i class="ti ti-send" style="margin-right:6px"></i>Share as one-time link</button>
-    <div class="s" style="margin-top:10px">Changed 3 Dec 2026 · 4 earlier versions</div>
-  </div>
+<p class="note">Three panes, no toolbar. Search on top of the list has focus on open. The entry view is read-first; "Share as one-time link" is its only button. Attachments, custom fields and history appear as extra rows only when present. The lock button sits in the sidebar header, the gear (Settings) in its footer. A tile shows an icon for a known kind of entry (GitHub, a server, mail, a card, Wi-Fi, a key…) and the first letter of the title otherwise.</p>
+<div class="win "><div class="kw">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Synced just now<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
 </div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>214 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-mail"/></svg></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-credit-card"/></svg></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-key"/></svg></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-wifi"/></svg></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><b>A</b></div><div style="min-width:0"><div class="t">Acme invoices</div><div class="s">accounts@example.org</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">One-time code</div><div class="mono">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· 18 s</span></div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Notes</div><div class="">Rotate every 90 days.</div></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div><button style="width:100%;height:32px"><svg class="i" style="margin-right:6px"><use href="#i-send"/></svg>Share as one-time link</button><div class="s" style="margin-top:10px">Changed 3 Dec 2026 · 4 earlier versions</div></div>
+</div></div>
 
 <h2 id="edit">4. Edit form</h2>
 <p class="note">Replaces the entry pane in place, no separate dialog. A new entry arrives with a generated password. Saving writes the old version to the entry's history.</p>
 <div class="win">
 <div class="ef">
   <div class="g">
-    <div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><i class="ti ti-server"></i></div>
+    <div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div>
     <input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500">
-    <select aria-label="Group" style="width:120px;flex:none"><option>Servers</option><option>Clients</option><option>Personal</option></select>
+    <span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span>
   </div>
   <label for="ef-u">Username</label>
   <input id="ef-u" type="text" value="admin" class="mono">
   <label for="ef-p">Password</label>
   <div class="g">
     <input id="ef-p" type="text" value="v7#Kq2-mTz9!rLw4@Yc" class="mono">
-    <button class="sq" aria-label="Generate a new password"><i class="ti ti-refresh"></i></button>
-    <button class="sq" aria-label="Generator settings"><i class="ti ti-adjustments"></i></button>
+    <button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button>
+    <button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button>
   </div>
   <div class="g" style="margin-top:6px">
     <div style="flex:1;height:4px;border-radius:2px;background:var(--okfill)"></div>
@@ -176,19 +317,19 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
   <label>One-time code</label>
   <div class="g">
     <span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span>
-    <span class="muted"><i class="ti ti-qrcode" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Replace</span>
+    <span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-qrcode"/></svg>Replace</span>
   </div>
   <label for="ef-n">Notes</label>
   <textarea id="ef-n" rows="2">Rotate every 90 days.</textarea>
   <label>Tags</label>
   <div class="g" style="flex-wrap:wrap">
-    <span class="tag">prod <i class="ti ti-x" style="font-size:12px"></i></span>
-    <span class="tag">postgres <i class="ti ti-x" style="font-size:12px"></i></span>
-    <span class="muted small"><i class="ti ti-plus" style="font-size:14px;vertical-align:-2px"></i> Add tag</span>
+    <span class="tag">prod <svg class="i" style="font-size:12px"><use href="#i-x"/></svg></span>
+    <span class="tag">postgres <svg class="i" style="font-size:12px"><use href="#i-x"/></svg></span>
+    <span class="muted small"><svg class="i" style="font-size:14px;vertical-align:-2px"><use href="#i-plus"/></svg> Add tag</span>
   </div>
   <div class="g muted" style="gap:18px;margin-top:16px;padding-top:12px;border-top:1px solid var(--b)">
-    <span><i class="ti ti-plus" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Add field</span>
-    <span><i class="ti ti-paperclip" style="font-size:16px;vertical-align:-3px;margin-right:4px"></i>Attach file</span>
+    <span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Add field</span>
+    <span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-paperclip"/></svg>Attach file</span>
   </div>
   <div class="g" style="justify-content:flex-end;margin-top:16px">
     <button>Cancel</button>
@@ -197,19 +338,21 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
 </div>
 </div>
 
+
+
 <h2 id="quick-search">5. Quick search</h2>
 <p class="note">Opens on a global hotkey over any app. Enter copies the top result's password and closes the window. If the database is locked, it asks for biometrics first. On macOS the chords use Cmd.</p>
 <div class="dim">
 <div class="win qs">
   <div class="g" style="gap:10px;padding:12px;border-bottom:1px solid var(--b)">
-    <i class="ti ti-search muted" style="font-size:18px"></i>
+    <svg class="i muted" style="font-size:18px"><use href="#i-search"/></svg>
     <span style="font-size:16px">prod<span style="border-left:1.5px solid var(--accent);margin-left:1px">&nbsp;</span></span>
-    <span class="k"><i class="ti ti-lock-open" style="font-size:14px"></i>Work.kdbx</span>
+    <span class="k"><svg class="i" style="font-size:14px"><use href="#i-lock-open"/></svg>Work.kdbx</span>
   </div>
-  <div class="r sel"><div class="ic"><i class="ti ti-server"></i></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin · db.example.com</div></div><span class="k">Copy password <kbd>Enter</kbd></span></div>
-  <div class="r"><div class="ic"><i class="ti ti-cloud"></i></div><div style="min-width:0"><div class="t">Cloud console, prod</div><div class="s">ops@example.com</div></div><span class="k"><i class="ti ti-clock" style="font-size:14px"></i>code</span></div>
-  <div class="r"><div class="ic"><i class="ti ti-key"></i></div><div style="min-width:0"><div class="t">SSH key, production</div><div class="s">ed25519</div></div></div>
-  <div class="r"><div class="ic"><i class="ti ti-credit-card"></i></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com · tag prod</div></div></div>
+  <div class="r sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin · db.example.com</div></div><span class="k">Copy password <kbd>Enter</kbd></span></div>
+  <div class="r"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console, prod</div><div class="s">ops@example.com</div></div><span class="k"><svg class="i" style="font-size:14px"><use href="#i-clock"/></svg>code</span></div>
+  <div class="r"><div class="ic"><svg class="i"><use href="#i-key"/></svg></div><div style="min-width:0"><div class="t">SSH key, production</div><div class="s">ed25519</div></div></div>
+  <div class="r"><div class="ic"><svg class="i"><use href="#i-credit-card"/></svg></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com · tag prod</div></div></div>
   <div class="ft">
     <span><kbd>Enter</kbd> password</span>
     <span><kbd>Shift</kbd> <kbd>Enter</kbd> username</span>
@@ -220,6 +363,8 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
   </div>
 </div>
 </div>
+
+
 
 <h2 id="share">6. Share dialog</h2>
 <p class="note">Password and username are ticked by default. Several fields travel as labelled lines in one 1time link. One button creates and copies the link, then the dialog closes with a "Link copied" notice. Expiry choices are placeholders and must mirror what 1time.io offers.</p>
@@ -234,10 +379,10 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
   <label class="o"><input type="checkbox">Notes<span class="v">Rotate every 90 days.</span></label>
   <div class="g" style="gap:10px;margin-top:14px">
     <span class="muted">Expires in</span>
-    <select aria-label="Expires in" style="width:110px;height:30px"><option>1 day</option><option selected>5 days</option></select>
+    <span class="selw" style="width:110px"><select aria-label="Expires in" style="height:30px"><option>1 day</option><option selected>5 days</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span>
   </div>
   <div class="g muted small" style="align-items:flex-start;margin-top:14px">
-    <i class="ti ti-shield-lock" style="font-size:16px;flex:none"></i>
+    <svg class="i" style="font-size:16px;flex:none"><use href="#i-shield-lock"/></svg>
     <span>Encrypted on this device. The link opens once, then the contents are gone.</span>
   </div>
   <div class="g" style="justify-content:flex-end;margin-top:16px">
@@ -246,6 +391,501 @@ button.primary{background:var(--primary);color:var(--onprimary);border-color:tra
   </div>
 </div>
 </div>
+
+
+<h2 id="create">7. Create a database</h2>
+<p class="note">Reached from "Create a database" on the first-run and unlock screens. A place for the file, the master password twice, and a strength hint under the first password, worded and coloured like the strength line of the edit form. Create and open derives the key; until it is done the buttons wait. The error line is single and sits under the last field.</p>
+<div class="pair">
+<div><h3 class="st"><b>7a</b>Filled in</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>Again</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    
+  </div>
+  <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
+</div></div></div>
+<div><h3 class="st"><b>7b</b>The two passwords differ</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <input type="text" value="•••••••••••" aria-label="Master password" class="mono">
+    <div class="strength"><div class="bar4"><i style="width:50%;background:var(--warn)"></i></div><span class="small" style="color:var(--warn)">Fair · 11 characters</span></div>
+    <label>Again</label>
+    <input type="text" value="•••••••••" aria-label="Master password, again" class="mono inv">
+    <div class="prob">The two passwords are not the same.</div>
+  </div>
+  <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
+</div></div></div>
+<div><h3 class="st"><b>7c</b>Busy: the key is being derived, everything waits</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>Again</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    
+  </div>
+  <div class="g" style="margin-top:20px"><span class="spin"></span><button class="dis">Back</button><button class="primary dis" style="flex:1">Create and open</button></div>
+</div></div></div>
+<div><h3 class="st"><b>7d</b>The name is taken</h3>
+<div class="win center"><div style="width:340px;max-width:100%">
+  <div style="font-size:18px;font-weight:500;text-align:center">Create a database</div>
+  <div class="muted" style="text-align:center;margin:4px 0 14px">A new KeePass database, in a file you choose. The master password cannot be recovered.</div>
+  <div class="ef" style="padding:0;max-width:none">
+    <label>Where</label>
+    <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono inv" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
+    <label>Master password</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>Again</label>
+    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    <div class="prob">A file with this name already exists. Choose another name.</div>
+  </div>
+  <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
+</div></div></div>
+</div>
+
+<h2 id="unlock-note">8. Unlock with a note</h2>
+<p class="note">After the database locked by itself, one quiet line says why, above the password field, until the next unlock. Under it, rarely, a second line says what happened to unsaved work. The lines are the app's own, except the draft line, which is proposed.</p>
+<div class="pair">
+<div><h3 class="st"><b>8a</b>Locked after inactivity</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked after 5 minutes without activity</div>
+    <input type="text" placeholder="Master password" aria-label="Master password" class="foc" style="width:100%;margin-bottom:8px">
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>8b</b>Locked after inactivity, a draft kept</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked after 5 minutes without activity<br><span style="display:block;margin-top:6px">One entry you were editing could not be saved as it was. What you typed was kept as a separate draft entry.</span></div>
+    <input type="text" placeholder="Master password" aria-label="Master password" class="foc" style="width:100%;margin-bottom:8px">
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>8c</b>Locked after inactivity, a copy kept</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked after 5 minutes without activity<br><span style="display:block;margin-top:6px">Unsaved changes were kept in a copy: Work.recovered-1797893119.kdbx</span></div>
+    <input type="text" placeholder="Master password" aria-label="Master password" class="foc" style="width:100%;margin-bottom:8px">
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+<div><h3 class="st"><b>8d</b>Locked by the system</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked when the computer went to sleep</div>
+    <input type="text" placeholder="Master password" aria-label="Master password" class="foc" style="width:100%;margin-bottom:8px">
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="display:flex;justify-content:space-between;margin-top:16px">
+      <span><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</span>
+      <span>Open another database<svg class="i" style="font-size:14px;vertical-align:-2px;margin-left:4px"><use href="#i-chevron-down"/></svg></span>
+    </div></div></div></div>
+</div>
+
+<h2 id="main-states">9. Main window states</h2>
+<p class="note">The states of the three panes. Wording is the app's: the count line under the search box, the empty-list texts, the extra rows of an entry, and the Recycle Bin.</p>
+<h3 class="st"><b>9a</b>Empty database</h3>
+<div class="win "><div class="kw" style="height:330px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">0</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">0</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">0</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">0</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>File unchanged<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>0 entries</span></div><div class="hr"></div>
+<div class="em">No entries yet.</div>
+</div>
+<div class="pane"><div class="nosel">Select an entry</div></div>
+</div></div>
+<h3 class="st"><b>9b</b>Search with no results, inside a group</h3>
+<div class="win "><div class="kw">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it sel"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>File unchanged<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" value="redis" class="foc" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>0 found in Servers</span><span class="lnk a">Search all entries</span></div><div class="hr"></div>
+<div class="em">Nothing matches “redis” in Servers.</div>
+</div>
+<div class="pane"><div class="nosel">Select an entry</div></div>
+</div></div>
+<h3 class="st"><b>9c</b>An entry with a one-time code, custom fields, attachments, tags and earlier versions</h3>
+<div class="win "><div class="kw">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>214 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-mail"/></svg></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-credit-card"/></svg></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-key"/></svg></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-wifi"/></svg></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><b>A</b></div><div style="min-width:0"><div class="t">Acme invoices</div><div class="s">accounts@example.org</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">One-time code</div><div class="mono">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· 18 s</span></div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Recovery key</div><div class="mono">••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Region</div><div class="">eu-west-1</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Notes</div><div class="">Rotate every 90 days.</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Attachment</div><div class="">ca-bundle.pem <span class="small" style="color:var(--tm);font-family:inherit">2.1 KB</span></div></div></div><div class="f"><div style="min-width:0"><div class="l">Attachment</div><div class="">runbook.pdf <span class="small" style="color:var(--tm);font-family:inherit">184 KB</span></div></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div><button style="width:100%;height:32px"><svg class="i" style="margin-right:6px"><use href="#i-send"/></svg>Share as one-time link</button><div class="s" style="margin-top:10px">Changed 3 Dec 2026 · 4 earlier versions</div></div>
+</div></div>
+<h3 class="st"><b>9d</b>Recycle Bin: an entry is restored or deleted for good, not edited</h3>
+<div class="win "><div class="kw" style="height:440px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it q sel" style="margin-top:14px"><svg class="i"><use href="#i-trash"/></svg>Recycle Bin<span class="n">3</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>3 entries</span><span class="lnk d">Empty the bin</span></div><div class="hr"></div>
+<div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Staging database</div><div class="s">postgres</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-shield-lock"/></svg></div><div style="min-width:0"><div class="t">Old VPN gateway</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><b>T</b></div><div style="min-width:0"><div class="t">Temp notes</div><div class="s">scratch</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Staging database</div><div class="s">Servers</div></div></div><div class="g" style="padding:2px 0 8px"><button style="height:32px"><svg class="i" style="margin-right:6px;color:var(--ts)"><use href="#i-refresh"/></svg>Restore</button><button style="height:32px">Delete permanently</button></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">postgres</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono">staging.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="s" style="margin-top:10px">Changed 28 Nov 2026 · 2 earlier versions</div></div>
+</div></div>
+
+<h2 id="edit-states">10. Edit form states</h2>
+<p class="note">Variations of the form of screen 4. Parts of the form are cut to the rows that matter; Save and Cancel stay where screen 4 has them.</p>
+<h3 class="st"><b>10a</b>New entry: it arrives with a generated password</h3>
+<div class="win "><div class="ef "><div class="g"><div class="ic l36" style="width:36px;height:36px;border-radius:8px;font-size:20px"><b></b></div><input type="text" placeholder="Title" class="foc" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><label>Address</label><input type="text" class="mono" aria-label="Address"><label>One-time code</label><div class="g"><span style="flex:1">None</span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Set up</span></div><label>Notes</label><textarea rows="2" aria-label="Notes"></textarea><label>Tags</label><div class="g" style="flex-wrap:wrap"><span class="muted small"><svg class="i" style="font-size:14px;vertical-align:-2px"><use href="#i-plus"/></svg> Add tag</span></div><div class="g muted" style="gap:18px;margin-top:16px;padding-top:12px;border-top:1px solid var(--b)"><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Add field</span><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-paperclip"/></svg>Attach file</span></div><div class="formbar"><button>Cancel</button><button class="primary">Save</button></div></div></div>
+<h3 class="st"><b>10b</b>Password generator: open under the password field</h3>
+<div class="win "><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><div class="gen">
+  <div class="mono">k9#Tq2-mWz8!rLw4@Yc7</div>
+  <div class="small muted">Strong · 20 characters</div>
+  <div class="g"><span class="small muted">Length 20</span><button class="sm">Shorter</button><button class="sm">Longer</button></div>
+  <div class="g" style="gap:6px"><span class="pill on">a–z</span><span class="pill on">A–Z</span><span class="pill on">0–9</span><span class="pill on">#$%</span></div>
+  <div class="g" style="gap:6px"><span class="pill">No look-alikes (0 O 1 l)</span></div>
+  <div class="bar"><button>Another</button><button class="primary">Use this</button></div>
+</div><label>Address</label><input type="text" value="db.example.com:5432" class="mono" aria-label="Address"></div></div>
+<h3 class="st"><b>10c</b>One-time code being set up (excerpt)</h3>
+<div class="win "><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Address</label><input type="text" value="db.example.com:5432" class="mono" aria-label="Address"><label>One-time code</label><div class="g"><input type="text" class="mono foc" aria-label="One-time code secret" placeholder="otpauth:// address or secret key"><button class="sq" aria-label="Show the secret"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Stop entering a one-time code"><svg class="i"><use href="#i-x"/></svg></button></div><div class="small muted" style="margin-top:6px">Paste an otpauth:// address or the secret key.</div></div></div>
+<h3 class="st"><b>10c′</b>The same row at rest: none, set up, to be removed</h3>
+<div class="win "><div class="ef "><label>One-time code</label><div class="g"><span style="flex:1">None</span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Set up</span></div><label>One-time code</label><div class="g"><span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-qrcode"/></svg>Replace</span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-trash"/></svg>Remove</span></div><label>One-time code</label><div class="g"><span style="flex:1;color:var(--danger)">Will be removed</span><span class="muted">Undo</span></div></div></div>
+<h3 class="st"><b>10d</b>Custom fields (one protected), attachments (one added, one to be removed), tags</h3>
+<div class="win "><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="v7#Kq2-mTz9!rLw4@Yc" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><label>Address</label><input type="text" value="db.example.com:5432" class="mono" aria-label="Address"><label>One-time code</label><div class="g"><span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-qrcode"/></svg>Replace</span></div><label>Notes</label><textarea rows="2" aria-label="Notes">Rotate every 90 days.</textarea><label>Tags</label><div class="g" style="flex-wrap:wrap"><span class="tag">prod <svg class="i" style="font-size:12px"><use href="#i-x"/></svg></span><span class="tag">postgres <svg class="i" style="font-size:12px"><use href="#i-x"/></svg></span><span class="muted small"><svg class="i" style="font-size:14px;vertical-align:-2px"><use href="#i-plus"/></svg> Add tag</span></div><label>Custom fields</label><div class="g" style="margin-top:4px"><input type="text" value="Recovery key" aria-label="Name of custom field 1"><button class="sq on" aria-label="Protected: click to make it plain"><svg class="i"><use href="#i-lock"/></svg></button><button class="sq" aria-label="Show the value"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Remove this field"><svg class="i"><use href="#i-x"/></svg></button></div><input type="text" class="mono" placeholder="•••••••• unchanged" aria-label="Value of custom field 1" style="margin-top:6px"><div class="g" style="margin-top:12px"><input type="text" value="Region" aria-label="Name of custom field 2"><button class="sq off" aria-label="Not protected: click to protect it"><svg class="i"><use href="#i-lock"/></svg></button><button class="sq" aria-label="Remove this field"><svg class="i"><use href="#i-x"/></svg></button></div><input type="text" value="eu-west-1" aria-label="Value of custom field 2" style="margin-top:6px"><label>Attachments</label><div class="attach"><svg class="i" style="color:var(--ts);font-size:16px"><use href="#i-paperclip"/></svg><span class="nm">ca-bundle.pem</span><span class="z">2.1 KB</span><span class="muted"><svg class="i" style="font-size:16px"><use href="#i-x"/></svg></span></div><div class="attach"><svg class="i" style="color:var(--ts);font-size:16px"><use href="#i-paperclip"/></svg><span class="nm">id_ed25519.pub</span><span class="z">will be added · 0.6 KB</span><span class="muted"><svg class="i" style="font-size:16px"><use href="#i-x"/></svg></span></div><div class="attach gone"><svg class="i" style="font-size:16px"><use href="#i-paperclip"/></svg><span class="nm">old-notes.txt</span><span class="z">will be removed</span><span class="muted"><svg class="i" style="font-size:16px"><use href="#i-refresh"/></svg></span></div><div class="g muted" style="gap:18px;margin-top:16px;padding-top:12px;border-top:1px solid var(--b)"><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Add field</span><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-paperclip"/></svg>Attach file</span></div><div class="formbar"><button>Cancel</button><button class="primary">Save</button></div></div></div>
+<h3 class="st"><b>10e</b>Validation error at its field: red frame, the vault's words under it</h3>
+<div class="win "><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Custom fields</label><div class="g" style="margin-top:4px"><input type="text" value="Password" class="inv" aria-label="Name of custom field 1"><button class="sq off"><svg class="i"><use href="#i-lock"/></svg></button><button class="sq"><svg class="i"><use href="#i-x"/></svg></button></div><input type="text" value="Letmein" class="inv" aria-label="Value of custom field 1" style="margin-top:6px"><div class="prob">Cannot use "Password" as a custom field name</div><div class="g muted" style="gap:18px;margin-top:16px;padding-top:12px;border-top:1px solid var(--b)"><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-plus"/></svg>Add field</span><span><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-paperclip"/></svg>Attach file</span></div><div class="formbar"><button>Cancel</button><button class="primary">Save</button></div></div></div>
+<h3 class="st"><b>10f</b>Group picker open: ten groups, seven rows in view, the highlighted row (keyboard) and a check on the current group</h3>
+<div class="win "><div class="ef "><div style="position:relative"><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group" class=foc><option selected>Clients</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><div class="sl" style="position:absolute;right:0;top:40px;width:100%;z-index:2"><div class="vp"><div style="padding:4px;margin-top:-30px"><div class="o" style="padding-left:8px">Servers</div><div class="o" style="padding-left:22px">Databases</div><div class="o" style="padding-left:36px">Replicas</div><div class="o" style="padding-left:22px">Staging</div><div class="o" style="padding-left:8px">Clients<svg class="i"><use href="#i-check"/></svg></div><div class="o" style="padding-left:22px">Acme Ltd</div><div class="o sel" style="padding-left:22px">Globex</div><div class="o" style="padding-left:8px">Personal</div><div class="o" style="padding-left:22px">Family</div><div class="o" style="padding-left:22px">Travel</div></div></div><div class="thumb"></div></div></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><div style="height:110px"></div></div></div>
+
+<h2 id="confirm">11. Confirm dialogs</h2>
+<p class="note">A question over the main window; the window under it takes no keys. The safe answer (Cancel, or "Keep editing") has the focus. A button that does something that cannot be undone is not filled; the answers that keep the work are. Moving an entry to the Recycle Bin asks nothing: it shows a toast (screen 12) and the entry can be restored.</p>
+<div class="stack">
+<h3 class="st"><b>11a</b>Delete for good: an entry in the Recycle Bin</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Delete this entry for good?</h4><p>It is removed from the Recycle Bin and cannot be brought back.</p><div class="bt"><button class="foc">Cancel</button><button>Delete permanently</button></div></div></div>
+<h3 class="st"><b>11b</b>Delete for good: a database that has no Recycle Bin</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Delete this entry for good?</h4><p>This database has no recycle bin, so the entry would be deleted for good and cannot be brought back.</p><div class="bt"><button class="foc">Cancel</button><button>Delete permanently</button></div></div></div>
+<h3 class="st"><b>11c</b>Empty the Recycle Bin</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Empty the Recycle Bin?</h4><p>Everything in it is deleted for good and cannot be brought back.</p><div class="bt"><button class="foc">Cancel</button><button>Empty the bin</button></div></div></div>
+<h3 class="st"><b>11d</b>Discard unsaved changes: Cancel in the form</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Discard your changes?</h4><p>The changes to this entry have not been saved.</p><div class="bt"><button class="foc">Keep editing</button><button>Discard changes</button></div></div></div>
+<h3 class="st"><b>11e</b>Discard unsaved changes: lock or quit with the form open (the lock case)</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Discard your changes and lock?</h4><p>The changes to the entry you are editing have not been saved.</p><div class="bt"><button class="foc">Keep editing</button><button>Discard and lock</button></div></div></div>
+<h3 class="st"><b>11f</b>Lock or quit when the changes cannot be saved</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Your changes are not saved</h4><p>The file keeps being changed by another program.</p><div class="bt"><button class="foc">Cancel</button><button>Discard and lock</button><button class="primary">Save again</button></div></div></div>
+<h3 class="st"><b>11g</b>The same when the master key was changed by another program</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Your changes are not saved</h4><p>The master key of this database was changed by another program, so your changes cannot be saved in it. Keedex does not overwrite it.</p><div class="bt"><button class="foc">Cancel</button><button>Discard and lock</button><button class="primary">Save a copy and lock</button></div></div></div>
+<h3 class="st"><b>11h</b>Lock or quit with versions of entries that a merge owes to the file</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4>Some versions are not saved yet</h4><p>Versions of entries from this device that the file lacks are not written to it yet. The file keeps being changed by another program. If you discard and lock, those versions are lost.</p><div class="bt"><button class="foc">Cancel</button><button>Discard and lock</button><button class="primary">Save again</button></div></div></div>
+</div>
+
+<h2 id="banners">12. Banners and toasts</h2>
+<p class="note">A banner stays at the top of the main window until the problem is dealt with: amber for a notice, red for a problem, up to two buttons (the first is the filled one). A toast is a dark pill at the bottom, over everything, and goes by itself after three seconds. The sidebar footer says whether the changes are on disk.</p>
+<div class="stack">
+<h3 class="st"><b>12a</b>Save failed, with Retry</h3>
+<div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">Your changes are not saved. The file keeps being changed by another program.</div><button class=primary>Retry</button></div><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr bad" style="margin-top:auto"><svg class="i"><use href="#i-alert-triangle"/></svg>Not saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div></div>
+<h3 class="st"><b>12b</b>Merge conflict notice: Show goes to each entry in turn</h3>
+<div class="win "><div class="bn"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">1 entry was changed here and in another program. The newer version was kept; the other is in its history.</div><button class=primary>Show</button><button>Dismiss</button></div><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div></div>
+<h3 class="st"><b>12c</b>A merge that needs no answer is a toast</h3>
+<div class="win "><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div><div class="toast">Merged changes from another program: 1 entry updated, 1 entry added</div></div>
+<h3 class="st"><b>12d</b>Master key changed by another program, with unsaved changes</h3>
+<div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">The master key of this database was changed by another program, so your changes cannot be saved in it. Keedex does not overwrite it.</div><button class=primary>Save a copy…</button><button>Try again</button></div><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr bad" style="margin-top:auto"><svg class="i"><use href="#i-alert-triangle"/></svg>Not saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div></div>
+<h3 class="st"><b>12e</b>Master key changed, nothing unsaved</h3>
+<div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">The master key of this database was changed by another program. Lock the database and unlock it again with the new key.</div><button class=primary>Lock</button></div><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>File changed on disk<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div></div>
+<h3 class="st"><b>12f</b>A copy kept by an earlier session, found at unlock</h3>
+<div class="win "><div class="bn"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">Unsaved changes from an earlier session were kept in Work.recovered-1797893119.kdbx, next to the database. The copy opens with the master key you used then (the old one, if it was changed since).</div><button class=primary>Dismiss</button></div><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div></div>
+<h3 class="st"><b>12g</b>Copied to the clipboard: the password clears itself after 30 seconds</h3>
+<div class="win "><div class="kw" style="height:300px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div></div>
+</div><div class="toast">Password copied · clears in 30 s</div></div>
+</div>
+<h3 class="st"><b>12h</b>Other toasts</h3>
+<div class="win toasts"><span class="toast s">Username copied · clears in 30 s</span><span class="toast s">Code copied · clears in 30 s</span><span class="toast s">Could not clear the clipboard. Copy something else to replace it.</span><span class="toast s">“Production database” moved to the Recycle Bin</span><span class="toast s">The Recycle Bin was emptied</span><span class="toast s">Finish editing this entry first.</span></div>
+<h3 class="st"><b>12i</b>In the form: the entry was changed by another program while it was open (Save is off until one is chosen)</h3>
+<div class="win"><div class="kw2" style="grid-template-columns:176px minmax(0,1fr)"><div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div><div class="pane"><div class="bn"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">This entry was changed by another program while you were editing it. Saving yours keeps the other version in the entry’s history.</div><button class=primary>Save mine anyway</button><button>Discard my changes</button></div><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database (typed)" class="foc" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><div class="formbar"><button>Cancel</button><button class="primary dis">Save</button></div></div></div></div></div>
+<h3 class="st"><b>12j</b>In the form: the entry was deleted by another program</h3>
+<div class="win"><div class="kw2" style="grid-template-columns:176px minmax(0,1fr)"><div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div><div class="pane"><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">This entry was deleted by another program while you were editing it, so your changes cannot be saved.</div><button class=primary>Discard my changes</button></div><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database (typed)" class="foc" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><div class="formbar"><button>Cancel</button><button class="primary dis">Save</button></div></div></div></div></div>
+<p class="note" style="margin-top:8px">Other words the same banner uses: "…Saving yours replaces the other version. This database keeps no history, so the other version will be lost." and "This entry was moved to the Recycle Bin by another program while you were editing it, so your changes cannot be saved. Restore it first to edit it." (only "Discard my changes" is offered, as for a deleted entry).</p>
+
+<h2 id="settings">13. Settings sheet</h2>
+<p class="note">Opened by the gear in the sidebar footer, by Settings… in the app menu, or with Cmd+, (Ctrl+, on Windows). A sheet over the window, closed by Done or Esc; it takes the focus on its first group. Settings are in sections under a quiet caption, so later ones are added below "Security". A time that came from the settings file and is none of the choices is listed as "Custom (N minutes)" in its place and stays chosen. The line about sleep is shown on macOS only.</p>
+<h3 class="st"><b>13a</b>Choices</h3>
+<div class="win "><div class="kw" style="height:640px;overflow:hidden">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>214 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-mail"/></svg></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-credit-card"/></svg></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-key"/></svg></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-wifi"/></svg></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><b>A</b></div><div style="min-width:0"><div class="t">Acme invoices</div><div class="s">accounts@example.org</div></div></div>
+</div>
+<div class="pane"><div class="nosel">Select an entry</div></div>
+</div><div class="ov"><div class="dlg"><h4 style="margin-bottom:14px">Settings</h4><div class="cp" style="margin-top:0">Security</div><div class="sec">Lock after inactivity</div><div class="rdo"><span class="rd"></span>1 minute</div><div class="rdo foc"><span class="rd on"></span>5 minutes</div><div class="rdo"><span class="rd"></span>15 minutes</div><div class="rdo"><span class="rd"></span>30 minutes</div><div class="rdo"><span class="rd"></span>1 hour</div><div class="rdo"><span class="rd"></span>Never</div><div class="hint" style="margin:2px 0 0">Keedex also locks when the computer sleeps or the screen is locked.</div><div class="slot" style="margin-top:14px">Room for later sections: each gets its own caption, like “Security”</div><div class="bt" style="padding-top:14px"><button class="primary">Done</button></div></div></div></div>
+<h3 class="st"><b>13b</b>A time from the file that is none of the choices</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4 style="margin-bottom:14px">Settings</h4><div class="cp" style="margin-top:0">Security</div><div class="sec">Lock after inactivity</div><div class="rdo"><span class="rd"></span>1 minute</div><div class="rdo"><span class="rd"></span>5 minutes</div><div class="rdo"><span class="rd"></span>15 minutes</div><div class="rdo foc"><span class="rd on"></span>Custom (20 minutes)</div><div class="rdo"><span class="rd"></span>30 minutes</div><div class="rdo"><span class="rd"></span>1 hour</div><div class="rdo"><span class="rd"></span>Never</div><div class="hint" style="margin:2px 0 0">Keedex also locks when the computer sleeps or the screen is locked.</div><div class="slot" style="margin-top:14px">Room for later sections: each gets its own caption, like “Security”</div><div class="bt" style="padding-top:14px"><button class="primary">Done</button></div></div></div>
+
+<h2 id="draft">14. After-unlock draft banner</h2>
+<p class="note">When an automatic lock could not save an entry as typed, what was typed is kept as a separate draft entry (screen 8b says so on the unlock screen). After the next unlock the draft is selected and a banner names it. Dismiss only closes the banner; the draft stays an ordinary entry. The wording of this banner is proposed; the app does not have it yet.</p>
+<div class="win "><div class="bn"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">What you typed in “Production database” could not be saved as it was. It was kept as a separate draft entry, “Production database (draft)”.</div><button class=primary>Dismiss</button></div><div class="kw">
+<div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div>
+<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>215 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database (draft)</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-mail"/></svg></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div>
+</div>
+<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database (draft)</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Notes</div><div class="">Rotate every 90 days.</div></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div><button style="width:100%;height:32px"><svg class="i" style="margin-right:6px"><use href="#i-send"/></svg>Share as one-time link</button><div class="s" style="margin-top:10px">Changed just now</div></div>
+</div></div>
+
+<h2 id="small-window">15. Small window</h2>
+<p class="note">The smallest the main window can be, 860 × 520, drawn at that size with the app's own pane widths (sidebar 224, list 310, entry the rest). The entry view scrolls when it is taller than the window. The form keeps Save and Cancel in a bar of their own under the scrolling part, so they stay in view; its column stays 440 wide and centred.</p>
+<h3 class="st"><b>15a</b>Main window at 860 × 520</h3>
+<div class="wide"><div class="win"><div class="kw" style="grid-template-columns:224px 310px minmax(0,1fr);height:520px;overflow:hidden"><div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">214</span></div>
+<div class="it"><svg class="i"><use href="#i-star"/></svg>Favourites<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">31</span></div>
+<div class="it"><svg class="i"><use href="#i-alert-triangle"/></svg>Weak or reused<span class="n">7</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">48</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">96</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Personal<span class="n">70</span></div>
+<div class="cap">Tags</div>
+<div class="it"><svg class="i"><use href="#i-tag"/></svg>prod</div><div class="it"><svg class="i"><use href="#i-tag"/></svg>billing</div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
+</div><div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
+<div class="cnt"><span>214 entries</span></div><div class="hr"></div>
+<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-mail"/></svg></div><div style="min-width:0"><div class="t">Mail admin</div><div class="s">postmaster</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-credit-card"/></svg></div><div style="min-width:0"><div class="t">Payments dashboard</div><div class="s">billing@example.com</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-key"/></svg></div><div style="min-width:0"><div class="t">SSH key, staging</div><div class="s">ed25519</div></div></div><div class="row"><div class="ic"><svg class="i"><use href="#i-wifi"/></svg></div><div style="min-width:0"><div class="t">Office Wi-Fi</div><div class="s">guest network</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><b>A</b></div><div style="min-width:0"><div class="t">Acme invoices</div><div class="s">accounts@example.org</div></div></div>
+</div><div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg><svg class="i"><use href="#i-edit"/></svg><svg class="i"><use href="#i-trash"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">One-time code</div><div class="mono">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· 18 s</span></div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Address</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span><span class="tag">postgres</span></div><button style="width:100%;height:32px"><svg class="i" style="margin-right:6px"><use href="#i-send"/></svg>Share as one-time link</button><div class="s" style="margin-top:10px">Changed 3 Dec 2026 · 4 earlier versions</div></div></div></div></div>
+<h3 class="st"><b>15b</b>Edit form at 860 × 520</h3>
+<div class="wide"><div class="win"><div class="kw2" style="grid-template-columns:224px minmax(0,1fr);height:520px;overflow:hidden"><div class="sb">
+<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
+<div class="cap">Library</div>
+<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
+<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
+<div class="cap">Groups</div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
+<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
+<div class="it q" style="margin-top:14px"><svg class="i"><use href="#i-trash"/></svg>Recycle Bin<span class="n">3</span></div>
+<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div><div class="pane" style="display:flex;flex-direction:column;height:520px"><div style="flex:1;overflow:hidden;position:relative"><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Generate a new password"><svg class="i"><use href="#i-refresh"/></svg></button><button class="sq" aria-label="Generator settings"><svg class="i"><use href="#i-adjustments"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 20 characters</span></div><label>Address</label><input type="text" value="db.example.com:5432" class="mono" aria-label="Address"><label>One-time code</label><div class="g"><span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-qrcode"/></svg>Replace</span></div><label>Notes</label><textarea rows="2" aria-label="Notes">Rotate every 90 days.</textarea></div><div style="position:absolute;right:3px;top:6px;width:6px;height:210px;border-radius:3px;background:var(--tm);opacity:.5"></div></div><div style="height:64px;border-top:1px solid var(--b);display:flex;align-items:center;justify-content:center"><div style="width:404px;display:flex;gap:8px;justify-content:flex-end"><button>Cancel</button><button class="primary">Save</button></div></div></div></div></div></div>
 </main>
 </body>
 </html>

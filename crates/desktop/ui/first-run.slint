@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Brand, Column, Icon, LinkText, Label } from "components.slint";
+import { Column, DashedFrame, Icon, LinkText, FitLabel, WholeStack } from "components.slint";
 
 /// A card of the first-run screen: an icon, what it does, and a line about it (two side by side,
 /// as in the mockup).
@@ -9,11 +9,14 @@ component ActionRow inherits Rectangle {
     in property <image> icon;
     /// How tall the card has to be for its texts, whatever the font: the row of cards is as tall
     /// as the taller of the two.
-    out property <length> wanted-height: 12px + 20px + 6px + title-text.preferred-height + 6px + note-text.preferred-height + 12px;
+    out property <length> wanted-height: 13px + 20px + 7px + title-text.exact-height + note-text.exact-height + 13px;
+    /// The accent ring shows only when the focus came by Tab / Shift-Tab, not when the program
+    /// put it here or a click did (the window being activated again changes nothing).
+    property <bool> keyboard-ring: false;
     callback clicked;
     forward-focus: key-focus;
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+    border-width: key-focus.has-focus && root.keyboard-ring ? 2px : 1px;
+    border-color: key-focus.has-focus && root.keyboard-ring ? Theme.accent : Theme.line-strong;
     border-radius: Theme.radius-large;
     background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
@@ -22,11 +25,12 @@ component ActionRow inherits Rectangle {
         root.clicked();
     }
     VerticalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        padding-top: 12px;
-        padding-bottom: 12px;
-        spacing: 6px;
+        // The mockup's padding (12 and 14 px) inside its 1 px border.
+        padding-left: 15px;
+        padding-right: 15px;
+        padding-top: 13px;
+        padding-bottom: 13px;
+        spacing: 0px;
         alignment: start;
         Icon {
             source: root.icon;
@@ -34,24 +38,37 @@ component ActionRow inherits Rectangle {
             tint: Theme.text-2;
         }
 
-        title-text := Label {
+        // 7, not 6: the browser's icon line box is 1 px taller than the 20 px icon (measured on
+        // the real window: with 8 the card was 1 px taller than the mockup's).
+        Rectangle {
+            height: 7px;
+        }
+
+        title-text := FitLabel {
             text: root.title;
             font-weight: 500;
             color: Theme.text;
             font-size: Theme.text-normal;
+            line-ratio: Theme.line-ratio;
             wrap: word-wrap;
         }
 
-        note-text := Label {
+        note-text := FitLabel {
             text: root.note;
             color: Theme.text-2;
             font-size: Theme.text-small;
+            line-ratio: Theme.line-ratio;
             wrap: word-wrap;
         }
     }
 
     key-focus := FocusScope {
         focus-on-click: false;
+        focus-changed-event(reason) => {
+            if (reason != FocusReason.window-activation) {
+                root.keyboard-ring = self.has-focus && reason == FocusReason.tab-navigation;
+            }
+        }
         key-pressed(event) => {
             if (!event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
@@ -86,42 +103,43 @@ export component FirstRunView inherits Rectangle {
     }
 
     Column {
-        space-top: 40px;
-        space-bottom: 24px;
-        Brand {
-            hero: true;
+        space-top: 0px;
+        space-bottom: 0px;
+        content-width: Theme.first-run-width;
+        margin: Theme.first-run-margin;
+        centered: true;
+        WholeStack {
+            FitLabel {
+                text: "Your passwords, in a file you own";
+                font-size: Theme.text-large;
+                font-weight: 500;
+                color: Theme.text;
+                line-ratio: Theme.line-ratio;
+                horizontal-alignment: center;
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            FitLabel {
+                text: "Works with any KeePass database.";
+                color: Theme.text-2;
+                font-size: Theme.text-secondary;
+                line-ratio: Theme.line-ratio;
+                horizontal-alignment: center;
+            }
         }
 
         Rectangle {
-            height: 10px;
-        }
-
-        Label {
-            text: "Your passwords, in a file you own";
-            font-size: Theme.text-large;
-            font-weight: 500;
-            color: Theme.text;
-            horizontal-alignment: center;
-        }
-
-        Label {
-            text: "Works with any KeePass database.";
-            color: Theme.text-2;
-            font-size: Theme.text-secondary;
-            horizontal-alignment: center;
-        }
-
-        Rectangle {
-            height: 22px;
+            height: 20px;
         }
 
         // Files dropped from the file manager arrive from the window system, not from Slint's own
         // drag and drop, and over the whole window; the Rust side tells us when one is being held
         // over, and this area lights up.
         Rectangle {
-            height: 104px;
-            border-width: 1px;
-            border-color: root.drag-over ? Theme.accent : Theme.line-strong;
+            height: Theme.whole(drop-content.preferred-height);
             border-radius: Theme.radius-large;
             background: root.drag-over ? Theme.hover : transparent;
             accessible-role: button;
@@ -129,9 +147,18 @@ export component FirstRunView inherits Rectangle {
             accessible-action-default => {
                 root.open-database();
             }
-            VerticalLayout {
+            DashedFrame {
+                width: parent.width;
+                height: parent.height;
+                radius: Theme.radius-large;
+                line-color: root.drag-over ? Theme.accent : Theme.line-strong;
+            }
+
+            drop-content := VerticalLayout {
+                padding-top: Theme.first-run-drop-padding;
+                padding-bottom: Theme.first-run-drop-padding;
                 alignment: center;
-                spacing: 6px;
+                spacing: 4px;
                 Icon {
                     source: @image-url("icons/file-down.svg");
                     size: 24px;
@@ -139,17 +166,11 @@ export component FirstRunView inherits Rectangle {
                     x: (parent.width - self.width) / 2;
                 }
 
-                Label {
+                FitLabel {
                     text: "Drop a .kdbx file here";
                     color: Theme.text-2;
                     font-size: Theme.text-body;
-                    horizontal-alignment: center;
-                }
-
-                Label {
-                    text: "or click to choose one";
-                    color: Theme.text-2;
-                    font-size: Theme.text-small;
+                    line-ratio: Theme.line-ratio;
                     horizontal-alignment: center;
                 }
             }
@@ -163,12 +184,13 @@ export component FirstRunView inherits Rectangle {
         }
 
         Rectangle {
-            height: 14px;
+            height: 12px;
         }
 
-        // Two cards of the same width side by side, whatever their texts.
+        // Two cards of the same width side by side, whatever their texts; as tall as the taller.
         Rectangle {
-            height: max(128px, max(open-row.wanted-height, create-row.wanted-height));
+            // whole points, so that the cards' 1 pt borders are crisp
+            height: round(max(open-row.wanted-height, create-row.wanted-height) / 1px) * 1px;
             open-row := ActionRow {
                 x: 0px;
                 width: (parent.width - 12px) / 2;
@@ -195,27 +217,41 @@ export component FirstRunView inherits Rectangle {
         }
 
         Rectangle {
-            vertical-stretch: 1;
+            // The mockup's 18 px less the half point that rounding the drop area and the cards up
+            // to whole points adds above.
+            height: 17.5px;
         }
 
         // Import comes later; it is shown, quietly, and cannot be used yet.
         HorizontalLayout {
             alignment: center;
-            LinkText {
-                text: "Import from 1Password, Bitwarden, or a browser · later";
-                max-text-width: Theme.column-width;
-                icon: @image-url("icons/arrow-bar-to-down.svg");
+            spacing: 4px;
+            Icon {
+                source: @image-url("icons/arrow-bar-to-down.svg");
+                size: 14px;
                 tint: Theme.text-2;
-                font-size: Theme.text-small;
-                enabled: false;
+                y: (parent.height - self.height) / 2;
             }
+
+            FitLabel {
+                text: "Import from 1Password, Bitwarden, or a browser";
+                color: Theme.text-2;
+                font-size: Theme.text-small;
+                line-ratio: Theme.line-ratio;
+                vertical-alignment: center;
+            }
+        }
+
+        if root.has-recents: Rectangle {
+            // The link's own box has about 5 px of air above its text.
+            height: 3px;
         }
 
         if root.has-recents: HorizontalLayout {
             alignment: center;
             LinkText {
                 text: "Back to the last database";
-                font-size: Theme.text-secondary;
+                font-size: Theme.text-small;
                 clicked => {
                     root.back();
                 }

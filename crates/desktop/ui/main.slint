@@ -64,6 +64,8 @@ export component MainWindow inherits Window {
     in property <string> where-line;
     in property <string> key-file-name;
     in property <[RecentItem]> recents;
+    /// The place in `recents` of the database the unlock screen is for.
+    in property <int> current-recent;
     in property <int> focus-password-ticket;
     in property <int> reset-password-ticket;
     // first run / create
@@ -99,9 +101,6 @@ export component MainWindow inherits Window {
     in property <int> refocus-ticket;
     /// How many characters the unlock field holds; for the self-test.
     out property <int> unlock-typed;
-    /// Whether the unlock field shows its text, and how far its list is scrolled; for the self-test.
-    out property <bool> unlock-revealed;
-    out property <length> unlock-list-offset;
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
 
@@ -214,6 +213,7 @@ export component MainWindow inherits Window {
         error: root.error;
         kdf-prompt: root.kdf-prompt;
         recents: root.recents;
+        current-recent: root.current-recent;
         focus-ticket: root.focus-password-ticket;
         reset-ticket: root.reset-password-ticket;
         unlock(password, allow-kdf) => {
@@ -239,12 +239,6 @@ export component MainWindow inherits Window {
         }
         typed-changed(length) => {
             root.unlock-typed = length;
-        }
-        reveal-changed(shown) => {
-            root.unlock-revealed = shown;
-        }
-        list-scrolled(offset) => {
-            root.unlock-list-offset = offset;
         }
     }
     if root.screen == Screen.create && root.content-visible: CreateView {

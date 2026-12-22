@@ -29,11 +29,7 @@ fn main() -> ExitCode {
     // Whatever the way out (window closed, Cmd+Q, a quit signal), our text comes off the
     // clipboard: see `shutdown`.
     shutdown::install_signal_handlers();
-    #[cfg(feature = "winit-hooks")]
-    if let Err(error) = slint::BackendSelector::new()
-        .with_winit_custom_application_handler(shutdown::Exiting)
-        .select()
-    {
+    if let Err(error) = select_backend() {
         eprintln!("cannot start the window system: {error}");
         return ExitCode::FAILURE;
     }
@@ -82,6 +78,40 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// A backend selector with what every selection of ours carries: the shutdown hook, where the
+/// build has the winit hooks.
+#[cfg(any(feature = "winit-hooks", target_os = "macos"))]
+fn selector() -> slint::BackendSelector {
+    let selector = slint::BackendSelector::new();
+    #[cfg(feature = "winit-hooks")]
+    let selector = selector.with_winit_custom_application_handler(shutdown::Exiting);
+    selector
+}
+
+/// Chooses the renderer (and the winit hooks) before the first window exists.
+///
+/// On macOS that is Skia on OpenGL: Skia draws the system font through CoreText, as the mockups
+/// (a browser) do, while femtovg's own rasteriser draws the same font thinner and paler. If Skia
+/// cannot start, the default selection (femtovg) is made instead. An explicit `SLINT_BACKEND` in
+/// the environment does not win here: a renderer named in code is not overridden by it.
+#[cfg(any(feature = "winit-hooks", target_os = "macos"))]
+fn select_backend() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "macos")]
+    match selector().renderer_name("skia-opengl".into()).select() {
+        Ok(()) => return Ok(()),
+        Err(error) => eprintln!("Skia is not available ({error}); using the default renderer"),
+    }
+    // Without the hooks the platform is chosen when the first window is made.
+    #[cfg(feature = "winit-hooks")]
+    selector().select()?;
+    Ok(())
+}
+
+#[cfg(not(any(feature = "winit-hooks", target_os = "macos")))]
+fn select_backend() -> Result<(), slint::PlatformError> {
+    Ok(())
 }
 
 /// Files dragged from the file manager onto the window. Slint's own drag and drop only moves data

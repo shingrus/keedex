@@ -35,7 +35,7 @@ mod minsize;
 
 use crate::app::{App, Observed};
 use crate::window_mode;
-use crate::{MainWindow, Screen};
+use crate::{MainWindow, Screen, SelectProbe};
 
 pub struct Plan {
     password: Zeroizing<String>,
@@ -762,6 +762,26 @@ impl Runner {
             self.window_is(compact).await,
         );
 
+        // The menu under "Open another database": Create a database is its last row, reached with
+        // End and chosen with Return.
+        let probe = ui.global::<SelectProbe>();
+        let opened = self.open_databases_menu().await;
+        self.check(
+            "Tab reaches the databases link and Space opens its menu",
+            opened,
+        );
+        self.press(Key::End);
+        self.press(Key::Return);
+        self.settle().await;
+        self.check(
+            "Create a database, the menu's last row, opens the create screen and closes the menu",
+            ui.get_screen() == Screen::Create && !probe.get_open(),
+        );
+        self.check(
+            "the create screen keeps the compact window",
+            self.window_is(compact).await,
+        );
+
         self.app.show_first_run();
         self.snap("01-first-run").await;
         self.check(
@@ -936,6 +956,7 @@ impl Runner {
             !ui.get_where_line().is_empty(),
         );
         self.snap("04-unlock").await;
+        self.databases_menu().await;
         // The states of the unlock screen that need no worker: a long name, a key file, the
         // longest message with everything else shown, and the busy state held still.
         let (name, place) = (ui.get_file_name(), ui.get_where_line());
@@ -949,6 +970,9 @@ impl Runner {
         self.snap("04-unlock-long-names").await;
         ui.set_file_name(name);
         ui.set_where_line(place);
+        // A short name shows in full, with " · remove" after it.
+        ui.set_key_file_name("work.key".into());
+        self.snap("04-unlock-short-key-file").await;
         ui.set_key_file_name("work-passwords.key".into());
         ui.set_error("Wrong password or key file. Try again.".into());
         self.snap("04-unlock-key-file-wrong").await;
@@ -1694,6 +1718,82 @@ impl Runner {
         self.compact_window_checks().await;
     }
 
+    /// The databases menu of the unlock screen, opened and closed with the keys: it opens on the
+    /// database the screen is for, Down and Up move the highlight, Esc closes it and the link has
+    /// the keys again (Space opens it once more), a click outside closes it, and switching it off
+    /// (the screen is busy) closes it.
+    async fn databases_menu(&self) {
+        let ui = self.ui();
+        let probe = ui.global::<SelectProbe>();
+        let recents: Vec<_> = ui.get_recents().iter().collect();
+        let rows = recents.len() as i32 + 2;
+        let current = recents.iter().position(|r| r.current).unwrap_or(0) as i32;
+        self.check(
+            "the menu is closed when the screen comes up",
+            !probe.get_open(),
+        );
+        let opened = self.open_databases_menu().await;
+        self.check(
+            "Tab reaches the databases link and Space opens its menu",
+            opened,
+        );
+        self.check(
+            "the menu opens on the database the screen is for",
+            probe.get_highlight() == current,
+        );
+        self.snap("04-unlock-menu-open").await;
+        self.press(Key::DownArrow);
+        self.settle().await;
+        self.check(
+            "Down moves the highlight in the menu",
+            probe.get_open() && probe.get_highlight() == (current + 1).min(rows - 1),
+        );
+        self.press(Key::End);
+        self.settle().await;
+        self.check(
+            "End goes to the last row of the menu (Create a database)",
+            probe.get_highlight() == rows - 1,
+        );
+        self.press(Key::UpArrow);
+        self.settle().await;
+        self.check(
+            "Up goes to the row before it (Open another file…)",
+            probe.get_highlight() == rows - 2,
+        );
+        self.press(Key::Escape);
+        self.settle().await;
+        self.check("Esc closes the menu", !probe.get_open());
+        self.type_text(" ");
+        self.settle().await;
+        self.check(
+            "the link has the keys again after Esc: Space opens the menu once more",
+            probe.get_open() && probe.get_highlight() == current,
+        );
+        // A click outside, in the corner of the window.
+        let window = ui.window();
+        let corner = slint::LogicalPosition::new(4.0, 4.0);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: corner,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: corner,
+            button: slint::platform::PointerEventButton::Left,
+        });
+        self.settle().await;
+        sleep(Duration::from_millis(200)).await;
+        self.check("a click outside closes the menu", !probe.get_open());
+        // Switched off while it is open (the screen goes busy): it closes.
+        self.type_text(" ");
+        self.settle().await;
+        self.check("the menu opens again", probe.get_open());
+        ui.set_busy(true);
+        self.settle().await;
+        self.check("a busy screen takes the menu away", !probe.get_open());
+        ui.set_busy(false);
+        self.focus_password().await;
+    }
+
     async fn unlock_now(&self) -> bool {
         if let Some(key_file) = &self.plan.key_file {
             self.app.set_key_file(key_file.clone());
@@ -1705,6 +1805,25 @@ impl Runner {
         })
         .await
         .is_some()
+    }
+
+    /// Tab from the password field to "Open another database" (the field, the Unlock button, the
+    /// key file link, then this one) and open its menu with Space. Whether the menu is open.
+    async fn open_databases_menu(&self) -> bool {
+        for _ in 0..3 {
+            self.press(Key::Tab);
+        }
+        self.type_text(" ");
+        self.settle().await;
+        sleep(Duration::from_millis(300)).await;
+        self.ui().global::<SelectProbe>().get_open()
+    }
+
+    /// Put the cursor back in the password field (after the keys went to the menu's link).
+    async fn focus_password(&self) {
+        let ui = self.ui();
+        ui.set_focus_password_ticket(ui.get_focus_password_ticket().wrapping_add(1));
+        self.settle().await;
     }
 
     async fn lock_now(&self) {
@@ -1813,32 +1932,61 @@ impl Runner {
         self.app.seed_recents(&others);
         self.app.reopen_command_line();
         self.settle().await;
-        self.snap("24-unlock-many-databases").await;
+        let probe = ui.global::<SelectProbe>();
+        let rows = ui.get_recents().row_count() as i32 + 2;
+        let opened = self.open_databases_menu().await;
         self.check(
-            "the list is not scrolled at first",
-            ui.get_unlock_list_offset() == 0.0,
+            "Tab reaches the databases link and Space opens its menu (many databases)",
+            opened,
         );
-        // Tab goes through the field, the eye, the buttons, the key file link and the rows.
-        for _ in 0..14 {
-            self.press(Key::Tab);
-        }
+        // It opens on the database the screen is for, which is the last row but one here: the
+        // list is scrolled just far enough to show that row.
+        let current = ui
+            .get_recents()
+            .iter()
+            .position(|r| r.current)
+            .map_or(0.0, |i| i as f32);
+        let top = 4.0 + current * 30.0;
+        let shown_from = -probe.get_scroll();
+        self.check(
+            "the menu opens with the current database's row in view",
+            probe.get_highlight() == current as i32
+                && top >= shown_from - 0.5
+                && top + 30.0 <= shown_from + probe.get_list_height() + 0.5,
+        );
+        self.snap("24-unlock-many-databases").await;
+        // The menu is as tall as its rows or the room under the link allows: with this many
+        // databases it scrolls inside its frame.
+        let row = 30.0;
+        self.check(
+            "the list of the menu is shorter than all its rows: it scrolls",
+            probe.get_list_height() < rows as f32 * row + 8.0,
+        );
+        self.press(Key::End);
+        self.settle().await;
+        sleep(Duration::from_millis(200)).await;
+        self.check(
+            "End scrolls the last row into view inside the menu",
+            probe.get_highlight() == rows - 1 && probe.get_scroll() < 0.0,
+        );
+        self.snap("24-unlock-many-databases-end").await;
+        self.press(Key::Home);
         self.settle().await;
         self.check(
-            "tabbing to the last database scrolls its row into view",
-            ui.get_unlock_list_offset() < 0.0,
+            "Home scrolls back to the first row",
+            probe.get_highlight() == 0 && probe.get_scroll() == 0.0,
         );
-        self.snap("24-unlock-many-databases-tabbed").await;
+        self.press(Key::Escape);
+        self.settle().await;
 
-        // Typed text does not follow the screen to another database, nor stay revealed.
+        // Typed text does not follow the screen to another database: choose one with the keys.
         self.app.reopen_command_line();
         self.settle().await;
         self.type_text("typed for the first");
-        self.press(Key::Tab);
-        key(ui.window(), " ");
         self.settle().await;
         self.check(
-            "the eye is reached with Tab and pressed with Space",
-            ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
+            "text is typed in the password field",
+            ui.get_unlock_typed() == 19,
         );
         let name = ui.get_file_name();
         let other = ui
@@ -1846,11 +1994,17 @@ impl Runner {
             .iter()
             .position(|r| !r.current)
             .map_or(0, |i| i as i32);
-        ui.invoke_pick_recent(other);
+        let opened = self.open_databases_menu().await;
+        self.check("the menu opens for choosing a database", opened);
+        self.press(Key::Home);
+        for _ in 0..other {
+            self.press(Key::DownArrow);
+        }
+        self.press(Key::Return);
         self.settle().await;
         self.check(
-            "switching to another database empties the field and hides it again",
-            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !ui.get_unlock_revealed(),
+            "choosing another database in the menu switches to it and empties the field",
+            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !probe.get_open(),
         );
         self.app.reopen_command_line();
         self.settle().await;

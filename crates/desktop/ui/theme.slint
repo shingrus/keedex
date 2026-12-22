@@ -60,8 +60,47 @@ export global Theme {
     out property <length> screen-margin: 32px;
     /// The widest the content of a compact screen gets (the compact width less its margins).
     out property <length> column-width: 376px;
-    /// The unlock screen's narrower column (the mockup's 280 px, a little wider for the window).
-    out property <length> unlock-width: 320px;
+    /// The first-run screen's column and side margins (the mockup's 400 px in a 440 px window).
+    out property <length> first-run-width: 400px;
+    out property <length> first-run-margin: 20px;
+    /// The drop area's padding above and below its content: 22 px of the mockup, its 1 px border,
+    /// and the 0.4 px a browser rounds its 18.2 px line up by.
+    out property <length> first-run-drop-padding: 23.4px;
+    /// A dashed border: the length of a dash and of the gap between two.
+    out property <length> dash-length: 3px;
+    out property <length> dash-gap: 2px;
+    /// The mockups' line height (CSS `line-height: 1.4`) as a multiple of the font size; used with
+    /// `Label.line-ratio`.
+    out property <float> line-ratio: 1.4;
+    /// The unlock screen's column (the mockup's 280 px).
+    out property <length> unlock-width: 280px;
+    /// The lock tile above the database's name, and the icon in it.
+    out property <length> unlock-tile: 48px;
+    out property <length> unlock-tile-icon: 24px;
+    /// The gap between the tile and the name.
+    out property <length> unlock-tile-gap: 12px;
+    /// The gap between the database's name and place and the password field, less the 0.8 pt that
+    /// rounding the texts up to a whole point adds (the mockup's margin is 18 px).
+    out property <length> unlock-identity-gap: 17px;
+    /// The gap between the field and the buttons, between the buttons, and above the bottom row.
+    out property <length> unlock-field-gap: 8px;
+    out property <length> unlock-row-gap: 16px;
+    /// The bottom row of the unlock screen (the key file, the other databases): the height of its
+    /// 12 px line at a line height of 1.4, rounded up to a whole point.
+    out property <length> unlock-row-height: 17px;
+    /// Where the text of a text field starts: the mockups' `input` has a 1 px border and 10 px of
+    /// padding.
+    out property <length> field-inset: 11px;
+    /// The least space between the two links of the unlock screen's bottom row.
+    out property <length> unlock-row-spacing: 8px;
+    /// What the unlock screen's menu leaves free under it at the bottom of the window.
+    out property <length> unlock-menu-margin: 12px;
+    /// The rows of a list that opens under a control (the select's list, the unlock screen's menu):
+    /// the mockup's `.sl` and `.o`.
+    out property <length> choice-row: 30px;
+    out property <length> choice-padding: 4px;
+    /// The space above and below the line that sets the menu's actions apart.
+    out property <length> choice-separator-space: 4px;
     out property <length> control-large: 36px;
     out property <length> radius-large: 12px;
     out property <length> text-body: 13px;
@@ -73,19 +112,25 @@ export global Theme {
 
     out property <string> mono: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
 
+    /// A height rounded up to a whole point (the hundredth of a point is float noise), so that
+    /// what follows a stack of texts starts on a whole point and its 1 pt borders are crisp.
+    pure public function whole(height: length) -> length {
+        return ceil(height / 1px - 0.01) * 1px;
+    }
+
     /// Letter spacing for a font size. The mockups were drawn in a browser, which sets the system
     /// font at its text size (looser, with tracking); Slint sets the same face at its display size,
     /// which is about 9 % narrower at 12 to 13 px and 5 % at 16 px. The numbers were measured on
     /// the same strings in both (see the fidelity notes).
     pure public function tracking(size: length) -> length {
         if (size <= 0px) {
-            return 0.5px;
-        }
-        if (size <= 12px) {
             return 0.6px;
         }
+        if (size <= 12px) {
+            return 0.7px;
+        }
         if (size <= 13px) {
-            return 0.5px;
+            return 0.6px;
         }
         if (size <= 15px) {
             return 0.45px;
@@ -94,7 +139,7 @@ export global Theme {
             return 0.4px;
         }
         if (size <= 18px) {
-            return 0.3px;
+            return 0.4px;
         }
         if (size <= 22px) {
             return 0.2px;

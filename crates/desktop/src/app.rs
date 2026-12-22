@@ -768,6 +768,10 @@ impl App {
 
     fn fill_recents(&self, current: &Path, home: Option<&Path>) {
         let items = recent_items(self.recents.borrow().items(), current, home, now_unix());
+        if let Some(ui) = self.ui.upgrade() {
+            let place = items.iter().position(|r| r.current).unwrap_or(0);
+            ui.set_current_recent(place as i32);
+        }
         self.recents_model.set_vec(items);
     }
 

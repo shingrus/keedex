@@ -15,7 +15,9 @@ path = "src/main.rs"
 # Files dragged from the file manager onto the window (uses Slint's unstable winit accessor).
 default = ["winit-hooks"]
 winit-hooks = ["slint/unstable-winit-030"]
-# Renderers beyond the default OpenGL one (femtovg); see the report of the renderer comparison.
+# Renderers beyond the default OpenGL one (femtovg). On macOS Skia is always built in (see the
+# macOS dependencies below) and is the one used; elsewhere these only add it to the build, and
+# it is chosen with `SLINT_BACKEND=winit-skia` (or `winit-software`).
 skia = ["slint/renderer-skia"]
 software = ["slint/renderer-software"]
 # The hidden, scripted self-test of the real window: the `KEEDEX_PASSWORD` and `KEEDEX_DESKTOP_*`
@@ -35,6 +37,11 @@ dirs = "7"
 open = "5"
 sha2.workspace = true
 getrandom.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Skia on OpenGL is the renderer on macOS (see `select_backend` in `src/main.rs`); femtovg above
+# stays as the fallback.
+slint = { version = "1.19.1", default-features = false, features = ["renderer-skia"] }
 
 [target.'cfg(unix)'.dependencies]
 # Quit signals (TERM, INT, HUP) run the same shutdown as closing the window: see `shutdown.rs`.
