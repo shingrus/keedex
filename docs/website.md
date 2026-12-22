@@ -19,7 +19,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.1, Apple silicon, signed and
+The site states that the macOS desktop app is released (version 0.0.2, Apple silicon, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -48,7 +48,7 @@ from the app) do not exist on the site. Add one only when the feature ships.
 
 The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.2/Keedex-0.0.2-arm64.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
@@ -65,23 +65,27 @@ release must exist before the site change is pushed. Order:
 
 ## What to update for a release
 
-1. Every hit of `grep -rn '0\.0\.1\|8\.9 MB\|arm64\|Apple silicon\|macOS 11' site/` (version, size,
-   architecture, minimum macOS), including the DMG URL and the SHA-256 on `/download/`, the DMG
+1. Every hit of the previous release's version and size, plus the architecture and minimum macOS:
+   `grep -rn '<old version>\|<old size>\|arm64\|Apple silicon\|macOS 11' site/` (escape the dots
+   in the version). That includes the DMG URL and the SHA-256 on `/download/`, the DMG
    URL in `site/index.html` (button, roadmap link and `SoftwareApplication` JSON-LD:
-   `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`.
+   `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`. Run the same grep on
+   `README.md` too.
 2. The feature lists: "What the Mac app does today" on `/mac/`, "What Keedex does" and "Not yet" on
    `/features/`, the "Not yet" and "Features" answers on `/faq/` (and the same questions in its
    JSON-LD), the comparison tables under `/compare/`, the roadmap and the mockup figcaption on the
    home page, and `/features/sync/` and `/security/` when the merge, locking or clipboard behavior
    changes. A feature that ships moves from "Not yet" to the list, and may get its own page then.
-3. Every page that says "0.0.1" in prose (`grep -rln '0\.0\.1' site/`) and the "Updated" line of any
-   guide whose text changed.
+3. Every page that names the previous version in prose (`grep -rln '<old version>' site/`) and the
+   "Updated" line of any guide whose text changed.
 4. Page titles that carry a year (`/compare/best-keepass-client-mac/`: title, `og:title` and H1) are
    updated each January, together with the "Last checked" notes on the pages under `/compare/`.
-5. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
+5. `README.md`: the version, the DMG URL, the release tag link, the size, and the "What works in"
+   list.
+6. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
 
-GitHub shows the size in MiB with an "MB" label, so its release page shows about 8.49 MB for the
-same file that the site calls 8.9 MB.
+The site gives the size in decimal megabytes (bytes / 1,000,000, one decimal). GitHub's release page
+shows MiB with an "MB" label, so its figure is a little smaller.
 
 ## Preview locally
 
@@ -354,7 +358,7 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.1 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.2 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>

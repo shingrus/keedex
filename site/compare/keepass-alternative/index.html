@@ -37,10 +37,10 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/compare/">Compare</a></li><li aria-current="page">KeePass alternative</li></ol></nav>
 <div class="page-head">
 <h1>KeePass alternative: Keedex vs KeePass 2</h1>
-<p class="lead">Keedex 0.0.1 is a free, early KeePass alternative for Macs with Apple silicon. It opens the same .kdbx file, but has no plugins, and Auto-Type is not there yet. KeePass 2 is better for plugins and Windows depth.</p>
+<p class="lead">Keedex 0.0.2 is a free, early KeePass alternative for Macs with Apple silicon. It opens the same .kdbx file, but has no plugins, and Auto-Type is not there yet. KeePass 2 is better for plugins and Windows depth.</p>
 </div>
 <div class="prose">
-<p>KeePass 2 is the original, and a lot of people still use it every day. People who look at another app usually do so for the interface, or because they work on a Mac. Keedex is a free KeePass client for macOS (Apple silicon) that opens the same <code>.kdbx</code> file. It has a new interface and no plugins, and it is at version 0.0.1. This page compares the two, including where KeePass 2 is better.</p>
+<p>KeePass 2 is the original, and a lot of people still use it every day. People who look at another app usually do so for the interface, or because they work on a Mac. Keedex is a free KeePass client for macOS (Apple silicon) that opens the same <code>.kdbx</code> file. It has a new interface and no plugins, and it is at version 0.0.2. This page compares the two, including where KeePass 2 is better.</p>
 
 <h2>Should you move from KeePass 2 to Keedex?</h2>
 <p>For some people, yes. KeePass and Keedex share one file format, so you can try Keedex on a copy of your database and go back whenever you like. Nothing is locked in on either side.</p>
@@ -50,7 +50,7 @@
 <li><strong>Plugins.</strong> KeePass 2&#8217;s website lists about 200 plugins and extensions: sync providers, import and export, key providers, Auto-Type helpers and more. Keedex has no plugin system. If a plugin is central to how you work, check that Keedex covers it first.</li>
 <li><strong>Windows depth.</strong> KeePass 2 is built for Windows. It has Auto-Type with a global hotkey, triggers that run actions on events, and a command-line scripting tool, KPScript. Keedex has none of these; Auto-Type is planned after desktop version 1.</li>
 <li><strong>Windows.</strong> Keedex has no Windows version yet; Windows is planned for version 1.</li>
-<li><strong>Browser fill and Touch ID.</strong> Keedex 0.0.1 has no browser fill and no Touch ID unlock; both are planned for version 1. KeePass 2 gets browser fill through plugins.</li>
+<li><strong>Browser fill and Touch ID.</strong> Keedex 0.0.2 has no browser fill and no Touch ID unlock; both are planned for version 1. KeePass 2 gets browser fill through plugins.</li>
 <li><strong>A portable install.</strong> KeePass 2 can run from a ZIP file without installing.</li>
 <li><strong>Long history.</strong> KeePass is old and widely used, and many other apps are built to read its files.</li>
 </ul>
@@ -80,7 +80,7 @@
 <tr><th scope="row">Database format</th><td>Opens KDBX 3.0, 3.1 and 4.x; saves KDBX 4.1</td><td>KDBX 4 since version 2.35</td></tr>
 <tr><th scope="row">One-time share links</th><td>Not in the app yet (a developer command-line tool can share one field)</td><td>Not that we know of; see their site</td></tr>
 <tr><th scope="row">Mobile apps</th><td>None yet; Android and iOS come later</td><td>None from KeePass itself; other apps open its files</td></tr>
-<tr><th scope="row">Release activity</th><td>New, version 0.0.1</td><td>Version 2.62, listed on keepass.info as released 2026-11-04</td></tr>
+<tr><th scope="row">Release activity</th><td>New, version 0.0.2</td><td>Version 2.62, listed on keepass.info as released 2026-11-04</td></tr>
 </tbody>
 </table>
 </div>
@@ -88,7 +88,7 @@
 
 <h2>Plugins vs built-in features</h2>
 <p>This is the biggest difference. KeePass 2 keeps its core small and lets you add what you need. That gives you a lot of reach, and it also means you set things up yourself, pick plugins from several authors and keep them working after updates. The KeePass plugin list is a set of pages written by third parties, and each plugin carries its own risk, because it runs inside the app that holds your passwords.</p>
-<p>Keedex takes the other route: a short list of features, built in. One-time codes, a password generator, clipboard auto-clear, auto-lock and merge on save are in the app. What you cannot add is a feature nobody on the team built, and at 0.0.1 the list is short. That is the trade.</p>
+<p>Keedex takes the other route: a short list of features, built in. One-time codes, a password generator, clipboard auto-clear, auto-lock and merge on save are in the app. What you cannot add is a feature nobody on the team built, and at 0.0.2 the list is short. That is the trade.</p>
 
 <h2>Sync and merge</h2>
 <p>KeePass 2 has a good merge, and it deserves credit. <em>Synchronize with file</em> compares two databases per entry, using the last modification time, and keeps the losing version of a changed entry in its history so nothing is lost. If the file changed on disk while you were editing, Save asks whether to overwrite or synchronize.</p>
@@ -117,7 +117,7 @@
 <h3>Does Keedex run on a Mac, unlike KeePass 2?</h3>
 <p>Yes. Keedex is a Mac app written in Rust, with no web view and no Mono, for Macs with Apple silicon. KeePass 2 is built for Windows and runs on a Mac through Mono.</p>
 <h3>Does Keedex have Auto-Type like KeePass 2?</h3>
-<p>Not yet. Auto-Type is planned for after desktop version 1. Keedex 0.0.1 has no Auto-Type and no browser fill, so you copy a password and paste it.</p>
+<p>Not yet. Auto-Type is planned for after desktop version 1. Keedex 0.0.2 has no Auto-Type and no browser fill, so you copy a password and paste it.</p>
 <h3>Is Keedex free like KeePass 2?</h3>
 <p>Yes. Keedex is free and open source under GPL-3.0-only, and it does not need an account.</p>
 </div>
@@ -127,7 +127,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Try Keedex on a copy of your file</h2>
-      <p>Keedex 0.0.1 is early software for Macs with Apple silicon. Open a copy of your KeePass 2 database and see if it suits you.</p>
+      <p>Keedex 0.0.2 is early software for Macs with Apple silicon. Open a copy of your KeePass 2 database and see if it suits you.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/compare/">More comparisons</a></div>
     </div>
   </div>
