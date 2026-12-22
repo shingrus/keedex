@@ -18,8 +18,38 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The page states that Keedex is in development and nothing is released. Keep it that way until
-that changes: when a release exists, update the status badge, the roadmap and the hero text.
+The page states that the macOS desktop app is released (version 0.0.1, Apple silicon, signed and
+notarized) and links straight to its download. Everything else it says about the desktop app must
+match what `crates/desktop` really does: say "available" only for what the code shows, and keep
+the rest as planned. When a release changes, update the status badge, the roadmap and the hero
+text.
+
+## Releases
+
+The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
+by its versioned URL (now
+`https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg`). It does not
+follow "latest", so each new release must update that URL in `site/index.html` (the button and the
+roadmap link) and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
+Content-Security-Policy needs no change.
+
+Workers Builds deploys any push to master that touches `site/` (see "Git deploys" below), so the
+release must exist before the site change is pushed. Order:
+
+1. Build the DMG with `scripts/package-macos.sh` (signed and notarized; see `docs/packaging.md`)
+   and commit any build-script change.
+2. Tag `vX.Y.Z` and publish a non-draft GitHub release with the DMG attached (`gh release create`).
+3. Check that the asset URL answers 200:
+   `curl -sIL -o /dev/null -w '%{http_code}\n' <url>`.
+4. Only then commit and push, or deploy, the site change.
+
+What to update in the site for a release: every hit of
+`grep -n '0\.0\.1\|8\.9 MB\|arm64\|Apple silicon' site/` (version, size, architecture), and the
+desktop feature list and the mockup figcaption when features change. Then bump `lastmod` in
+`site/sitemap.xml`.
+
+GitHub shows the size in MiB with an "MB" label, so its release page shows about 8.49 MB for the
+same file that the site calls 8.9 MB.
 
 ## Preview locally
 
@@ -105,6 +135,8 @@ of redirecting to HTTPS. It is on for the current setup.
   `curl -sI https://keedex.app/ | grep -i -E 'content-security|x-frame|referrer'`.
 - `https://keedex.app/_headers` returns 404, and `https://keedex.app/nope` returns the 404 page.
 - `https://keedex.app/sitemap.xml`, `/robots.txt` and `/llms.txt` return 200.
+- The DMG download URL answers 200:
+  `curl -sIL -o /dev/null -w '%{http_code}\n' <url>`.
 
 `_headers` applies to responses served from `site/`. If you ever add a Worker script, it does not
 apply to responses the script generates; set headers in the script then.

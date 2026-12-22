@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex: a KeePass-compatible password manager</title>
-<meta name="description" content="Keedex is an open source, KeePass-compatible password manager, in early development. Your passwords, in a file you own.">
+<meta name="description" content="Keedex is an open source, KeePass-compatible password manager. Version 0.0.1 is out for Mac (Apple silicon). Your passwords, in a file you own.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex: your passwords, in a file you own">
-<meta property="og:description" content="An open source, KeePass-compatible password manager, in early development. Nothing is released yet.">
+<meta property="og:description" content="An open source, KeePass-compatible password manager. Version 0.0.1 is out for Mac (Apple silicon).">
 <meta property="og:url" content="https://keedex.app/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -34,6 +34,7 @@
     <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h7a2 2 0 0 1 2 2"/></symbol>
     <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
     <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14M21 3l-7 18-4-7-7-4z"/></symbol>
+    <symbol id="i-dl" viewBox="0 0 24 24"><path d="M12 4v11m0 0l-4-4m4 4l4-4M5 20h14"/></symbol>
     <symbol id="i-gh" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></symbol>
   </defs>
 </svg>
@@ -50,35 +51,37 @@
 
 <section class="hero" aria-labelledby="hero-title">
   <div class="wrap">
-    <span class="badge">In development · nothing released yet</span>
+    <span class="badge">Version 0.0.1 · early release for macOS</span>
     <h1 id="hero-title">Your passwords, in a file you own</h1>
     <p class="lead">Keedex is a KeePass-compatible password manager. It reads and writes ordinary <code>.kdbx</code> files, so your data stays in a format you can take anywhere.</p>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/shingrus/keedex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-gh"/></svg>View on GitHub</a>
+      <a class="btn primary" href="https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-dl"/></svg>Download for Mac (Apple silicon)</a>
+      <a class="btn" href="https://github.com/shingrus/keedex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-gh"/></svg>View on GitHub</a>
       <a class="btn" href="#roadmap">See the roadmap</a>
     </div>
-    <p class="note">Open source, GPL-3.0-only. There is no app to download yet.</p>
+    <p class="note">Version 0.0.1 · Apple silicon · macOS 11 or later · 8.9 MB · signed with a Developer ID and notarized by Apple · open source, GPL-3.0-only.</p>
+    <p class="note">Not for Intel Macs. Early software: keep a backup of your database. Open a database from inside the app (file dialog or drag and drop); double-clicking a <code>.kdbx</code> file in Finder does not work yet. There is no Windows, Android or iOS app yet.</p>
   </div>
 </section>
 
 <section aria-labelledby="why-title">
   <div class="wrap">
     <h2 id="why-title">What Keedex aims to be</h2>
-    <p class="sub">Five goals. Today they guide the design; they are not yet features you can try.</p>
+    <p class="sub">Five goals that guide the design. The Mac app is a first step towards them; the rest is still to come.</p>
     <ul class="goals" role="list">
       <li><strong>Polished</strong><span>A calm, search-first interface that is pleasant to use every day, not only to set up once.</span></li>
       <li><strong>Light and fast</strong><span>Small, native code and an in-memory search index, so opening and finding an entry feels immediate.</span></li>
       <li><strong>On all five platforms</strong><span>Windows, macOS, Android, iOS and the command line, built on one shared core.</span></li>
-      <li><strong>Sync without conflict files</strong><span>Your database lives in a folder you already sync. When two copies differ, Keedex is meant to merge them entry by entry.</span></li>
-      <li><strong>Share as a one-time link</strong><span>Send one entry, or just one field, as a link that opens once and then is gone. It uses <a href="https://1time.io">1time.io</a>.</span></li>
+      <li><strong>Sync without conflict files</strong><span>Your database lives in a folder you already sync. When another device changed the file, Keedex merges the changes entry by entry instead of refusing to save or overwriting them. Conflicted copies that a sync service makes when two devices save at once are not merged yet.</span></li>
+      <li><strong>Share as a one-time link</strong><span>Send one entry, or just one field, as a link that opens once and then is gone. It uses <a href="https://1time.io">1time.io</a>. The developer command-line tool can share one field today; sharing a whole entry, and sharing from the desktop app, are still to come.</span></li>
     </ul>
   </div>
 </section>
 
 <section aria-labelledby="preview-title">
   <div class="wrap wide">
-    <h2 id="preview-title">A first look at the desktop app</h2>
-    <p class="sub">On a wide screen: three panes, no toolbar, search first. This is a design mockup, not a screenshot of working software.</p>
+    <h2 id="preview-title">The desktop app</h2>
+    <p class="sub">On a wide screen: three panes, no toolbar, search first. This is a design mockup, not a screenshot, and the released app may look different.</p>
     <figure>
       <div class="win kw" role="img" aria-label="Mockup of the Keedex main window. On a wide screen it has three panes: a sidebar with smart lists, groups and tags; a list of entries; and the details of one entry with username, password, one-time code, address, notes and a Share as one-time link button.">
         <div class="sb">
@@ -120,7 +123,7 @@
           <div class="s changed">Changed 3 Dec 2026 · 4 earlier versions</div>
         </div>
       </div>
-      <figcaption>Sample data only. The desktop app does not exist yet.</figcaption>
+      <figcaption>Design mockup with sample data. The released app has no Favourites list and no Share button, and shows a file status line where the mockup says “Synced just now”.</figcaption>
     </figure>
   </div>
 </section>
@@ -130,11 +133,11 @@
     <h2 id="principles-title">Design principles</h2>
     <p class="sub">What the design is aiming for. Not all of it is built yet.</p>
     <div class="cards">
-      <div class="card"><strong>Your own .kdbx file</strong><span>The database is meant to be a single file that you keep, copy and back up like any other.</span></div>
+      <div class="card"><strong>Your own .kdbx file</strong><span>The database is a single file that you keep, copy and back up like any other.</span></div>
       <div class="card"><strong>Works with KeePass databases</strong><span>The core opens KDBX 3.0, 3.1 and 4.x files. Round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects) check that saving keeps what it does not understand. KeePassDX is not tested yet. Saving writes KDBX 4.1, so older files are upgraded when saved.</span></div>
       <div class="card"><strong>No account</strong><span>Nothing to sign up for, and Keedex has no server of its own that holds your database. If you share a one-time link, the encrypted secret is stored on 1time.io until it is opened or expires.</span></div>
-      <div class="card"><strong>Secrets stay in Rust memory</strong><span>The design is that decrypted data is held only by the Rust core. The interface is designed to receive only what is on screen, and copying a password is designed to happen in the core. There is no interface or clipboard code yet.</span></div>
-      <div class="card"><strong>Sync through folders you already use</strong><span>Meant to sync through folders you already use, such as Dropbox or iCloud, with no sync service of its own. Today, saving refuses when the file changed on disk; merging is not built yet.</span></div>
+      <div class="card"><strong>Secrets stay in Rust memory</strong><span>The open database is held only by the Rust core, on its own thread. The interface asks it for what is on screen, and a password is shown only when you ask. A copied password goes from the core straight to the clipboard, marked as concealed so that clipboard managers that follow that convention do not keep it, and is cleared after 30 seconds, or when the database locks or the app quits, if it is still there.</span></div>
+      <div class="card"><strong>Sync through folders you already use</strong><span>Syncs through folders you already use, such as Dropbox or iCloud, with no sync service of its own. When another program or device changed the file, a save merges it entry by entry. If both sides changed an entry, the newer version is kept and the other stays in its history (unless the database is set to keep no history).</span></div>
       <div class="card"><strong>Open source</strong><span>Licensed GPL-3.0-only. The code, the tests and the plan are in the open.</span></div>
     </div>
   </div>
@@ -143,16 +146,17 @@
 <section id="roadmap" aria-labelledby="roadmap-title">
   <div class="wrap">
     <h2 id="roadmap-title">Roadmap</h2>
-    <p class="sub">In the order it will be built. No dates, and nothing here is released.</p>
+    <p class="sub">In the order it will be built. No dates. Only the Mac app is released so far; the command-line tool is in the repository, and the rest is planned.</p>
     <ul class="road" role="list">
       <li>
         <div class="h"><strong>Core and command line</strong><span class="st now">In progress</span></div>
-        <p>Working in the repository today: reading and writing KDBX files, opening KDBX 3.0, 3.1 and 4.x and saving KDBX 4.1 (older files are upgraded on save), with round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects; KeePassDX is not tested yet); the vault model; search; one-time codes (TOTP); a password generator; attachments; one-time-link sharing through 1time.io; safe saving (atomic write, backup, change detection); and a developer command-line tool.</p>
-        <p>Still to do: merging two versions of a database entry by entry, and the polish needed for a public command-line release.</p>
+        <p>Working in the repository today: reading and writing KDBX files, opening KDBX 3.0, 3.1 and 4.x and saving KDBX 4.1 (older files are upgraded on save), with round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects; KeePassDX is not tested yet); the vault model; search; one-time codes (TOTP); a password generator; attachments; one-time-link sharing through 1time.io; safe saving (atomic write, backup); merging a file that another program changed, entry by entry; and a developer command-line tool.</p>
+        <p>Still to do: the polish needed for a public command-line release.</p>
       </li>
       <li>
-        <div class="h"><strong>Desktop app for Windows and macOS</strong><span class="st">Next</span></div>
-        <p>The interface shown above, built with Slint. Quick search from a global hotkey, copy with clipboard auto-clear, auto-lock, and unlock with Touch ID or Windows Hello are planned.</p>
+        <div class="h"><strong>Desktop app for Windows and macOS</strong><span class="st now">macOS available</span></div>
+        <p>Version 0.0.1 for macOS is out (Apple silicon, macOS 11 or later), built with Slint: <a href="https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg">download the disk image (8.9 MB)</a>. It creates databases, opens them (with a password and an optional key file), browses them by group and tag, searches, adds, edits and deletes entries, generates passwords, attaches files, sets up and shows one-time codes, copies with clipboard auto-clear, locks itself after idle time, on sleep and on a locked screen, and merges a file that another program changed.</p>
+        <p>Still to do: Windows; Intel Macs; quick search from a global hotkey; unlock with Touch ID or Windows Hello; sharing as a one-time link; opening a <code>.kdbx</code> by double-click.</p>
       </li>
       <li>
         <div class="h"><strong>Android</strong><span class="st">Later</span></div>
