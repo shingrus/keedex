@@ -1,9 +1,11 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, Glyph, Icon, IconBtn, LinkText, Label } from "components.slint";
+import { Btn, FitLabel, Glyph, Icon, IconBtn, Label, ThinScroll } from "components.slint";
 import { DetailData } from "types.slint";
 
-/// A labelled value. Clicking the row copies it; the buttons at the right do the other things.
+/// A labelled value (the mockup's `.f`): the label above the value, a line under them, and the
+/// small buttons at the right. Clicking the row copies it. The texts start where the pane's
+/// content starts and the line runs from there to the content's right edge; the pale square that
+/// shows the pointer over the row reaches 8 px beyond both, into the pane's padding.
 component FieldRow inherits Rectangle {
     in property <string> label;
     in property <string> value;
@@ -20,9 +22,16 @@ component FieldRow inherits Rectangle {
     callback toggle-reveal;
     callback open;
 
-    height: content.preferred-height + 1px;
-    background: touch.has-hover && root.can-copy ? Theme.hover : transparent;
-    border-radius: Theme.radius-small;
+    /// The buttons are 26 px wide (the 16 px icon and half of the 10 px gap at each side), so that
+    /// two of them are as far apart as the mockup's icons are.
+    property <length> hit: Theme.icon-size + Theme.action-gap;
+    property <length> copy-x: root.width - Theme.icon-size;
+    property <length> open-x: root.copy-x - (root.can-copy ? root.hit : 0px);
+    property <length> reveal-x: root.open-x - (root.can-open ? root.hit : 0px);
+    /// Where the first button's icon starts (the right edge when there are none).
+    property <length> actions-x: root.can-reveal ? root.reveal-x : (root.can-open ? root.open-x : (root.can-copy ? root.copy-x : root.width));
+
+    height: Theme.whole(texts.preferred-height + 2 * Theme.field-pad + 1px);
     accessible-role: button;
     accessible-label: root.label;
     accessible-description: root.revealed || !root.can-reveal ? root.value : "hidden";
@@ -30,7 +39,17 @@ component FieldRow inherits Rectangle {
         root.copy();
     }
 
+    Rectangle {
+        x: -8px;
+        width: parent.width + 16px;
+        height: parent.height - 1px;
+        border-radius: Theme.radius-small;
+        background: touch.has-hover && root.can-copy ? Theme.hover : transparent;
+    }
+
     touch := TouchArea {
+        x: -8px;
+        width: parent.width + 16px;
         enabled: root.can-copy;
         mouse-cursor: MouseCursor.pointer;
         clicked => {
@@ -38,70 +57,81 @@ component FieldRow inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 4px;
-        spacing: 6px;
-        content := VerticalLayout {
-            padding-top: 9px;
-            padding-bottom: 9px;
-            spacing: 1px;
-            horizontal-stretch: 1;
-            Label {
-                text: root.label;
-                font-size: Theme.text-small;
-                color: Theme.text-2;
-            }
-
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                Label {
-                    text: root.value;
-                    font-family: root.mono ? Theme.mono : "";
-                    font-size: Theme.text-normal;
-                    color: root.link ? Theme.accent : Theme.text;
-                    wrap: root.multiline ? word-wrap : no-wrap;
-                    overflow: elide;
-                    horizontal-stretch: 0;
-                }
-
-                if root.suffix != "": Label {
-                    text: root.suffix;
-                    font-size: Theme.text-small;
-                    color: Theme.text-3;
-                    vertical-alignment: center;
-                }
-            }
+    texts := VerticalLayout {
+        x: 0px;
+        y: Theme.field-pad;
+        width: root.actions-x - Theme.field-gap;
+        height: parent.height - 2 * Theme.field-pad - 1px;
+        alignment: start;
+        spacing: 0px;
+        FitLabel {
+            text: root.label;
+            font-size: Theme.text-small;
+            line-ratio: Theme.line-ratio;
+            color: Theme.text-2;
         }
 
         HorizontalLayout {
-            alignment: center;
-            spacing: 2px;
-            if root.can-reveal: IconBtn {
-                y: (parent.height - self.height) / 2;
-                source: root.revealed ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
-                label: root.revealed ? "Hide" : "Show";
-                clicked => {
-                    root.toggle-reveal();
+            // A space of the value's own face: 13 px of typewriter letters are 7.8 px wide each.
+            spacing: root.mono ? 7.8px : 3.6px;
+            alignment: start;
+            FitLabel {
+                text: root.value;
+                font-family: root.mono ? Theme.mono : "";
+                font-size: Theme.text-normal;
+                line-ratio: Theme.line-ratio;
+                color: root.link ? Theme.accent : Theme.text;
+                wrap: root.multiline ? word-wrap : no-wrap;
+                overflow: elide;
+                horizontal-stretch: 0;
+            }
+
+            if root.suffix != "": Rectangle {
+                horizontal-stretch: 0;
+                min-width: suffix-label.preferred-width;
+                suffix-label := FitLabel {
+                    // The foot of the row, which puts the 12 px text on the baseline of the 13 px
+                    // value before it, as the mockup's inline span is.
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    text: root.suffix;
+                    font-family: root.mono ? Theme.mono : "";
+                    font-size: Theme.text-small;
+                    line-ratio: Theme.line-ratio;
+                    color: Theme.text-3;
                 }
             }
-            if root.can-open: IconBtn {
-                y: (parent.height - self.height) / 2;
-                source: @image-url("icons/external-link.svg");
-                label: "Open in the browser";
-                clicked => {
-                    root.open();
-                }
-            }
-            if root.can-copy: IconBtn {
-                y: (parent.height - self.height) / 2;
-                source: @image-url("icons/copy.svg");
-                label: "Copy";
-                clicked => {
-                    root.copy();
-                }
-            }
+        }
+    }
+
+    if root.can-reveal: IconBtn {
+        x: root.reveal-x - Theme.action-gap / 2;
+        y: (parent.height - 1px - self.height) / 2;
+        width: root.hit;
+        source: root.revealed ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+        label: root.revealed ? "Hide" : "Show";
+        clicked => {
+            root.toggle-reveal();
+        }
+    }
+    if root.can-open: IconBtn {
+        x: root.open-x - Theme.action-gap / 2;
+        y: (parent.height - 1px - self.height) / 2;
+        width: root.hit;
+        source: @image-url("icons/external-link.svg");
+        label: "Open in the browser";
+        clicked => {
+            root.open();
+        }
+    }
+    if root.can-copy: IconBtn {
+        x: root.copy-x - Theme.action-gap / 2;
+        y: (parent.height - 1px - self.height) / 2;
+        width: root.hit;
+        source: @image-url("icons/copy.svg");
+        label: "Copy";
+        clicked => {
+            root.copy();
         }
     }
 
@@ -125,44 +155,64 @@ export component EntryView inherits Rectangle {
     callback restore;
     callback delete-forever;
 
+    /// The width of the buttons of the header: the 16 px icon and half of the gap at each side.
+    property <length> hit: Theme.icon-size + Theme.action-gap;
+
     background: Theme.surface;
 
-    ScrollView {
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
         VerticalLayout {
-            padding: 16px;
-            padding-top: 14px;
+            width: flick.width;
+            padding: Theme.pane-pad-x;
+            padding-top: Theme.pane-pad-y;
+            padding-bottom: Theme.pane-pad-y;
             spacing: 0px;
-            HorizontalLayout {
-                spacing: 10px;
-                padding-bottom: 8px;
+            // The header (the mockup's `.g`): the tile, the title and the group, and at the right
+            // the buttons. Its texts are 22.4 and 16.8 px tall (1.4 times 16 and 12 px), 39.2 px
+            // in all; it is 39 so that the lines below it fall on whole points.
+            Rectangle {
+                height: 39px;
                 Glyph {
+                    x: 0px;
+                    y: (parent.height - self.height) / 2;
                     letter: root.data.letter;
                     icon: root.data.icon;
-                    size: 36px;
+                    size: Theme.pane-tile;
+                    radius: Theme.radius;
                 }
 
-                VerticalLayout {
-                    alignment: center;
-                    Label {
-                        text: root.data.title;
-                        font-size: Theme.text-title;
-                        font-weight: 500;
-                        color: Theme.text;
-                        overflow: elide;
-                    }
+                FitLabel {
+                    x: Theme.pane-tile + Theme.pane-gap;
+                    y: 0px;
+                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + Theme.pane-gap);
+                    text: root.data.title;
+                    font-size: Theme.text-title;
+                    font-weight: 500;
+                    line-ratio: Theme.line-ratio;
+                    color: Theme.text;
+                    overflow: elide;
+                }
 
-                    Label {
-                        text: root.data.group-path;
-                        font-size: Theme.text-small;
-                        color: Theme.text-2;
-                        overflow: elide;
-                    }
+                FitLabel {
+                    x: Theme.pane-tile + Theme.pane-gap;
+                    y: 22.4px - Theme.lift-small;
+                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + Theme.pane-gap);
+                    text: root.data.group-path;
+                    font-size: Theme.text-small;
+                    line-ratio: Theme.line-ratio;
+                    color: Theme.text-2;
+                    overflow: elide;
                 }
 
                 // An entry in the recycle bin is restored or deleted for good; any other is
                 // edited or moved to the bin.
                 if !root.data.in-bin: IconBtn {
+                    x: parent.width - Theme.icon-size - root.hit - Theme.action-gap / 2;
                     y: (parent.height - self.height) / 2;
+                    width: root.hit;
                     tab-stop: true;
                     source: @image-url("icons/edit.svg");
                     label: "Edit";
@@ -171,7 +221,9 @@ export component EntryView inherits Rectangle {
                     }
                 }
                 if !root.data.in-bin: IconBtn {
+                    x: parent.width - Theme.icon-size - Theme.action-gap / 2;
                     y: (parent.height - self.height) / 2;
+                    width: root.hit;
                     tab-stop: true;
                     source: @image-url("icons/trash.svg");
                     label: "Move to the Recycle Bin";
@@ -180,11 +232,21 @@ export component EntryView inherits Rectangle {
                     }
                 }
             }
+
+            Rectangle {
+                height: Theme.pane-header-space;
+            }
+
             if root.data.in-bin: HorizontalLayout {
                 spacing: 8px;
+                padding-top: 2px;
                 padding-bottom: 8px;
                 alignment: start;
                 Btn {
+                    height: 32px;
+                    pad: Theme.button-pad;
+                    icon-size: Theme.button-icon;
+                    icon-drop: 0.5px;
                     text: "Restore";
                     icon: @image-url("icons/refresh.svg");
                     clicked => {
@@ -193,6 +255,8 @@ export component EntryView inherits Rectangle {
                 }
 
                 Btn {
+                    height: 32px;
+                    pad: Theme.button-pad;
                     text: "Delete permanently";
                     clicked => {
                         root.delete-forever();
@@ -271,14 +335,13 @@ export component EntryView inherits Rectangle {
                 can-copy: false;
             }
             if root.data.tags.length > 0: HorizontalLayout {
-                spacing: 6px;
-                padding-top: 10px;
-                padding-bottom: 10px;
-                padding-left: 8px;
+                spacing: Theme.tag-gap;
+                padding-top: Theme.tags-pad;
+                padding-bottom: Theme.tags-pad;
                 alignment: start;
                 for tag in root.data.tags: Rectangle {
-                    height: 22px;
-                    width: tag-text.preferred-width + 16px;
+                    height: Theme.tag-height;
+                    width: tag-text.preferred-width + 2 * Theme.tag-pad;
                     border-radius: 8px;
                     background: Theme.neutral;
                     tag-text := Label {
@@ -290,15 +353,24 @@ export component EntryView inherits Rectangle {
                     }
                 }
             }
-            HorizontalLayout {
-                padding-top: 8px;
-                padding-left: 8px;
-                Label {
-                    text: root.data.footer;
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                }
+            Rectangle {
+                height: Theme.pane-footer-space;
+            }
+
+            FitLabel {
+                text: root.data.footer;
+                font-size: Theme.text-small;
+                line-ratio: Theme.line-ratio;
+                color: Theme.text-2;
             }
         }
+    }
+
+    ThinScroll {
+        width: parent.width;
+        height: parent.height;
+        content-height: flick.content-height;
+        view-height: flick.height;
+        content-y <=> flick.content-y;
     }
 }

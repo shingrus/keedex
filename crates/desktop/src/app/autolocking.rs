@@ -576,6 +576,32 @@ impl App {
         self.auto_masked.get()
     }
 
+    /// Puts a note on the unlock screen to look at, made by the same function as the real ones: 1 =
+    /// the one line of a lock after inactivity, 2 = that line and the draft line, 3 = that line
+    /// and a copy kept beside the database; 0 takes the note away.
+    #[cfg(feature = "selftest")]
+    pub fn test_show_lock_note(&self, which: u8) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let reason = Reason::Idle(Duration::from_secs(300));
+        let note = match which {
+            1 => lock_note(reason, None, None, false, false),
+            2 => lock_note(reason, None, None, true, false),
+            3 => lock_note(
+                reason,
+                None,
+                Some(AutoKept {
+                    name: "Work.recovered-1797893119.kdbx".into(),
+                    beside: true,
+                    owed_only: false,
+                }),
+                false,
+                false,
+            ),
+            _ => String::new(),
+        };
+        show_lock_note(&ui, &note);
+    }
+
     /// What the unlock screen says about the last lock.
     #[cfg(feature = "selftest")]
     pub fn test_lock_note(&self) -> String {

@@ -180,6 +180,90 @@ export component DashedFrame inherits Rectangle {
     }
 }
 
+/// A thin scroll bar that lies over the right edge of a scrolling area and takes no room of its
+/// own (the mockups draw none; the select's list has the same thumb, see `ChoiceList`). It is there
+/// when the content is taller than the view, and a drag on it scrolls. Put it over the area, the
+/// same size, after it (so that it is drawn on top).
+export component ThinScroll inherits Rectangle {
+    /// The height of everything that scrolls, and of the part in view.
+    in property <length> content-height;
+    in property <length> view-height;
+    /// How far the content is scrolled (zero or less): the Flickable's `content-y`.
+    in-out property <length> content-y;
+    property <bool> needed: root.content-height > root.view-height + 0.5px;
+    /// The room the thumb moves in: the height of the area less 4 px at each end.
+    property <length> track: root.height - 8px;
+    property <length> thumb-height: min(root.track, max(18px, root.view-height / max(1px, root.content-height) * root.track));
+    property <float> fraction: max(0, min(1, (-root.content-y) / max(1px, root.content-height - root.view-height)));
+    /// Where in the thumb a drag took hold.
+    property <length> grab;
+
+    visible: root.needed;
+    // Not a control of its own for a screen reader: the area it lies over scrolls with the keys.
+    accessible-role: none;
+
+    Rectangle {
+        x: root.width - 7px;
+        y: 4px + root.fraction * (root.track - root.thumb-height);
+        width: 4px;
+        height: root.thumb-height;
+        border-radius: 2px;
+        background: Theme.text-3;
+    }
+
+    if root.needed: TouchArea {
+        x: root.width - 14px;
+        width: 14px;
+        mouse-cursor: MouseCursor.default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                let thumb-top = 4px + root.fraction * (root.track - root.thumb-height);
+                root.grab = self.mouse-y >= thumb-top && self.mouse-y <= thumb-top + root.thumb-height ? self.mouse-y - thumb-top : root.thumb-height / 2;
+            }
+        }
+        moved => {
+            if (self.pressed && root.track > root.thumb-height) {
+                let top = max(0px, min(root.track - root.thumb-height, self.mouse-y - root.grab - 4px));
+                root.content-y = -(top / (root.track - root.thumb-height)) * (root.content-height - root.view-height);
+            }
+        }
+    }
+}
+
+/// A list that scrolls, laid out by the compiler row by row (only the rows in view exist); its
+/// rows are the children and must all be as tall as the first. It takes the name of the
+/// standard `ListView` (the compiler knows that one by its name), but does not draw the standard
+/// scroll bar, which lies in a frame of its own: here the rows run from edge to edge and a thin
+/// bar (`ThinScroll`) lies over the right edge.
+export component ListView inherits Rectangle {
+    in-out property <length> content-y <=> flick.content-y;
+    in-out property <length> content-height <=> flick.content-height;
+    in-out property <length> content-width <=> flick.content-width;
+    out property <length> visible-height <=> flick.height;
+    out property <length> visible-width <=> flick.width;
+
+    accessible-role: list;
+    accessible-orientation: Orientation.vertical;
+
+    // The body is written by the compiler.
+    public function ensure-row-visible(row: int, behavior: ScrollBehavior) {}
+
+    flick := Flickable {
+        width: parent.width;
+        height: parent.height;
+        mouse-drag-pan-enabled: false;
+        @children
+    }
+
+    ThinScroll {
+        width: parent.width;
+        height: parent.height;
+        content-height: flick.content-height;
+        view-height: flick.height;
+        content-y <=> flick.content-y;
+    }
+}
+
 /// A single-colour icon.
 export component Icon inherits Image {
     in property <color> tint: Theme.text-2;
@@ -289,12 +373,17 @@ export component Btn inherits Rectangle {
     in property <bool> large: false;
     /// May be made narrower than its label (which is then cut short with "…").
     in property <bool> shrinkable: false;
+    /// The space between the frame and the content, at each side.
+    in property <length> pad: 14px;
+    /// The size of the icon before the text, and how far it sits below the middle.
+    in property <length> icon-size: 16px;
+    in property <length> icon-drop: 0px;
     callback clicked;
     out property <bool> has-focus: key-focus.has-focus;
 
     forward-focus: key-focus;
     height: root.large ? Theme.control-large : 36px;
-    min-width: root.shrinkable ? 0px : label.preferred-width + 28px;
+    min-width: root.shrinkable ? 0px : label.preferred-width + 2 * root.pad;
     border-radius: Theme.radius;
     background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
     border-width: key-focus.has-focus ? 2px : (root.primary ? 0px : 1px);
@@ -312,12 +401,13 @@ export component Btn inherits Rectangle {
     HorizontalLayout {
         alignment: center;
         spacing: 6px;
-        padding-left: 14px;
-        padding-right: 14px;
+        padding-left: root.pad;
+        padding-right: root.pad;
         if root.icon.width > 0: Icon {
             source: root.icon;
+            size: root.icon-size;
             tint: root.primary ? Theme.on-primary : Theme.text-2;
-            y: (parent.height - self.height) / 2;
+            y: (parent.height - self.height) / 2 + root.icon-drop;
         }
         label := Label {
             text: root.text;
@@ -695,6 +785,7 @@ export component SquareBtn inherits Rectangle {
     in property <bool> enabled: true;
     /// 30 px beside the search box, 36 px beside a form field.
     in property <length> size: 30px;
+    in property <length> icon-size: 16px;
     in property <color> tint: Theme.text-2;
     callback clicked;
     width: root.size;
@@ -715,6 +806,7 @@ export component SquareBtn inherits Rectangle {
     Icon {
         source: root.source;
         tint: root.tint;
+        size: root.icon-size;
     }
 
     key-focus := FocusScope {

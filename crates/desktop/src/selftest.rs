@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 mod autolock;
 mod edit;
+mod mainview;
 mod minsize;
 mod settings;
 
@@ -76,6 +77,7 @@ impl Plan {
                     | "autolock"
                     | "settings"
                     | "minsize"
+                    | "mainview"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -532,6 +534,10 @@ impl Runner {
         }
         if scenario == "minsize" {
             self.minsize_scenario().await;
+            return;
+        }
+        if scenario == "mainview" {
+            self.mainview_scenario().await;
             return;
         }
         if scenario == "kdf" {
@@ -1005,6 +1011,16 @@ impl Runner {
         self.snap("04-unlock-long-names").await;
         ui.set_file_name(name);
         ui.set_where_line(place);
+        // The note of an automatic lock (the mockup's screen 8): one line; that line and the
+        // draft line; that line and a copy kept beside the database.
+        self.app.test_show_lock_note(1);
+        self.snap("04-unlock-note-1-line").await;
+        self.app.test_show_lock_note(2);
+        self.snap("04-unlock-note-3-lines-draft").await;
+        self.app.test_show_lock_note(3);
+        self.snap("04-unlock-note-copy-kept").await;
+        self.app.test_show_lock_note(0);
+        self.settle().await;
         // A short name shows in full, with " · remove" after it.
         ui.set_key_file_name("work.key".into());
         self.snap("04-unlock-short-key-file").await;

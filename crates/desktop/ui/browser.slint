@@ -1,6 +1,5 @@
-import { ListView } from "std-widgets.slint";
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, Glyph, Icon, IconBtn, LinkText, SquareBtn, Label } from "components.slint";
+import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
@@ -84,9 +83,6 @@ export component BrowserView inherits Rectangle {
     callback copy(what: int);
     callback toggle-reveal(what: int);
     callback open-url;
-
-    property <length> side-width: 224px;
-    property <length> list-width: 310px;
 
     init => {
         search.focus();
@@ -264,7 +260,7 @@ export component BrowserView inherits Rectangle {
         HorizontalLayout {
             // ---- sidebar ---------------------------------------------------------------
             sidebar := FocusScope {
-                width: root.side-width;
+                width: Theme.side-width;
                 key-pressed(event) => {
                     if (event.text == Key.UpArrow) {
                         root.side-move(-1);
@@ -279,94 +275,115 @@ export component BrowserView inherits Rectangle {
 
                 Rectangle {
                     background: Theme.side;
-                    VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
-                        // The file, and the way to lock it.
-                        HorizontalLayout {
-                            height: 30px;
-                            spacing: 8px;
-                            padding-left: 8px;
-                            Icon {
-                                source: @image-url("icons/database.svg");
-                                y: (parent.height - self.height) / 2;
-                            }
-
-                            Label {
-                                text: root.file-name;
-                                font-weight: 500;
-                                font-size: Theme.text-normal;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                overflow: elide;
-                                horizontal-stretch: 1;
-                            }
-
-                            IconBtn {
-                                y: (parent.height - self.height) / 2;
-                                source: @image-url("icons/lock.svg");
-                                label: "Lock";
-                                clicked => {
-                                    root.refocus-pending = false;
-                                    root.lock();
-                                }
-                            }
+                    // The file, and the way to lock it (the mockup's `.it.hd`).
+                    Rectangle {
+                        x: Theme.side-pad-x;
+                        y: Theme.side-pad-y;
+                        width: parent.width - 2 * Theme.side-pad-x;
+                        height: Theme.side-row;
+                        Icon {
+                            x: Theme.side-inset;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/database.svg");
                         }
 
-                        ListView {
-                            vertical-stretch: 1;
+                        Label {
+                            x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            height: parent.height;
+                            text: root.file-name;
+                            font-weight: 500;
+                            font-size: Theme.text-normal;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        IconBtn {
+                            // The 16 px icon ends 8 px from the row's edge; the button is 28 px.
+                            x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
+                            y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
+                            source: @image-url("icons/lock.svg");
+                            label: "Lock";
+                            clicked => {
+                                root.refocus-pending = false;
+                                root.lock();
+                            }
+                        }
+                    }
+
+                    side-list := Flickable {
+                        y: Theme.side-pad-y + Theme.side-row;
+                        width: parent.width;
+                        height: parent.height - self.y - Theme.side-pad-y - Theme.side-footer;
+                        mouse-drag-pan-enabled: false;
+                        content-width: self.width;
+                        VerticalLayout {
+                            width: side-list.width;
+                            alignment: start;
+                            spacing: 0px;
                             for row[i] in root.side: Rectangle {
-                                height: Theme.side-row-height;
-                                if row.kind == 0: Label {
-                                    x: 8px;
+                                height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
+                                if row.kind == 0 && row.label != "": Label {
+                                    x: Theme.side-pad-x + Theme.side-inset;
+                                    width: parent.width - self.x - Theme.side-pad-x;
+                                    y: 12px - Theme.lift-small;
+                                    height: 16.8px;
                                     text: row.label;
                                     font-size: Theme.text-small;
                                     color: Theme.text-3;
-                                    vertical-alignment: bottom;
+                                    vertical-alignment: center;
                                 }
                                 if row.kind == 1: Rectangle {
+                                    x: Theme.side-pad-x;
+                                    width: parent.width - 2 * Theme.side-pad-x;
                                     border-radius: Theme.radius-small;
                                     background: row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
                                     accessible-role: button;
                                     accessible-label: row.label;
-                                    HorizontalLayout {
-                                        padding-left: 8px + row.depth * 14px;
-                                        padding-right: 8px;
-                                        spacing: 6px;
-                                        if row.chevron != 0: IconBtn {
-                                            width: 16px;
-                                            height: 16px;
-                                            y: (parent.height - self.height) / 2;
-                                            source: row.chevron == 2 ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
-                                            label: row.chevron == 2 ? "Collapse" : "Expand";
-                                            clicked => {
-                                                root.side-toggled(i);
-                                            }
+                                    // Where the icon starts: the inset, a step for each level of
+                                    // the tree, and the room of the chevron (or where it would be).
+                                    property <length> count-width: count-label.preferred-width;
+                                    property <length> lead: Theme.side-inset + row.depth * 14px + (row.chevron != 0 || row.depth > 0 ? Theme.icon-size + Theme.side-gap : 0px);
+                                    if row.chevron != 0: IconBtn {
+                                        x: Theme.side-inset + row.depth * 14px;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 16px;
+                                        height: 16px;
+                                        source: row.chevron == 2 ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                                        label: row.chevron == 2 ? "Collapse" : "Expand";
+                                        clicked => {
+                                            root.side-toggled(i);
                                         }
-                                        if row.chevron == 0 && row.depth > 0: Rectangle {
-                                            width: 16px;
-                                        }
-                                        Icon {
-                                            source: Icons.by-id(row.icon);
-                                            y: (parent.height - self.height) / 2;
-                                            tint: row.quiet ? Theme.text-3 : Theme.text-2;
-                                        }
+                                    }
+                                    Icon {
+                                        x: parent.lead;
+                                        y: (parent.height - self.height) / 2;
+                                        source: Icons.by-id(row.icon);
+                                        tint: Theme.text-2;
+                                    }
 
-                                        Label {
-                                            text: row.label;
-                                            font-size: Theme.text-normal;
-                                            color: row.quiet ? Theme.text-2 : Theme.text;
-                                            vertical-alignment: center;
-                                            overflow: elide;
-                                            horizontal-stretch: 1;
-                                        }
+                                    // The count is at the right edge; the name has the room that is left.
+                                    count-label := Label {
+                                        x: parent.width - Theme.side-inset - self.width;
+                                        y: -Theme.lift-small;
+                                        width: self.preferred-width;
+                                        height: parent.height;
+                                        text: row.count;
+                                        font-size: Theme.text-small;
+                                        color: Theme.text-3;
+                                        vertical-alignment: center;
+                                    }
 
-                                        Label {
-                                            text: row.count;
-                                            font-size: Theme.text-small;
-                                            color: Theme.text-3;
-                                            vertical-alignment: center;
-                                        }
+                                    Label {
+                                        x: parent.lead + Theme.icon-size + Theme.side-gap;
+                                        width: parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap);
+                                        height: parent.height;
+                                        text: row.label;
+                                        font-size: Theme.text-normal;
+                                        color: row.quiet ? Theme.text-2 : Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
                                     }
 
                                     side-touch := TouchArea {
@@ -381,42 +398,65 @@ export component BrowserView inherits Rectangle {
                                 }
                             }
                         }
+                    }
 
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 4px;
-                            spacing: 6px;
-                            height: 28px;
-                            // Whether the changes are on disk, and whether the file changed.
-                            Label {
-                                text: root.save-text != "" ? root.save-text : root.status-text;
-                                font-size: Theme.text-small;
-                                color: root.save-problem ? Theme.danger : Theme.text-3;
-                                overflow: elide;
-                                vertical-alignment: center;
-                                accessible-role: text;
-                            }
+                    ThinScroll {
+                        y: side-list.y;
+                        width: parent.width;
+                        height: side-list.height;
+                        content-height: side-list.content-height;
+                        view-height: side-list.height;
+                        content-y <=> side-list.content-y;
+                    }
 
-                            Rectangle {
-                                horizontal-stretch: 1;
-                            }
+                    // Whether the changes are on disk, and whether the file changed (the mockup's
+                    // `.ftr`), and the way to the settings.
+                    Rectangle {
+                        x: Theme.side-pad-x;
+                        y: parent.height - Theme.side-pad-y - Theme.side-footer;
+                        width: parent.width - 2 * Theme.side-pad-x;
+                        height: Theme.side-footer;
+                        Icon {
+                            x: Theme.side-inset;
+                            y: (parent.height - self.height) / 2;
+                            source: root.save-problem ? @image-url("icons/alert.svg") : @image-url("icons/cloud-check.svg");
+                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                        }
 
-                            IconBtn {
-                                source: @image-url("icons/settings.svg");
-                                label: "Settings";
-                                tab-stop: true;
-                                clicked => {
-                                    root.open-settings();
-                                }
+                        Label {
+                            x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            height: parent.height;
+                            text: root.save-text != "" ? root.save-text : root.status-text;
+                            font-size: Theme.text-small;
+                            color: root.save-problem ? Theme.danger : Theme.text-2;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            accessible-role: text;
+                        }
+
+                        IconBtn {
+                            x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/settings.svg");
+                            label: "Settings";
+                            tab-stop: true;
+                            clicked => {
+                                root.open-settings();
                             }
                         }
                     }
                 }
             }
 
+            // The sidebar's own edge: its line lies over the sidebar's colour, as the mockup's
+            // `border-right` does.
             Rectangle {
                 width: 1px;
-                background: Theme.line;
+                background: Theme.side;
+                Rectangle {
+                    background: Theme.line;
+                }
             }
 
             if root.editing: FormView {
@@ -489,56 +529,74 @@ export component BrowserView inherits Rectangle {
             // ---- middle: search and the list -------------------------------------------
             // (Hidden while the form is open, not removed: the shortcuts of this screen name the
             // search box and the list.)
-            VerticalLayout {
+            Rectangle {
                 visible: !root.editing;
-                width: root.editing ? 0px : root.list-width;
-                VerticalLayout {
-                    padding: 10px;
-                    spacing: 6px;
-                    vertical-stretch: 0;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        search := Field {
-                            height: 30px;
-                            enabled: !root.editing;
-                            placeholder: "Search";
-                            label: "Search entries";
-                            edited(text) => {
-                                root.query-edited(text);
-                            }
-                        }
-
-                        SquareBtn {
-                            enabled: !root.editing;
-                            y: (parent.height - self.height) / 2;
-                            source: @image-url("icons/plus.svg");
-                            label: "New entry";
-                            clicked => {
-                                root.new-entry();
-                            }
-                        }
+                width: root.editing ? 0px : Theme.list-width;
+                // The search row (`.sr`) and the count line (`.cnt`).
+                search := Field {
+                    x: Theme.list-pad;
+                    y: Theme.list-pad;
+                    width: parent.width - 2 * Theme.list-pad - Theme.search-gap - Theme.search-height;
+                    height: Theme.search-height;
+                    enabled: !root.editing;
+                    placeholder: "Search";
+                    label: "Search entries";
+                    edited(text) => {
+                        root.query-edited(text);
                     }
+                }
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        height: 20px;
+                SquareBtn {
+                    x: parent.width - Theme.list-pad - self.width;
+                    y: Theme.list-pad;
+                    enabled: !root.editing;
+                    source: @image-url("icons/plus.svg");
+                    icon-size: Theme.button-icon;
+                    tint: Theme.text;
+                    label: "New entry";
+                    clicked => {
+                        root.new-entry();
+                    }
+                }
+
+                HorizontalLayout {
+                    x: Theme.list-pad;
+                    y: parent.count-y;
+                    width: parent.width - 2 * Theme.list-pad;
+                    height: Theme.count-height;
+                    spacing: 8px;
+                    Rectangle {
+                        horizontal-stretch: 1;
                         Label {
+                            y: -Theme.lift-small;
+                            width: parent.width;
+                            height: parent.height;
                             text: root.count-text;
                             font-size: Theme.text-small;
                             color: Theme.text-2;
                             vertical-alignment: center;
                             overflow: elide;
-                            horizontal-stretch: 1;
                         }
+                    }
 
-                        if root.widen-text != "": LinkText {
+                    // The links sit on the count's line (a lift of their own, as the count's).
+                    if root.widen-text != "": Rectangle {
+                        width: widen-link.width - Theme.tracking(Theme.text-small);
+                        widen-link := LinkText {
+                            y: -Theme.lift-small;
+                            height: parent.height;
                             text: root.widen-text;
                             tint: Theme.accent;
                             clicked => {
                                 root.widen();
                             }
                         }
-                        if root.in-bin-list && root.bin-has-entries && root.widen-text == "": LinkText {
+                    }
+                    if root.in-bin-list && root.bin-has-entries && root.widen-text == "": Rectangle {
+                        width: bin-link.width - Theme.tracking(Theme.text-small);
+                        bin-link := LinkText {
+                            y: -Theme.lift-small;
+                            height: parent.height;
                             text: "Empty the bin";
                             tint: Theme.danger;
                             clicked => {
@@ -549,12 +607,18 @@ export component BrowserView inherits Rectangle {
                 }
 
                 Rectangle {
+                    y: parent.list-top - 1px;
                     height: 1px;
                     background: Theme.line;
                 }
 
+                // Where the count line starts (under the search row's 6 px of padding), and the list
+                // (under the count line, the 8 px below it, and the line).
+                property <length> count-y: Theme.list-pad + Theme.search-height + Theme.search-pad-bottom;
+                property <length> list-top: self.count-y + Theme.count-height + Theme.count-gap + 1px;
                 Rectangle {
-                    vertical-stretch: 1;
+                    y: parent.list-top;
+                    height: parent.height - self.y;
                     list := ListView {
                         for row[i] in root.entries: Rectangle {
                             height: Theme.row-height;
@@ -562,36 +626,39 @@ export component BrowserView inherits Rectangle {
                             accessible-role: button;
                             accessible-label: row.title;
                             accessible-description: row.user;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 10px;
-                                Glyph {
-                                    letter: row.letter;
-                                    icon: row.icon;
-                                    y: (parent.height - self.height) / 2;
-                                }
-
-                                VerticalLayout {
-                                    alignment: center;
-                                    Label {
-                                        text: row.title;
-                                        font-weight: 500;
-                                        font-size: Theme.text-normal;
-                                        color: Theme.text;
-                                        overflow: elide;
-                                    }
-
-                                    Label {
-                                        text: row.user;
-                                        font-size: Theme.text-small;
-                                        color: Theme.text-2;
-                                        overflow: elide;
-                                    }
-                                }
+                            Glyph {
+                                x: Theme.row-inset;
+                                y: (parent.height - 1px - self.height) / 2;
+                                letter: row.letter;
+                                icon: row.icon;
                             }
 
-                            Rectangle {
+                            // The two lines are one block, in the middle of the row above its line:
+                            // an entry without a user name has the title alone, in the middle.
+                            FitLabel {
+                                x: Theme.row-inset + Theme.tile + Theme.row-gap;
+                                y: (parent.height - 1px - (row.user != "" ? 35px : 18.2px)) / 2 - Theme.list-title-lift;
+                                width: parent.width - self.x - Theme.row-inset;
+                                text: row.title;
+                                font-weight: 500;
+                                font-size: Theme.text-normal;
+                                line-ratio: Theme.line-ratio;
+                                color: Theme.text;
+                                overflow: elide;
+                            }
+
+                            if row.user != "": FitLabel {
+                                x: Theme.row-inset + Theme.tile + Theme.row-gap;
+                                y: (parent.height - 1px - 35px) / 2 + 18.2px - Theme.list-sub-lift;
+                                width: parent.width - self.x - Theme.row-inset;
+                                text: row.user;
+                                font-size: Theme.text-small;
+                                line-ratio: Theme.line-ratio;
+                                color: Theme.text-2;
+                                overflow: elide;
+                            }
+
+                            if i < root.entries.length - 1: Rectangle {
                                 y: parent.height - 1px;
                                 height: 1px;
                                 background: Theme.line;
@@ -653,6 +720,7 @@ export component BrowserView inherits Rectangle {
                 }
                 if !root.has-detail: Label {
                     text: "Select an entry";
+                    font-size: Theme.text-normal;
                     color: Theme.text-3;
                     horizontal-alignment: center;
                     vertical-alignment: center;

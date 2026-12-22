@@ -37,7 +37,6 @@ export global Theme {
     out property <length> radius: 8px;
     out property <length> radius-small: 6px;
     out property <length> row-height: 52px;
-    out property <length> side-row-height: 28px;
     out property <length> text-small: 12px;
     out property <length> text-normal: 13px;
     out property <length> text-title: 16px;
@@ -120,6 +119,72 @@ export global Theme {
     out property <length> text-display: 28px;
     /// The edit form's column: the mockup's 440 px less 18 px at each side.
     out property <length> form-width: 404px;
+
+    // The main window (the mockups' screens 3, 9 and 15). The sidebar is 224 pt wide with its
+    // 1 pt rule, the list 310 with its rule; the entry takes the rest. The CSS lengths that have
+    // a fraction are kept (a line of 13 px text at a line height of 1.4 is 18.2 px).
+    out property <length> side-width: 223px;
+    out property <length> list-width: 309px;
+    /// Space round the sidebar's rows: 10 px above and below, 8 px at the sides.
+    out property <length> side-pad-y: 10px;
+    out property <length> side-pad-x: 8px;
+    /// A sidebar row (`.it`): 13 px text at 1.4 and 5 px of padding above and below; the file's
+    /// row at the top is one.
+    out property <length> side-row: 28.19px;
+    /// A caption (`.cap`): 12 px text at 1.4 and 12 px above, 4 below.
+    out property <length> side-caption: 32.8px;
+    /// The space above the Recycle Bin.
+    out property <length> side-bin-gap: 14px;
+    /// The footer (`.ftr`): its tallest part is the gear in an inline box, 22.39 px.
+    out property <length> side-footer: 32.39px;
+    /// Inside a sidebar row: padding at the sides, the gap after the icon, the icon.
+    out property <length> side-inset: 8px;
+    out property <length> side-gap: 8px;
+    out property <length> icon-size: 16px;
+    /// How far the lock in the file's row sits above the middle of the row (the mockup puts it in
+    /// a box that is a little taller than the icon).
+    out property <length> side-lock-lift: 0.7px;
+    /// How far a Slint text sits lower than the same text in a browser, in the places where it was
+    /// measured: 12 px texts in a box of their line, the titles and sub-titles of the list.
+    out property <length> lift-small: 0.5px;
+    out property <length> list-title-lift: 0px;
+    out property <length> list-sub-lift: 0.5px;
+    /// The icon in a button (the mockup's `button` sets 13 px text, and an icon is 1em).
+    out property <length> button-icon: 13px;
+    /// The space between a button's edge and its content: 10 px of padding and the 1 px frame.
+    out property <length> button-pad: 11px;
+    /// The search row (`.sr`: 10 px 10 px 6 px), its field and button, and the line under the
+    /// count (`.cnt`: 20 px tall, 8 px below it).
+    out property <length> list-pad: 10px;
+    out property <length> search-height: 30px;
+    out property <length> search-gap: 8px;
+    out property <length> search-pad-bottom: 6px;
+    out property <length> count-height: 20px;
+    out property <length> count-gap: 8px;
+    /// An entry row: 28 px tile, 10 px gaps and padding, 8 px above and below.
+    out property <length> row-inset: 10px;
+    out property <length> row-gap: 10px;
+    out property <length> tile: 28px;
+    /// The entry pane's padding (14 px above and below, 16 px at the sides), the header (a 36 px
+    /// tile, 10 px of gap, 6 px below it) and the actions at the right (icons of 16 px, 10 px
+    /// apart).
+    out property <length> pane-pad-x: 16px;
+    out property <length> pane-pad-y: 14px;
+    out property <length> pane-tile: 36px;
+    out property <length> pane-gap: 10px;
+    out property <length> pane-header-space: 6px;
+    out property <length> action-gap: 10px;
+    /// A field (`.f`): 9 px above and below its two lines, a 1 px rule under it, 8 px between the
+    /// text and the icons.
+    out property <length> field-pad: 9px;
+    out property <length> field-gap: 8px;
+    /// A tag (`.tag`: 12 px text at 1.4, 2 px and 8 px of padding), the row of tags (10 px above
+    /// and below, 6 px between) and the gap above the last line.
+    out property <length> tag-height: 20.8px;
+    out property <length> tag-pad: 8px;
+    out property <length> tag-gap: 6px;
+    out property <length> tags-pad: 10px;
+    out property <length> pane-footer-space: 10px;
 
     out property <string> mono: Platform.os == OperatingSystemType.macos ? "Menlo" : "Consolas";
 
