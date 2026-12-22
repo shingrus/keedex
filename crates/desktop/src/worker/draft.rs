@@ -95,14 +95,25 @@ pub struct Draft {
     /// Files of the entry the form was for that were not copied to the draft (unreadable, or
     /// dropped to make the draft acceptable). They are still in that entry.
     pub entry_files_left: usize,
-    /// Typed custom fields whose values are in the draft as text and not as fields of their own:
-    /// in the notes ("name: value"), or in protected fields with names made here.
+    /// Typed custom fields whose values are in the draft as text in the notes ("name: value").
     pub fields_in_notes: usize,
+    /// Typed protected custom fields that are in the draft as protected fields under names made
+    /// here ("Field 1", …).
+    pub fields_renamed: usize,
     /// Typed custom fields that are not in the draft at all (the last rung: title, user name,
     /// password, address, notes and tags).
     pub fields_dropped: usize,
-    /// A one-time code that was typed and is not valid is not in the draft either.
-    pub code_dropped: bool,
+    /// A one-time code that was typed is not in the draft, and why.
+    pub code_dropped: Option<CodeDropped>,
+}
+
+/// Why a typed one-time code is not in a draft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeDropped {
+    /// It is not a valid code.
+    NotValid,
+    /// It is valid, and the vault took no draft that holds it.
+    NotKept,
 }
 
 /// The name of the field that keeps a one-time code that is not valid, as it was typed.
@@ -153,6 +164,8 @@ fn usable_attachment_name(name: &str) -> String {
 #[cfg(test)]
 thread_local! {
     pub(super) static REFUSE_NEXT: Cell<usize> = const { Cell::new(0) };
+    /// How many drafts are let through (made as they are) before the refusals begin.
+    pub(super) static REFUSE_AFTER: Cell<usize> = const { Cell::new(0) };
     /// The files of the entry cannot be read (nothing else makes that happen).
     pub(super) static UNREADABLE_KEPT: Cell<bool> = const { Cell::new(false) };
 }
@@ -178,6 +191,22 @@ static REFUSE_NEXT_SELFTEST: std::sync::atomic::AtomicUsize =
 #[cfg(feature = "selftest")]
 pub fn refuse_next_drafts_for_selftest(count: usize) {
     REFUSE_NEXT_SELFTEST.store(count, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// "Save a copy…" is refused by the vault's own copy (the window self-test: the copy that a
+/// close by hand waited for does not work, while the lock's own copy might).
+#[cfg(feature = "selftest")]
+static COPIES_REFUSED_SELFTEST: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "selftest")]
+pub fn refuse_save_copy_for_selftest(refuse: bool) {
+    COPIES_REFUSED_SELFTEST.store(refuse, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(feature = "selftest")]
+pub(super) fn copies_refused_for_selftest() -> bool {
+    COPIES_REFUSED_SELFTEST.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// How many of the drafts that the self-test made the vault refuse are still to come.
@@ -240,7 +269,13 @@ impl Open {
     /// [`vault::Vault::add_entry`] for a draft.
     fn add_draft(&mut self, group: GroupId, new: NewEntry) -> Result<EntryId, Error> {
         #[cfg(test)]
-        if REFUSE_NEXT.with(|n| {
+        if REFUSE_AFTER.with(|n| {
+            let left = n.get();
+            n.set(left.saturating_sub(1));
+            left > 0
+        }) {
+            return self.vault.add_entry(group, new);
+        } else if REFUSE_NEXT.with(|n| {
             let left = n.get();
             n.set(left.saturating_sub(1));
             left > 0
@@ -532,6 +567,8 @@ impl Open {
             added_files: true,
             fields: Fields::Own,
         };
+        // The typed code was found not to be a code.
+        let mut code_invalid = false;
         let entry = loop {
             let error = match self.add_draft(group, build(plan)) {
                 Ok(id) => break id,
@@ -542,6 +579,7 @@ impl Open {
                 // its own when it was typed, and dropped when it was the entry's. Nothing else.
                 plan.totp = false;
                 plan.code_field = typed_code.is_some();
+                code_invalid = typed_code.is_some();
                 note(DraftSpot::Code, true);
             } else if is_attachment_error(&error) && plan.kept_files && !kept_files.is_empty() {
                 // The entry's own files stay in the entry.
@@ -594,15 +632,34 @@ impl Open {
         let carried = |field: &&PreparedField| {
             field.typed.is_some() || (plan.originals && field.original.is_some())
         };
-        let fields_in_notes = match plan.fields {
-            Fields::AsText => fields.iter().filter(carried).count(),
-            Fields::Own | Fields::None => 0,
+        let (fields_in_notes, fields_renamed) = match plan.fields {
+            Fields::AsText => (
+                fields
+                    .iter()
+                    .filter(carried)
+                    .filter(|f| !f.protected)
+                    .count(),
+                fields
+                    .iter()
+                    .filter(carried)
+                    .filter(|f| f.protected)
+                    .count(),
+            ),
+            Fields::Own | Fields::None => (0, 0),
         };
         let fields_dropped = match plan.fields {
             Fields::None => fields.iter().filter(|f| f.typed.is_some()).count(),
             Fields::Own | Fields::AsText => 0,
         };
-        let code_dropped = typed_code.is_some() && !plan.totp && !plan.code_field;
+        let code_dropped = if typed_code.is_some() && !plan.totp && !plan.code_field {
+            Some(if code_invalid {
+                CodeDropped::NotValid
+            } else {
+                CodeDropped::NotKept
+            })
+        } else {
+            None
+        };
         let reason = match rejection.stale {
             Some(Stale::Changed { .. }) => DraftReason::Changed,
             Some(Stale::Binned) => DraftReason::Binned,
@@ -621,6 +678,7 @@ impl Open {
             skipped_attachments: skipped,
             entry_files_left: files_left,
             fields_in_notes,
+            fields_renamed,
             fields_dropped,
             code_dropped,
         })

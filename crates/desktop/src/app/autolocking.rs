@@ -58,10 +58,10 @@
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
 
 use super::*;
-use crate::autolock::{self, Decision, Reason, Step};
+use crate::autolock::{self, Decision, FormStatus, Reason, Step};
 use crate::settings::Settings;
 use crate::system_events;
-use crate::worker::{AutoForm, MergeNotice};
+use crate::worker::{Intent, LockForm, MergeNotice};
 
 /// Now, as the idle clock counts it: time since an arbitrary point, on a clock that keeps running
 /// while the computer sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux), so that a
@@ -121,16 +121,38 @@ impl App {
             return false;
         }
         if signal.asked_total() == before && !signal.pending() {
-            self.worker.send(Command::AutoLock { form: None });
-            self.observe(Observed::LockQueued {
-                why: QueuedWhy::Backstop,
-            });
+            self.send_backstop();
         }
         signal.asked_total() != before || signal.pending()
     }
 
+    /// The lock that the rule of a sleep sends when the plan sent none. It is known to the window
+    /// (and answered like any other) if a database is open or being opened; with nothing open
+    /// its answers change nothing.
+    fn send_backstop(&self) {
+        let open = matches!(*self.phase.borrow(), Phase::Open | Phase::Opening { .. });
+        let origin = if open {
+            let origin = self.ask_close(Intent::Lock, Some(Reason::Sleep));
+            self.close_sent();
+            origin
+        } else {
+            self.closes.borrow_mut().ask_unanswered(Reason::Sleep)
+        };
+        self.worker.send(Command::AutoLock {
+            origin,
+            form: LockForm::None,
+        });
+        self.observe(Observed::LockQueued {
+            why: QueuedWhy::Backstop,
+        });
+    }
+
     /// The window's part of a system notice: the plan for what is on the screen.
-    fn apply_notice(&self, reason: Reason) {
+    pub(super) fn apply_notice(&self, reason: Reason) {
+        #[cfg(feature = "selftest")]
+        if self.panic_in_notice.replace(false) {
+            panic!("self-test: the window's part of a system notice panics");
+        }
         let Some(ui) = self.ui.upgrade() else { return };
         match *self.phase.borrow() {
             Phase::Open => {}
@@ -141,8 +163,12 @@ impl App {
             Phase::Opening { .. } => {
                 if reason == Reason::Sleep {
                     self.opening_system.set(Some(reason));
-                    if !self.opening_lock_sent.replace(true) {
-                        self.worker.send(Command::AutoLock { form: None });
+                    if self.auto_closing().is_none() {
+                        let origin = self.ask_close(Intent::Lock, Some(reason));
+                        self.worker.send(Command::AutoLock {
+                            origin,
+                            form: LockForm::None,
+                        });
                         self.observe(Observed::LockQueued {
                             why: QueuedWhy::Opening,
                         });
@@ -165,9 +191,8 @@ impl App {
     /// over: the window waits for the lock as for any other.
     pub(super) fn auto_lock_sent_already(&self, ui: &MainWindow, reason: Reason) {
         let _ = self.auto.borrow_mut().system_event(clock(), reason);
-        self.auto_closing.set(Some(reason));
         self.auto_empty_entry_view(ui);
-        self.mark_auto_closing();
+        self.close_sent();
     }
 
     /// The system's notice that the computer is going to sleep or the screen was locked, on the
@@ -209,29 +234,31 @@ impl App {
             && self.panel.try_borrow_mut().is_ok()
             && self.browsing.try_borrow_mut().is_ok()
             && self.path.try_borrow_mut().is_ok()
-            && self.auto_kept.try_borrow_mut().is_ok()
+            && self.closes.try_borrow_mut().is_ok()
             && self.pending_draft.try_borrow_mut().is_ok()
             && self.observer.try_borrow_mut().is_ok()
     }
 
-    /// A system notice that does not touch the window's state (it is in use, or it panicked): a
-    /// sleep is answered by a lock that goes to the worker (unless one was sent since `since`, or
-    /// is on its way), and is waited for; the window is told in its own time, from the event
-    /// loop, where it applies the notice as usual (which finds the vault gone).
-    pub(super) fn notice_without_window(&self, reason: Reason, since: Option<u64>) {
+    /// A system notice that does not touch the window's state (it is in use, or its part
+    /// panicked: `panicked`): a sleep is answered by a lock that goes to the worker (unless one
+    /// was sent since `since`, or is on its way), and is waited for; the window is told in its
+    /// own time, from the event loop, where it applies the notice as usual (which finds the
+    /// vault gone).
+    ///
+    /// A form with changes goes with the lock if it can be read: if the editing state is in use
+    /// it cannot, and the lock goes on all the same (a sleep is never answered with the vault
+    /// open); the unlock screen then says that what was typed could not be kept.
+    pub(super) fn notice_without_window(&self, reason: Reason, since: Option<u64>, panicked: bool) {
         let signal = self.worker.lock_signal();
         if reason == Reason::Sleep {
             let sent = since.is_some_and(|since| signal.asked_total() != since);
             if !sent && !signal.pending() {
-                // The unlock screen names the sleep (a cell: nothing borrowed is needed).
-                if self.auto_closing.get().is_none() {
-                    self.auto_closing.set(Some(Reason::Sleep));
-                }
-                self.worker.send(Command::AutoLock { form: None });
+                self.send_lock_without_window();
             }
             signal.wait_idle(SLEEP_WAIT);
             // (Only when nothing holds the observer: this is the path of a window in use.)
             if self.observer.try_borrow_mut().is_ok() {
+                self.observe(Observed::NoticeWithoutWindow { panicked });
                 self.observe(Observed::SleepNoticeAnswered {
                     waited: true,
                     outcome: if signal.pending() {
@@ -244,9 +271,62 @@ impl App {
         }
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(app) = current() {
-                app.system_event(reason);
+                app.apply_notice(reason);
             }
         });
+    }
+
+    /// The lock of [`Self::notice_without_window`]: made known to the window if a database is open
+    /// or being opened (so that its answers are the window's to apply), not otherwise.
+    fn send_lock_without_window(&self) {
+        let phase = self.phase.try_borrow().ok().map(|phase| match &*phase {
+            Phase::Closed => 0,
+            Phase::Opening { .. } => 1,
+            Phase::Open => 2,
+        });
+        let (origin, form) = match phase {
+            Some(0) => (
+                self.closes.borrow_mut().ask_unanswered(Reason::Sleep),
+                LockForm::None,
+            ),
+            Some(1) => {
+                // The database must not be shown open before the lock that is queued behind its
+                // unlock has answered.
+                self.opening_system.set(Some(Reason::Sleep));
+                (
+                    self.ask_close(Intent::Lock, Some(Reason::Sleep)),
+                    LockForm::None,
+                )
+            }
+            _ => (
+                self.ask_close(Intent::Lock, Some(Reason::Sleep)),
+                self.form_without_window(),
+            ),
+        };
+        self.worker.send(Command::AutoLock { origin, form });
+    }
+
+    /// The form with changes that goes with a lock sent without the window's state: taken if
+    /// the state can be read, `Unreadable` if there is a form and it cannot.
+    fn form_without_window(&self) -> LockForm {
+        let Some(ui) = self.ui.upgrade() else {
+            return LockForm::None;
+        };
+        if !ui.get_editing() {
+            return LockForm::None;
+        }
+        if self.editing.try_borrow().is_err() {
+            return LockForm::Unreadable { after_save: None };
+        }
+        let saving = self.saving_request();
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            (self.auto_situation(&ui).form, self.auto_form(&ui))
+        }));
+        match read {
+            Ok((FormStatus::Changed | FormStatus::Saving, Some(form))) => LockForm::Form(form),
+            Ok((FormStatus::None | FormStatus::Unchanged, _)) => LockForm::None,
+            _ => LockForm::Unreadable { after_save: saving },
+        }
     }
 
     /// A tick of the timer that runs while a database is open.
@@ -290,7 +370,7 @@ impl App {
         };
         let situation = self.auto_situation(ui);
         let plan = if sleep {
-            autolock::plan_for_sleep(situation, self.auto_closing.get().is_some())
+            autolock::plan_for_sleep(situation, self.auto_closing().is_some())
         } else {
             autolock::plan(situation)
         };
@@ -303,21 +383,18 @@ impl App {
             Step::Wait => {}
             Step::Lock => {
                 self.clear_for_auto_lock(ui, &plan, false);
-                self.auto_start_lock(ui, reason, None);
+                self.auto_start_lock(ui, reason, LockForm::None);
             }
             Step::CloseFormThenLock => {
                 self.clear_for_auto_lock(ui, &plan, true);
-                self.auto_start_lock(ui, reason, None);
+                self.auto_start_lock(ui, reason, LockForm::None);
             }
             Step::LockWithForm => {
                 self.clear_for_auto_lock(ui, &plan, false);
                 // The form goes along with the lock: the worker applies it or keeps it as a draft
-                // (see `worker::draft`). Nothing typed is lost, and the lock always happens.
-                let form = self.auto_form(ui);
-                if form.is_none() {
-                    // Nothing could be made of the form: it is not kept, and the lock goes on.
-                    self.auto_form_lost.set(true);
-                }
+                // (see `worker::draft`). Nothing typed is lost, and the lock always happens. If
+                // nothing could be made of the form, the lock goes on and says so.
+                let form = self.lock_form(ui);
                 self.mask_form_secrets(ui);
                 self.auto_start_lock(ui, reason, form);
             }
@@ -325,10 +402,7 @@ impl App {
                 self.clear_for_auto_lock(ui, &plan, false);
                 // The form's Save is queued before this lock. The form goes along, to be kept
                 // as a draft if that Save is refused; if it worked it is not applied again.
-                let form = self.auto_form(ui);
-                if form.is_none() {
-                    self.auto_form_lost.set(true);
-                }
+                let form = self.lock_form(ui);
                 self.mask_form_secrets(ui);
                 self.observe(Observed::LockQueued {
                     why: QueuedWhy::AfterSave,
@@ -336,29 +410,36 @@ impl App {
                 self.auto_start_lock(ui, reason, form);
             }
             Step::LockBehind => {
-                if !self.sleep_lock_queued.replace(true) {
-                    // The lock goes behind the one by hand; the window knows that the answer
-                    // of that one may not be the end (see `CloseBlocked`).
-                    self.lock_behind.set(Some(reason));
-                    match self.editing.borrow().closing {
-                        Some(Intent::Quit) => self.quit_after_auto.set(true),
-                        Some(Intent::Lock) => self.lock_after_auto.set(true),
-                        None => {}
-                    }
-                    self.worker.send(Command::AutoLock { form: None });
-                    self.observe(Observed::LockQueued {
-                        why: QueuedWhy::BehindClose,
-                    });
-                }
+                // A lock or quit by hand is on its way: the lock goes behind it. Which answer
+                // is whose is told by the origin in each.
+                let origin = self.ask_close(Intent::Lock, Some(reason));
+                self.worker.send(Command::AutoLock {
+                    origin,
+                    form: LockForm::None,
+                });
+                self.observe(Observed::LockQueued {
+                    why: QueuedWhy::BehindClose,
+                });
             }
         }
     }
 
-    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason, form: Option<Box<AutoForm>>) {
-        self.auto_closing.set(Some(reason));
+    /// The form with changes, for the lock to take along: the form, or, if it cannot be made of
+    /// the window, a note that it could not, with the number of the form's own Save if one is on
+    /// its way (the worker tells whether that Save took the form: then nothing is lost).
+    fn lock_form(&self, ui: &MainWindow) -> LockForm {
+        match self.auto_form(ui) {
+            Some(form) => LockForm::Form(form),
+            None => LockForm::Unreadable {
+                after_save: self.saving_request(),
+            },
+        }
+    }
+
+    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason, form: LockForm) {
         // No entry stays on view while the worker saves (which may take a while, or hang).
         self.auto_empty_entry_view(ui);
-        self.begin_auto_close(form);
+        self.begin_auto_close(reason, form);
     }
 
     /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
@@ -390,8 +471,6 @@ impl App {
     /// The idle clock starts, with a tick that suits the idle time.
     pub(super) fn auto_opened(&self) {
         self.auto_masked.set(false);
-        self.sleep_lock_queued.set(false);
-        self.lock_behind.set(None);
         system_events::begin_open_activity();
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
@@ -401,15 +480,8 @@ impl App {
     pub(super) fn auto_closed(&self) {
         self.auto.borrow_mut().closed();
         system_events::end_open_activity();
-        self.auto_closing.set(None);
         self.auto_masked.set(false);
-        self.sleep_lock_queued.set(false);
-        self.lock_behind.set(None);
-        self.quit_after_auto.set(false);
-        self.auto_draft.set(false);
-        self.auto_form_lost.set(false);
-        self.lock_after_auto.set(false);
-        *self.auto_kept.borrow_mut() = None;
+        self.closes.borrow_mut().end_session();
         self.auto_timer.stop();
     }
 

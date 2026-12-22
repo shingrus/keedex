@@ -25,6 +25,7 @@ use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
 mod autolocking;
+mod closes;
 mod editing;
 mod preferences;
 
@@ -152,6 +153,11 @@ pub enum Observed {
         waited: bool,
         outcome: Option<crate::worker::LockOutcome>,
     },
+    /// The notice was not handled by the window (its state was in use, or the window's part of
+    /// it panicked): the lock went to the worker straight. `panicked`: it was the second.
+    NoticeWithoutWindow {
+        panicked: bool,
+    },
     /// A lock was sent to the worker at once for a sleep, behind what was queued before.
     LockQueued {
         why: QueuedWhy,
@@ -200,8 +206,8 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         // A save and the closing of the vault matter on any screen where a vault is open.
         Event::Save(_)
         | Event::AutoLockCopy { .. }
-        | Event::AutoLockForm(_)
-        | Event::AutoLockFormLost
+        | Event::AutoLockForm(..)
+        | Event::AutoLockFormLost(_)
         | Event::Closed(_)
         | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
@@ -216,7 +222,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
-        | Event::CopySaved(_)
+        | Event::CopySaved { .. }
         | Event::EditFailed(_)
         | Event::ActionDone
         | Event::FormFailed { .. }
@@ -247,7 +253,7 @@ pub fn system_notice(reason: crate::autolock::Reason) {
         .map(|app| app.worker.lock_signal().asked_total());
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &app {
         Some(app) if app.state_is_free() => app.system_notice(reason),
-        Some(app) => app.notice_without_window(reason, None),
+        Some(app) => app.notice_without_window(reason, None, false),
         None => {
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(app) = current() {
@@ -262,7 +268,7 @@ pub fn system_notice(reason: crate::autolock::Reason) {
         // Something in the window's part of it panicked (the lock may have been sent already:
         // the signal says so).
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            app.notice_without_window(reason, since)
+            app.notice_without_window(reason, since, true)
         }));
     }
 }
@@ -361,37 +367,21 @@ pub struct App {
     /// When the database locks by itself, and the timer that asks (see `autolocking`).
     auto: RefCell<AutoLock>,
     auto_timer: Timer,
-    /// The reason of an automatic lock that has been asked of the worker and not answered yet.
-    auto_closing: Cell<Option<Reason>>,
-    /// The lock that is on its way made a draft of a form: the unlock screen says so.
-    auto_draft: Cell<bool>,
-    /// The same, when not even a draft could be kept: the unlock screen says so, in a fixed line.
-    auto_form_lost: Cell<bool>,
-    /// A lock by hand that was asked for while an automatic lock was on its way.
-    lock_after_auto: Cell<bool>,
+    /// The closes that were asked of the worker and are not answered yet, and what their
+    /// answers said (see `closes`).
+    closes: RefCell<closes::Closes>,
     /// The draft that the last automatic lock made, for the person to be told after an unlock.
     /// An entry id and a reason: nothing of the vault.
     pending_draft: RefCell<Vec<PendingDraft>>,
-    /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
-    /// the entry whose form was dropped, and what a merge decided.
-    auto_kept: RefCell<Option<AutoKept>>,
-    /// A quit that was asked for while an automatic lock was on its way: done when it is over.
-    quit_after_auto: Cell<bool>,
     /// The secrets were taken off the screen while a save is waited for (once).
     auto_masked: Cell<bool>,
     #[cfg(feature = "selftest")]
     keep_window_on_quit: Cell<bool>,
+    /// The window's part of the next system notice panics (the self-test of `catch_unwind`).
+    #[cfg(feature = "selftest")]
+    panic_in_notice: Cell<bool>,
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
-    /// The lock for a sleep that came while the unlock ran was sent to the worker already (it
-    /// runs after the unlock): the database is "locking" as soon as it is open.
-    opening_lock_sent: Cell<bool>,
-    /// A lock for a sleep was queued behind a lock or quit by hand (once).
-    sleep_lock_queued: Cell<bool>,
-    /// The reason of that lock, while the lock or quit by hand that it is behind has not been
-    /// answered: if that one ends blocked, the question is not asked (the lock behind it makes
-    /// it moot), and the window goes on as for an automatic lock.
-    lock_behind: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
     /// writes the file, and whether a choice was made before the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
@@ -475,20 +465,14 @@ impl App {
             file_timer: Timer::default(),
             auto: RefCell::new(AutoLock::new(Settings::default().idle)),
             auto_timer: Timer::default(),
-            auto_closing: Cell::new(None),
-            auto_draft: Cell::new(false),
-            auto_form_lost: Cell::new(false),
-            lock_after_auto: Cell::new(false),
             pending_draft: RefCell::new(Vec::new()),
-            auto_kept: RefCell::new(None),
-            quit_after_auto: Cell::new(false),
+            closes: RefCell::default(),
             auto_masked: Cell::new(false),
             #[cfg(feature = "selftest")]
             keep_window_on_quit: Cell::new(false),
+            #[cfg(feature = "selftest")]
+            panic_in_notice: Cell::new(false),
             opening_system: Cell::new(None),
-            opening_lock_sent: Cell::new(false),
-            sleep_lock_queued: Cell::new(false),
-            lock_behind: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             settings_touched: Cell::new(false),
@@ -1110,7 +1094,7 @@ impl App {
     fn cancel_opening(&self) {
         let phase = std::mem::replace(&mut *self.phase.borrow_mut(), Phase::Closed);
         self.opening_system.set(None);
-        self.opening_lock_sent.set(false);
+        self.closes.borrow_mut().end_session();
         if let Phase::Opening { cancel, .. } = phase {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -1548,7 +1532,7 @@ impl App {
                 }
                 *self.phase.borrow_mut() = Phase::Closed;
                 self.opening_system.set(None);
-                self.opening_lock_sent.set(false);
+                self.closes.borrow_mut().end_session();
                 ui.set_busy(false);
                 if failure.wrong_credentials {
                     ui.set_error("Wrong password or key file. Try again.".into());
@@ -1674,7 +1658,7 @@ impl App {
         });
         // A sleep or a screen lock that came while this was being unlocked: lock at once.
         if let Some(reason) = self.opening_system.take() {
-            if self.opening_lock_sent.take() {
+            if self.closes.borrow().auto_reason().is_some() {
                 // The worker was asked to lock when the sleep came, and does it right after the
                 // unlock: the window only follows.
                 self.auto_lock_sent_already(ui, reason);
@@ -2382,7 +2366,10 @@ mod tests {
                 Event::CopyFailed("Cannot copy".into()),
                 Event::FileState(FileState::Changed),
                 Event::Notice("Cannot merge".into()),
-                Event::CopySaved(Err("no".into())),
+                Event::CopySaved {
+                    then: None,
+                    result: Err("no".into()),
+                },
                 Event::DiskKeyChanged,
                 Event::FormChecked {
                     serial: 1,

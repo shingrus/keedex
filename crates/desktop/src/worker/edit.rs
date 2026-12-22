@@ -289,6 +289,51 @@ pub enum Intent {
     Quit,
 }
 
+/// Who asked for a close of the vault, and which one: the window makes it, the worker carries it
+/// back in every answer to that close. The window keeps what it has asked and not seen answered
+/// by `serial`, and acts on an answer by what is in it, never by a guess from what else is going
+/// on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Origin {
+    /// Unique among the closes of the app.
+    pub serial: u64,
+    /// A lock or a quit (an automatic close is a lock).
+    pub intent: Intent,
+    /// `Some(reason)`: the automatic lock, nobody asked for it; `None`: the person did.
+    pub auto: Option<crate::autolock::Reason>,
+}
+
+impl Origin {
+    pub fn manual(serial: u64, intent: Intent) -> Self {
+        Self {
+            serial,
+            intent,
+            auto: None,
+        }
+    }
+
+    pub fn automatic(serial: u64, reason: crate::autolock::Reason) -> Self {
+        Self {
+            serial,
+            intent: Intent::Lock,
+            auto: Some(reason),
+        }
+    }
+}
+
+/// The form that goes along with an automatic lock.
+#[derive(Debug)]
+pub enum LockForm {
+    /// No form with changes.
+    None,
+    /// The form, to be applied like a Save or kept as a draft (see `draft`).
+    Form(Box<AutoForm>),
+    /// A form with changes is in the window and could not be read from it. If the form's own
+    /// Save (request `after_save`) took it, nothing is lost; otherwise the lock goes on and
+    /// the answer says that what was typed could not be kept ([`Event::AutoLockFormLost`]).
+    Unreadable { after_save: Option<u64> },
+}
+
 /// How many times in all a save is tried when the file keeps changing under it. A file that is
 /// changed again during the save is merged again by the next try; a program that rewrites it all
 /// the time is not waited for for ever.
@@ -541,25 +586,42 @@ impl Session {
     /// is unsaved is kept in a file of its own, named and placed as the copy of the way out (see the
     /// `recovery` module), and the vault stays as it is, open and unsaved. With `then`, the vault is
     /// closed afterwards without a save: that is "save a copy and quit".
-    pub(super) fn save_copy(&mut self, then: Option<Intent>, emit: &mut dyn FnMut(Event)) {
+    pub(super) fn save_copy(&mut self, then: Option<Origin>, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
-            emit(Event::CopySaved(Err("The database is not open.".into())));
+            emit(Event::CopySaved {
+                then,
+                result: Err("The database is not open.".into()),
+            });
             return;
         };
+        #[cfg(feature = "selftest")]
+        if super::draft::copies_refused_for_selftest() {
+            emit(Event::CopySaved {
+                then,
+                result: Err("The copy was refused (self-test).".into()),
+            });
+            return;
+        }
         match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
             Ok(copy) => {
-                emit(Event::CopySaved(Ok(copy)));
-                if let Some(intent) = then {
-                    self.finish_close(intent, emit);
+                emit(Event::CopySaved {
+                    then,
+                    result: Ok(copy),
+                });
+                if let Some(origin) = then {
+                    self.finish_close(origin, emit);
                 }
             }
-            Err(why) => emit(Event::CopySaved(Err(why))),
+            Err(why) => emit(Event::CopySaved {
+                then,
+                result: Err(why),
+            }),
         }
     }
 
     /// Lock or quit: save first if there is anything unsaved. If that fails, the vault stays open
     /// and the shell is told, to ask the user.
-    pub(super) fn close(&mut self, intent: Intent, emit: &mut dyn FnMut(Event)) {
+    pub(super) fn close(&mut self, origin: Origin, emit: &mut dyn FnMut(Event)) {
         if let Some(open) = self.open.as_mut()
             && open.vault.is_dirty()
             && !open.save(emit)
@@ -569,24 +631,46 @@ impl Session {
                 message: "The database could not be saved.".into(),
                 owed_only: false,
             });
-            emit(Event::CloseBlocked { intent, failure });
+            emit(Event::CloseBlocked { origin, failure });
             return;
         }
-        self.finish_close(intent, emit);
+        self.finish_close(origin, emit);
     }
 
     /// The vault is dropped: the screen can follow at once; our text leaves the clipboard after.
-    fn finish_close(&mut self, intent: Intent, emit: &mut dyn FnMut(Event)) {
+    fn finish_close(&mut self, origin: Origin, emit: &mut dyn FnMut(Event)) {
         self.open = None;
         emit(Event::Locked);
-        emit(Event::Closed(intent));
+        emit(Event::Closed(origin));
         self.clear_clipboard_now(emit);
     }
 
     /// The automatic lock (see `Command::AutoLock`).
-    pub(super) fn auto_lock(&mut self, form: Option<Box<AutoForm>>, emit: &mut dyn FnMut(Event)) {
+    pub(super) fn auto_lock(
+        &mut self,
+        origin: Origin,
+        form: LockForm,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let folder = self.recovery_folder.clone();
-        self.auto_lock_with(folder.as_deref(), form, emit);
+        self.auto_lock_origin(folder.as_deref(), origin, form, emit);
+    }
+
+    /// [`Session::auto_lock_origin`] as the tests ask for it: an automatic lock of a sleep.
+    #[cfg(test)]
+    pub(super) fn auto_lock_with(
+        &mut self,
+        fallback: Option<&std::path::Path>,
+        form: Option<Box<AutoForm>>,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let form = form.map_or(LockForm::None, LockForm::Form);
+        self.auto_lock_origin(
+            fallback,
+            Origin::automatic(0, crate::autolock::Reason::Sleep),
+            form,
+            emit,
+        );
     }
 
     /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file. Whatever
@@ -604,15 +688,16 @@ impl Session {
     /// even that works does the vault stay open. A form is never the reason for that: if not even
     /// the last draft is taken, the lock goes on and the shell is told
     /// ([`Event::AutoLockFormLost`]).
-    pub(super) fn auto_lock_with(
+    pub(super) fn auto_lock_origin(
         &mut self,
         fallback: Option<&std::path::Path>,
-        form: Option<Box<AutoForm>>,
+        origin: Origin,
+        form: LockForm,
         emit: &mut dyn FnMut(Event),
     ) {
         let had_vault = self.open.is_some();
         let mut finish = super::LockFinish::new(self.lock_signal.clone());
-        self.auto_lock_steps(fallback, form, emit);
+        self.auto_lock_steps(fallback, origin, form, emit);
         finish.outcome = if !had_vault {
             super::LockOutcome::NoVault
         } else if self.open.is_none() {
@@ -625,19 +710,33 @@ impl Session {
     fn auto_lock_steps(
         &mut self,
         fallback: Option<&std::path::Path>,
-        form: Option<Box<AutoForm>>,
+        origin: Origin,
+        form: LockForm,
         emit: &mut dyn FnMut(Event),
     ) {
-        // The form was saved by its own Save, which came before this lock: nothing more to do.
-        let saved_before = form.as_ref().is_some_and(|form| {
-            form.after_save.is_some_and(|request| {
+        // The form's own Save came before this lock: did it take the form?
+        let saved = |request: Option<u64>| {
+            request.is_some_and(|request| {
                 self.open
                     .as_ref()
                     .is_some_and(|open| open.last_save == Some((request, true)))
             })
-        });
+        };
+        let form = match form {
+            LockForm::None => None,
+            LockForm::Form(form) => Some(form),
+            // What was typed could not be read from the window: lost, unless its own Save took it.
+            LockForm::Unreadable { after_save } => {
+                if self.open.is_some() && !saved(after_save) {
+                    emit(Event::AutoLockFormLost(origin));
+                }
+                None
+            }
+        };
+        // The form was saved by its own Save, which came before this lock: nothing more to do.
+        let saved_before = form.as_ref().is_some_and(|form| saved(form.after_save));
         if saved_before {
-            emit(Event::AutoLockForm(None));
+            emit(Event::AutoLockForm(origin, None));
         } else if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
             if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
                 && stamp_of(&path) != open.stamp
@@ -648,13 +747,13 @@ impl Session {
                 Ok(_) => {
                     open.wants_save = true;
                     open.own_edits = true;
-                    emit(Event::AutoLockForm(None));
+                    emit(Event::AutoLockForm(origin, None));
                 }
                 Err(rejection) => match open.make_draft(&form, &rejection) {
-                    Ok(draft) => emit(Event::AutoLockForm(Some(draft))),
+                    Ok(draft) => emit(Event::AutoLockForm(origin, Some(draft))),
                     // Not even the last draft: nothing was changed, and the lock goes on all the
                     // same.
-                    Err(_) => emit(Event::AutoLockFormLost),
+                    Err(_) => emit(Event::AutoLockFormLost(origin)),
                 },
             }
         }
@@ -677,6 +776,7 @@ impl Session {
                     let beside =
                         database.as_deref().and_then(std::path::Path::parent) == copy.parent();
                     emit(Event::AutoLockCopy {
+                        origin,
                         name,
                         beside,
                         owed_only: failure.owed_only,
@@ -684,17 +784,14 @@ impl Session {
                 }
                 Err(_) => {
                     // Not even a copy: the vault stays open and the person is told.
-                    emit(Event::CloseBlocked {
-                        intent: Intent::Lock,
-                        failure,
-                    });
+                    emit(Event::CloseBlocked { origin, failure });
                     return;
                 }
             }
         }
         self.open = None;
         emit(Event::Locked);
-        emit(Event::Closed(Intent::Lock));
+        emit(Event::Closed(origin));
         self.clear_clipboard_now(emit);
     }
 

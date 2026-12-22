@@ -34,13 +34,15 @@ mod draft;
 mod edit;
 mod merge;
 mod recovery;
-pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
+pub use draft::{AutoForm, CodeDropped, Draft, DraftReason, DraftSpot};
 #[cfg(feature = "selftest")]
-pub use draft::{refusals_left_for_selftest, refuse_next_drafts_for_selftest};
+pub use draft::{
+    refusals_left_for_selftest, refuse_next_drafts_for_selftest, refuse_save_copy_for_selftest,
+};
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
-    Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit,
-    capitalised,
+    Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField,
+    TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -176,7 +178,7 @@ pub enum Command {
     },
     /// Lock or quit: save what is unsaved first. Answered by [`Event::Closed`], or by
     /// [`Event::CloseBlocked`] when the save did not work and the vault stays open.
-    Close(Intent),
+    Close(Origin),
     /// The automatic lock: as `Close(Lock)`, except that nobody can be asked. A file that another
     /// program changed is merged and saved, like at any save. If what is unsaved cannot be saved
     /// (a folder that cannot be written, a master key that was changed elsewhere), a copy of it is
@@ -186,7 +188,8 @@ pub enum Command {
     /// like a Save, or, when that cannot be done, kept as a draft entry (see `draft`); the answer
     /// is [`Event::AutoLockForm`].
     AutoLock {
-        form: Option<Box<AutoForm>>,
+        origin: Origin,
+        form: LockForm,
     },
     /// Is the draft that an automatic lock made in the open vault? Answered by
     /// [`Event::DraftFound`].
@@ -229,7 +232,7 @@ pub enum Command {
     /// cannot be made because the master key was changed elsewhere), and with `then` close the
     /// vault afterwards without a save. Answered by [`Event::CopySaved`].
     SaveCopy {
-        then: Option<Intent>,
+        then: Option<Origin>,
     },
     /// Stop the thread (after clearing the clipboard if it is ours).
     Shutdown,
@@ -312,7 +315,12 @@ pub enum Event {
     /// knows it ([`Event::FileState`] `Same`).
     DiskKeyChanged,
     /// The answer to [`Command::SaveCopy`].
-    CopySaved(Result<Recovered, String>),
+    CopySaved {
+        /// The close that waited for the copy (the copy is made first, then the vault dropped),
+        /// if there was one.
+        then: Option<Origin>,
+        result: Result<Recovered, String>,
+    },
     /// Something the user asked for did not work (not a save: see [`Event::Save`]).
     EditFailed(String),
     /// An entry action found nothing to do (the answer to a [`Command::Action`] that changed
@@ -332,7 +340,7 @@ pub enum Event {
     /// A save started, worked, or did not.
     Save(SaveEvent),
     /// The vault was saved if it had to be, and dropped.
-    Closed(Intent),
+    Closed(Origin),
     /// An automatic lock could not save (the folder cannot be written, the master key was changed
     /// by another program: a file that another program only changed is merged and saved, see
     /// `edit`), and kept the unsaved changes in a copy of its own: the file's name, whether it is
@@ -340,16 +348,17 @@ pub enum Event {
     /// what a merge left that the file lacks (see [`SaveFailure::owed_only`]). The vault is dropped
     /// right after (`Locked`, `Closed`). Not [`Event::CopySaved`], the answer to "Save a copy…".
     AutoLockCopy {
+        origin: Origin,
         name: String,
         beside: bool,
         owed_only: bool,
     },
     /// The form that went with the automatic lock was taken (so the window can let go of it): it
     /// was applied as it was (`None`), or a draft was made of it. Said before the save.
-    AutoLockForm(Option<Draft>),
+    AutoLockForm(Origin, Option<Draft>),
     /// The form that went with the automatic lock could not be applied, and not even a draft of
     /// what was typed was taken by the vault. The lock went on all the same.
-    AutoLockFormLost,
+    AutoLockFormLost(Origin),
     /// The answer to [`Command::FindDraft`]: the draft's title if it is in the vault (and not in
     /// the recycle bin).
     DraftFound {
@@ -358,7 +367,7 @@ pub enum Event {
     },
     /// The vault could not be saved, so it was not dropped.
     CloseBlocked {
-        intent: Intent,
+        origin: Origin,
         failure: SaveFailure,
     },
 }
@@ -809,8 +818,8 @@ impl Session {
                     emit(Event::FileState(state));
                 }
             }
-            Command::Close(intent) => self.close(intent, emit),
-            Command::AutoLock { form } => self.auto_lock(form, emit),
+            Command::Close(origin) => self.close(origin, emit),
+            Command::AutoLock { origin, form } => self.auto_lock(origin, form, emit),
             Command::OpenForm { request, target } => self.open_form(request, target, emit),
             Command::SaveEntry {
                 request,
@@ -3624,11 +3633,21 @@ mod tests {
         let dir5 = temp_dir("close-5");
         let (mut session, _, _f) = unlocked(&dir);
         // Nothing unsaved: it closes at once.
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert!(
             matches!(
                 &events[..],
-                [Event::Locked, Event::Closed(Intent::Lock), ..]
+                [
+                    Event::Locked,
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    }),
+                    ..
+                ]
             ),
             "{events:?}"
         );
@@ -3638,12 +3657,21 @@ mod tests {
         let mut submit = same_as(&session, f2.wiki);
         submit.title = "Saved on lock".into();
         save_entry(&mut session, FormTarget::Edit(f2.wiki), submit);
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         assert!(matches!(
             saves(&events).last(),
             Some(SaveEvent::Saved { .. })
         ));
-        assert!(matches!(events.last(), Some(Event::Closed(Intent::Quit))));
+        assert!(matches!(
+            events.last(),
+            Some(Event::Closed(Origin {
+                intent: Intent::Quit,
+                ..
+            }))
+        ));
         assert!(!session.is_open());
         assert_eq!(
             reopened(&f2.path).entry(f2.wiki).unwrap().summary.title,
@@ -3659,9 +3687,12 @@ mod tests {
             read_only(&dir3, false);
             return;
         }
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert!(
-            matches!(events.last(), Some(Event::CloseBlocked { intent: Intent::Lock, failure }) if failure.kind == FailureKind::Other),
+            matches!(events.last(), Some(Event::CloseBlocked { origin: Origin { intent: Intent::Lock, .. }, failure }) if failure.kind == FailureKind::Other),
             "{events:?}"
         );
         assert!(
@@ -3676,8 +3707,17 @@ mod tests {
             saves(&events).last(),
             Some(SaveEvent::Saved { .. })
         ));
-        let events = run(&mut session, Command::Close(Intent::Lock));
-        assert!(matches!(events.last(), Some(Event::Closed(Intent::Lock))));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
+        assert!(matches!(
+            events.last(),
+            Some(Event::Closed(Origin {
+                intent: Intent::Lock,
+                ..
+            }))
+        ));
         // A file changed by another program does not block it: it is merged, saved, and the
         // vault locks; the file has both.
         let (mut session, _, f4) = unlocked(&dir4);
@@ -3685,7 +3725,10 @@ mod tests {
         let mut submit = same_as(&session, f4.wiki);
         submit.title = "Mine".into();
         save_entry(&mut session, FormTarget::Edit(f4.wiki), submit);
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert_eq!(merged(&events).len(), 1, "{events:?}");
         assert!(
             matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
@@ -3694,7 +3737,13 @@ mod tests {
         assert!(
             matches!(
                 &events[events.len() - 2..],
-                [Event::Locked, Event::Closed(Intent::Lock)]
+                [
+                    Event::Locked,
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    })
+                ]
             ),
             "{events:?}"
         );
@@ -3737,7 +3786,10 @@ mod tests {
             reopened(&f.path).entry(f.wiki).unwrap().summary.title,
             "Changed before the idle lock"
         );
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert!(
             matches!(
                 &events[..],
@@ -3745,7 +3797,10 @@ mod tests {
                     Event::Save(SaveEvent::Saving),
                     Event::Save(SaveEvent::Saved { .. }),
                     Event::Locked,
-                    Event::Closed(Intent::Lock),
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    }),
                     Event::ClipboardCleared(Cleared::Yes),
                 ]
             ),
@@ -3784,14 +3839,17 @@ mod tests {
         let mut submit = same_as(&session, f.wiki);
         submit.title = "Mine".into();
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert!(
             matches!(
                 &events[..],
                 [
                     Event::Save(SaveEvent::Saving),
                     Event::Save(SaveEvent::Failed(_)),
-                    Event::CloseBlocked { intent: Intent::Lock, failure },
+                    Event::CloseBlocked { origin: Origin { intent: Intent::Lock, .. }, failure },
                 ] if failure.kind == FailureKind::KeyChanged
             ),
             "{events:?}"
@@ -3819,7 +3877,10 @@ mod tests {
         // Asked again with nothing of ours on it: silence.
         assert!(run(&mut session, Command::ClearClipboard).is_empty());
         // Tried again later, the same answer: still nothing is overwritten.
-        let events = run(&mut session, Command::Close(Intent::Lock));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         assert!(matches!(events.last(), Some(Event::CloseBlocked { .. })));
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
         assert_eq!(folder(), before);
@@ -3857,7 +3918,10 @@ mod tests {
                     Event::Merged { .. },
                     Event::Save(SaveEvent::Saved { .. }),
                     Event::Locked,
-                    Event::Closed(Intent::Lock),
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    }),
                     Event::ClipboardCleared(Cleared::Yes),
                 ]
             ),
@@ -3892,7 +3956,11 @@ mod tests {
         assert!(
             matches!(
                 events.last(),
-                Some(Event::ClipboardCleared(_)) | Some(Event::Closed(Intent::Lock))
+                Some(Event::ClipboardCleared(_))
+                    | Some(Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    }))
             ),
             "{events:?}"
         );
@@ -3938,9 +4006,13 @@ mod tests {
                     name,
                     beside: true,
                     owed_only: false,
+                    ..
                 },
                 Event::Locked,
-                Event::Closed(Intent::Lock),
+                Event::Closed(Origin {
+                    intent: Intent::Lock,
+                    ..
+                }),
                 Event::ClipboardCleared(Cleared::Yes),
             ] if failure.kind == FailureKind::KeyChanged => name.clone(),
             other => panic!("{other:?}"),
@@ -3987,7 +4059,10 @@ mod tests {
                     ..
                 },
                 Event::Locked,
-                Event::Closed(Intent::Lock),
+                Event::Closed(Origin {
+                    intent: Intent::Lock,
+                    ..
+                }),
                 ..,
             ] => name.clone(),
             other => panic!("{other:?}"),
@@ -4015,9 +4090,18 @@ mod tests {
                 &events[..],
                 [
                     Event::Locked,
-                    Event::Closed(Intent::Lock),
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    }),
                     Event::ClipboardCleared(_)
-                ] | [Event::Locked, Event::Closed(Intent::Lock)]
+                ] | [
+                    Event::Locked,
+                    Event::Closed(Origin {
+                        intent: Intent::Lock,
+                        ..
+                    })
+                ]
             ),
             "{events:?}"
         );
@@ -4048,7 +4132,10 @@ mod tests {
                     Event::Save(SaveEvent::Saving),
                     Event::Save(SaveEvent::Failed(_)),
                     Event::CloseBlocked {
-                        intent: Intent::Lock,
+                        origin: Origin {
+                            intent: Intent::Lock,
+                            ..
+                        },
                         ..
                     },
                 ]
@@ -4088,15 +4175,19 @@ mod tests {
     /// The draft that the events say was made; the lock must have happened.
     fn made_draft(events: &[Event]) -> Draft {
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::Closed(Intent::Lock))),
+            events.iter().any(|e| matches!(
+                e,
+                Event::Closed(Origin {
+                    intent: Intent::Lock,
+                    ..
+                })
+            )),
             "the lock always happens: {events:?}"
         );
         events
             .iter()
             .find_map(|e| match e {
-                Event::AutoLockForm(Some(draft)) => Some(draft.clone()),
+                Event::AutoLockForm(_, Some(draft)) => Some(draft.clone()),
                 _ => None,
             })
             .unwrap_or_else(|| panic!("no draft was made: {events:?}"))
@@ -4137,12 +4228,17 @@ mod tests {
         let mut submit = same_as(&session, f.wiki);
         submit.notes = "edited at the lock".into();
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
-        assert!(matches!(events[0], Event::AutoLockForm(None)), "{events:?}");
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::Closed(Intent::Lock)))
+            matches!(events[0], Event::AutoLockForm(_, None)),
+            "{events:?}"
         );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Closed(Origin {
+                intent: Intent::Lock,
+                ..
+            })
+        )));
         let saved = reopened(&f.path);
         assert_eq!(
             text_of(&saved, f.wiki, FieldRef::Notes),
@@ -4856,7 +4952,9 @@ mod tests {
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         assert!(
-            events.iter().any(|e| matches!(e, Event::AutoLockFormLost)),
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockFormLost(_))),
             "{events:?}"
         );
         assert!(
@@ -4865,11 +4963,13 @@ mod tests {
                 .any(|e| matches!(e, Event::CloseBlocked { .. })),
             "a form never holds the lock back: {events:?}"
         );
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::Closed(Intent::Lock)))
-        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Closed(Origin {
+                intent: Intent::Lock,
+                ..
+            })
+        )));
         assert!(!session.is_open());
         let file = reopened(&path);
         assert_eq!(file.entry(id).unwrap().summary.title, before);
@@ -4922,7 +5022,13 @@ mod tests {
             read_only(&dir, false);
             return;
         }
-        let events = run(&mut session, Command::AutoLock { form: None });
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+                form: LockForm::None,
+            },
+        );
         read_only(&dir, false);
         assert!(
             events
@@ -4990,7 +5096,10 @@ mod tests {
             || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
         );
         // No vault: it just says so.
-        worker.send(Command::AutoLock { form: None });
+        worker.send(Command::AutoLock {
+            origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+            form: LockForm::None,
+        });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
         assert_eq!(
             worker.lock_signal().last_outcome(),
@@ -4998,7 +5107,10 @@ mod tests {
         );
         // An unlock and a lock sent right behind it: the lock runs after it and drops the vault.
         worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
-        worker.send(Command::AutoLock { form: None });
+        worker.send(Command::AutoLock {
+            origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+            form: LockForm::None,
+        });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(60)));
         assert_eq!(
             worker.lock_signal().last_outcome(),
@@ -5019,7 +5131,10 @@ mod tests {
             || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
         );
         worker.send(Command::Unlock(request(&fixture.path, "not the password")));
-        worker.send(Command::AutoLock { form: None });
+        worker.send(Command::AutoLock {
+            origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+            form: LockForm::None,
+        });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(60)));
         assert_eq!(
             worker.lock_signal().last_outcome(),
@@ -5038,7 +5153,10 @@ mod tests {
         // A worker whose thread ends at once (its session cannot be made).
         let worker = spawn_with(|_| {}, || panic!("no session"));
         for _ in 0..50 {
-            worker.send(Command::AutoLock { form: None });
+            worker.send(Command::AutoLock {
+                origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+                form: LockForm::None,
+            });
             thread::sleep(Duration::from_millis(10));
         }
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
@@ -5052,7 +5170,10 @@ mod tests {
             || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
         );
         assert!(worker.shutdown(Duration::from_secs(20)));
-        worker.send(Command::AutoLock { form: None });
+        worker.send(Command::AutoLock {
+            origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+            form: LockForm::None,
+        });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
         assert!(!worker.lock_signal().pending());
         // And one that is behind a Shutdown in the same batch.
@@ -5064,7 +5185,10 @@ mod tests {
             || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
         );
         worker.send(Command::Shutdown);
-        worker.send(Command::AutoLock { form: None });
+        worker.send(Command::AutoLock {
+            origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+            form: LockForm::None,
+        });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
     }
 
@@ -5158,10 +5282,11 @@ mod tests {
         assert_eq!(
             (
                 draft.fields_in_notes,
+                draft.fields_renamed,
                 draft.fields_dropped,
                 draft.code_dropped
             ),
-            (6, 0, false)
+            (4, 2, 0, None)
         );
         let file = reopened(&path);
         let d = draft.entry;
@@ -5207,10 +5332,11 @@ mod tests {
         assert_eq!(
             (
                 draft.fields_in_notes,
+                draft.fields_renamed,
                 draft.fields_dropped,
                 draft.code_dropped
             ),
-            (0, 6, false)
+            (0, 0, 6, None)
         );
         let file = reopened(&path);
         let d = draft.entry;
@@ -5232,35 +5358,60 @@ mod tests {
         let events =
             auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
-        assert!(events.iter().any(|e| matches!(e, Event::AutoLockFormLost)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockFormLost(_)))
+        );
         assert!(!session.is_open());
     }
 
     #[test]
-    fn a_typed_code_that_the_last_draft_leaves_out_is_said() {
+    fn a_typed_code_that_the_last_draft_leaves_out_is_said_with_why() {
         let dir = temp_dir("draft-code-dropped");
         let (mut session, path, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", vec![]);
-        submit.totp = TotpEdit::Set(secret("this is not a code"));
-        submit.group = root_group(&session);
-        // The draft with the code kept as typed is refused, and the typed texts alone with it:
-        // the last draft has no code.
+        let invalid_form = |session: &Session| {
+            let mut submit = new_entry_form("A new one", vec![]);
+            submit.totp = TotpEdit::Set(secret("this is not a code"));
+            submit.group = root_group(session);
+            submit
+        };
+        // The vault says that the code is not one (its own refusal comes first); then the draft
+        // with the code kept as typed is refused, and the typed texts alone with it: the last
+        // draft has no code, and it was not valid.
+        let submit = invalid_form(&session);
+        draft::REFUSE_AFTER.with(|n| n.set(1));
+        draft::REFUSE_NEXT.with(|n| n.set(2));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_AFTER.with(|n| n.set(0));
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        assert_eq!(draft.code_dropped, Some(CodeDropped::NotValid), "{draft:?}");
+        assert_eq!(
+            (
+                draft.fields_in_notes,
+                draft.fields_renamed,
+                draft.fields_dropped
+            ),
+            (0, 0, 0)
+        );
+        assert!(custom_names(&reopened(&path), draft.entry).is_empty());
+        // The first refusals come before the vault looked at the code: nobody knows whether it was
+        // valid, and the draft says only that it could not be kept.
+        let (mut session, _, _) = odd_session(&dir, Odd::default());
+        let submit = invalid_form(&session);
         draft::REFUSE_NEXT.with(|n| n.set(2));
         let events =
             auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        assert!(draft.code_dropped, "{draft:?}");
-        assert_eq!((draft.fields_in_notes, draft.fields_dropped), (0, 0));
-        assert!(custom_names(&reopened(&path), draft.entry).is_empty());
+        assert_eq!(made_draft(&events).code_dropped, Some(CodeDropped::NotKept));
         // A code that was kept as typed in its field is not said to be lost.
         let (mut session, _, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", vec![]);
-        submit.totp = TotpEdit::Set(secret("this is not a code"));
-        submit.group = root_group(&session);
+        let submit = invalid_form(&session);
         let events =
             auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
-        assert!(!made_draft(&events).code_dropped);
+        assert_eq!(made_draft(&events).code_dropped, None);
     }
 
     #[test]
@@ -5375,7 +5526,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, Event::AutoLockForm(None))),
+                .any(|e| matches!(e, Event::AutoLockForm(_, None))),
             "{events:?}"
         );
         let file = reopened(&f.path);
@@ -5407,7 +5558,10 @@ mod tests {
         first.title = "First".into();
         let events = save_entry(&mut session, FormTarget::Edit(f.wiki), first);
         assert!(events.iter().any(|e| matches!(e, Event::EntrySaved { .. })));
-        run(&mut session, Command::Close(Intent::Lock));
+        run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Lock)),
+        );
         run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
         let mut second = same_as(&session, f.wiki);
         second.title = "Second".into();
@@ -5425,7 +5579,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, Event::AutoLockForm(None))),
+                .any(|e| matches!(e, Event::AutoLockForm(_, None))),
             "{events:?}"
         );
         let file = reopened(&f.path);
@@ -5887,14 +6041,22 @@ mod tests {
                 .title,
             "Wiki"
         );
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         assert!(
             matches!(events.last(), Some(Event::CloseBlocked { failure, .. }) if failure.kind == FailureKind::KeyChanged),
             "{events:?}"
         );
         // A copy on request: the vault stays open, unsaved, and on its own file.
         let events = run(&mut session, Command::SaveCopy { then: None });
-        let [Event::CopySaved(Ok(copy))] = &events[..] else {
+        let [
+            Event::CopySaved {
+                result: Ok(copy), ..
+            },
+        ] = &events[..]
+        else {
             panic!("{events:?}");
         };
         assert!(copy.beside && copy.name.contains(".recovered-"), "{copy:?}");
@@ -5920,16 +6082,19 @@ mod tests {
         let events = run(
             &mut session,
             Command::SaveCopy {
-                then: Some(Intent::Quit),
+                then: Some(Origin::manual(1, Intent::Quit)),
             },
         );
         assert!(
             matches!(
                 &events[..],
                 [
-                    Event::CopySaved(Ok(_)),
+                    Event::CopySaved { result: Ok(_), .. },
                     Event::Locked,
-                    Event::Closed(Intent::Quit)
+                    Event::Closed(Origin {
+                        intent: Intent::Quit,
+                        ..
+                    })
                 ]
             ),
             "{events:?}"
@@ -5998,7 +6163,7 @@ mod tests {
         // Nothing to keep a copy of.
         let events = run(&mut session, Command::SaveCopy { then: None });
         assert!(
-            matches!(&events[..], [Event::CopySaved(Err(_))]),
+            matches!(&events[..], [Event::CopySaved { result: Err(_), .. }]),
             "{events:?}"
         );
     }
@@ -6840,7 +7005,10 @@ mod tests {
             read_only(&dir, false);
             return; // not a place where a folder can be made unwritable (root)
         }
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         read_only(&dir, false);
         let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
             panic!("{events:?}");
@@ -6851,7 +7019,10 @@ mod tests {
         submit.title = "Typed".into();
         save_entry(&mut session, FormTarget::Edit(f.mail), submit);
         read_only(&dir, true);
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         read_only(&dir, false);
         let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
             panic!("{events:?}");
@@ -6994,7 +7165,10 @@ mod tests {
         stale_device_replaces_the_file(&mut stale, f.wiki);
         file_checked(&mut session, &f.path);
         other_program_changes_the_key(&f.path);
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
             panic!("{events:?}");
         };
@@ -7016,7 +7190,10 @@ mod tests {
         let mut submit = same_as(&session, f.mail);
         submit.title = "Typed".into();
         save_entry(&mut session, FormTarget::Edit(f.mail), submit);
-        let events = run(&mut session, Command::Close(Intent::Quit));
+        let events = run(
+            &mut session,
+            Command::Close(Origin::manual(1, Intent::Quit)),
+        );
         let Some(Event::CloseBlocked { failure, .. }) = events.last() else {
             panic!("{events:?}");
         };
@@ -7031,7 +7208,7 @@ mod tests {
         let (mut session, _) = session();
         let events = run(&mut session, Command::SaveCopy { then: None });
         assert!(
-            matches!(&events[..], [Event::CopySaved(Err(_))]),
+            matches!(&events[..], [Event::CopySaved { result: Err(_), .. }]),
             "{events:?}"
         );
     }
@@ -7051,7 +7228,12 @@ mod tests {
         std::fs::remove_dir_all(&*dir).unwrap();
         // So the copy goes to the folder the session has, never to the real settings folder.
         let events = run(&mut session, Command::SaveCopy { then: None });
-        let [Event::CopySaved(Ok(copy))] = &events[..] else {
+        let [
+            Event::CopySaved {
+                result: Ok(copy), ..
+            },
+        ] = &events[..]
+        else {
             panic!("{events:?}");
         };
         assert!(!copy.beside, "{copy:?}");

@@ -16,13 +16,16 @@
 
 use std::collections::HashMap;
 
+use super::closes::Blocked;
 use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
 };
-use crate::worker::{AutoForm, Draft, DraftReason, DraftSpot, MergeNotice, Recovered};
+use crate::worker::{
+    AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
+};
 use crate::worker::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent, Kept,
     Rejection, SaveEvent, SaveFailure, Stale,
@@ -235,8 +238,6 @@ pub(super) struct Editing {
     /// "Save a copy…" has been asked of the worker and is not answered yet.
     copying: bool,
     confirm: Option<Confirm>,
-    /// A lock or quit has been asked of the worker and is not answered yet.
-    pub(super) closing: Option<Intent>,
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
     lock_blocked: bool,
@@ -295,10 +296,20 @@ fn draft_message(notice: &DraftNotice) -> String {
     let in_notes = notice.draft.fields_in_notes;
     if in_notes > 0 {
         text.push_str(&format!(
-            " {in_notes} custom {} could not be kept as {} and {} put in the draft as text.",
+            " {in_notes} custom {} could not be kept as {} and {} put in the notes as text.",
             if in_notes == 1 { "field" } else { "fields" },
             if in_notes == 1 { "a field" } else { "fields" },
             if in_notes == 1 { "was" } else { "were" }
+        ));
+    }
+    let renamed = notice.draft.fields_renamed;
+    if renamed > 0 {
+        text.push_str(&format!(
+            " {renamed} protected custom {} could not be kept under {} own {} and {} kept under another name.",
+            if renamed == 1 { "field" } else { "fields" },
+            if renamed == 1 { "its" } else { "their" },
+            if renamed == 1 { "name" } else { "names" },
+            if renamed == 1 { "was" } else { "were" }
         ));
     }
     let dropped = notice.draft.fields_dropped;
@@ -309,8 +320,14 @@ fn draft_message(notice: &DraftNotice) -> String {
             if dropped == 1 { "was" } else { "were" }
         ));
     }
-    if notice.draft.code_dropped {
-        text.push_str(" The one-time code you typed was not valid and was left out.");
+    match notice.draft.code_dropped {
+        Some(CodeDropped::NotValid) => {
+            text.push_str(" The one-time code you typed was not valid and was left out.");
+        }
+        Some(CodeDropped::NotKept) => {
+            text.push_str(" The one-time code you typed could not be kept and was left out.");
+        }
+        None => {}
     }
     // The entry's own files that are not in the draft are still in the entry.
     let left = notice.draft.entry_files_left;
@@ -526,7 +543,7 @@ impl App {
             && e.form.is_none()
             && e.opening.is_none()
             && e.confirm.is_none()
-            && e.closing.is_none()
+            && !self.closing()
             && e.actions == 0
     }
 
@@ -534,11 +551,7 @@ impl App {
     /// shortcuts do is held back until that is settled.
     fn is_busy(&self) -> bool {
         let e = self.editing.borrow();
-        e.confirm.is_some()
-            || e.opening.is_some()
-            || e.closing.is_some()
-            || e.actions > 0
-            || e.copying
+        e.confirm.is_some() || e.opening.is_some() || self.closing() || e.actions > 0 || e.copying
     }
 
     /// Whether a question can be put to the person now: not while another is up, or a form is
@@ -546,7 +559,7 @@ impl App {
     /// or quit is under way. The worker's question is then dropped, and nothing was done.
     fn can_ask(&self) -> bool {
         let e = self.editing.borrow();
-        e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && e.closing.is_none()
+        e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && !self.closing()
     }
 
     /// Send an entry action. The window counts it as under way until its answer comes.
@@ -736,7 +749,7 @@ impl App {
         {
             // A question is up, or a lock or quit is on its way: the form takes no Save.
             let e = self.editing.borrow();
-            if e.confirm.is_some() || e.closing.is_some() {
+            if e.confirm.is_some() || self.closing() {
                 return;
             }
         }
@@ -906,7 +919,7 @@ impl App {
     /// it (or the draft of it is made from what is there now, an automatic lock), and what is
     /// typed meanwhile would be lost.
     fn free_form_unless_closing(&self, ui: &MainWindow) {
-        let closing = self.editing.borrow().closing.is_some();
+        let closing = self.closing();
         ui.set_form_busy(closing);
         self.observe(Observed::FormBusy { busy: closing });
     }
@@ -989,7 +1002,7 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let (stale, entry) = {
             let e = self.editing.borrow();
-            if e.confirm.is_some() || e.closing.is_some() {
+            if e.confirm.is_some() || self.closing() {
                 return;
             }
             let Some(form) = e.form.as_ref() else { return };
@@ -1994,21 +2007,21 @@ impl App {
     /// The worker could not keep even a draft of the form: the lock goes on, and the unlock
     /// screen says so in one fixed line. The form stays in the window until the lock is done:
     /// if the lock ends blocked, the vault is open and what was typed is still where it was.
-    fn auto_form_lost(&self) {
-        self.auto_form_lost.set(true);
+    fn auto_form_lost(&self, origin: Origin) {
+        self.report_of(origin, |report| report.form_lost = true);
         self.observe(Observed::AutoLockFormLost);
     }
 
     /// The form that went with the automatic lock was taken by the worker: applied as it was, or
     /// kept as a draft. The window lets go of it (nothing is asked), and what is needed to tell
     /// the person after the next unlock is kept: an entry id and a reason, nothing of the vault.
-    fn auto_form_taken(&self, ui: &MainWindow, draft: Option<Draft>) {
+    fn auto_form_taken(&self, ui: &MainWindow, origin: Origin, draft: Option<Draft>) {
         if self.form_is_open() {
             self.close_form(ui);
         }
         let made = draft.is_some();
         if let Some(draft) = draft {
-            self.auto_draft.set(true);
+            self.report_of(origin, |report| report.draft = true);
             // A draft that was not told yet stays: a second lock before the first was told
             // makes a second one.
             self.pending_draft.borrow_mut().push(PendingDraft {
@@ -2038,7 +2051,7 @@ impl App {
     fn draft_found(&self, ui: &MainWindow, draft: Draft, title: Option<String>) {
         // A lock that is on its way (a sleep came while the database was being unlocked) takes
         // the database away again: the draft stays to be told until an unlock that stays open.
-        if self.editing.borrow().closing.is_some() {
+        if self.closing() {
             return;
         }
         // This one is told now; the others (if any) are told as their answers come.
@@ -2240,7 +2253,9 @@ impl App {
                     if key_changed {
                         // Closes the vault when the copy is made, without another save.
                         self.editing.borrow_mut().copying = true;
-                        self.begin_close_with(intent, Command::SaveCopy { then: Some(intent) });
+                        let origin = self.ask_close(intent, None);
+                        ui.set_form_busy(true);
+                        self.worker.send(Command::SaveCopy { then: Some(origin) });
                     } else {
                         self.worker.send(Command::Retry);
                         self.begin_close(intent);
@@ -2248,7 +2263,8 @@ impl App {
                 } else {
                     // Give the changes up: the vault is dropped as it is.
                     self.worker.send(Command::Lock);
-                    self.finish_close(&ui, intent);
+                    let origin = self.ask_close(intent, None);
+                    self.closed(&ui, origin);
                 }
             }
         }
@@ -2264,19 +2280,13 @@ impl App {
             if e.confirm.is_some() {
                 return;
             }
-            if e.closing.is_some() {
-                // A quit asked for while an automatic lock is on its way is not lost: it is done
-                // when the lock has answered.
-                if self.auto_closing.get().is_some() {
-                    match intent {
-                        Intent::Quit => self.quit_after_auto.set(true),
-                        // A lock by hand asked for meanwhile: nothing more is needed when the
-                        // automatic one succeeds; when it is blocked, the usual way follows.
-                        Intent::Lock => self.lock_after_auto.set(true),
-                    }
-                }
-                return;
-            }
+        }
+        if self.closing() {
+            // A quit or a lock by hand asked for while an automatic lock is on its way is not
+            // lost: it is done when that lock has answered (locked: the quit is carried out;
+            // blocked: the usual way follows, which asks).
+            self.closes.borrow_mut().wants(intent);
+            return;
         }
         // The form's save is on its way: what it did is not known yet, so nothing is asked about
         // discarding it. The lock or quit goes on when the answer is in.
@@ -2300,32 +2310,26 @@ impl App {
         }
     }
 
+    /// A lock or quit by hand: the worker saves what is unsaved and drops the vault (or says why
+    /// not).
     pub(super) fn begin_close(&self, intent: Intent) {
-        self.begin_close_with(intent, Command::Close(intent));
+        let origin = self.ask_close(intent, None);
+        self.close_sent();
+        self.worker.send(Command::Close(origin));
     }
 
-    /// A lock or quit that the worker is asked for with `command` (a save first, or a copy).
-    fn begin_close_with(&self, intent: Intent, command: Command) {
-        self.editing.borrow_mut().closing = Some(intent);
-        // A form that is still there (it had no changes) takes no more edits meanwhile.
+    /// A close is on its way: a form that is still there (it had no changes) takes no more edits.
+    pub(super) fn close_sent(&self) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_form_busy(true);
         }
-        self.worker.send(command);
     }
 
-    /// The automatic lock goes to the worker (see `autolocking`).
-    pub(super) fn begin_auto_close(&self, form: Option<Box<AutoForm>>) {
-        self.mark_auto_closing();
-        self.worker.send(Command::AutoLock { form });
-    }
-
-    /// An automatic lock is on its way (it was sent already): the window takes no more edits.
-    pub(super) fn mark_auto_closing(&self) {
-        self.editing.borrow_mut().closing = Some(Intent::Lock);
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_form_busy(true);
-        }
+    /// The automatic lock goes to the worker, with a form if there is one (see `autolocking`).
+    pub(super) fn begin_auto_close(&self, reason: Reason, form: LockForm) {
+        let origin = self.ask_close(Intent::Lock, Some(reason));
+        self.close_sent();
+        self.worker.send(Command::AutoLock { origin, form });
     }
 
     /// The window was asked to close.
@@ -2348,25 +2352,30 @@ impl App {
         self.leave(Intent::Quit);
     }
 
-    /// The vault is dropped (saved first if there was anything unsaved): the screen follows.
-    fn finish_close(&self, ui: &MainWindow, intent: Intent) {
-        self.editing.borrow_mut().closing = None;
-        match intent {
+    /// The vault is dropped by the close `origin` (saved first if there was anything unsaved):
+    /// the screen follows. An answer of a close that is not known (it is stale, or the session
+    /// is over) changes nothing.
+    fn closed(&self, ui: &MainWindow, origin: Origin) {
+        // Everything that belongs to the session is forgotten here; what the unlock screen
+        // needs is taken first.
+        let Some(done) = self.closes.borrow_mut().closed(origin) else {
+            return;
+        };
+        match origin.intent {
             Intent::Lock => {
-                // A quit that was asked for while the lock was on its way: taken before the
-                // screen is closed (which forgets what belongs to the lock).
-                let quit_after = self.quit_after_auto.take();
-                self.lock_after_auto.set(false);
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 // What a merge told while the lock was on its way is not shown on the unlock
                 // screen (nothing about entries stays on view), except what was decided for the
                 // person: entries that were changed in both places (counted, no title).
                 let merged = self.editing.borrow_mut().held_merge.take();
-                let kept = self.auto_kept.take();
-                let draft = self.auto_draft.take();
-                let lost = self.auto_form_lost.take();
-                let note = self.auto_closing.take().map(|reason| {
-                    super::autolocking::lock_note(reason, merged.as_ref(), kept, draft, lost)
+                let note = done.reason.map(|reason| {
+                    super::autolocking::lock_note(
+                        reason,
+                        merged.as_ref(),
+                        done.report.kept.clone(),
+                        done.report.draft,
+                        done.report.form_lost,
+                    )
                 });
                 self.close_main(ui);
                 ui.set_lock_note(note.unwrap_or_default().as_str().into());
@@ -2377,7 +2386,7 @@ impl App {
                 }
                 self.observe(Observed::Locked);
                 // A quit that was asked for meanwhile: the vault is locked, so it is done.
-                if quit_after {
+                if done.quit {
                     self.finish_quit(ui);
                 }
             }
@@ -2468,76 +2477,65 @@ impl App {
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),
-            Event::CopySaved(result) => self.apply_copy_saved(ui, result),
+            Event::CopySaved { then, result } => self.apply_copy_saved(ui, then, result),
             Event::EditFailed(message) => {
                 self.action_answered();
                 self.toast(&message);
             }
             Event::Save(event) => self.apply_save(event),
             Event::AutoLockCopy {
+                origin,
                 name,
                 beside,
                 owed_only,
-            } => {
-                *self.auto_kept.borrow_mut() = Some(AutoKept {
+            } => self.report_of(origin, |report| {
+                report.kept = Some(AutoKept {
                     name,
                     beside,
                     owed_only,
                 });
-            }
-            Event::AutoLockForm(draft) => self.auto_form_taken(ui, draft),
-            Event::AutoLockFormLost => self.auto_form_lost(),
+            }),
+            Event::AutoLockForm(origin, draft) => self.auto_form_taken(ui, origin, draft),
+            Event::AutoLockFormLost(origin) => self.auto_form_lost(origin),
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
-            Event::Closed(intent) => self.finish_close(ui, intent),
-            Event::CloseBlocked { intent, failure } => {
-                // A lock or quit by hand that could not save, with an automatic lock queued
-                // behind it (a sleep): the lock behind will answer in a moment, and its answer
-                // is the end of it. No question is put up that it would make moot; the window
-                // waits for that lock as for any automatic one (a quit that was asked for is
-                // remembered, and carried out when it drops the vault).
-                if self.auto_closing.get().is_none()
-                    && let Some(reason) = self.lock_behind.take()
+            Event::Closed(origin) => self.closed(ui, origin),
+            Event::CloseBlocked { origin, failure } => self.close_blocked(ui, origin, failure),
+            _ => {}
+        }
+    }
+
+    /// A close could not drop the vault. What happens is decided by the origin in the answer (see
+    /// `closes`): an automatic one is told by a banner, never by a question; one by hand asks,
+    /// unless an automatic close behind it is still to answer.
+    fn close_blocked(&self, ui: &MainWindow, origin: Origin, failure: SaveFailure) {
+        let blocked = self.closes.borrow_mut().blocked(origin);
+        match blocked {
+            Blocked::Unknown => {}
+            // The lock behind answers next, and its answer is the end of it.
+            Blocked::Hold => self.observe(Observed::CloseBlockedHeld),
+            Blocked::Auto { reason, then } => {
+                ui.set_form_busy(self.closing());
                 {
-                    self.auto_closing.set(Some(reason));
-                    self.mark_auto_closing();
-                    self.auto_empty_entry_view(ui);
-                    self.observe(Observed::CloseBlockedHeld);
-                    return;
+                    let mut e = self.editing.borrow_mut();
+                    e.save = SaveStatus::Failed(failure);
+                    e.lock_blocked = true;
                 }
-                self.editing.borrow_mut().closing = None;
+                self.release_held_merge();
+                self.refresh_chrome();
+                self.auto_lock_blocked(ui, reason);
+                // A draft that was made lives in the open vault: it is told now.
+                self.announce_pending_draft();
+                // What was asked for meanwhile (or held) takes the usual way (it asks). A sleep or
+                // a screen lock that came while this lock was on its way is not waited for: it is
+                // tried at once.
+                match then {
+                    Some(intent) => self.leave(intent),
+                    None if !self.closing() => self.auto_check(),
+                    None => {}
+                }
+            }
+            Blocked::Question => {
                 ui.set_form_busy(false);
-                // A lock by itself asks nobody: the banner says what is wrong (see `autolocking`).
-                if let Some(reason) = self.auto_closing.take() {
-                    {
-                        let mut e = self.editing.borrow_mut();
-                        e.save = SaveStatus::Failed(failure);
-                        e.lock_blocked = true;
-                    }
-                    self.release_held_merge();
-                    self.refresh_chrome();
-                    // The lock did not happen: what the unlock screen would have said about it
-                    // is not for the next one.
-                    self.auto_draft.set(false);
-                    // A form that could not be kept is still in the window.
-                    self.auto_form_lost.set(false);
-                    *self.auto_kept.borrow_mut() = None;
-                    self.auto_lock_blocked(ui, reason);
-                    // A draft that was made lives in the open vault: it is told now.
-                    self.announce_pending_draft();
-                    // A quit or a lock by hand that was asked for meanwhile takes the usual way
-                    // (it asks).
-                    if self.quit_after_auto.take() {
-                        self.lock_after_auto.set(false);
-                        self.leave(Intent::Quit);
-                    } else if self.lock_after_auto.take() {
-                        self.leave(Intent::Lock);
-                    } else {
-                        // A sleep or a screen lock that came while this lock was on its way
-                        // is not waited for: it is tried at once.
-                        self.auto_check();
-                    }
-                    return;
-                }
                 let key_changed = failure.kind == FailureKind::KeyChanged;
                 let owed_only = failure.owed_only;
                 self.editing.borrow_mut().save = SaveStatus::Failed(failure);
@@ -2545,13 +2543,12 @@ impl App {
                 self.release_held_merge();
                 self.refresh_chrome();
                 self.ask(Confirm::CloseBlocked {
-                    intent,
+                    intent: origin.intent,
                     key_changed,
                     owed_only,
                 });
                 self.observe(Observed::CloseBlocked);
             }
-            _ => {}
         }
     }
 
@@ -2560,7 +2557,7 @@ impl App {
     /// A question is up, or a lock or quit is on its way.
     pub(super) fn leaving_or_asking(&self) -> bool {
         let e = self.editing.borrow();
-        e.confirm.is_some() || e.closing.is_some()
+        e.confirm.is_some() || self.closing()
     }
 
     /// What the form is, for the automatic lock's plan.
@@ -2572,7 +2569,7 @@ impl App {
                 form,
                 e.confirm.is_some(),
                 e.opening.is_some(),
-                e.closing.is_some(),
+                self.closing(),
             )
         };
         let form = match form {
@@ -2606,6 +2603,15 @@ impl App {
         if close_form && self.form_is_open() {
             self.close_form(ui);
         }
+    }
+
+    /// The request number of the form's own Save that is on its way, if there is one. `None` also
+    /// when the editing state is in use.
+    pub(super) fn saving_request(&self) -> Option<u64> {
+        self.editing
+            .try_borrow()
+            .ok()
+            .and_then(|e| e.form.as_ref().and_then(|form| form.saving))
     }
 
     /// The form with changes, for the lock to take along (see `worker::draft`): it is applied as a
@@ -2663,7 +2669,7 @@ impl App {
     /// entry are asked for again, and the person is told what was merged, quietly.
     fn apply_merged(&self, sidebar: Sidebar, notice: MergeNotice) {
         self.refresh_lists(sidebar);
-        if self.editing.borrow().closing.is_some() {
+        if self.closing() {
             // On the way out the screen is about to go: what is told is kept, and said only if
             // the vault turns out to stay open (see `release_held_merge`).
             let mut e = self.editing.borrow_mut();
@@ -2714,13 +2720,18 @@ impl App {
         }
     }
 
-    fn apply_copy_saved(&self, ui: &MainWindow, result: Result<Recovered, String>) {
+    fn apply_copy_saved(
+        &self,
+        ui: &MainWindow,
+        then: Option<Origin>,
+        result: Result<Recovered, String>,
+    ) {
         self.editing.borrow_mut().copying = false;
         match result {
             Ok(copy) => {
                 // When the vault is being closed, the copy is the last thing: it is announced the
                 // next time the database is opened.
-                if self.editing.borrow().closing.is_none() {
+                if !self.closing() {
                     let place = if copy.beside {
                         "next to the database"
                     } else {
@@ -2734,12 +2745,20 @@ impl App {
                 }
             }
             Err(why) => {
-                // The close that waited for the copy is off: what merges told meanwhile is said now.
-                if self.editing.borrow_mut().closing.take().is_some() {
-                    ui.set_form_busy(false);
+                // The close that waited for the copy is off (an automatic close behind it, if
+                // there is one, is still on its way and answers for itself): what merges told
+                // meanwhile is said now, unless that one is going to close the vault.
+                let known = match then {
+                    Some(origin) => self.closes.borrow_mut().copy_failed(origin),
+                    None => true,
+                };
+                if known {
+                    ui.set_form_busy(self.closing());
+                    if !self.closing() {
+                        self.release_held_merge();
+                    }
+                    self.toast(&format!("Cannot save a copy: {why}"));
                 }
-                self.release_held_merge();
-                self.toast(&format!("Cannot save a copy: {why}"));
             }
         }
         self.observe(Observed::CopySaved);
@@ -2761,6 +2780,26 @@ impl App {
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
             form.groups.clear();
         }
+    }
+
+    /// The window's part of the next system notice panics (to see that nothing unwinds into the
+    /// system, and that the lock goes on all the same).
+    #[cfg(feature = "selftest")]
+    pub fn test_panic_in_next_notice(&self) {
+        self.panic_in_notice.set(true);
+    }
+
+    /// Whether a lock or quit is on its way (asked of the worker and not answered).
+    #[cfg(feature = "selftest")]
+    pub fn test_closing(&self) -> bool {
+        self.closing()
+    }
+
+    /// Wait for the worker to finish the locks that were sent (without letting the event loop
+    /// run: the worker's answers stay queued).
+    #[cfg(feature = "selftest")]
+    pub fn test_wait_for_locks(&self) -> bool {
+        self.worker.lock_signal().wait_idle(Duration::from_secs(20))
     }
 
     /// Hold the editing state, as a callback of the app that the system's notice came in the
@@ -2814,8 +2853,9 @@ mod tests {
                 skipped_attachments: skipped,
                 entry_files_left: left,
                 fields_in_notes: 0,
+                fields_renamed: 0,
                 fields_dropped: 0,
-                code_dropped: false,
+                code_dropped: None,
             },
             title: "T (unsaved draft)".into(),
         }
@@ -2823,32 +2863,50 @@ mod tests {
 
     #[test]
     fn the_banner_says_what_of_the_fields_and_the_code_was_not_kept_as_typed_for_any_reason() {
-        let with = |reason: DraftReason, in_notes, dropped, code| {
-            let mut n = notice(0, 0);
-            n.draft.reason = reason;
-            n.draft.fields_in_notes = in_notes;
-            n.draft.fields_dropped = dropped;
-            n.draft.code_dropped = code;
-            draft_message(&n)
-        };
+        // (fields in the notes, protected fields under another name, fields left out, the code)
+        let with =
+            |reason: DraftReason, counts: (usize, usize, usize), code: Option<CodeDropped>| {
+                let mut n = notice(0, 0);
+                n.draft.reason = reason;
+                (
+                    n.draft.fields_in_notes,
+                    n.draft.fields_renamed,
+                    n.draft.fields_dropped,
+                ) = counts;
+                n.draft.code_dropped = code;
+                draft_message(&n)
+            };
         // The entry was changed by another program, and fields went into the notes and a typed
         // code was dropped: the reason AND the loss are said, in fixed words.
-        let stale = with(DraftReason::Changed, 2, 0, true);
+        let stale = with(DraftReason::Changed, (2, 1, 0), Some(CodeDropped::NotValid));
         assert_eq!(
             stale,
             "What you were editing could not be saved as it was: the entry was changed by \
              another program. It was kept as a new entry, “T (unsaved draft)”. \
-             2 custom fields could not be kept as fields and were put in the draft as text. \
+             2 custom fields could not be kept as fields and were put in the notes as text. \
+             1 protected custom field could not be kept under its own name and was kept under \
+             another name. \
              The one-time code you typed was not valid and was left out."
         );
-        let binned = with(DraftReason::Binned, 0, 1, false);
+        let binned = with(DraftReason::Binned, (0, 0, 1), None);
         assert!(
             binned.ends_with("1 custom field you typed could not be kept and was left out."),
             "{binned}"
         );
         assert!(!binned.contains("one-time code"), "{binned}");
+        // A code that was valid and could not be kept is not said to be invalid.
+        let valid = with(DraftReason::Deleted, (0, 0, 0), Some(CodeDropped::NotKept));
+        assert!(
+            valid.ends_with("The one-time code you typed could not be kept and was left out."),
+            "{valid}"
+        );
+        assert!(!valid.contains("not valid"), "{valid}");
         // The same for a form that had to be adjusted: the reason, then the same words.
-        let adjusted = with(DraftReason::Adjusted(vec![DraftSpot::Fields]), 1, 0, false);
+        let adjusted = with(
+            DraftReason::Adjusted(vec![DraftSpot::Fields]),
+            (1, 0, 0),
+            None,
+        );
         assert!(
             adjusted.starts_with(
                 "What you were editing could not be saved as it was: a field had a name or \
@@ -2858,12 +2916,12 @@ mod tests {
         );
         assert!(
             adjusted.ends_with(
-                "1 custom field could not be kept as a field and was put in the draft as text."
+                "1 custom field could not be kept as a field and was put in the notes as text."
             ),
             "{adjusted}"
         );
         // Nothing is said when nothing was left out.
-        let none = with(DraftReason::Deleted, 0, 0, false);
+        let none = with(DraftReason::Deleted, (0, 0, 0), None);
         assert!(
             !none.contains("custom") && !none.contains("one-time"),
             "{none}"
