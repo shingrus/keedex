@@ -4,7 +4,8 @@
 unsigned** in the sense that matters to Apple: ad-hoc signed only, no Developer ID, no
 notarization, nothing sent anywhere. With two environment variables the same script produces a
 **Developer ID signed, notarized and stapled** app and dmg; that build **sends the app and the dmg
-to Apple's notary service**. Nothing is ever published by the script.
+to Apple's notary service**. Nothing is ever published by the script. To publish a release, see
+[releasing.md](releasing.md).
 
 ## Build
 
