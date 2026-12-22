@@ -1,9 +1,9 @@
 import { Theme } from "theme.slint";
-import { Btn, CapsLockLine, ChoiceItem, ChoiceList, ChoiceSeparator, Column, Field, FitLabel, Icon, LinkText, Label, Spin, WholeStack } from "components.slint";
+import { Btn, CapsLockLine, ChoiceBox, ChoiceItem, Column, Field, FitLabel, Icon, LinkText, Label, Spin, WholeStack } from "components.slint";
 import { RecentItem } from "types.slint";
 
-/// Screen 2: one database, one password field; the other databases in a menu under the link at the
-/// bottom right.
+/// Screen 2: one database, one password field; under it the key file, and the databases opened before
+/// in a list that is always in view (one click on a row switches to it).
 export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
@@ -22,7 +22,8 @@ export component UnlockView inherits Rectangle {
     in property <bool> kdf-prompt;
     /// The databases opened before, when there is another one to switch to; else empty.
     in property <[RecentItem]> recents;
-    /// Which of them is the database this screen is for (the menu opens on it); 0 for none.
+    /// Which of them is the database this screen is for (the list is highlighted and scrolled to
+    /// it); -1 for none.
     in property <int> current-recent;
     /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
@@ -84,7 +85,7 @@ export component UnlockView inherits Rectangle {
 
     background: Theme.surface;
 
-    Column {
+    column := Column {
         space-top: 24px;
         space-bottom: 24px;
         content-width: Theme.unlock-width;
@@ -92,328 +93,295 @@ export component UnlockView inherits Rectangle {
         // The Caps Lock line is not counted in the centring: it appears under the field and
         // moves nothing above it.
         center-exclude: root.caps-lock ? Theme.caps-line : 0px;
-        // The database this screen opens: a lock tile, its name, then where it is and when it
-        // changed.
-        WholeStack {
-            accessible-role: groupbox;
-            accessible-label: root.file-name + ", " + root.where-line;
-            HorizontalLayout {
-                alignment: center;
-                Rectangle {
-                    width: Theme.unlock-tile;
-                    height: Theme.unlock-tile;
-                    border-radius: Theme.radius-large;
-                    background: Theme.neutral;
-                    Icon {
-                        source: @image-url("icons/lock.svg");
-                        size: Theme.unlock-tile-icon;
-                        x: (parent.width - self.width) / 2;
-                        y: (parent.height - self.height) / 2;
+        // Everything above the databases; what the list of databases leaves of the window is
+        // measured from its height, which does not depend on the list (so there is no loop).
+        above := VerticalLayout {
+            spacing: 0px;
+            // The database this screen opens: a lock tile, its name, then where it is and when it
+            // changed.
+            WholeStack {
+                accessible-role: groupbox;
+                accessible-label: root.file-name + ", " + root.where-line;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: Theme.unlock-tile;
+                        height: Theme.unlock-tile;
+                        border-radius: Theme.radius-large;
+                        background: Theme.neutral;
+                        Icon {
+                            source: @image-url("icons/lock.svg");
+                            size: Theme.unlock-tile-icon;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
                     }
                 }
-            }
 
-            Rectangle {
-                height: Theme.unlock-tile-gap;
-            }
+                Rectangle {
+                    height: Theme.unlock-tile-gap;
+                }
 
-            FitLabel {
-                text: root.file-name;
-                font-size: Theme.text-title;
-                font-weight: 500;
-                color: Theme.text;
-                line-ratio: Theme.line-ratio;
-                horizontal-alignment: center;
-                overflow: elide;
-            }
-
-            // Half a point higher in its line than the layout puts it, where the browser's is.
-            Rectangle {
-                height: where.exact-height;
-                where := FitLabel {
-                    y: -Theme.lift-small;
-                    width: parent.width;
-                    text: root.where-line;
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
+                FitLabel {
+                    text: root.file-name;
+                    font-size: Theme.text-title;
+                    font-weight: 500;
+                    color: Theme.text;
                     line-ratio: Theme.line-ratio;
                     horizontal-alignment: center;
                     overflow: elide;
                 }
-            }
-        }
 
-        // What comes between the place and the field. With no note: the gap of the mockup's
-        // screen 2. With one (screen 8): a gap above, the lines, and a gap of its own above the
-        // field.
-        if root.lock-note-lines.length == 0: Rectangle {
-            height: Theme.unlock-identity-gap;
-        }
-        if root.lock-note-lines.length > 0: Rectangle {
-            height: Theme.unlock-note-above;
-        }
-        // Why the database locked by itself: a quiet line with a small lock before it, and under
-        // it, when there is something to say, what happened to the work that was not saved, a
-        // line each.
-        if root.lock-note-lines.length > 0: WholeStack {
-            accessible-role: text;
-            accessible-label: root.lock-note;
-            for line[index] in root.lock-note-lines: VerticalLayout {
-                spacing: 0px;
-                if index > 0: Rectangle {
-                    height: Theme.unlock-note-gap;
-                }
-                // Half a point higher in its line than the layout puts it, where the browser's
-                // is (the icon stays where it was).
-                if index == 0: Rectangle {
-                    height: first-row.preferred-height;
-                    first-row := HorizontalLayout {
+                // Half a point higher in its line than the layout puts it, where the browser's is.
+                Rectangle {
+                    height: where.exact-height;
+                    where := FitLabel {
                         y: -Theme.lift-small;
                         width: parent.width;
-                        height: parent.height;
-                        alignment: center;
-                        spacing: Theme.unlock-note-icon-space;
-                        Rectangle {
-                            width: Theme.unlock-note-icon;
-                            Icon {
-                                source: @image-url("icons/lock.svg");
-                                size: Theme.unlock-note-icon;
-                                y: (parent.height - self.height) / 2 - Theme.unlock-note-icon-lift + Theme.lift-small;
+                        text: root.where-line;
+                        font-size: Theme.text-small;
+                        color: Theme.text-2;
+                        line-ratio: Theme.line-ratio;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            // What comes between the place and the field. With no note: the gap of the mockup's
+            // screen 2. With one (screen 8): a gap above, the lines, and a gap of its own above the
+            // field.
+            if root.lock-note-lines.length == 0: Rectangle {
+                height: Theme.unlock-identity-gap;
+            }
+            if root.lock-note-lines.length > 0: Rectangle {
+                height: Theme.unlock-note-above;
+            }
+            // Why the database locked by itself: a quiet line with a small lock before it, and under
+            // it, when there is something to say, what happened to the work that was not saved, a
+            // line each.
+            if root.lock-note-lines.length > 0: WholeStack {
+                accessible-role: text;
+                accessible-label: root.lock-note;
+                for line[index] in root.lock-note-lines: VerticalLayout {
+                    spacing: 0px;
+                    if index > 0: Rectangle {
+                        height: Theme.unlock-note-gap;
+                    }
+                    // Half a point higher in its line than the layout puts it, where the browser's
+                    // is (the icon stays where it was).
+                    if index == 0: Rectangle {
+                        height: first-row.preferred-height;
+                        first-row := HorizontalLayout {
+                            y: -Theme.lift-small;
+                            width: parent.width;
+                            height: parent.height;
+                            alignment: center;
+                            spacing: Theme.unlock-note-icon-space;
+                            Rectangle {
+                                width: Theme.unlock-note-icon;
+                                Icon {
+                                    source: @image-url("icons/lock.svg");
+                                    size: Theme.unlock-note-icon;
+                                    y: (parent.height - self.height) / 2 - Theme.unlock-note-icon-lift + Theme.lift-small;
+                                }
+                            }
+
+                            FitLabel {
+                                text: line;
+                                font-size: Theme.text-small;
+                                color: Theme.text-2;
+                                line-ratio: Theme.line-ratio;
+                                horizontal-alignment: center;
+                                wrap: word-wrap;
                             }
                         }
-
-                        FitLabel {
-                            text: line;
-                            font-size: Theme.text-small;
-                            color: Theme.text-2;
-                            line-ratio: Theme.line-ratio;
-                            horizontal-alignment: center;
-                            wrap: word-wrap;
-                        }
+                    }
+                    if index > 0: FitLabel {
+                        text: line;
+                        font-size: Theme.text-small;
+                        color: Theme.text-2;
+                        line-ratio: Theme.line-ratio;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
                     }
                 }
-                if index > 0: FitLabel {
-                    text: line;
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                    line-ratio: Theme.line-ratio;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
+            }
+            if root.lock-note-lines.length > 0: Rectangle {
+                height: Theme.unlock-note-below;
+            }
+
+            pw := Field {
+                password: !root.reveal;
+                eye: true;
+                eye-on: root.reveal;
+                eye-clicked => {
+                    root.reveal = !root.reveal;
+                }
+                placeholder: "Master password";
+                enabled: !root.busy;
+                invalid: root.error != "";
+                label: "Master password";
+                layout-badge: root.keyboard-badge;
+                caps-lock: root.caps-lock;
+                accepted => {
+                    root.submit(false);
                 }
             }
-        }
-        if root.lock-note-lines.length > 0: Rectangle {
-            height: Theme.unlock-note-below;
-        }
 
-        pw := Field {
-            password: !root.reveal;
-            eye: true;
-            eye-on: root.reveal;
-            eye-clicked => {
-                root.reveal = !root.reveal;
-            }
-            placeholder: "Master password";
-            enabled: !root.busy;
-            invalid: root.error != "";
-            label: "Master password";
-            layout-badge: root.keyboard-badge;
-            caps-lock: root.caps-lock;
-            accepted => {
-                root.submit(false);
-            }
-        }
+            if root.error != "": WholeStack {
+                Rectangle {
+                    height: 4px;
+                }
 
-        if root.error != "": WholeStack {
-            Rectangle {
-                height: 4px;
-            }
-
-            Rectangle {
-                height: problem.exact-height;
-                problem := FitLabel {
-                    y: -Theme.lift-small;
-                    width: parent.width;
-                    text: root.error;
-                    color: Theme.danger;
-                    font-size: Theme.text-small;
-                    line-ratio: Theme.line-ratio;
-                    wrap: word-wrap;
-                    accessible-role: text;
+                Rectangle {
+                    height: problem.exact-height;
+                    problem := FitLabel {
+                        y: -Theme.lift-small;
+                        width: parent.width;
+                        text: root.error;
+                        color: Theme.danger;
+                        font-size: Theme.text-small;
+                        line-ratio: Theme.line-ratio;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                    }
                 }
             }
-        }
 
-        if root.caps-lock: CapsLockLine { }
+            if root.caps-lock: CapsLockLine { }
 
-        Rectangle {
-            height: Theme.unlock-field-gap;
-        }
-
-        if root.kdf-prompt: Btn {
-            large: true;
-            text: "Open anyway";
-            enabled: !root.busy;
-            clicked => {
-                root.submit(true);
-            }
-        }
-        if root.kdf-prompt: Rectangle {
-            height: Theme.unlock-field-gap;
-        }
-
-        if !root.busy: Btn {
-            large: true;
-            text: "Unlock";
-            primary: true;
-            clicked => {
-                root.submit(false);
-            }
-        }
-        if root.busy: HorizontalLayout {
-            spacing: 12px;
-            height: Theme.control-large;
-            Spin {
-                size: 24px;
-                y: (parent.height - self.height) / 2;
+            Rectangle {
+                height: Theme.unlock-field-gap;
             }
 
-            Label {
-                text: "Unlocking…";
-                color: Theme.text-2;
-                font-size: Theme.text-body;
-                vertical-alignment: center;
-            }
-
-            Btn {
+            if root.kdf-prompt: Btn {
                 large: true;
-                text: "Cancel";
+                text: "Open anyway";
+                enabled: !root.busy;
                 clicked => {
-                    root.cancel();
+                    root.submit(true);
                 }
+            }
+            if root.kdf-prompt: Rectangle {
+                height: Theme.unlock-field-gap;
+            }
+
+            if !root.busy: Btn {
+                large: true;
+                text: "Unlock";
+                primary: true;
+                clicked => {
+                    root.submit(false);
+                }
+            }
+            if root.busy: HorizontalLayout {
+                spacing: 12px;
+                height: Theme.control-large;
+                Spin {
+                    size: 24px;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Label {
+                    text: "Unlocking…";
+                    color: Theme.text-2;
+                    font-size: Theme.text-body;
+                    vertical-alignment: center;
+                }
+
+                Btn {
+                    large: true;
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.unlock-row-gap;
+            }
+
+            // The key file: the icon says what it is.
+            Rectangle {
+                height: Theme.unlock-row-height;
+
+                if root.key-file-name == "": LinkText {
+                    x: 0px;
+                    text: "Add key file";
+                    icon: @image-url("icons/file-certificate.svg");
+                    font-size: Theme.text-small;
+                    icon-size: 14px;
+                    icon-lift: 1px;
+                    line-ratio: Theme.line-ratio;
+                    height: parent.height;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.add-key-file();
+                    }
+                }
+                // A chosen key file: only its name is cut short, so that " · remove" stays whole.
+                if root.key-file-name != "": LinkText {
+                    x: 0px;
+                    text: root.key-file-name;
+                    suffix: "· remove";
+                    accessible-name: "Key file: " + root.key-file-name + ", remove";
+                    max-text-width: parent.width;
+                    icon: @image-url("icons/file-certificate.svg");
+                    font-size: Theme.text-small;
+                    icon-size: 14px;
+                    icon-lift: 1px;
+                    line-ratio: Theme.line-ratio;
+                    height: parent.height;
+                    enabled: !root.busy;
+                    clicked => {
+                        root.remove-key-file();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: Theme.unlock-row-gap;
             }
         }
 
-        Rectangle {
-            height: Theme.unlock-row-gap;
-        }
-
-        // The key file on the left, the other databases on the right.
-        bottom := Rectangle {
-            height: Theme.unlock-row-height;
-
-            // The menu of the databases: the ones opened before (the one this screen is for
-            // checked), then, set apart, the ways to bring another one. It opens under the link,
-            // as wide as the column.
-            menu := ChoiceList {
-                width: parent.width;
-                height: parent.height;
-                enabled: !root.busy;
-                count: root.recents.length + 2;
-                separator-at: root.recents.length > 0 ? root.recents.length : -1;
-                gap: 4px;
-                // What is left of the window under the row, less a margin.
-                list-max-height: max(3 * Theme.choice-row + 2 * Theme.choice-padding, root.height - (bottom.absolute-position.y - root.absolute-position.y) - bottom.height - self.gap - Theme.unlock-menu-margin);
-                chosen(index) => {
-                    if (index < root.recents.length) {
-                        if (!root.recents[index].current) {
-                            root.pick-recent(index);
-                        }
-                    } else if (index == root.recents.length) {
-                        root.choose-another();
-                    } else {
-                        root.create-database();
+        // The databases, always in view so that switching is one click: the ones opened before
+        // (the one this screen is for checked), then, set apart, the ways to bring another one.
+        // Long, it scrolls inside its frame, on the database this screen is for.
+        databases := ChoiceBox {
+            enabled: !root.busy;
+            label: "Databases";
+            count: root.recents.length;
+            actions: ["Open another file…", "Create a database"];
+            action-labels: ["Open another file", "Create a database"];
+            start: root.current-recent;
+            // The window under the rest of the screen, less the column's space at the top and the
+            // bottom; the Caps Lock line is always counted, so that the list does not change its
+            // size when Caps Lock does.
+            room: root.height - column.space-top - column.space-bottom - above.preferred-height
+                + (root.caps-lock ? Theme.caps-line : 0px) - Theme.caps-line;
+            chosen(index) => {
+                if (index < root.recents.length) {
+                    if (!root.recents[index].current) {
+                        root.pick-recent(index);
                     }
-                }
-                done => {
-                    more.focus();
-                }
-                for recent[index] in root.recents: ChoiceItem {
-                    text: recent.name;
-                    detail: recent.folder;
-                    label: recent.name + ", " + recent.folder + ", " + recent.when;
-                    checked: recent.current;
-                    highlighted: index == menu.highlight;
-                    position: index;
-                    count: menu.count;
-                    clicked => {
-                        menu.choose(index);
-                    }
-                }
-
-                if root.recents.length > 0: ChoiceSeparator { }
-                ChoiceItem {
-                    text: "Open another file…";
-                    label: "Open another file";
-                    highlighted: root.recents.length == menu.highlight;
-                    position: root.recents.length;
-                    count: menu.count;
-                    clicked => {
-                        menu.choose(root.recents.length);
-                    }
-                }
-
-                ChoiceItem {
-                    text: "Create a database";
-                    label: "Create a database";
-                    highlighted: root.recents.length + 1 == menu.highlight;
-                    position: root.recents.length + 1;
-                    count: menu.count;
-                    clicked => {
-                        menu.choose(root.recents.length + 1);
-                    }
+                } else if (index == root.recents.length) {
+                    root.choose-another();
+                } else {
+                    root.create-database();
                 }
             }
-
-            if root.key-file-name == "": LinkText {
-                x: 0px;
-                text: "Add key file";
-                icon: @image-url("icons/file-certificate.svg");
-                font-size: Theme.text-small;
-                icon-size: 14px;
-                icon-lift: 1px;
-                line-ratio: Theme.line-ratio;
-                height: parent.height;
-                enabled: !root.busy;
+            for recent[index] in root.recents: ChoiceItem {
+                text: recent.name;
+                detail: recent.folder;
+                label: recent.name + ", " + recent.folder + ", " + recent.when;
+                checked: recent.current;
+                highlighted: index == databases.highlight;
+                position: index;
+                count: databases.total;
                 clicked => {
-                    root.add-key-file();
-                }
-            }
-            // A chosen key file: the icon says what it is; only its name is cut short, so that
-            // " · remove" stays whole and the link on the right keeps its place.
-            if root.key-file-name != "": LinkText {
-                x: 0px;
-                text: root.key-file-name;
-                suffix: "· remove";
-                accessible-name: "Key file: " + root.key-file-name + ", remove";
-                max-text-width: max(0px, parent.width - more.width - Theme.unlock-row-spacing);
-                icon: @image-url("icons/file-certificate.svg");
-                font-size: Theme.text-small;
-                icon-size: 14px;
-                icon-lift: 1px;
-                line-ratio: Theme.line-ratio;
-                height: parent.height;
-                enabled: !root.busy;
-                clicked => {
-                    root.remove-key-file();
-                }
-            }
-
-            more := LinkText {
-                x: parent.width - self.width;
-                text: "Open another database";
-                trailing-icon: @image-url("icons/chevron-down.svg");
-                font-size: Theme.text-small;
-                icon-size: 14px;
-                icon-lift: 1px;
-                line-ratio: Theme.line-ratio;
-                height: parent.height;
-                max-text-width: parent.width;
-                enabled: !root.busy;
-                expandable: true;
-                expanded: menu.is-open;
-                clicked => {
-                    menu.open(root.current-recent);
+                    databases.choose(index);
                 }
             }
         }
