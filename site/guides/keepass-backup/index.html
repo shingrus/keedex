@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeePass backup: how to back up and restore your database</title>
+<meta name="description" content="How to back up a KeePass database: the 3-2-1 rule, built-in options in KeePass 2 and KeePassXC, cloud version history, testing a restore and recovering a file.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="article">
+<meta property="og:title" content="KeePass backup: how to back up and restore your database">
+<meta property="og:description" content="How to back up a KeePass database: the 3-2-1 rule, built-in options in KeePass 2 and KeePassXC, cloud version history, testing a restore and recovering a file.">
+<meta property="og:url" content="https://keedex.app/guides/keepass-backup/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://keedex.app/guides/keepass-backup/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Back up a KeePass database","item":"https://keedex.app/guides/keepass-backup/"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KeePass backup: how to back up and restore","description":"How to back up a KeePass database: the 3-2-1 rule, built-in options in KeePass 2 and KeePassXC, cloud version history, testing a restore and recovering a file.","datePublished":"2026-12-21","dateModified":"2026-12-22","mainEntityOfPage":"https://keedex.app/guides/keepass-backup/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How often should I back up my KeePass database?","acceptedAnswer":{"@type":"Answer","text":"Once a month is a minimum, and after any big change, such as adding many entries or changing the master password. An app that keeps a backup on every save, or a trigger that copies the file, covers the days in between."}},{"@type":"Question","name":"Is Dropbox a good backup for KeePass?","acceptedAnswer":{"@type":"Answer","text":"It helps, because it keeps older versions for 30 days or more depending on the plan. But it is a sync service, and a bad change reaches every device. Keep at least one copy somewhere else."}},{"@type":"Question","name":"Can I back up a KeePass database to a USB stick?","acceptedAnswer":{"@type":"Answer","text":"Yes. The file is encrypted, so a copy is safe to carry, though only as safe as your master password. Keep the key file on a different stick, and test that the copy opens."}},{"@type":"Question","name":"What if I lose the master password or the key file?","acceptedAnswer":{"@type":"Answer","text":"The database cannot be opened. Nobody can reset it. A backup helps only if you also still have the password and key file that go with it, so protect those too."}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/">Features</a><a href="/guides/" aria-current="true">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/guides/">Guides</a></li><li aria-current="page">Back up a KeePass database</li></ol></nav>
+<div class="page-head">
+<h1>KeePass backup: how to back up and restore</h1>
+<p class="lead">A KeePass backup is a copy of your <code>.kdbx</code> file, and of your key file if you use one, stored somewhere other than the original. Sync is not a backup. This guide shows how to make good copies, how to check them, and how to recover when a database goes wrong.</p>
+<p class="note">Updated <time datetime="2026-12-22">22 December 2026</time></p>
+</div>
+<div class="prose">
+<p>Your whole password vault is one file. If it is deleted, overwritten by an old copy, or damaged by a failed save, everything in it goes. A backup is cheap, and when you need one, nothing replaces it.</p>
+
+<h2>What to back up</h2>
+<ul>
+<li>The <strong>database file</strong> (<code>.kdbx</code>).</li>
+<li>The <strong>key file</strong>, if the database uses one. Without it the database cannot be opened. Keep it apart from the database copies; see the <a href="/guides/keepass-key-file/">key file guide</a>.</li>
+<li>Your <strong>master password</strong>, which you must keep somewhere safe that is not the database itself. A sealed note in a safe is one choice.</li>
+</ul>
+
+<h2>The 3-2-1 approach for a KeePass backup</h2>
+<p>The 3-2-1 rule is easy to remember: keep <strong>three</strong> copies of the data, on <strong>two</strong> different kinds of storage, with <strong>one</strong> copy somewhere else. For one small file, that can look like this:</p>
+<ol class="steps">
+<li><strong>The working copy</strong> The database you use every day, in your synced folder.</li>
+<li><strong>A copy on another device</strong> An external drive or a USB stick. Because the file is encrypted, a USB stick in a drawer is a reasonable place.</li>
+<li><strong>A copy off site</strong> A copy in a different cloud account from your sync folder, or a stick kept at another address. It protects you from fire, theft and an account that gets locked.</li>
+</ol>
+<p>Because the file is encrypted, copies are safe to keep, but they are only as safe as the master password. A copy made today does not follow changes you make tomorrow, so refresh it on a schedule, for example monthly, and after you add many passwords or change the master key.</p>
+
+<h2>Built-in KeePass backup options</h2>
+<h3>KeePass 2</h3>
+<p>KeePass 2 has no backup setting of its own. The project's wiki says so directly. It does have <strong>triggers</strong>, which can run an action when a database is saved, such as copying the file to another folder with a date in the name. The KeePass help has a trigger example that does this. Plugins add scheduled backups too. A manual copy through <em>File › Save As</em> into a backup folder always works.</p>
+<h3>KeePassXC</h3>
+<p>KeePassXC can write a backup of your existing database file just before each save, to a path you set in the settings. The name can include the date and time. You can also make a backup on demand with <em>Database › Save Database Backup</em>. Its default saving method also writes the new file to a temporary file and moves it into place, so a crash is less likely to damage the database. KeePassXC also keeps the previous versions of each entry in its history.</p>
+<h3>Keedex</h3>
+<p>Keedex writes the new file in one step. When it replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. There is only one such backup, and the next one replaces it. This is a safety net on one device. It is not a replacement for real backups on other drives.</p>
+
+<h2>Cloud version history</h2>
+<p>If your database is in a sync service, the service may keep older versions of it:</p>
+<ul>
+<li><strong>Dropbox</strong> keeps version history for 30 days on Basic and Plus plans and 180 days on Professional. Open the file's menu on dropbox.com, and look under Version history.</li>
+<li><strong>OneDrive</strong> keeps versions for 30 days. In File Explorer, right-click the file, choose Version history, and restore a version.</li>
+<li><strong>iCloud Drive</strong> does not offer a version history for a file like this one that is easy to use. Deleted files can be recovered on icloud.com for 30 days, in Recently Deleted.</li>
+<li><strong>Syncthing</strong> can keep old versions in a folder called <code>.stversions</code> if you turn on file versioning for the folder.</li>
+</ul>
+<p>Treat this as a second line of defense. It has a time limit, and it lives with the same account as your database.</p>
+
+<h2>Test your restore</h2>
+<p>A backup you have never opened is a guess. Once in a while:</p>
+<ol class="steps">
+<li><strong>Copy a backup to a temporary folder</strong> Not into your synced folder.</li>
+<li><strong>Open it</strong> Use your master password, and the key file if you use one.</li>
+<li><strong>Check a few entries</strong> Look at a recent one, and check the entry count is about right.</li>
+<li><strong>Delete the test copy</strong> when you are done.</li>
+</ol>
+<p>Do this after you change the master password or the key file, since an old backup may use the old key.</p>
+
+<h2>Recover from a damaged or overwritten database</h2>
+<ol class="steps">
+<li><strong>Stop and make a copy</strong> Do not keep saving over a bad file. Copy what you have to a safe folder.</li>
+<li><strong>Look for a recent copy</strong> Check your backups, the cloud version history, and the backup your app keeps. Open the newest one.</li>
+<li><strong>Merge what you can</strong> If the backup is older, open it and bring in newer entries from the damaged file, with <em>Synchronize</em> in KeePass 2 or <em>Merge From Database</em> in KeePassXC. If your sync tool left a second file, see <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a>.</li>
+<li><strong>Try the repair mode</strong> If the file is only partly readable, KeePass 2 has a repair mode that tries to recover what it can. Create a new empty database, choose <em>File › Import</em>, pick the damaged file, and select the format <em>KeePass KDBX (2.x) (Repair Mode)</em>. It cannot help if the start of the file, which holds the decryption data, is damaged. Use it on a copy, and check the result closely.</li>
+</ol>
+
+<h2>What not to rely on</h2>
+<ul>
+<li><strong>Sync alone.</strong> A deletion or a bad save syncs to every device within seconds.</li>
+<li><strong>A single USB stick.</strong> It will fail or get lost.</li>
+<li><strong>Plain-text exports.</strong> A CSV or XML export is a backup of the passwords with no encryption on it. If you make one, store it only for a short time, and delete it.</li>
+<li><strong>The same folder.</strong> A copy next to the original in the same folder goes with it if the folder or the account is lost.</li>
+<li><strong>Memory.</strong> "I remember the master password" is not a plan if the file is gone.</li>
+</ul>
+<p>For more on keeping the file in sync across devices, see <a href="/guides/sync-keepass-between-devices/">sync KeePass between devices</a>.</p>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>How often should I back up my KeePass database?</h3>
+<p>Once a month is a minimum, and after any big change, such as adding many entries or changing the master password. An app that keeps a backup on every save, or a trigger that copies the file, covers the days in between.</p>
+<h3>Is Dropbox a good backup for KeePass?</h3>
+<p>It helps, because it keeps older versions for 30 days or more depending on the plan. But it is a sync service, and a bad change reaches every device. Keep at least one copy somewhere else.</p>
+<h3>Can I back up a KeePass database to a USB stick?</h3>
+<p>Yes. The file is encrypted, so a copy is safe to carry, though only as safe as your master password. Keep the key file on a different stick, and test that the copy opens.</p>
+<h3>What if I lose the master password or the key file?</h3>
+<p>The database cannot be opened. Nobody can reset it. A backup helps only if you also still have the password and key file that go with it, so protect those too.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Save safely with Keedex</h2>
+      <p>Keedex writes the file in one step and keeps a .bak backup when it replaces a file it did not write. That is not a replacement for real backups. Free, for Macs with Apple silicon.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>

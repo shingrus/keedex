@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KeePassXC alternative: Keedex vs KeePassXC</title>
+<meta name="description" content="Looking for a KeePassXC alternative? Compare Keedex and KeePassXC: platforms, Touch ID, Auto-Type, sync and merge. Both open the same .kdbx file.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="KeePassXC alternative: Keedex vs KeePassXC">
+<meta property="og:description" content="Looking for a KeePassXC alternative? Compare Keedex and KeePassXC: platforms, Touch ID, Auto-Type, sync and merge. Both open the same .kdbx file.">
+<meta property="og:url" content="https://keedex.app/compare/keepassxc-alternative/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://keedex.app/compare/keepassxc-alternative/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Compare","item":"https://keedex.app/compare/"},{"@type":"ListItem","position":3,"name":"KeePassXC alternative","item":"https://keedex.app/compare/keepassxc-alternative/"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/">Features</a><a href="/guides/">Guides</a><a href="/compare/" aria-current="true">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/compare/">Compare</a></li><li aria-current="page">KeePassXC alternative</li></ol></nav>
+<div class="page-head">
+<h1>KeePassXC alternative: Keedex vs KeePassXC</h1>
+<p class="lead">Keedex 0.0.1 is a free, early KeePassXC alternative for Macs with Apple silicon. It opens the same .kdbx file and merges changes on save. KeePassXC is far more complete: more platforms, browser fill, Touch ID and Auto-Type.</p>
+</div>
+<div class="prose">
+<p>KeePassXC is a good app, and for many people it is the right answer. If you want something different anyway, the usual reasons are the interface, or a save that merges on its own. Keedex is a free KeePass client built around those two things, but it is at version 0.0.1. This page says what it does, where KeePassXC is better, and how to try both without risk.</p>
+
+<h2>When to switch, and when to stay</h2>
+<p>Both apps open the same <code>.kdbx</code> file, so this is not a choice between your data and ours. You can keep KeePassXC, add Keedex, and stop using either one at any time. The question is which one you want open on a normal day.</p>
+
+<h3>Stay on KeePassXC if you need any of these</h3>
+<ul>
+<li><strong>Windows, Linux or an Intel Mac.</strong> KeePassXC runs on Windows, macOS and Linux. Keedex 0.0.1 runs on macOS 11 or later on Apple silicon only.</li>
+<li><strong>Browser fill.</strong> KeePassXC fills logins in your browser through its extension. Keedex 0.0.1 has no browser fill; filling through the KeePassXC extension is planned for version 1.</li>
+<li><strong>Touch ID.</strong> KeePassXC can unlock with Touch ID on a Mac. Keedex cannot yet; it is planned for version 1.</li>
+<li><strong>Auto-Type.</strong> KeePassXC types your login into other windows, including with a global shortcut. Keedex does not have Auto-Type yet (planned after version 1).</li>
+<li><strong>An SSH agent.</strong> KeePassXC has SSH agent integration, so it can serve your SSH keys. Keedex has no SSH agent.</li>
+<li><strong>KeeShare.</strong> KeePassXC has KeeShare, for sharing databases. Keedex has no KeeShare.</li>
+<li><strong>A track record.</strong> KeePassXC has been around for years, ships regular releases (2.8.0 came out in October 2026) and has had outside security review. Keedex is at version 0.0.1.</li>
+</ul>
+
+<h3>Try Keedex if these matter more to you</h3>
+<ul>
+<li><strong>A search-first window.</strong> The main screen has a sidebar of groups and tags, an entry list with search at the top, and the selected entry. The picture on the <a href="/">home page</a> is a design mockup, and the released app may look different.</li>
+<li><strong>Merge on save, without a prompt.</strong> Both apps merge entry by entry. If your file changed on disk while it was open, Keedex combines the two versions when it saves, without asking, instead of overwriting the other version. KeePassXC reloads the file and offers to merge, with merge as the default. Neither merges a conflicted copy that a sync tool has already made.</li>
+<li><strong>A small app.</strong> Keedex is a Rust app with no web view and no Electron.</li>
+</ul>
+
+<h2>Keedex vs KeePassXC: feature table</h2>
+<div class="table-wrap" role="region" aria-label="Keedex and KeePassXC compared" tabindex="0">
+<table>
+<caption>Keedex and KeePassXC compared, feature by feature</caption>
+<thead><tr><th scope="col">Feature</th><th scope="col">Keedex</th><th scope="col">KeePassXC</th></tr></thead>
+<tbody>
+<tr><th scope="row">Platforms</th><td>macOS 11 or later, Apple silicon only</td><td>Windows, macOS, Linux</td></tr>
+<tr><th scope="row">Price and license</th><td>Free, GPL-3.0</td><td>Free, GPL-2.0 or GPL-3.0; donations welcome</td></tr>
+<tr><th scope="row">Database format</th><td>Opens KDBX 3.0, 3.1 and 4.x; saves KDBX 4.1</td><td>KDBX 4 since version 2.3, KDBX 4.1 since 2.7</td></tr>
+<tr><th scope="row">Main window</th><td>Search-first, three panes</td><td>Toolbar, entry list and preview panels</td></tr>
+<tr><th scope="row">Touch ID (Mac)</th><td>Not yet</td><td>Yes, as quick unlock since version 2.4</td></tr>
+<tr><th scope="row">Browser fill</th><td>Not yet</td><td>Through its own KeePassXC-Browser extension (Firefox, Chrome, Edge)</td></tr>
+<tr><th scope="row">Auto-Type</th><td>Not yet (planned after version 1)</td><td>Yes, with a global shortcut</td></tr>
+<tr><th scope="row">SSH agent</th><td>No</td><td>Yes</td></tr>
+<tr><th scope="row">When the file changed elsewhere</th><td>Merges entry by entry when it saves, without asking; conflicted copies from sync tools are not merged yet</td><td>Reloads the file when it changes on disk and offers to merge, with merge as the default; also has a Merge from database command</td></tr>
+<tr><th scope="row">One-time share links</th><td>Not in the app yet (a developer command-line tool can share one field)</td><td>Not that we know of; see their site</td></tr>
+<tr><th scope="row">KeeShare, plugins</th><td>No, no</td><td>KeeShare: yes. Plugins: no</td></tr>
+<tr><th scope="row">Mobile apps</th><td>None yet; Android and iOS come later</td><td>None; use another KeePass app on your phone</td></tr>
+<tr><th scope="row">Independent security review</th><td>None published</td><td>A 2023 review of version 2.7.4 by an outside consultant, and an ANSSI first-level certification of version 2.7.9 on Windows 10 in 2025</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Last checked December 2026, against the KeePassXC website, download page, changelog and release notes. A &#8220;see their site&#8221; cell means we could not confirm it. If a cell is out of date, tell us on <a href="https://github.com/shingrus/keedex">GitHub</a>.</p>
+
+<h2>Where each app is stronger</h2>
+<p><strong>Maturity and reach.</strong> KeePassXC covers three desktop systems, has Auto-Type and an SSH agent, and has been reviewed by people outside the project. If you work across Linux, Mac and Windows, it is the obvious pick. Keedex has no outside audit yet, so give it the trust you would give any new password manager: open a copy of your file first.</p>
+<p><strong>Everyday feel.</strong> Keedex tries to do fewer things and do them quickly. It is a Rust app with no web view and no Electron, and search runs over an index held in memory. Whether it feels better to you is something only a try on a copy of your file can tell.</p>
+<p><strong>Sync.</strong> Neither app has a sync service. Both treat your database as a file that Dropbox, iCloud Drive, OneDrive or Syncthing moves around, and both merge entry by entry when the file changed on disk. KeePassXC reloads the changed file and, if you have unsaved changes, offers to merge them, with merge as the default; if the file changed after you opened it, saving offers to merge first. Keedex merges the version on disk into your database when it saves, without asking, so a save does not overwrite a newer file. Neither app merges a second file that a sync tool has already made; Keedex does not do that yet. See <a href="/features/sync/">how Keedex merges a changed file</a> and <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a> you already have.</p>
+
+<h2>Switching is easy: open the same .kdbx file</h2>
+<p>You do not import anything. The file KeePassXC saves is the file Keedex opens, with the same master password and key file.</p>
+<ol class="steps">
+<li><strong>Copy the file</strong> Put a copy of your <code>.kdbx</code> file somewhere safe. A backup is cheap, and the copy is a good file to test with.</li>
+<li><strong>Close it in KeePassXC</strong> Lock the database or quit KeePassXC, so that two apps are not saving to one file at the same moment.</li>
+<li><strong>Open it in Keedex</strong> Choose <em>Open a database</em>, pick the file and enter your master password. Choose <em>Add key file</em> if you use one.</li>
+<li><strong>Check a few entries</strong> Look at one with an attachment, one with a one-time code and one with custom fields.</li>
+</ol>
+<p>Keedex saves in KDBX 4.1, so an older file is upgraded the first time you save. It keeps custom data, custom fields, attachments and history that another app added (XML elements its format library does not know are not kept), and keeps a <code>.bak</code> backup when it replaces a file it did not write itself. More in <a href="/features/kdbx/">KDBX compatibility</a>.</p>
+
+<h2>Using Keedex and KeePassXC side by side</h2>
+<p>Plenty of people will not switch all at once, and they do not have to. A reasonable way to run both:</p>
+<ul>
+<li>Use Keedex for the things it does, and keep KeePassXC for browser fill, Touch ID, Auto-Type, SSH keys, or a Windows or Linux machine.</li>
+<li>Keep both apps up to date, because Keedex saves KDBX 4.1.</li>
+<li>Do not keep the same file open for editing in both apps at the same moment. Lock one before you use the other.</li>
+<li>Keep one backup copy of the file outside the synced folder.</li>
+</ul>
+<p>If you are comparing more apps, see <a href="/compare/best-keepass-client-mac/">the best KeePass client for Mac</a> and <a href="/compare/keepass-alternative/">Keedex vs KeePass 2</a>. If you want to understand the file first, read <a href="/guides/what-is-a-kdbx-file/">what a .kdbx file is</a>.</p>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>Should I use Keedex instead of KeePassXC?</h3>
+<p>It depends on what you use KeePassXC for. Keedex 0.0.1 may suit you if you use an Apple silicon Mac and want a search-first interface and merge on save. It does not fit you if you need Windows, Linux, an Intel Mac, browser fill, Touch ID, Auto-Type, an SSH agent or KeeShare, because Keedex does not have them yet (some are planned) or at all (SSH agent, KeeShare).</p>
+<h3>Can Keedex open my KeePassXC database?</h3>
+<p>Yes. A KeePassXC database is a .kdbx file, and Keedex opens it with the same master password and key file. Open a copy first if you want to try it, and keep KeePassXC closed on that file while you do.</p>
+<h3>Can I use Keedex and KeePassXC on the same file?</h3>
+<p>Yes, because both read and write KDBX. Do not edit the file in both apps at the same moment. Lock or close one before you use the other, and keep a backup copy.</p>
+<h3>Does Keedex have Touch ID like KeePassXC?</h3>
+<p>Not yet. It is planned for desktop version 1. Keedex 0.0.1 unlocks with the master password, and a key file if the database has one. KeePassXC offers Touch ID as quick unlock on a Mac.</p>
+<h3>Does Keedex have Auto-Type?</h3>
+<p>Not yet. Auto-Type is planned for after desktop version 1. Keedex 0.0.1 has no Auto-Type and no browser fill, so you copy a password and paste it. KeePassXC has both.</p>
+<h3>Is Keedex free like KeePassXC?</h3>
+<p>Yes. Keedex is free and open source under GPL-3.0-only, and it does not need an account.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Try Keedex on a copy of your file</h2>
+      <p>Keedex 0.0.1 is early software for Macs with Apple silicon. Open a copy of your KeePassXC database and see if it suits you.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/compare/">More comparisons</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>

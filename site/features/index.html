@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keedex features: what version 0.0.1 for Mac does</title>
+<meta name="description" content="What Keedex 0.0.1 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Keedex features: what version 0.0.1 for Mac does">
+<meta property="og:description" content="What Keedex 0.0.1 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
+<meta property="og:url" content="https://keedex.app/features/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://keedex.app/features/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Features","item":"https://keedex.app/features/"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/" aria-current="page">Features</a><a href="/guides/">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Features</li></ol></nav>
+<div class="page-head">
+<h1>Keedex features</h1>
+<p class="lead">What Keedex 0.0.1 for Mac does today, and what it does not do yet. Keedex reads and writes ordinary KeePass files, so none of this locks you in.</p>
+</div>
+<div class="hub-block">
+<ul class="hub" role="list">
+<li><a class="card" href="/features/sync/"><strong>How Keedex merges a changed file</strong> <span>When another program or device changed your .kdbx file, a save merges it entry by entry. What it does, and what it does not do yet.</span></a></li>
+<li><a class="card" href="/features/kdbx/"><strong>KDBX compatibility</strong> <span>Opens KDBX 3.0, 3.1 and 4.x and saves KDBX 4.1. Works with files from KeePass 2, KeePassXC and other apps.</span></a></li>
+<li><a class="card" href="/security/"><strong>Security</strong> <span>What Keedex does with your data, what it stores on disk, and what it cannot protect you from.</span></a></li>
+</ul>
+</div>
+<div class="prose">
+<h2>What Keedex 0.0.1 does</h2>
+<ul>
+<li>Creates databases with a master password, and opens KDBX 3.0, 3.1 and 4.x files protected by a password, a key file or both. Saves KDBX 4.1.</li>
+<li>Browses entries by group and tag, and searches them.</li>
+<li>Adds, edits and deletes entries. Deleted entries go to a Recycle Bin. Entries can have custom fields and attached files.</li>
+<li>Shows one-time codes (TOTP) and lets you set them up.</li>
+<li>Generates passwords.</li>
+<li>Copies to the clipboard and clears it after 30 seconds, if it is still there.</li>
+<li>Locks after idle time, when the Mac sleeps and when the screen locks.</li>
+<li>Merges, entry by entry, a file that another program or device changed. A conflicted copy that a sync service has already made is not merged yet.</li>
+<li>Saves safely: it checks the new file, writes it in one step and keeps a <code>.bak</code> backup when it replaces a file it did not write itself.</li>
+</ul>
+<p>Keedex 0.0.1 is for Macs with Apple silicon, macOS 11 or later. See <a href="/download/">the download page</a> and <a href="/mac/">Keedex for Mac</a>.</p>
+
+<h2>Not yet</h2>
+<p>Planned for desktop version 1, with no dates:</p>
+<ul>
+<li>Windows and Intel Macs.</li>
+<li>Unlock with Touch ID or Windows Hello.</li>
+<li>Browser fill through the KeePassXC browser extension.</li>
+<li>Quick search from a global hotkey, with the app staying in the menu bar or tray.</li>
+<li>Sharing an entry or field as a one-time link from the app.</li>
+<li>Opening and restoring old versions of an entry.</li>
+<li>Opening a <code>.kdbx</code> file by double-clicking it in Finder.</li>
+</ul>
+<p>Planned for after version 1: a command-line release, Auto-Type, passkeys, hardware keys like YubiKey, entry templates, and import from 1Password and Bitwarden. Android and iOS come later. There is no plugin system.</p>
+<p>The roadmap on the <a href="/">home page</a> says what is planned, with no dates.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Get Keedex 0.0.1 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/mac/">Keedex for Mac</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>

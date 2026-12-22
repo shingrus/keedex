@@ -16,6 +16,19 @@ Key facts:
 
 - [Keedex 0.0.1 for macOS (Apple silicon)](https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg): disk image signed with a Developer ID and notarized by Apple, about 8.9 MB
 
+## Pages on keedex.app
+
+- [Download](https://keedex.app/download/): requirements, install steps and the SHA-256 checksum of the 0.0.1 disk image
+- [KeePass for Mac](https://keedex.app/mac/): what the Mac app does today and what it does not do yet
+- [Features](https://keedex.app/features/): the feature list of 0.0.1 and a "not yet" list
+- [How Keedex merges a changed file](https://keedex.app/features/sync/): the entry-by-entry merge on save; conflicted copies made by sync services are not merged yet
+- [KDBX compatibility](https://keedex.app/features/kdbx/): opens KDBX 3.0, 3.1 and 4.x, saves KDBX 4.1
+- [Security](https://keedex.app/security/): what Keedex does with your data, and its limits
+- [FAQ](https://keedex.app/faq/): short answers, including what is not supported yet
+- [Guides](https://keedex.app/guides/): general KeePass how-tos (conflicted copies, syncing, .kdbx files, key files, backups)
+- [Compare](https://keedex.app/compare/): Keedex next to KeePassXC, KeePass 2 and other KeePass clients for Mac
+- [Offline password managers](https://keedex.app/offline-password-manager/): what "offline" means and how to sync one
+
 ## Project
 
 - [Keedex website](https://keedex.app/): overview, design principles and roadmap

@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Offline password manager with no account or cloud</title>
+<meta name="description" content="An offline password manager keeps an encrypted file on your devices, with no account or vendor server. How it works, how to sync it, and where Keedex fits.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Offline password manager with no account or cloud">
+<meta property="og:description" content="An offline password manager keeps an encrypted file on your devices, with no account or vendor server. How it works, how to sync it, and where Keedex fits.">
+<meta property="og:url" content="https://keedex.app/offline-password-manager/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<link rel="canonical" href="https://keedex.app/offline-password-manager/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Offline password manager","item":"https://keedex.app/offline-password-manager/"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/">Features</a><a href="/guides/">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Offline password manager</li></ol></nav>
+<div class="page-head">
+<h1>Offline password manager with no account or cloud</h1>
+<p class="lead">An offline password manager stores your passwords in an encrypted file you control. No account, no vendor server. Here is how it works, what it costs you in effort, and where Keedex fits.</p>
+</div>
+<div class="prose">
+<p>An offline password manager keeps your passwords in an encrypted file on your own devices, with no account and no vendor server in the middle. You open the file with a master password, and nothing about it needs a cloud service to work. This page explains what that means, what you give up, how you can still use the same passwords on more than one device, and who it suits.</p>
+
+<h2>What &#8220;offline&#8221; means for a password manager</h2>
+<p>The word is used loosely, so it helps to separate three things:</p>
+<ul>
+<li><strong>Local storage.</strong> Your vault is a file on your disk. You can see it, copy it and back it up.</li>
+<li><strong>No account.</strong> You do not sign up with an email address, and there is nothing to log in to. Nobody can lock you out, raise the price or shut the service down.</li>
+<li><strong>No vendor server.</strong> The company that wrote the app does not hold your vault, not even in encrypted form.</li>
+</ul>
+<p>Some cloud password managers have an &#8220;offline mode&#8221;. Typically that means the app keeps a cached copy so you can read your passwords without a connection, while the account and the company&#8217;s server stay the source of truth. How far it goes differs from product to product, so check the vendor&#8217;s own documentation. That is a different thing from a manager that never had a server.</p>
+
+<h2>The main offline option: KeePass-format apps</h2>
+<p>The most common way to get an offline password manager is the KeePass file format, called KDBX. A database is one file with the extension <code>.kdbx</code>, protected by a master password, a key file or both. The format is open and many apps read it: KeePass 2, KeePassXC, Keedex, Strongbox, KeePassium and MacPass among them. Because the file is the product, no single app owns your passwords.</p>
+
+<h2>Offline password manager vs cloud manager</h2>
+<div class="table-wrap" role="region" aria-label="Offline password managers and cloud managers compared" tabindex="0">
+<table>
+<caption>Offline and cloud password managers compared</caption>
+<thead><tr><th scope="col">Feature</th><th scope="col">KeePass-format app (offline)</th><th scope="col">Cloud manager with offline mode</th><th scope="col">Cloud manager, online</th></tr></thead>
+<tbody>
+<tr><th scope="row">Where your vault lives</th><td>A file on your devices</td><td>The vendor&#8217;s server, with a cached copy on each device</td><td>The vendor&#8217;s server</td></tr>
+<tr><th scope="row">Account needed</th><td>No</td><td>Yes</td><td>Yes</td></tr>
+<tr><th scope="row">Works with no connection</th><td>Always</td><td>Reading, usually; check the vendor for the rest</td><td>No</td></tr>
+<tr><th scope="row">Sync between devices</th><td>You set it up: a synced folder, Syncthing or a USB drive</td><td>The vendor does it</td><td>The vendor does it</td></tr>
+<tr><th scope="row">Backups</th><td>You make them</td><td>The vendor holds a copy; check what it offers</td><td>The vendor holds a copy</td></tr>
+<tr><th scope="row">If the company stops</th><td>The file keeps working in other apps</td><td>You depend on the vendor and your export</td><td>You depend on the vendor and your export</td></tr>
+<tr><th scope="row">Sharing with another person</th><td>Send the file or one entry; apps differ</td><td>Usually built in</td><td>Usually built in</td></tr>
+</tbody>
+</table>
+</div>
+<p class="note">Last checked December 2026. The cloud columns describe how this type of product usually works, not one named product, so check the vendor you are considering.</p>
+
+<h2>The trade-offs: you handle sync and backups</h2>
+<p>Offline is not free. A cloud manager takes over two chores, and an offline one hands them to you.</p>
+<ul>
+<li><strong>Sync.</strong> Your phone and laptop do not share a vault by themselves. You put the file where both can reach it, and a tool you chose does the moving.</li>
+<li><strong>Backups.</strong> If the only copy of the file is on a disk that fails, the passwords are gone. Keep at least one copy somewhere else.</li>
+<li><strong>Recovery.</strong> There is no &#8220;forgot my password&#8221; button. If you lose the master password and the key file, nobody can open the file for you. Write the master password down and keep it somewhere safe.</li>
+<li><strong>Sharing.</strong> With no server, sharing a login with another person takes a deliberate step.</li>
+</ul>
+<p>For some people this is the point: you can see and control every piece. For others it is too much work, and a cloud manager is the better answer. That is a fair choice.</p>
+
+<h2>Offline password manager with sync: how it still works</h2>
+<p>You can use an offline password manager on several devices without giving the vendor your data. Your file goes into a folder that a service you already trust keeps up to date:</p>
+<ul>
+<li><strong>iCloud Drive</strong> on Mac and iPhone.</li>
+<li><strong>Dropbox or OneDrive</strong> on Mac, Windows and phones.</li>
+<li><strong>Syncthing</strong>, which copies files between your own devices with no outside server.</li>
+</ul>
+<p>The file is encrypted before it reaches any of them, so the sync service sees only a locked file. The weak point is a second copy: if you save on two devices before they have synced, many sync tools keep both files as &#8220;conflicted copies&#8221;. Keedex 0.0.1 helps with that case: when it saves a file that changed on disk, it merges the two versions entry by entry. It does not merge conflicted copies that a sync tool has already made. See <a href="/features/sync/">how Keedex merges a changed file</a>, the <a href="/guides/sync-keepass-between-devices/">guide to syncing between devices</a> and <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a>. And back up the file: see <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</p>
+
+<h2>Why the file format matters: no lock-in</h2>
+<p>With a cloud manager, leaving means exporting your data and hoping the export is complete. With a KeePass-format file, there is nothing to export. The file you have is the file the next app opens. Strongbox, for example, says its databases work with any KeePass-compatible client. That makes the app a choice you can change later and not a commitment. If you want to look inside the format, read <a href="/guides/what-is-a-kdbx-file/">what a .kdbx file is</a> and <a href="/features/kdbx/">how Keedex handles KDBX</a>.</p>
+
+<h2>Who an offline password manager suits</h2>
+<ul>
+<li>People who do not want an account or a subscription for their passwords.</li>
+<li>People who work with sensitive material and want to know exactly where the vault is.</li>
+<li>People who already keep files in iCloud Drive, Dropbox or Syncthing and are happy to add one more.</li>
+<li>People who want to be able to switch apps without an export step.</li>
+</ul>
+<p>It suits you less if you want a phone app that syncs by itself with no setup, or if you want to share vaults with a whole family or team and have an admin manage them.</p>
+
+<h2>Keedex as an offline password manager</h2>
+<p>Keedex is a free, open source KeePass client. Version 0.0.1 is out for Macs with Apple silicon. Your database is a <code>.kdbx</code> file on your computer. Keedex has no account, no server of its own and no sync service, and it does not hold your data. It opens the file you already have, unlocks with your master password and key file, and merges changes when the file was edited elsewhere. The Mac app makes no network connections of its own.</p>
+<p>Sharing as a one-time link through 1time.io is not in the Mac app yet; the developer command-line tool can do it for one field. There is no browser fill, no Touch ID unlock and no Keedex app for Android or iPhone yet. Browser fill and Touch ID are planned for desktop version 1; Android and iOS come later. On an iPhone you can open the same file in Strongbox or KeePassium today. See <a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a> and the <a href="/compare/best-keepass-client-mac/">best KeePass client for Mac</a> to see the options.</p>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>What is an offline password manager?</h3>
+<p>It is a password manager that keeps your passwords in an encrypted file on your own devices. There is no account and no vendor server that holds your vault. You open the file with a master password, and the app works without a connection.</p>
+<h3>Is an offline password manager safe?</h3>
+<p>The file is encrypted, so someone who gets a copy still needs your master password and key file. The risks move to you: a weak master password, a lost file with no backup, or a computer with malware. Use a long master password and keep a backup copy.</p>
+<h3>How do I sync an offline password manager between devices?</h3>
+<p>Put the database file in a folder that a service such as iCloud Drive, Dropbox, OneDrive or Syncthing keeps up to date, and open it from there on each device. Keedex merges a changed file when it saves, which helps to avoid conflicted copies.</p>
+<h3>Can I use a password manager without an account?</h3>
+<p>Yes. Apps that use the KeePass file format, including Keedex, need no account. You create or open a .kdbx file and protect it with a master password.</p>
+<h3>Does Keedex work completely offline?</h3>
+<p>Yes. The Mac app 0.0.1 makes no network connections of its own: it stores and uses your passwords from the file on your computer.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Get Keedex 0.0.1 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>
