@@ -637,6 +637,19 @@ impl App {
         self.open_form(FormTarget::Edit(id));
     }
 
+    /// A double click on a row of the list. The entry is the row's, not the one the entry view
+    /// shows: that one may still be the entry selected before. The worker refuses an entry in the
+    /// Recycle Bin, and the window says so.
+    pub(super) fn edit_row(&self, index: i32) {
+        if !self.can_start_editing() {
+            return;
+        }
+        let Some(id) = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i)) else {
+            return;
+        };
+        self.open_form(FormTarget::Edit(id));
+    }
+
     fn open_form(&self, target: FormTarget) {
         let request = self.request_id();
         self.editing.borrow_mut().opening = Some(request);

@@ -685,6 +685,7 @@ impl App {
         }
         wire!(on_new_entry, new_entry);
         wire!(on_edit_entry, edit_entry);
+        wire!(on_edit_row, edit_row, 1);
         wire!(on_delete_entry, delete_entry);
         wire!(on_restore_entry, restore_entry);
         wire!(on_delete_forever, delete_forever);

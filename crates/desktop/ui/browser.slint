@@ -84,6 +84,8 @@ export component BrowserView inherits Rectangle {
     callback query-edited(query: string);
     callback widen;
     callback row-selected(index: int);
+    /// A row was double-clicked: edit the entry of that row, whatever the entry view shows.
+    callback edit-row(index: int);
     callback copy(what: int);
     /// A copy key of the list: 1 password, 2 code, 3 user name, of the highlighted row. With
     /// `first-if-none` (Enter) the first row is taken when none is highlighted. Says whether the
@@ -689,6 +691,9 @@ export component BrowserView inherits Rectangle {
                                 mouse-cursor: MouseCursor.pointer;
                                 clicked => {
                                     root.select-row(i);
+                                }
+                                double-clicked => {
+                                    root.edit-row(i);
                                 }
                             }
                         }
