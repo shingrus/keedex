@@ -221,8 +221,14 @@ footer).
 - `<meta name="description">`: unique, 140 to 160 characters, one or two plain sentences.
 - `<link rel="canonical" href="https://keedex.app/PATH/">`: absolute, `keedex.app`, trailing slash.
 - Open Graph: `og:type` (`website`; `article` for guides), `og:title`, `og:description`, `og:url`
-  (the same as the canonical), `og:site_name` (`Keedex`) and `og:locale` (`en_US`). There is no
-  `og:image`, because the site has no images.
+  (the same as the canonical), `og:site_name` (`Keedex`) and `og:locale` (`en_US`).
+- Social image, directly after `og:locale`, in this order and the same on every page that has Open
+  Graph tags (the 404 page has none): `og:image` (`https://keedex.app/og.png`), `og:image:width`
+  (`1200`), `og:image:height` (`630`), `og:image:alt` ("Keedex: a fast, lightweight KeePass app,
+  written in Rust") and `<meta name="twitter:card" content="summary_large_image">`.
+  `site/og.png` is the one shared image, 1200×630 pixels. Its source is `scripts/og-image.svg`;
+  render it with `rsvg-convert` and commit the PNG. The image is only for link previews: no page
+  shows it.
 - Exactly one `<h1>`.
 - Breadcrumbs on every page except the home page: a visible `<nav class="crumbs"
   aria-label="Breadcrumb">` with an ordered list, the last item `aria-current="page"` and not a
