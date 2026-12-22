@@ -1953,9 +1953,6 @@ impl App {
                 .map(|g| was_open.get(&g.id).copied().unwrap_or(g.expanded))
                 .collect();
             b.sidebar = sidebar;
-            if b.scope_target.as_ref() != Some(&target) {
-                b.everywhere = false;
-            }
             b.scope_target = Some(target);
         }
         self.rebuild_side();
@@ -2179,7 +2176,6 @@ impl App {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(Target::All);
             b.query.clear();
-            b.everywhere = false;
         }
         // A copy key of the list that was waiting for a listing is not carried out after this.
         self.list_sync.borrow_mut().drop_pending();
@@ -2281,7 +2277,6 @@ impl App {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(Target::All);
             b.query.clear();
-            b.everywhere = false;
         }
         self.list_sync.borrow_mut().drop_pending();
         ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));

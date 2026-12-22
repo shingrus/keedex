@@ -15,8 +15,6 @@ export component BrowserView inherits Rectangle {
     in property <string> count-text;
     /// Said in the middle of an empty list.
     in property <string> empty-text;
-    /// Searching inside a group, tag or list: offer to search everything.
-    in property <string> widen-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
     /// Changed by the owner to empty the search field.
@@ -82,7 +80,6 @@ export component BrowserView inherits Rectangle {
     /// Up or down in the sidebar: -1 or 1.
     callback side-move(delta: int);
     callback query-edited(query: string);
-    callback widen;
     callback row-selected(index: int);
     callback copy(what: int);
     /// A copy key of the list: 1 password, 2 code, 3 user name, of the highlighted row. With
@@ -600,20 +597,8 @@ export component BrowserView inherits Rectangle {
                         }
                     }
 
-                    // The links sit on the count's line (a lift of their own, as the count's).
-                    if root.widen-text != "": Rectangle {
-                        width: widen-link.width - Theme.tracking(Theme.text-small);
-                        widen-link := LinkText {
-                            y: -Theme.lift-small;
-                            height: parent.height;
-                            text: root.widen-text;
-                            tint: Theme.accent;
-                            clicked => {
-                                root.widen();
-                            }
-                        }
-                    }
-                    if root.in-bin-list && root.bin-has-entries && root.widen-text == "": Rectangle {
+                    // The link sits on the count's line (a lift of its own, as the count's).
+                    if root.in-bin-list && root.bin-has-entries && search.text == "": Rectangle {
                         width: bin-link.width - Theme.tracking(Theme.text-small);
                         bin-link := LinkText {
                             y: -Theme.lift-small;

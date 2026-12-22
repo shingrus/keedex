@@ -344,7 +344,6 @@ struct Browsing {
     expanded: Vec<bool>,
     scope_target: Option<Target>,
     query: String,
-    everywhere: bool,
     lines: Vec<SideLine>,
     detail_fields: Vec<DetailField>,
     file_name: String,
@@ -622,10 +621,6 @@ impl App {
         ui.on_query_edited({
             let app = app.clone();
             move |query| app.query_edited(&query)
-        });
-        ui.on_widen({
-            let app = app.clone();
-            move || app.toggle_widen()
         });
         ui.on_find_key({
             let app = app.clone();
@@ -1339,7 +1334,6 @@ impl App {
         ui.set_detail(DetailData::default());
         ui.set_current_row(-1);
         ui.set_count_text(SharedString::new());
-        ui.set_widen_text(SharedString::new());
         ui.set_empty_text(SharedString::new());
         ui.set_status_text(SharedString::new());
     }
@@ -1358,11 +1352,7 @@ impl App {
     }
 
     fn select_target(&self, target: Target) {
-        {
-            let mut b = self.browsing.borrow_mut();
-            b.scope_target = Some(target);
-            b.everywhere = false;
-        }
+        self.browsing.borrow_mut().scope_target = Some(target);
         // A copy key that was waiting for the list of the old scope is not for the new one.
         self.list_sync.borrow_mut().drop_pending();
         self.rebuild_side();
@@ -1404,24 +1394,9 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
-        {
-            let mut b = self.browsing.borrow_mut();
-            b.query = query.to_owned();
-            if query.trim().is_empty() {
-                b.everywhere = false;
-            }
-        }
+        self.browsing.borrow_mut().query = query.to_owned();
         // Any edit of the search text takes back a copy key that was waiting for a list: the person
         // typed on, so they moved on, and a copy they did not press Enter for is worse than none.
-        self.list_sync.borrow_mut().drop_pending();
-        self.browse_search();
-    }
-
-    fn toggle_widen(&self) {
-        {
-            let mut b = self.browsing.borrow_mut();
-            b.everywhere = !b.everywhere;
-        }
         self.list_sync.borrow_mut().drop_pending();
         self.browse_search();
     }
@@ -1432,8 +1407,8 @@ impl App {
         self.request_list(false);
     }
 
-    /// Ask for a list because what is searched changed (a letter typed, another scope, the search
-    /// widened): its answer may highlight the top match (see `panel::after_list`).
+    /// Ask for a list because what is searched changed (a letter typed, another scope): its answer
+    /// may highlight the top match (see `panel::after_list`).
     fn browse_search(&self) {
         self.request_list(true);
     }
@@ -1444,7 +1419,6 @@ impl App {
             View {
                 scope: b.scope(),
                 query: b.query.clone(),
-                everywhere: b.everywhere,
                 seq: if search_change {
                     self.list_sync.borrow_mut().ask_search()
                 } else {
@@ -1949,7 +1923,7 @@ impl App {
 
     fn apply_list(&self, ui: &MainWindow, listing: Listing) {
         let started = Instant::now();
-        let (count, empty, widen) = {
+        let (count, empty) = {
             let b = self.browsing.borrow();
             list_texts(&listing, &b.scope_label())
         };
@@ -2004,7 +1978,6 @@ impl App {
         }
         ui.set_count_text(count.as_str().into());
         ui.set_empty_text(empty.as_str().into());
-        ui.set_widen_text(widen.as_str().into());
         self.observe(Observed::Listed {
             vault_time: listing.took,
             apply_time: started.elapsed(),
@@ -2315,11 +2288,10 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool]) -> Vec<SideLine> {
     lines
 }
 
-/// The count line, the empty-state text and the widen/narrow link for a list.
-fn list_texts(listing: &Listing, scope_label: &str) -> (String, String, String) {
+/// The count line and the empty-state text for a list.
+fn list_texts(listing: &Listing, scope_label: &str) -> (String, String) {
     let shown = listing.entries.len();
     let query = listing.view.query.trim();
-    let scoped = !matches!(listing.view.scope, Scope::All);
     if query.is_empty() {
         let empty = match &listing.view.scope {
             Scope::All => "No entries yet.".to_owned(),
@@ -2327,30 +2299,18 @@ fn list_texts(listing: &Listing, scope_label: &str) -> (String, String, String) 
             _ => format!("No entries in {scope_label}."),
         };
         // With nothing typed the list is the scope, so the vault's count of the scope is the count.
-        return (
-            present::entries_text(listing.scope_count as usize),
-            empty,
-            String::new(),
-        );
+        return (present::entries_text(listing.scope_count as usize), empty);
     }
-    let count = if !scoped {
-        format!("{} found", present::format_count(shown))
-    } else if listing.view.everywhere {
-        format!("{} found in all entries", present::format_count(shown))
+    let found = format!("{} found", present::format_count(shown));
+    // Only a query typed in the recycle bin is limited to where the person stands.
+    if matches!(listing.view.scope, Scope::Bin(_)) {
+        (
+            format!("{found} in {scope_label}"),
+            format!("Nothing matches “{query}” in {scope_label}."),
+        )
     } else {
-        format!("{} found in {scope_label}", present::format_count(shown))
-    };
-    let empty = if scoped && !listing.view.everywhere {
-        format!("Nothing matches “{query}” in {scope_label}.")
-    } else {
-        format!("Nothing matches “{query}”.")
-    };
-    let widen = match (scoped, listing.view.everywhere) {
-        (false, _) => String::new(),
-        (true, false) => "Search all entries".to_owned(),
-        (true, true) => format!("Only in {scope_label}"),
-    };
-    (count, empty, widen)
+        (found, format!("Nothing matches “{query}”."))
+    }
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -2544,14 +2504,13 @@ mod tests {
         assert_eq!(labels(&bare), ["Library", "All entries", "Codes"]);
     }
 
-    fn listing(shown: usize, scope: Scope, query: &str, everywhere: bool) -> Listing {
+    fn listing(shown: usize, scope: Scope, query: &str) -> Listing {
         let _ = shown;
         Listing {
             entries: Vec::new(),
             view: View {
                 scope,
                 query: query.into(),
-                everywhere,
                 seq: 0,
             },
             scope_count: 0,
@@ -2565,30 +2524,27 @@ mod tests {
             id: gid(1),
             deep: true,
         };
-        let (count, empty, widen) = list_texts(&listing(0, Scope::All, "", false), "All entries");
+        let (count, empty) = list_texts(&listing(0, Scope::All, ""), "All entries");
         assert_eq!(
-            (count.as_str(), empty.as_str(), widen.as_str()),
-            ("0 entries", "No entries yet.", "")
+            (count.as_str(), empty.as_str()),
+            ("0 entries", "No entries yet.")
         );
-        let (_, empty, _) = list_texts(&listing(0, work.clone(), "", false), "Work");
+        let (_, empty) = list_texts(&listing(0, work.clone(), ""), "Work");
         assert_eq!(empty, "No entries in Work.");
-        let (_, empty, _) = list_texts(&listing(0, Scope::Bin(gid(9)), "", false), "Recycle Bin");
+        let (_, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), ""), "Recycle Bin");
         assert_eq!(empty, "The recycle bin is empty.");
 
-        let (count, empty, widen) =
-            list_texts(&listing(0, Scope::All, "zzz", false), "All entries");
-        assert_eq!(
-            (count.as_str(), empty.as_str(), widen.as_str()),
-            ("0 found", "Nothing matches “zzz”.", "")
-        );
-        let (count, empty, widen) = list_texts(&listing(0, work.clone(), "zzz", false), "Work");
-        assert_eq!(count, "0 found in Work");
-        assert_eq!(empty, "Nothing matches “zzz” in Work.");
-        assert_eq!(widen, "Search all entries");
-        let (count, empty, widen) = list_texts(&listing(0, work, "zzz", true), "Work");
-        assert_eq!(count, "0 found in all entries");
-        assert_eq!(empty, "Nothing matches “zzz”.");
-        assert_eq!(widen, "Only in Work");
+        // A query searches everything, so a selected group is not named.
+        for (scope, label) in [(Scope::All, "All entries"), (work, "Work")] {
+            let (count, empty) = list_texts(&listing(0, scope, "zzz"), label);
+            assert_eq!(
+                (count.as_str(), empty.as_str()),
+                ("0 found", "Nothing matches “zzz”.")
+            );
+        }
+        let (count, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), "zzz"), "Recycle Bin");
+        assert_eq!(count, "0 found in Recycle Bin");
+        assert_eq!(empty, "Nothing matches “zzz” in Recycle Bin.");
     }
 
     // ---- state decisions without a window ------------------------------------------------
@@ -2608,7 +2564,7 @@ mod tests {
     fn answers_about_an_open_database_are_dropped_once_it_is_locked_or_before_it_is_open() {
         let late = || {
             vec![
-                Event::List(listing(0, Scope::All, "", false)),
+                Event::List(listing(0, Scope::All, "")),
                 Event::Detail(None),
                 Event::Revealed {
                     entry: entry_id(1),
