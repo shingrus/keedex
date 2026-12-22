@@ -910,6 +910,15 @@ impl Runner {
         );
         self.snap("01-first-run-refused").await;
 
+        ui.invoke_create_database();
+        self.settle().await;
+        ui.invoke_back();
+        self.settle().await;
+        self.check(
+            "with no database remembered, Back from a create screen opened on first run returns there",
+            ui.get_screen() == Screen::FirstRun,
+        );
+
         // With the database made below, the unlock screen has a list of three to show.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -920,6 +929,24 @@ impl Runner {
             (home.join("Dropbox").join("Work.kdbx"), now - 6 * 86_400),
             (current, now - 2 * 3_600),
         ]);
+
+        // Back returns to the database the person came from, not the most recent one: one
+        // opened before, and one never opened.
+        for from in [
+            home.join("Dropbox").join("Work.kdbx"),
+            home.join("Never opened.kdbx"),
+        ] {
+            self.app.open_path(from.clone());
+            self.settle().await;
+            ui.invoke_create_database();
+            self.settle().await;
+            ui.invoke_back();
+            self.settle().await;
+            self.check(
+                &format!("Back from the create screen returns to {}", from.display()),
+                ui.get_screen() == Screen::Unlock && self.app.current_path() == Some(from),
+            );
+        }
 
         // Create a database through the create screen, with the keys.
         ui.invoke_create_database();

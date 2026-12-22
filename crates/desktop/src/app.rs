@@ -397,6 +397,8 @@ pub struct App {
     form_code_held: Cell<bool>,
     /// The person did something in the window since the automatic lock was given up.
     person_back: Cell<bool>,
+    /// The database whose unlock screen the create screen was opened from: where Back goes.
+    create_from: RefCell<Option<PathBuf>>,
     /// When the entry pane's request for its code was sent, while no answer has come: one at a
     /// time (see `detail_code_due`).
     detail_code_asked: Cell<Option<Instant>>,
@@ -508,6 +510,7 @@ impl App {
             form_code_expiry: Timer::default(),
             form_code_held: Cell::new(false),
             person_back: Cell::new(false),
+            create_from: RefCell::new(None),
             detail_code_asked: Cell::new(None),
             file_timer: Timer::default(),
             auto: RefCell::new(AutoLock::new(Settings::default().idle)),
@@ -1050,6 +1053,12 @@ impl App {
         if !matches!(*self.phase.borrow(), Phase::Closed) {
             return;
         }
+        // Taken now: `create` puts the new file in `path` before it is known to succeed.
+        *self.create_from.borrow_mut() = if ui.get_screen() == Screen::Unlock {
+            self.path.borrow().clone()
+        } else {
+            None
+        };
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_new_path(SharedString::new());
@@ -1064,7 +1073,11 @@ impl App {
         if matches!(*self.phase.borrow(), Phase::Opening { .. }) {
             return;
         }
-        self.show_home();
+        let from = self.create_from.borrow_mut().take();
+        match from {
+            Some(path) => self.show_unlock(path),
+            None => self.show_home(),
+        }
     }
 
     /// A database was chosen (dialog, drop, recent list): go to its unlock screen.
@@ -1818,6 +1831,7 @@ impl App {
             return;
         }
         *self.phase.borrow_mut() = Phase::Open;
+        self.create_from.borrow_mut().take();
         // The list that opens a database is request number 0 (see `panel::ListSync`).
         self.list_sync.borrow_mut().reset();
         self.remember(&unlocked.path);
