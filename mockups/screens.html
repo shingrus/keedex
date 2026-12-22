@@ -479,7 +479,7 @@ button.sq.off{color:var(--tm)}
 
 
 <h2 id="create">7. Create a database</h2>
-<p class="note">Reached from "Create a database" on the first-run and unlock screens. A place for the file, the master password twice, and a strength hint under the first password, worded and coloured like the strength line of the edit form. Create and open derives the key; until it is done the buttons wait. The error line is single and sits under the last field. Both password fields carry the keyboard badge (when the Mac has more than one layout enabled) and, while Caps Lock is on, the Caps Lock icon: both, because it is the state of the keyboard, not of one field, so nothing moves with the focus. The warning “Caps Lock is on” is one line under the last field, in the error line’s slot (the error above it, when there is one); as on screen 2, nothing above it moves and the buttons move down by one line.</p>
+<p class="note">Reached from "Create a database" on the first-run and unlock screens. A place for the file, the master password twice, and a strength hint under the first password, worded and coloured like the strength line of the edit form. Create and open derives the key; until it is done the buttons wait. The error line is single and sits under the last field. The two password fields look and behave as the unlock screen’s (screen 2): the same face and dots, and the show-password eye in the first field only, where screen 2 has it (left of the Caps Lock arrow and the badge); it shows and hides both fields together, and both hide again when the person leaves or the key is being derived. Neither field can be copied or cut, shown or not. Both password fields carry the keyboard badge (when the Mac has more than one layout enabled) and, while Caps Lock is on, the Caps Lock icon: both, because it is the state of the keyboard, not of one field, so nothing moves with the focus. The warning “Caps Lock is on” is one line under the last field, in the error line’s slot (the error above it, when there is one); as on screen 2, nothing above it moves and the buttons move down by one line.</p>
 <div class="pair">
 <div><h3 class="st"><b>7a</b>Filled in</h3>
 <div class="win center"><div style="width:340px;max-width:100%">
@@ -489,10 +489,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
     <label>Master password</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="pf e"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
     <label>Again</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    <div class="pf"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password, again"></div>
     
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
@@ -505,10 +505,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
     <label>Master password</label>
-    <input type="text" value="•••••••••••" aria-label="Master password" class="mono">
+    <div class="pf e"><input type="text" value="●●●●●●●●●●●" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:50%;background:var(--warn)"></i></div><span class="small" style="color:var(--warn)">Fair · 11 characters</span></div>
     <label>Again</label>
-    <input type="text" value="•••••••••" aria-label="Master password, again" class="mono inv">
+    <div class="pf"><input type="text" value="●●●●●●●●●" aria-label="Master password, again" class="inv"></div>
     <div class="prob">The two passwords are not the same.</div>
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
@@ -521,10 +521,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button class="dis">Choose…</button></div>
     <label>Master password</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="pf e"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
     <label>Again</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    <div class="pf"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password, again"></div>
     
   </div>
   <div class="g" style="margin-top:20px"><span class="spin"></span><button class="dis">Back</button><button class="primary dis" style="flex:1">Create and open</button></div>
@@ -537,10 +537,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono inv" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
     <label>Master password</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password" class="mono">
+    <div class="pf e"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
     <label>Again</label>
-    <input type="text" value="•••••••••••••••••••" aria-label="Master password, again" class="mono">
+    <div class="pf"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password, again"></div>
     <div class="prob">A file with this name already exists. Choose another name.</div>
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
@@ -553,10 +553,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
     <label>Master password</label>
-    <div class="pf k"><input type="text" value="•••••••••••••••••••" aria-label="Master password" aria-description="Keyboard: EN" class="mono"><span class="kb" aria-hidden="true">EN</span></div>
+    <div class="pf e k"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password" aria-description="Keyboard: EN"><span class="kb" aria-hidden="true">EN</span><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
     <label>Again</label>
-    <div class="pf k"><input type="text" value="•••••••••••••••••••" aria-label="Master password, again" aria-description="Keyboard: EN" class="mono"><span class="kb" aria-hidden="true">EN</span></div>
+    <div class="pf k"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password, again" aria-description="Keyboard: EN"><span class="kb" aria-hidden="true">EN</span></div>
     
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>
@@ -569,10 +569,10 @@ button.sq.off{color:var(--tm)}
     <label>Where</label>
     <div class="g"><input type="text" value="~/Dropbox/Work.kdbx" class="mono" aria-label="Where to keep the new database" style="min-width:0"><button>Choose…</button></div>
     <label>Master password</label>
-    <div class="pf k c"><input type="text" value="•••••••••••••••••••" aria-label="Master password" aria-description="Keyboard: EN. Caps Lock is on" class="mono"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg></div>
+    <div class="pf e k c"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password" aria-description="Keyboard: EN. Caps Lock is on"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
     <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
     <label>Again</label>
-    <div class="pf k c"><input type="text" value="•••••••••••••••••••" aria-label="Master password, again" aria-description="Keyboard: EN. Caps Lock is on" class="mono foc"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg></div>
+    <div class="pf k c"><input type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="Master password, again" aria-description="Keyboard: EN. Caps Lock is on" class="foc"><span class="kb" aria-hidden="true">EN</span><svg class="i cl" aria-hidden="true"><use href="#i-arrow-big-up-line"/></svg></div>
     <div class="caps">Caps Lock is on</div>
   </div>
   <div class="g" style="margin-top:20px"><button>Back</button><button class="primary" style="flex:1">Create and open</button></div>

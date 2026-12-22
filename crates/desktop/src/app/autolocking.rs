@@ -105,10 +105,10 @@ impl App {
 
     /// The person leaves (the application stops being the active one, the window is hidden, the
     /// screen is locked, the computer sleeps): a master password that is shown on the unlock
-    /// screen is hidden again. The text stays in the field.
+    /// screen, or the two on the create screen, are hidden again. The text stays in the field.
     pub fn hide_unlock_reveal(&self) {
         if let Some(ui) = self.ui.upgrade()
-            && ui.get_unlock_revealed()
+            && (ui.get_unlock_revealed() || ui.get_create_revealed())
         {
             ui.set_hide_reveal_ticket(ui.get_hide_reveal_ticket().wrapping_add(1));
         }

@@ -473,7 +473,13 @@ export component Field inherits Rectangle {
     /// the state it shows (the password is shown: the crossed eye).
     in property <bool> eye: false;
     in property <bool> eye-on: false;
+    /// The eye can be pressed (it follows `enabled` as well).
+    in property <bool> eye-enabled: true;
     callback eye-clicked;
+    /// A master password field without an eye of its own (the second one of a pair, shown and
+    /// hidden by the first one's eye) is held to the same rules as one with it: no Copy or Cut,
+    /// masked or shown, and the text is not handed to assistive programs. The eye implies it.
+    in property <bool> no-copy: false;
     /// What the badge and the arrow take from the right end, and the room the text keeps clear of
     /// them: nothing for a field without either.
     property <length> adornment: (root.layout-badge != "" ? Theme.kb-width : 0px) + (root.caps-lock ? Theme.kb-icon + (root.layout-badge != "" ? Theme.kb-icon-gap : 0px) : 0px);
@@ -509,10 +515,10 @@ export component Field inherits Rectangle {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         capture-key-pressed(event) => {
-            // A master password field (it has the eye) never copies or cuts, masked or shown:
-            // shown, it is a plain text input, and what it holds would go to the clipboard, which
-            // nothing clears. Paste and Select All are left to the input.
-            if root.eye && (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C" || event.text == "x" || event.text == "X") {
+            // A master password field (it has the eye, or `no-copy`) never copies or cuts, masked
+            // or shown: shown, it is a plain text input, and what it holds would go to the
+            // clipboard, which nothing clears. Paste and Select All are left to the input.
+            if (root.eye || root.no-copy) && (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C" || event.text == "x" || event.text == "X") {
                 return EventResult.accept;
             }
             return root.capture-key-pressed(event);
@@ -561,7 +567,7 @@ export component Field inherits Rectangle {
             accessible-description: root.adornment-description;
             // The text of a master password field is not handed to assistive programs (the
             // default is the text itself, shown or not).
-            accessible-value: root.eye ? "" : self.text;
+            accessible-value: root.eye || root.no-copy ? "" : self.text;
             accepted => {
                 root.accepted();
             }
@@ -613,7 +619,7 @@ export component Field inherits Rectangle {
         y: (parent.height - self.height) / 2;
         source: root.eye-on ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
         label: root.eye-on ? "Hide the password" : "Show the password";
-        enabled: root.enabled;
+        enabled: root.enabled && root.eye-enabled;
         tab-stop: true;
         clicked => {
             root.eye-clicked();

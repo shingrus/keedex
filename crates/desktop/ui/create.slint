@@ -36,9 +36,31 @@ export component CreateView inherits Rectangle {
     /// The first password was typed in; the owner works out how strong it is.
     callback password-edited(text: string);
     callback back;
+    /// The person left (another program came forward, the window was hidden, the screen was
+    /// locked): the passwords are not shown any more (what is typed stays).
+    in property <int> hide-reveal-ticket;
+    /// Both password fields are shown (the eye of the first one), or both are masked. The screen
+    /// starts masked: it is made anew each time it is entered.
+    in-out property <bool> reveal: false;
+    /// Whether each of the two fields shows its text (for the self-test: they go together).
+    callback reveal-changed(first-shown: bool, second-shown: bool);
+    changed reveal => {
+        root.reveal-changed(!pw.password, !again.password);
+    }
+    changed hide-reveal-ticket => {
+        root.reveal = false;
+    }
+    // Pressing "Create and open" is done with the passwords: they are masked while the key is
+    // derived (the eye waits too).
+    changed busy => {
+        if (root.busy) {
+            root.reveal = false;
+        }
+    }
 
     init => {
         pw.focus();
+        root.reveal-changed(!pw.password, !again.password);
     }
 
     function submit() {
@@ -149,10 +171,16 @@ export component CreateView inherits Rectangle {
 
         Snap {
             height: Theme.control-large;
+            // As the unlock screen's field: the same face, mask and placeholder, the eye and the
+            // keyboard badge and arrow. The eye shows and hides both fields.
             pw := Field {
-                mono: true;
-                dots: true;
-                password: true;
+                password: !root.reveal;
+                eye: true;
+                eye-on: root.reveal;
+                eye-enabled: !root.busy;
+                eye-clicked => {
+                    root.reveal = !root.reveal;
+                }
                 placeholder: "Master password";
                 label: "Master password";
                 read-only: root.busy;
@@ -197,9 +225,9 @@ export component CreateView inherits Rectangle {
         Snap {
             height: Theme.control-large;
             again := Field {
-                mono: true;
-                dots: true;
-                password: true;
+                password: !root.reveal;
+                // No eye of its own, but the same protection as the first field.
+                no-copy: true;
                 placeholder: "Repeat the master password";
                 label: "Master password, again";
                 read-only: root.busy;

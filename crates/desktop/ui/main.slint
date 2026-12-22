@@ -141,6 +141,10 @@ export component MainWindow inherits Window {
     out property <int> unlock-typed;
     /// Whether the unlock screen shows the password it is typed (for the self-test).
     out property <bool> unlock-revealed;
+    /// Whether the create screen shows one of its two passwords, and whether it shows both (for
+    /// the self-test).
+    out property <bool> create-revealed;
+    out property <bool> create-revealed-both;
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// For the self-test: the busy spinner stands still.
@@ -325,6 +329,11 @@ export component MainWindow inherits Window {
             caps-lock: root.caps-lock;
             strength-level: root.create-strength-level;
             strength-text: root.create-strength-text;
+            hide-reveal-ticket: root.hide-reveal-ticket;
+            reveal-changed(first, second) => {
+                root.create-revealed = first || second;
+                root.create-revealed-both = first && second;
+            }
             choose-place => {
                 root.choose-new-place();
             }
