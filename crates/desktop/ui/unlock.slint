@@ -9,6 +9,10 @@ export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
     in property <string> where-line;
+    /// "Locked after 5 minutes without activity": why the database was locked by itself.
+    in property <string> lock-note;
+    /// The same note, a line each (the first has a small lock before it).
+    in property <[string]> lock-note-lines;
     in property <string> key-file-name;
     in property <bool> busy;
     in property <string> error;
@@ -20,6 +24,8 @@ export component UnlockView inherits Rectangle {
     in property <int> current-recent;
     /// Changed by the owner to put the cursor back in the password field and select what is there.
     in property <int> focus-ticket;
+    /// Changed by the owner to put the focus back in the password field, as it is (not selected).
+    in property <int> refocus-ticket;
     /// Changed by the owner when the screen is for another database now: the typed text goes.
     in property <int> reset-ticket;
 
@@ -38,6 +44,10 @@ export component UnlockView inherits Rectangle {
     }
     changed reset-ticket => {
         pw.text = "";
+    }
+
+    changed refocus-ticket => {
+        pw.focus();
     }
 
     changed focus-ticket => {
@@ -107,10 +117,59 @@ export component UnlockView inherits Rectangle {
             }
         }
 
-        // What comes between the place and the field. The note of a database that has one goes
-        // here: its own gap above, then the note, then a gap of its own above the field.
-        Rectangle {
+        // What comes between the place and the field. With no note: the gap of the mockup's
+        // screen 2. With one (screen 8): a gap above, the lines, and a gap of its own above the
+        // field.
+        if root.lock-note-lines.length == 0: Rectangle {
             height: Theme.unlock-identity-gap;
+        }
+        if root.lock-note-lines.length > 0: Rectangle {
+            height: Theme.unlock-note-above;
+        }
+        // Why the database locked by itself: a quiet line with a small lock before it, and under
+        // it, when there is something to say, what happened to the work that was not saved, a
+        // line each.
+        if root.lock-note-lines.length > 0: WholeStack {
+            accessible-role: text;
+            accessible-label: root.lock-note;
+            for line[index] in root.lock-note-lines: VerticalLayout {
+                spacing: 0px;
+                if index > 0: Rectangle {
+                    height: Theme.unlock-note-gap;
+                }
+                if index == 0: HorizontalLayout {
+                    alignment: center;
+                    spacing: Theme.unlock-note-icon-space;
+                    Rectangle {
+                        width: Theme.unlock-note-icon;
+                        Icon {
+                            source: @image-url("icons/lock.svg");
+                            size: Theme.unlock-note-icon;
+                            y: (parent.height - self.height) / 2 - Theme.unlock-note-icon-lift;
+                        }
+                    }
+
+                    FitLabel {
+                        text: line;
+                        font-size: Theme.text-small;
+                        color: Theme.text-2;
+                        line-ratio: Theme.line-ratio;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+                if index > 0: FitLabel {
+                    text: line;
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                    line-ratio: Theme.line-ratio;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.lock-note-lines.length > 0: Rectangle {
+            height: Theme.unlock-note-below;
         }
 
         pw := Field {

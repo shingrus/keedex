@@ -24,12 +24,12 @@ impl Runner {
         true
     }
 
-    fn forget_seen(&self) {
+    pub(super) fn forget_seen(&self) {
         self.seen.borrow_mut().clear();
     }
 
-    async fn saw(&self, limit: Duration, wanted: fn(&Observed) -> bool) -> bool {
-        self.observed(limit, |o| wanted(o).then_some(()))
+    pub(super) async fn saw(&self, limit: Duration, wanted: fn(&Observed) -> bool) -> bool {
+        self.observed_must(limit, |o| wanted(o).then_some(()))
             .await
             .is_some()
     }
@@ -43,7 +43,7 @@ impl Runner {
     }
 
     /// Search for a title and select the first row.
-    async fn select_title(&self, query: &str) -> bool {
+    pub(super) async fn select_title(&self, query: &str) -> bool {
         let ui = self.ui();
         self.forget_seen();
         ui.invoke_query_edited(query.into());
@@ -68,11 +68,11 @@ impl Runner {
         found
     }
 
-    fn form(&self) -> FormData {
+    pub(super) fn form(&self) -> FormData {
         self.ui().get_form()
     }
 
-    fn set_form(&self, change: impl FnOnce(&mut FormData)) {
+    pub(super) fn set_form(&self, change: impl FnOnce(&mut FormData)) {
         self.app.test_edit_form(change);
     }
 
@@ -102,7 +102,7 @@ impl Runner {
         all.join("\u{1}")
     }
 
-    fn form_is_empty(&self) -> bool {
+    pub(super) fn form_is_empty(&self) -> bool {
         let d = self.form();
         self.form_dump().chars().all(|c| c == '\u{1}')
             && d.fields.row_count() == 0
@@ -113,7 +113,7 @@ impl Runner {
     }
 
     /// Open the form for a new entry with Cmd+N and wait for it.
-    async fn open_new(&self) -> bool {
+    pub(super) async fn open_new(&self) -> bool {
         self.forget_seen();
         self.chord("n");
         let opened = self
@@ -126,7 +126,7 @@ impl Runner {
     }
 
     /// Open the form for the entry that is shown with Cmd+E.
-    async fn open_edit(&self) -> bool {
+    pub(super) async fn open_edit(&self) -> bool {
         self.forget_seen();
         self.chord("e");
         let opened = self
@@ -173,7 +173,11 @@ impl Runner {
 
     /// Another program changes the file: a second vault (opened with `password`) is changed by
     /// `change` and saves. A save of that vault merges nothing: it is the one that was last.
-    fn other_program_with(&self, password: &str, change: impl FnOnce(&mut vault::Vault)) {
+    pub(super) fn other_program_with(
+        &self,
+        password: &str,
+        change: impl FnOnce(&mut vault::Vault),
+    ) {
         let path = self.app.current_path().expect("a database is open");
         let mut other = vault::Vault::open(&path, &vault::Credentials::password(password))
             .expect("the file opens in the test");
@@ -181,11 +185,11 @@ impl Runner {
         other.save().expect("the other program saves");
     }
 
-    fn other_program(&self, change: impl FnOnce(&mut vault::Vault)) {
+    pub(super) fn other_program(&self, change: impl FnOnce(&mut vault::Vault)) {
         self.other_program_with(self.plan.password.as_str(), change);
     }
 
-    fn other_program_adds(&self, title: &str) {
+    pub(super) fn other_program_adds(&self, title: &str) {
         self.other_program(|other| {
             let root = other.groups().root.id;
             other
@@ -194,7 +198,7 @@ impl Runner {
         });
     }
 
-    fn other_program_renames(&self, from: &str, to: &str) {
+    pub(super) fn other_program_renames(&self, from: &str, to: &str) {
         self.other_program(|other| {
             let id = other
                 .entries(vault::Filter::All)
@@ -209,7 +213,7 @@ impl Runner {
     }
 
     /// The file as it is now, read by a vault of its own.
-    fn file_now(&self) -> vault::Vault {
+    pub(super) fn file_now(&self) -> vault::Vault {
         let path = self.app.current_path().expect("a database is open");
         vault::Vault::open(
             &path,
@@ -972,7 +976,7 @@ impl Runner {
     }
 
     /// Edit the first entry that the query finds, to the given title, and press Save.
-    async fn rename(&self, query: &str, to: &str) -> bool {
+    pub(super) async fn rename(&self, query: &str, to: &str) -> bool {
         if !self.select_title(query).await || !self.open_edit().await {
             return false;
         }

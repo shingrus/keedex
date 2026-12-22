@@ -4,7 +4,7 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ConfirmDialog } from "overlays.slint";
+import { ConfirmDialog, SettingsDialog } from "overlays.slint";
 import { AreaProbe, Label, SelectProbe } from "components.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow } from "types.slint";
 
@@ -32,6 +32,14 @@ export component MainWindow inherits Window {
     if Platform.os == OperatingSystemType.macos: MenuBar {
         Menu {
             title: "Keedex";
+            MenuItem {
+                title: "Settings…";
+                role: preferences;
+                enabled: root.screen == Screen.main || root.screen == Screen.unlock;
+                activated => {
+                    root.open-settings();
+                }
+            }
             MenuItem {
                 title: "Quit Keedex";
                 role: quit;
@@ -62,6 +70,10 @@ export component MainWindow inherits Window {
     // unlock
     in property <string> file-name;
     in property <string> where-line;
+    /// Why the database locked by itself ("Locked after 5 minutes without activity"), or empty.
+    in property <string> lock-note;
+    /// The same note, a line each (the unlock screen sets them out one under the other).
+    in property <[string]> lock-note-lines;
     in property <string> key-file-name;
     in property <[RecentItem]> recents;
     /// The place in `recents` of the database the unlock screen is for.
@@ -96,6 +108,10 @@ export component MainWindow inherits Window {
     in property <bool> bin-has-entries;
     in property <bool> has-confirm;
     in property <ConfirmData> confirm;
+    // the settings
+    in property <bool> has-settings;
+    in property <[string]> idle-labels;
+    in property <int> idle-selected;
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
@@ -127,8 +143,14 @@ export component MainWindow inherits Window {
     // ---- what the user does
     /// The window's size changed.
     callback window-resized;
+    /// A key was pressed in the window (the automatic lock's idle clock).
+    callback activity;
     /// Quit from the application menu (Cmd+Q): the same as closing the window.
     callback quit-requested;
+    /// Open the settings (Cmd+, or Ctrl+, in the window, the app menu, the sidebar's gear).
+    callback open-settings;
+    callback close-settings;
+    callback choose-idle(index: int);
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -191,217 +213,258 @@ export component MainWindow inherits Window {
         Palette.color-scheme = root.force-scheme == 2 ? ColorScheme.dark : (root.force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown);
     }
 
-    // Each screen exists only while it is shown: locking drops the whole entry tree.
-    if root.screen == Screen.first-run && root.content-visible: FirstRunView {
-        has-recents: root.has-recents;
-        drag-over: root.drag-over;
-        open-database => {
-            root.open-database();
+    // Everything but the notice sits under one focus scope that sees every key before the focused
+    // element does, and says so (`activity`): the idle clock of the automatic lock. It rejects
+    // the key, so that nothing else changes. The pointer is seen by the Rust side through the
+    // window system's events (see `main.rs`); this is what is left of that when it is not there.
+    FocusScope {
+        width: parent.width;
+        height: parent.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(event) => {
+            root.activity();
+            if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.repeat && event.text == ",") {
+                root.open-settings();
+                return accept;
+            }
+            return reject;
         }
-        create-database => {
-            root.create-database();
+
+        // Each screen exists only while it is shown: locking drops the whole entry tree.
+        if root.screen == Screen.first-run && root.content-visible: FirstRunView {
+            has-recents: root.has-recents;
+            drag-over: root.drag-over;
+            open-database => {
+                root.open-database();
+            }
+            create-database => {
+                root.create-database();
+            }
+            back => {
+                root.back();
+            }
         }
-        back => {
-            root.back();
+        if root.screen == Screen.unlock && root.content-visible: UnlockView {
+            file-name: root.file-name;
+            where-line: root.where-line;
+            lock-note: root.lock-note;
+            lock-note-lines: root.lock-note-lines;
+            refocus-ticket: root.refocus-ticket;
+            key-file-name: root.key-file-name;
+            busy: root.busy;
+            error: root.error;
+            kdf-prompt: root.kdf-prompt;
+            recents: root.recents;
+            current-recent: root.current-recent;
+            focus-ticket: root.focus-password-ticket;
+            reset-ticket: root.reset-password-ticket;
+            unlock(password, allow-kdf) => {
+                root.unlock(password, allow-kdf);
+            }
+            cancel => {
+                root.cancel-unlock();
+            }
+            add-key-file => {
+                root.add-key-file();
+            }
+            remove-key-file => {
+                root.remove-key-file();
+            }
+            choose-another => {
+                root.choose-another();
+            }
+            create-database => {
+                root.create-database();
+            }
+            pick-recent(index) => {
+                root.pick-recent(index);
+            }
+            typed-changed(length) => {
+                root.unlock-typed = length;
+            }
         }
-    }
-    if root.screen == Screen.unlock && root.content-visible: UnlockView {
-        file-name: root.file-name;
-        where-line: root.where-line;
-        key-file-name: root.key-file-name;
-        busy: root.busy;
-        error: root.error;
-        kdf-prompt: root.kdf-prompt;
-        recents: root.recents;
-        current-recent: root.current-recent;
-        focus-ticket: root.focus-password-ticket;
-        reset-ticket: root.reset-password-ticket;
-        unlock(password, allow-kdf) => {
-            root.unlock(password, allow-kdf);
+        if root.screen == Screen.create && root.content-visible: CreateView {
+            path <=> root.new-path;
+            error: root.error;
+            busy: root.busy;
+            choose-place => {
+                root.choose-new-place();
+            }
+            create(password, again) => {
+                root.create(password, again);
+            }
+            back => {
+                root.back();
+            }
         }
-        cancel => {
-            root.cancel-unlock();
+        if root.screen == Screen.main && root.content-visible: BrowserView {
+            file-name: root.file-name;
+            side: root.side;
+            status-text: root.status-text;
+            entries: root.entries;
+            current-row <=> root.current-row;
+            count-text: root.count-text;
+            empty-text: root.empty-text;
+            widen-text: root.widen-text;
+            has-detail: root.has-detail;
+            detail: root.detail;
+            editing: root.editing;
+            form <=> root.form;
+            form-busy: root.form-busy;
+            form-focus-ticket: root.form-focus-ticket;
+            refocus-ticket: root.refocus-ticket;
+            has-confirm: root.has-confirm || root.has-settings;
+            banner: root.banner;
+            save-text: root.save-text;
+            save-problem: root.save-problem;
+            in-bin-list: root.in-bin-list;
+            bin-has-entries: root.bin-has-entries;
+            new-entry => {
+                root.new-entry();
+            }
+            edit-entry => {
+                root.edit-entry();
+            }
+            delete-entry => {
+                root.delete-entry();
+            }
+            restore-entry => {
+                root.restore-entry();
+            }
+            delete-forever => {
+                root.delete-forever();
+            }
+            empty-bin => {
+                root.empty-bin();
+            }
+            banner-action(which) => {
+                root.banner-action(which);
+            }
+            form-save => {
+                root.form-save();
+            }
+            form-cancel => {
+                root.form-cancel();
+            }
+            form-stale-answer(which) => {
+                root.form-stale-answer(which);
+            }
+            form-password-edited(t) => {
+                root.form-password-edited(t);
+            }
+            form-toggle-reveal(w) => {
+                root.form-toggle-reveal(w);
+            }
+            form-generate => {
+                root.form-generate();
+            }
+            form-toggle-generator => {
+                root.form-toggle-generator();
+            }
+            form-generator-changed(w) => {
+                root.form-generator-changed(w);
+            }
+            form-use-generated => {
+                root.form-use-generated();
+            }
+            form-otp-action(w) => {
+                root.form-otp-action(w);
+            }
+            form-otp-edited(t) => {
+                root.form-otp-edited(t);
+            }
+            form-field-edited(i, t) => {
+                root.form-field-edited(i, t);
+            }
+            form-field-protect(i) => {
+                root.form-field-protect(i);
+            }
+            form-add-field => {
+                root.form-add-field();
+            }
+            form-remove-field(i) => {
+                root.form-remove-field(i);
+            }
+            form-add-tag(t) => {
+                root.form-add-tag(t);
+            }
+            form-remove-tag(i) => {
+                root.form-remove-tag(i);
+            }
+            form-attach => {
+                root.form-attach();
+            }
+            form-attachment-action(i) => {
+                root.form-attachment-action(i);
+            }
+            form-typed(w) => {
+                root.form-typed(w);
+            }
+            clear-search-ticket: root.clear-search-ticket;
+            focus-search-ticket: root.focus-search-ticket;
+            lock => {
+                root.lock();
+            }
+            open-settings => {
+                root.open-settings();
+            }
+            side-clicked(index) => {
+                root.side-clicked(index);
+            }
+            side-toggled(index) => {
+                root.side-toggled(index);
+            }
+            side-move(delta) => {
+                root.side-move(delta);
+            }
+            query-edited(query) => {
+                root.query-edited(query);
+            }
+            widen => {
+                root.widen();
+            }
+            row-selected(index) => {
+                root.row-selected(index);
+            }
+            copy(what) => {
+                root.copy(what);
+            }
+            toggle-reveal(what) => {
+                root.toggle-reveal(what);
+            }
+            open-url => {
+                root.open-url();
+            }
         }
-        add-key-file => {
-            root.add-key-file();
+
+        // A question, over the main screen.
+        if root.has-confirm: confirm-dialog := ConfirmDialog {
+            data: root.confirm;
+            answer(which) => {
+                root.confirm-answer(which);
+            }
+            init => {
+                self.focus-first();
+            }
         }
-        remove-key-file => {
-            root.remove-key-file();
-        }
-        choose-another => {
-            root.choose-another();
-        }
-        create-database => {
-            root.create-database();
-        }
-        pick-recent(index) => {
-            root.pick-recent(index);
-        }
-        typed-changed(length) => {
-            root.unlock-typed = length;
-        }
-    }
-    if root.screen == Screen.create && root.content-visible: CreateView {
-        path <=> root.new-path;
-        error: root.error;
-        busy: root.busy;
-        choose-place => {
-            root.choose-new-place();
-        }
-        create(password, again) => {
-            root.create(password, again);
-        }
-        back => {
-            root.back();
-        }
-    }
-    if root.screen == Screen.main && root.content-visible: BrowserView {
-        file-name: root.file-name;
-        side: root.side;
-        status-text: root.status-text;
-        entries: root.entries;
-        current-row <=> root.current-row;
-        count-text: root.count-text;
-        empty-text: root.empty-text;
-        widen-text: root.widen-text;
-        has-detail: root.has-detail;
-        detail: root.detail;
-        editing: root.editing;
-        form <=> root.form;
-        form-busy: root.form-busy;
-        form-focus-ticket: root.form-focus-ticket;
-        refocus-ticket: root.refocus-ticket;
-        has-confirm: root.has-confirm;
-        banner: root.banner;
-        save-text: root.save-text;
-        save-problem: root.save-problem;
-        in-bin-list: root.in-bin-list;
-        bin-has-entries: root.bin-has-entries;
-        new-entry => {
-            root.new-entry();
-        }
-        edit-entry => {
-            root.edit-entry();
-        }
-        delete-entry => {
-            root.delete-entry();
-        }
-        restore-entry => {
-            root.restore-entry();
-        }
-        delete-forever => {
-            root.delete-forever();
-        }
-        empty-bin => {
-            root.empty-bin();
-        }
-        banner-action(which) => {
-            root.banner-action(which);
-        }
-        form-save => {
-            root.form-save();
-        }
-        form-cancel => {
-            root.form-cancel();
-        }
-        form-stale-answer(which) => {
-            root.form-stale-answer(which);
-        }
-        form-password-edited(t) => {
-            root.form-password-edited(t);
-        }
-        form-toggle-reveal(w) => {
-            root.form-toggle-reveal(w);
-        }
-        form-generate => {
-            root.form-generate();
-        }
-        form-toggle-generator => {
-            root.form-toggle-generator();
-        }
-        form-generator-changed(w) => {
-            root.form-generator-changed(w);
-        }
-        form-use-generated => {
-            root.form-use-generated();
-        }
-        form-otp-action(w) => {
-            root.form-otp-action(w);
-        }
-        form-otp-edited(t) => {
-            root.form-otp-edited(t);
-        }
-        form-field-edited(i, t) => {
-            root.form-field-edited(i, t);
-        }
-        form-field-protect(i) => {
-            root.form-field-protect(i);
-        }
-        form-add-field => {
-            root.form-add-field();
-        }
-        form-remove-field(i) => {
-            root.form-remove-field(i);
-        }
-        form-add-tag(t) => {
-            root.form-add-tag(t);
-        }
-        form-remove-tag(i) => {
-            root.form-remove-tag(i);
-        }
-        form-attach => {
-            root.form-attach();
-        }
-        form-attachment-action(i) => {
-            root.form-attachment-action(i);
-        }
-        form-typed(w) => {
-            root.form-typed(w);
-        }
-        clear-search-ticket: root.clear-search-ticket;
-        focus-search-ticket: root.focus-search-ticket;
-        lock => {
-            root.lock();
-        }
-        side-clicked(index) => {
-            root.side-clicked(index);
-        }
-        side-toggled(index) => {
-            root.side-toggled(index);
-        }
-        side-move(delta) => {
-            root.side-move(delta);
-        }
-        query-edited(query) => {
-            root.query-edited(query);
-        }
-        widen => {
-            root.widen();
-        }
-        row-selected(index) => {
-            root.row-selected(index);
-        }
-        copy(what) => {
-            root.copy(what);
-        }
-        toggle-reveal(what) => {
-            root.toggle-reveal(what);
-        }
-        open-url => {
-            root.open-url();
+
+        // The settings, over every screen that can show them.
+        if root.has-settings: SettingsDialog {
+            init => {
+                self.focus-first();
+            }
+            idle-labels: root.idle-labels;
+            idle-selected: root.idle-selected;
+            choose-idle(index) => {
+                root.choose-idle(index);
+            }
+            close => {
+                root.close-settings();
+            }
         }
     }
 
-    // A question, over the main screen.
-    if root.has-confirm: confirm-dialog := ConfirmDialog {
-        data: root.confirm;
-        answer(which) => {
-            root.confirm-answer(which);
-        }
-        init => {
-            self.focus-first();
-        }
-    }
     // A short notice at the bottom, over everything.
     if root.toast != "": Rectangle {
         y: parent.height - self.height - 18px;

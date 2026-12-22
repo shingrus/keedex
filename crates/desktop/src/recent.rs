@@ -120,7 +120,7 @@ impl Recents {
         let on_disk = read_items(&dir);
         self.items = merge(std::mem::take(&mut self.items), on_disk);
         let target = dir.join(FILE_NAME);
-        let (temp, mut file) = create_temp(&dir)?;
+        let (temp, mut file) = create_temp(&dir, FILE_NAME)?;
         let written = file
             .write_all(render(&self.items).as_bytes())
             .and_then(|()| file.sync_all());
@@ -194,7 +194,7 @@ fn parse(bytes: &[u8]) -> Vec<Recent> {
 }
 
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -203,19 +203,22 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)
 }
 
 /// A new, empty temporary file beside the settings file: random name, never an existing file or
 /// link (`create_new`), never through a link (`O_NOFOLLOW`), owner-only on Unix.
-fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, std::fs::File)> {
+pub(crate) fn create_temp(
+    dir: &Path,
+    file_name: &str,
+) -> std::io::Result<(PathBuf, std::fs::File)> {
     let mut last_error = None;
     for _ in 0..8 {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
         let name: String = random.iter().map(|b| format!("{b:02x}")).collect();
-        let path = dir.join(format!("{FILE_NAME}.{name}.tmp"));
+        let path = dir.join(format!("{file_name}.{name}.tmp"));
         match open_new_private(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {

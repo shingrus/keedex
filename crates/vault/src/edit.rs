@@ -181,6 +181,14 @@ fn check_custom_name(name: &str) -> Result<()> {
     }
 }
 
+/// Whether the vault would accept `name` for a custom field of an entry: not a reserved one (a
+/// standard field, a one-time password field, an empty name), no whitespace at its ends, and no
+/// character a file cannot store. A caller that must keep a name that was typed makes it so
+/// (see [`crate::strip_unstorable`]) and changes it until this holds.
+pub fn is_usable_field_name(name: &str) -> bool {
+    check_custom_name(name).is_ok() && name.chars().all(crate::text::is_xml_char)
+}
+
 /// A name to be removed: not a reserved one, exactly as for setting. (Whitespace at its ends is
 /// not refused: a field of such a name that another client wrote can be removed.)
 fn check_removable_name(name: &str) -> Result<()> {
@@ -1381,6 +1389,28 @@ mod tests {
             ["a", "b", "c", "d", "e", "f"]
         );
         assert!(tags(&[";", " "]).is_empty());
+    }
+
+    #[test]
+    fn a_usable_field_name_is_one_the_vault_accepts() {
+        for good in ["Pin", "Recovery code 2", "Zażółć", "a b"] {
+            assert!(is_usable_field_name(good), "{good:?}");
+            assert!(check_custom_name(good).is_ok());
+        }
+        for bad in [
+            "",
+            "  ",
+            "Title",
+            "otp",
+            "TimeOtp-Length",
+            " lead",
+            "trail ",
+            "bad\u{1}name",
+            "x\u{FFFE}",
+        ] {
+            assert!(!is_usable_field_name(bad), "{bad:?}");
+        }
+        assert!(is_usable_field_name(&crate::strip_unstorable("ba\u{1}d")));
     }
 
     #[test]

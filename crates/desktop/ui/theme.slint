@@ -82,6 +82,17 @@ export global Theme {
     /// The gap between the database's name and place and the password field, less the 0.8 pt that
     /// rounding the texts up to a whole point adds (the mockup's margin is 18 px).
     out property <length> unlock-identity-gap: 17px;
+    /// The lines the unlock screen says about an automatic lock (the mockup's screen 8): 12 px
+    /// text, a lock icon of 13 px and 5 px of space before the first line, 6 px between lines. The
+    /// gap above is the mockup's 12 px less the 0.8 pt that rounding the name and place up
+    /// adds; the gap below is its 14 px.
+    out property <length> unlock-note-above: 11px;
+    out property <length> unlock-note-below: 14px;
+    out property <length> unlock-note-gap: 6px;
+    out property <length> unlock-note-icon: 13px;
+    out property <length> unlock-note-icon-space: 5px;
+    /// How far the icon sits above the middle of the line (the mockup's `vertical-align: -2px`).
+    out property <length> unlock-note-icon-lift: 0.5px;
     /// The gap between the field and the buttons, between the buttons, and above the bottom row.
     out property <length> unlock-field-gap: 8px;
     out property <length> unlock-row-gap: 16px;

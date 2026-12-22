@@ -1,0 +1,439 @@
+//! The app's own settings, read from `settings.txt` in the settings folder (the one
+//! `recent::config_dir` names, beside the list of recent databases).
+//!
+//! The settings screen writes this file (a temporary file, then a rename, so that a failure
+//! leaves the old file as it was); a person or a script may edit it too, and what the screen does
+//! not know about (other lines, comments) stays as it was. One setting so far:
+//!
+//! ```text
+//! idle_minutes = 5
+//! ```
+//!
+//! How many minutes without a key, a mouse press or move, or a scroll lock the open database.
+//! `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
+//! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
+//! default of five; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
+//! keys that are not known are skipped, and when a key is given twice the last one counts.
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use crate::autolock::DEFAULT_IDLE;
+
+const FILE_NAME: &str = "settings.txt";
+
+/// The most that is read of the file: a few short lines are far below this.
+const MAX_FILE: u64 = 64 * 1024;
+
+/// The most minutes an idle time can be.
+pub const MAX_IDLE_MINUTES: u64 = 24 * 60;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settings {
+    /// How long without activity locks the database; `None` never.
+    pub idle: Option<Duration>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            idle: Some(DEFAULT_IDLE),
+        }
+    }
+}
+
+impl Settings {
+    /// Read the settings of the folder; anything wrong with the file gives the defaults.
+    pub fn load(dir: &Path) -> Self {
+        let Ok(file) = std::fs::File::open(dir.join(FILE_NAME)) else {
+            return Self::default();
+        };
+        let mut bytes = Vec::new();
+        // One byte more than the limit is read, to know that the file is larger: a larger file is
+        // not ours, and is not read cut off (a line cut in the middle would say 1 for 15).
+        if file.take(MAX_FILE + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_FILE
+        {
+            return Self::default();
+        }
+        Self::parse(&bytes)
+    }
+
+    pub fn parse(bytes: &[u8]) -> Self {
+        let mut settings = Self::default();
+        for line in without_bom(bytes).split(|b| *b == b'\n') {
+            let Ok(line) = std::str::from_utf8(line) else {
+                continue;
+            };
+            let line = line.trim();
+            if line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if key.trim() == "idle_minutes" {
+                settings.idle = idle_from(value.trim());
+            }
+        }
+        settings
+    }
+}
+
+/// The file without the byte-order mark that some editors put at its start (it is no part of the
+/// first line: `trim` does not take it away).
+fn without_bom(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes)
+}
+
+/// The lines of the settings file with the idle setting written as `idle`: other lines stay as
+/// they are, every line of the setting itself is replaced by one (in the place of the last), and
+/// when there was none, one is added at the end.
+pub fn with_idle(old: &[u8], idle: Option<Duration>) -> Vec<u8> {
+    let minutes = idle.map_or(0, |idle| idle.as_secs().div_ceil(60));
+    let ours = format!("idle_minutes = {minutes}");
+    let is_ours = |line: &[u8]| {
+        std::str::from_utf8(line)
+            .ok()
+            .and_then(|line| line.trim().split_once('='))
+            .is_some_and(|(key, _)| key.trim() == "idle_minutes")
+            && !line.trim_ascii_start().starts_with(b"#")
+    };
+    let mut lines: Vec<&[u8]> = without_bom(old).split(|b| *b == b'\n').collect();
+    if lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    let last_ours = lines.iter().rposition(|line| is_ours(line));
+    let mut out = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if is_ours(line) {
+            if Some(i) == last_ours {
+                out.extend_from_slice(ours.as_bytes());
+                out.push(b'\n');
+            }
+        } else {
+            out.extend_from_slice(line);
+            out.push(b'\n');
+        }
+    }
+    if last_ours.is_none() {
+        out.extend_from_slice(ours.as_bytes());
+        out.push(b'\n');
+    }
+    out
+}
+
+/// Write the idle setting into the settings file of the folder, safely: the new file is written
+/// and synced beside the old one and then renamed over it, so a failure leaves the old file whole.
+pub fn save_idle(dir: &Path, idle: Option<Duration>) -> std::io::Result<()> {
+    crate::recent::create_private_dir(dir)?;
+    let target = dir.join(FILE_NAME);
+    let mut old = Vec::new();
+    if let Ok(file) = std::fs::File::open(&target) {
+        // A file too big to be ours is not carried over (and no cut-off line of it either): it
+        // is replaced.
+        if file.take(MAX_FILE + 1).read_to_end(&mut old).is_err() || old.len() as u64 > MAX_FILE {
+            old.clear();
+        }
+    }
+    let (temp, mut file) = crate::recent::create_temp(dir, FILE_NAME)?;
+    let written = file
+        .write_all(&with_idle(&old, idle))
+        .and_then(|()| file.sync_all());
+    drop(file);
+    written
+        .and_then(|()| std::fs::rename(&temp, &target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temp);
+        })
+}
+
+/// What the settings screen offers for "lock after inactivity", in the order shown: 1, 5, 15 and
+/// 30 minutes, 1 hour, never. A time that is none of these (from the file) is a "custom" one and
+/// is listed in its place, so that it can be shown as chosen and kept.
+pub fn idle_choices(current: Option<Duration>) -> Vec<Option<Duration>> {
+    let mut list: Vec<Option<Duration>> = [1u64, 5, 15, 30, 60]
+        .into_iter()
+        .map(|minutes| Some(Duration::from_secs(minutes * 60)))
+        .collect();
+    if let Some(current) = current
+        && !list.contains(&Some(current))
+    {
+        let at = list
+            .iter()
+            .position(|choice| choice.is_some_and(|choice| choice > current))
+            .unwrap_or(list.len());
+        list.insert(at, Some(current));
+    }
+    list.push(None);
+    list
+}
+
+/// The words for one of the choices.
+pub fn idle_label(idle: Option<Duration>, custom: bool) -> String {
+    let Some(idle) = idle else {
+        return "Never".into();
+    };
+    let secs = idle.as_secs();
+    if custom {
+        return if secs.is_multiple_of(60) {
+            format!("Custom ({} minutes)", secs / 60)
+        } else {
+            format!("Custom ({secs} seconds)")
+        };
+    }
+    match secs / 60 {
+        1 => "1 minute".into(),
+        60 => "1 hour".into(),
+        minutes => format!("{minutes} minutes"),
+    }
+}
+
+/// The idle time a value stands for: whole minutes only (digits, nothing else), `0` for never,
+/// at most 24 hours. Anything else is the default.
+fn idle_from(value: &str) -> Option<Duration> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(DEFAULT_IDLE);
+    }
+    // More digits than a u64 holds is a huge number: the cap.
+    let minutes = value.parse::<u64>().unwrap_or(u64::MAX);
+    match minutes.min(MAX_IDLE_MINUTES) {
+        0 => None,
+        minutes => Some(Duration::from_secs(minutes * 60)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("keedex-settings-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn text(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes).unwrap()
+    }
+
+    #[test]
+    fn the_idle_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_idle(b"", minutes(15))), "idle_minutes = 15\n");
+        assert_eq!(text(with_idle(b"", None)), "idle_minutes = 0\n");
+        assert_eq!(
+            text(with_idle(
+                b"# mine\nidle_minutes = 1\nother = x\n",
+                minutes(30)
+            )),
+            "# mine\nidle_minutes = 30\nother = x\n"
+        );
+        // Two lines of the setting become one, in the place of the last.
+        assert_eq!(
+            text(with_idle(
+                b"idle_minutes = 1\nkeep = 1\nidle_minutes = 2",
+                minutes(5)
+            )),
+            "keep = 1\nidle_minutes = 5\n"
+        );
+        // A commented line is not the setting; the setting is added.
+        assert_eq!(
+            text(with_idle(b"# idle_minutes = 9\n", minutes(5))),
+            "# idle_minutes = 9\nidle_minutes = 5\n"
+        );
+        // What was written reads back.
+        for idle in [minutes(1), minutes(60), minutes(7), None] {
+            assert_eq!(Settings::parse(&with_idle(b"junk\n", idle)).idle, idle);
+        }
+    }
+
+    #[test]
+    fn the_file_round_trips_and_a_failed_write_leaves_the_old_file() {
+        let dir = scratch("save");
+        // No folder yet: it is made.
+        save_idle(&dir, minutes(15)).unwrap();
+        assert_eq!(Settings::load(&dir).idle, minutes(15));
+        save_idle(&dir, None).unwrap();
+        assert_eq!(Settings::load(&dir).idle, None);
+        // Only the file is left in the folder: no temporary files.
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(FILE_NAME)]);
+        // A custom value that is not touched stays: it is only replaced when written over.
+        std::fs::write(dir.join(FILE_NAME), "idle_minutes = 20\n").unwrap();
+        assert_eq!(Settings::load(&dir).idle, minutes(20));
+        // A folder where the file is cannot be replaced by a file: the write fails.
+        let blocked = scratch("blocked");
+        std::fs::create_dir_all(blocked.join(FILE_NAME)).unwrap();
+        assert!(save_idle(&blocked, minutes(5)).is_err());
+        assert!(blocked.join(FILE_NAME).is_dir());
+        let left: Vec<_> = std::fs::read_dir(&blocked).unwrap().collect();
+        assert_eq!(left.len(), 1, "no temporary file is left behind");
+        // A file that is too big is replaced, not cut and carried over.
+        let big = scratch("big");
+        std::fs::create_dir_all(&big).unwrap();
+        let mut text = vec![b'#'; MAX_FILE as usize];
+        text.extend_from_slice(b"\nkeep = me\n");
+        std::fs::write(big.join(FILE_NAME), &text).unwrap();
+        save_idle(&big, minutes(5)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(big.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 5\n"
+        );
+        let _ = std::fs::remove_dir_all(&big);
+        // A "folder" that is a file: the write fails too.
+        let file_as_dir = scratch("notdir");
+        std::fs::write(&file_as_dir, "x").unwrap();
+        assert!(save_idle(&file_as_dir, minutes(5)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&blocked);
+        let _ = std::fs::remove_file(&file_as_dir);
+    }
+
+    #[test]
+    fn the_choices_are_the_six_with_a_custom_one_in_its_place() {
+        let plain: Vec<_> = idle_choices(minutes(5))
+            .into_iter()
+            .map(|c| idle_label(c, false))
+            .collect();
+        assert_eq!(
+            plain,
+            [
+                "1 minute",
+                "5 minutes",
+                "15 minutes",
+                "30 minutes",
+                "1 hour",
+                "Never"
+            ]
+        );
+        assert_eq!(idle_choices(None).len(), 6);
+        let with_custom = idle_choices(minutes(20));
+        assert_eq!(with_custom.len(), 7);
+        assert_eq!(with_custom[3], minutes(20));
+        assert_eq!(idle_label(minutes(20), true), "Custom (20 minutes)");
+        assert_eq!(
+            idle_label(Some(Duration::from_secs(4)), true),
+            "Custom (4 seconds)"
+        );
+        assert_eq!(
+            idle_choices(minutes(1440))
+                .iter()
+                .position(|c| *c == minutes(1440)),
+            Some(5)
+        );
+    }
+
+    fn five() -> Option<Duration> {
+        Some(Duration::from_secs(300))
+    }
+
+    fn minutes(n: u64) -> Option<Duration> {
+        Some(Duration::from_secs(n * 60))
+    }
+
+    fn idle(text: &str) -> Option<Duration> {
+        Settings::parse(text.as_bytes()).idle
+    }
+
+    #[test]
+    fn the_default_is_five_minutes() {
+        assert_eq!(Settings::default().idle, five());
+        assert_eq!(idle(""), five());
+        assert_eq!(idle("something_else = 3\n"), five());
+    }
+
+    #[test]
+    fn minutes_are_read_with_or_without_spaces_comments_and_line_endings() {
+        assert_eq!(idle("idle_minutes=15"), minutes(15));
+        assert_eq!(idle("  idle_minutes  =  2  \r\n"), minutes(2));
+        assert_eq!(idle("# how long\nidle_minutes = 10\n"), minutes(10));
+        assert_eq!(idle("# idle_minutes = 10\n"), five());
+        assert_eq!(idle("idle_minutes = 1\nidle_minutes = 3\n"), minutes(3));
+        assert_eq!(idle("idle_minutes = 007"), minutes(7));
+    }
+
+    #[test]
+    fn zero_means_never() {
+        assert_eq!(idle("idle_minutes = 0"), None);
+        assert_eq!(idle("idle_minutes=000"), None);
+    }
+
+    #[test]
+    fn more_than_a_day_is_a_day() {
+        assert_eq!(idle("idle_minutes = 1440"), minutes(1440));
+        assert_eq!(idle("idle_minutes = 1441"), minutes(1440));
+        assert_eq!(
+            idle("idle_minutes = 99999999999999999999999999"),
+            minutes(1440)
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_whole_number_of_minutes_is_the_default() {
+        for bad in ["", "-5", "+5", "5.5", "five", "5 min", "0x10", "1e3", "٣"] {
+            assert_eq!(idle(&format!("idle_minutes = {bad}")), five(), "{bad:?}");
+        }
+        // A later bad value does not keep an earlier good one: it is the file that is unclear.
+        assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), five());
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_no_part_of_the_first_line() {
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(b"idle_minutes = 8\nother = 1\n");
+        assert_eq!(Settings::parse(&bytes).idle, minutes(8));
+        // Writing the setting again does not leave a second line of it behind the mark.
+        let written = with_idle(&bytes, minutes(12));
+        assert_eq!(written, b"idle_minutes = 12\nother = 1\n");
+        assert_eq!(Settings::parse(&written).idle, minutes(12));
+    }
+
+    #[test]
+    fn bytes_that_are_not_text_cost_one_line_not_the_file() {
+        let mut bytes = b"idle_minutes = 8\n".to_vec();
+        bytes.extend_from_slice(b"\xff\xfe junk\n");
+        assert_eq!(Settings::parse(&bytes).idle, minutes(8));
+        assert_eq!(Settings::parse(b"\xff\xfe\x00\x01").idle, five());
+    }
+
+    #[test]
+    fn a_missing_unreadable_or_oversized_file_is_the_default() {
+        let dir = std::env::temp_dir().join(format!("keedex-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(Settings::load(&dir).idle, five(), "no folder");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(Settings::load(&dir).idle, five(), "no file");
+        // A folder where the file should be cannot be read.
+        std::fs::create_dir_all(dir.join(FILE_NAME)).unwrap();
+        assert_eq!(Settings::load(&dir).idle, five(), "unreadable");
+        std::fs::remove_dir_all(dir.join(FILE_NAME)).unwrap();
+        std::fs::write(dir.join(FILE_NAME), "idle_minutes = 20\n").unwrap();
+        assert_eq!(Settings::load(&dir).idle, minutes(20));
+        // The part of a huge file that is read has no say beyond its limit.
+        let mut big = vec![b'#'; MAX_FILE as usize];
+        big.extend_from_slice(b"\nidle_minutes = 20\n");
+        std::fs::write(dir.join(FILE_NAME), big).unwrap();
+        assert_eq!(Settings::load(&dir).idle, five());
+        // A line that the limit cuts in the middle is not read as the number that is left of it:
+        // 15 minutes must not turn into 1.
+        let cut = "idle_minutes = 1";
+        let mut cut_in_two = vec![b'#'; MAX_FILE as usize - cut.len() - 1];
+        cut_in_two.push(b'\n');
+        cut_in_two.extend_from_slice(cut.as_bytes());
+        assert_eq!(cut_in_two.len() as u64, MAX_FILE);
+        cut_in_two.extend_from_slice(b"5\n");
+        std::fs::write(dir.join(FILE_NAME), &cut_in_two).unwrap();
+        assert_eq!(Settings::load(&dir).idle, five());
+        // One byte under the limit and exactly at it are read whole.
+        let mut at_limit = vec![b'#'; MAX_FILE as usize - "\nidle_minutes = 15".len()];
+        at_limit.extend_from_slice(b"\nidle_minutes = 15");
+        assert_eq!(at_limit.len() as u64, MAX_FILE);
+        std::fs::write(dir.join(FILE_NAME), &at_limit).unwrap();
+        assert_eq!(Settings::load(&dir).idle, minutes(15));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

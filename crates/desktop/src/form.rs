@@ -16,7 +16,7 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use vault::{PasswordPolicy, Secret};
+use vault::{GroupId, PasswordPolicy, Secret};
 use zeroize::Zeroizing;
 
 use crate::worker::{FormTarget, GroupChoice, Stale, Submit, SubmitField, TotpEdit};
@@ -125,6 +125,22 @@ impl FormValues {
     /// opened with: the ones that are no longer here are removed.
     pub fn submit(&self, groups: &[GroupChoice], original_fields: &[String]) -> Option<Submit> {
         let group = groups.get(self.group)?.id;
+        Some(self.submit_in(group, original_fields))
+    }
+
+    /// As [`FormValues::submit`] for the automatic lock, which must make something of a form
+    /// whatever its group is: a group that is not in the list is the first one (the worker
+    /// decides where a draft goes).
+    pub fn submit_for_lock(
+        &self,
+        groups: &[GroupChoice],
+        original_fields: &[String],
+    ) -> Option<Submit> {
+        let group = groups.get(self.group).or_else(|| groups.first())?.id;
+        Some(self.submit_in(group, original_fields))
+    }
+
+    fn submit_in(&self, group: GroupId, original_fields: &[String]) -> Submit {
         let fields: Vec<SubmitField> = self
             .fields
             .iter()
@@ -142,7 +158,7 @@ impl FormValues {
             .filter(|name| !fields.iter().any(|f| f.original.as_ref() == Some(*name)))
             .cloned()
             .collect();
-        Some(Submit {
+        Submit {
             title: self.title.as_str().to_owned(),
             username: self.username.as_str().to_owned(),
             url: self.url.as_str().to_owned(),
@@ -173,7 +189,7 @@ impl FormValues {
                 .collect(),
             // Set by the controller, which knows what the form started from.
             revision: None,
-        })
+        }
     }
 }
 
