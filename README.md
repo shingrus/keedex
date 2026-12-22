@@ -1,9 +1,11 @@
 # Keedex
 
-Keedex is an open-source password manager for KeePass databases. It reads and writes KDBX files, so
-you keep your own `.kdbx` file and can still open it in KeePass 2, KeePassXC and other clients. It is
-written in Rust. The desktop app uses [Slint](https://slint.dev), not a web view. Keedex is a working
-name and may change.
+Keedex is a free, open-source password manager for KeePass databases, written in Rust. It's built to
+be fast and light. The Mac app is a 9 MB download, it doesn't use a web view or Electron, and search
+runs in memory. Your passwords stay in one KDBX file that you own. Keep it on your disk or in any
+synced folder, and open the same file in KeePass, KeePassXC or any other KeePass app.
+
+Keedex is a working name and may change.
 
 Website: <https://keedex.app>
 
