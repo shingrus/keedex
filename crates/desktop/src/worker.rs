@@ -34,9 +34,9 @@ mod draft;
 mod edit;
 mod merge;
 mod recovery;
-#[cfg(feature = "selftest")]
-pub use draft::refuse_next_drafts_for_selftest;
 pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
+#[cfg(feature = "selftest")]
+pub use draft::{refusals_left_for_selftest, refuse_next_drafts_for_selftest};
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
     Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit,
@@ -480,9 +480,6 @@ pub struct Session {
     recovery_folder: Option<PathBuf>,
     /// Told when an automatic lock is over (see [`LockSignal`]).
     lock_signal: Option<Arc<LockSignal>>,
-    /// The form's Save that was run last, and whether the vault took it: an automatic lock that
-    /// was sent after it knows whether the form it carries was saved already.
-    last_save: Option<(u64, bool)>,
 }
 
 /// How an automatic lock ended.
@@ -555,6 +552,13 @@ impl LockSignal {
     pub fn pending(&self) -> bool {
         let state = self.state();
         !state.gone && state.asked > state.finished
+    }
+
+    /// How many locks have been sent to the worker so far (one that could not be sent is not
+    /// counted). A caller that looks before and after something sees whether a lock was sent
+    /// meanwhile, even one that is finished already.
+    pub fn asked_total(&self) -> u64 {
+        self.state().asked
     }
 
     /// How the lock that finished last ended.
@@ -633,6 +637,11 @@ struct Open {
     /// The person changed something (a form's Save, an entry action) that no save has written
     /// yet. A vault that is unsaved without this holds only versions a merge owes to the file.
     own_edits: bool,
+    /// The form's Save that was run last, and whether the vault took it: an automatic lock that
+    /// was sent after it knows whether the form it carries was saved already. It belongs to this
+    /// open vault: request numbers start again at 1 with the next window, so a note from an
+    /// earlier database must never be taken for one of this.
+    last_save: Option<(u64, bool)>,
     /// How many times a merge from the file was really tried (a test counts them).
     #[cfg(test)]
     merge_tries: u32,
@@ -698,7 +707,6 @@ impl Session {
             clip: Clip::new(board),
             recovery_folder: folder,
             lock_signal: None,
-            last_save: None,
         }
     }
 
@@ -964,6 +972,7 @@ impl Session {
             created_stamp: created.then_some(stamp).flatten(),
             merge_refused: None,
             own_edits: false,
+            last_save: None,
             #[cfg(test)]
             merge_tries: 0,
             vault,
@@ -5145,6 +5154,15 @@ mod tests {
             auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         let draft = made_draft(&events);
+        // Every typed field is there as text, and the draft says so.
+        assert_eq!(
+            (
+                draft.fields_in_notes,
+                draft.fields_dropped,
+                draft.code_dropped
+            ),
+            (6, 0, false)
+        );
         let file = reopened(&path);
         let d = draft.entry;
         // Unprotected values: in the notes, each with its name.
@@ -5185,6 +5203,15 @@ mod tests {
             auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         let draft = made_draft(&events);
+        // The typed fields are not in it, and it says so.
+        assert_eq!(
+            (
+                draft.fields_in_notes,
+                draft.fields_dropped,
+                draft.code_dropped
+            ),
+            (0, 6, false)
+        );
         let file = reopened(&path);
         let d = draft.entry;
         assert_eq!(
@@ -5207,6 +5234,33 @@ mod tests {
         draft::REFUSE_NEXT.with(|n| n.set(0));
         assert!(events.iter().any(|e| matches!(e, Event::AutoLockFormLost)));
         assert!(!session.is_open());
+    }
+
+    #[test]
+    fn a_typed_code_that_the_last_draft_leaves_out_is_said() {
+        let dir = temp_dir("draft-code-dropped");
+        let (mut session, path, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", vec![]);
+        submit.totp = TotpEdit::Set(secret("this is not a code"));
+        submit.group = root_group(&session);
+        // The draft with the code kept as typed is refused, and the typed texts alone with it:
+        // the last draft has no code.
+        draft::REFUSE_NEXT.with(|n| n.set(2));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        assert!(draft.code_dropped, "{draft:?}");
+        assert_eq!((draft.fields_in_notes, draft.fields_dropped), (0, 0));
+        assert!(custom_names(&reopened(&path), draft.entry).is_empty());
+        // A code that was kept as typed in its field is not said to be lost.
+        let (mut session, _, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", vec![]);
+        submit.totp = TotpEdit::Set(secret("this is not a code"));
+        submit.group = root_group(&session);
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        assert!(!made_draft(&events).code_dropped);
     }
 
     #[test]
@@ -5341,6 +5395,45 @@ mod tests {
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit.clone());
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
         assert_eq!(made_draft(&events).reason, DraftReason::Changed);
+    }
+
+    #[test]
+    fn a_save_of_an_earlier_database_is_not_taken_for_one_of_this_one() {
+        // Request numbers start at 1 with every window of forms: Save number 7 of the first
+        // database must not make the form of the next one (also number 7) count as saved.
+        let dir = temp_dir("last-save-sessions");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut first = same_as(&session, f.wiki);
+        first.title = "First".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), first);
+        assert!(events.iter().any(|e| matches!(e, Event::EntrySaved { .. })));
+        run(&mut session, Command::Close(Intent::Lock));
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let mut second = same_as(&session, f.wiki);
+        second.title = "Second".into();
+        let mut events = Vec::new();
+        session.auto_lock_with(
+            None,
+            Some(Box::new(AutoForm {
+                target: FormTarget::Edit(f.wiki),
+                submit: second,
+                after_save: Some(7),
+            })),
+            &mut |event| events.push(event),
+        );
+        // (Applied or skipped, the lock says `AutoLockForm(None)`: the file says which.)
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockForm(None))),
+            "{events:?}"
+        );
+        let file = reopened(&f.path);
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Title),
+            "Second",
+            "the form was skipped as saved by a Save of another database"
+        );
     }
 
     #[test]

@@ -32,6 +32,7 @@ const SCREEN_NOTE: &str = "Locked when the screen was locked";
 const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
 const USER_NOTE: &str = "Locked when you switched user";
 const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. What you typed was kept as a separate draft entry.";
+const FORM_LOST_LINE: &str = "What you were typing in one entry could not be kept.";
 const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
 
 /// What the answer to a sleep notice said, and whether it came before the window heard of the lock.
@@ -383,6 +384,9 @@ impl Runner {
                         reason: crate::worker::DraftReason::Changed,
                         skipped_attachments: 0,
                         entry_files_left: 0,
+                        fields_in_notes: 0,
+                        fields_dropped: 0,
+                        code_dropped: false,
                     },
                 )));
             }
@@ -595,6 +599,14 @@ impl Runner {
         ui.invoke_form_save();
         self.app.system_notice(Reason::Sleep);
         let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        // The refusal of the Save reaches the window while the lock is on its way: the form is not
+        // given back to the person (what they typed now would be lost with it).
+        let busy = self
+            .observed(Duration::from_secs(10), |o| match o {
+                Observed::FormBusy { busy } => Some(*busy),
+                _ => None,
+            })
+            .await;
         let kept = self
             .saw(Duration::from_secs(10), |o| {
                 matches!(o, Observed::AutoLockFormTaken { draft: true })
@@ -604,7 +616,8 @@ impl Runner {
         self.settle().await;
         self.check(
             "a sleep while the form's Save is on its way and refused: the form is kept as a draft by the lock behind it, once",
-            kept && answer.is_some_and(|a| a.waited_for_the_drop())
+            kept && busy == Some(true)
+                && answer.is_some_and(|a| a.waited_for_the_drop())
                 && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && ui.get_lock_note() == format!("{SLEEP_NOTE}\n{DRAFT_LINE}"),
@@ -640,6 +653,115 @@ impl Runner {
                 })
                 && locked.is_some()
                 && ui.get_screen() == Screen::Unlock,
+        );
+
+        // ---- the lid is closed: the display's sleep comes first, the computer's after it ---------------
+        // (The clock keeps the first reason, the display's; what a sleep does must not go by it.)
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Lid closed during Save");
+        self.forget_seen();
+        ui.invoke_form_save();
+        self.app.system_event(Reason::ScreenSlept);
+        self.app.system_notice(Reason::Sleep);
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let queued = answer
+            .as_ref()
+            .is_some_and(|a| a.queued_for(QueuedWhy::AfterSave));
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "the display's sleep, then the computer's, with the form's Save on its way: the lock went behind the Save, the notice waited for the drop, and the note names the sleep",
+            queued
+                && answer.is_some_and(|a| a.waited_for_the_drop())
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE,
+        );
+        self.check("unlocks", self.open_database().await);
+        self.forget_seen();
+        ui.invoke_lock();
+        self.app.system_event(Reason::ScreenSlept);
+        self.app.system_notice(Reason::Sleep);
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let queued = answer
+            .as_ref()
+            .is_some_and(|a| a.queued_for(QueuedWhy::BehindClose));
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "the display's sleep, then the computer's, with a lock by hand on its way: a lock went behind it, and the notice waited for both",
+            queued
+                && answer.is_some_and(|a| {
+                    a.waited && a.before_lock && a.outcome == Some(LockOutcome::NoVault)
+                })
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock,
+        );
+        self.check("unlocks", self.open_database().await);
+        self.app.test_keep_window_on_quit();
+        self.forget_seen();
+        self.app.test_quit();
+        self.app.system_event(Reason::ScreenSlept);
+        self.app.system_notice(Reason::Sleep);
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let queued = answer
+            .as_ref()
+            .is_some_and(|a| a.queued_for(QueuedWhy::BehindClose));
+        let quit = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::QuitCarriedOut)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "the display's sleep, then the computer's, with a quit by hand on its way: the vault was gone before the notice was answered, and the quit was carried out",
+            queued
+                && answer.is_some_and(|a| {
+                    a.waited && a.before_lock && a.outcome == Some(LockOutcome::NoVault)
+                })
+                && quit
+                && ui.get_screen() == Screen::Unlock,
+        );
+
+        // ---- a form whose Save is on its way and that cannot be made into something to take along ----
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Form without a group list");
+        self.forget_seen();
+        ui.invoke_form_save();
+        self.app.test_forget_form_groups();
+        self.app.system_notice(Reason::Sleep);
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "the lock behind the Save goes on without the form, and the unlock screen says in its fixed line that a form could not be kept",
+            answer.is_some_and(|a| a.waited_for_the_drop())
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == format!("{SLEEP_NOTE}\n{FORM_LOST_LINE}"),
+        );
+
+        // ---- the notice comes while the app is in the middle of a callback of its own -------------------
+        self.check("unlocks", self.open_database().await);
+        self.forget_seen();
+        {
+            // The editing state is in use: the window is not touched, the lock goes to the worker
+            // straight, and the notice is answered when the vault is gone. No panic reaches the
+            // caller (the system's callback).
+            let _held = self.app.test_hold_state();
+            crate::app::system_notice(Reason::Sleep);
+        }
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "a notice that comes while the state is in use: answered after the drop, and the window catches up with the lock and the note",
+            answer.is_some_and(|a| a.waited_for_the_drop())
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE,
         );
 
         // ---- a file that another program changed is merged by the lock, and saved: no copy ---------
@@ -910,6 +1032,81 @@ impl Runner {
         ui.invoke_banner_action(1);
         self.settle().await;
 
+        // ---- a lock or quit by hand that cannot save, and the computer goes to sleep behind it ---------
+        // The lock behind it keeps the copy and drops the vault; the question that the lock or
+        // quit by hand would have put up is moot, and a quit that was asked for is carried out.
+        for quit in [false, true] {
+            let what = if quit { "quit" } else { "lock" };
+            self.other_program(|other| {
+                other
+                    .set_credentials(vault::Credentials::password(NEW_KEY))
+                    .expect("the key is changed");
+            });
+            let before = recovered_copies(&folder);
+            let taken = self.rename("Mailbox 2", "Mailbox 2 (lid)").await;
+            let failed = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::SaveFailed { key_changed: true })
+                })
+                .await;
+            self.settle().await;
+            self.forget_seen();
+            if quit {
+                self.app.test_keep_window_on_quit();
+                self.app.test_quit();
+            } else {
+                ui.invoke_lock();
+            }
+            self.app.system_notice(Reason::Sleep);
+            let answer = self.sleep_answer(Duration::from_secs(5)).await;
+            let held = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::CloseBlockedHeld)
+                })
+                .await;
+            let locked = self.locks_within(Duration::from_secs(10)).await;
+            let carried = !quit
+                || self
+                    .saw(Duration::from_secs(10), |o| {
+                        matches!(o, Observed::QuitCarriedOut)
+                    })
+                    .await;
+            self.settle().await;
+            let now = recovered_copies(&folder);
+            let new: Vec<_> = now.iter().filter(|n| !before.contains(n)).collect();
+            self.check(
+                &format!(
+                    "a {what} by hand that cannot save, then a sleep: no question was asked, the lock behind it kept a copy and dropped the vault before the notice was answered, and the unlock screen names the sleep and the copy{}",
+                    if quit { "; the quit was carried out" } else { "" }
+                ),
+                taken
+                    && failed
+                    && held
+                    && locked.is_some()
+                    && carried
+                    && answer.is_some_and(|a| a.waited_for_the_drop())
+                    && !ui.get_has_confirm()
+                    && ui.get_screen() == Screen::Unlock
+                    && new.len() == 1
+                    && ui.get_lock_note()
+                        == format!(
+                            "{SLEEP_NOTE}\nUnsaved changes were kept in a copy: {}",
+                            new.first().map_or("", |n| n.as_str())
+                        ),
+            );
+            self.other_program_with(NEW_KEY, |other| {
+                other
+                    .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
+                    .expect("the key is changed back");
+            });
+            self.check("unlocks", self.open_database().await);
+            self.settle().await;
+            if ui.get_banner().kind == 1 {
+                ui.invoke_banner_action(1);
+                self.settle().await;
+            }
+        }
+
         // ---- not even a copy can be written: the vault stays, the screen is emptied of secrets -------
         self.other_program(|other| {
             other
@@ -936,7 +1133,7 @@ impl Runner {
         let _ = std::fs::remove_dir_all(config.join("recovered"));
         std::fs::write(config.join("recovered"), b"in the way").expect("a file is put there");
         set_writable(&folder, false);
-        let before_copies = copies.len();
+        let before_copies = recovered_copies(&folder).len();
         self.check(
             "an entry is chosen, its password shown, copied; a question is up",
             self.select_title("Mailbox 4").await && self.question_with_a_copied_password().await,
@@ -1096,7 +1293,9 @@ impl Runner {
         self.set_form(|d| d.username = "bad\u{1}name".into());
         ui.invoke_form_typed(2);
         self.forget_seen();
-        crate::worker::refuse_next_drafts_for_selftest(4);
+        // The form has no custom fields and nothing of an entry: the whole draft and the typed
+        // texts alone are the two that are tried, and both are refused.
+        crate::worker::refuse_next_drafts_for_selftest(2);
         self.app.system_event(Reason::Sleep);
         let lost = self
             .saw(Duration::from_secs(25), |o| {
@@ -1108,11 +1307,11 @@ impl Runner {
                 matches!(o, Observed::AutoLockBlocked)
             })
             .await;
-        crate::worker::refuse_next_drafts_for_selftest(0);
         self.settle().await;
         self.check(
-            "the lock was blocked and the form could not be kept: the vault is open and the form is still there, with what was typed",
+            "the lock was blocked and the form could not be kept: the vault is open and the form is still there, with what was typed; both refusals that were set were used, not one more",
             lost && blocked
+                && crate::worker::refusals_left_for_selftest() == 0
                 && ui.get_screen() == Screen::Main
                 && ui.get_editing()
                 && ui.get_form().title == "Lost while blocked"

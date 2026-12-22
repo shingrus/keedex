@@ -95,6 +95,14 @@ pub struct Draft {
     /// Files of the entry the form was for that were not copied to the draft (unreadable, or
     /// dropped to make the draft acceptable). They are still in that entry.
     pub entry_files_left: usize,
+    /// Typed custom fields whose values are in the draft as text and not as fields of their own:
+    /// in the notes ("name: value"), or in protected fields with names made here.
+    pub fields_in_notes: usize,
+    /// Typed custom fields that are not in the draft at all (the last rung: title, user name,
+    /// password, address, notes and tags).
+    pub fields_dropped: usize,
+    /// A one-time code that was typed and is not valid is not in the draft either.
+    pub code_dropped: bool,
 }
 
 /// The name of the field that keeps a one-time code that is not valid, as it was typed.
@@ -170,6 +178,12 @@ static REFUSE_NEXT_SELFTEST: std::sync::atomic::AtomicUsize =
 #[cfg(feature = "selftest")]
 pub fn refuse_next_drafts_for_selftest(count: usize) {
     REFUSE_NEXT_SELFTEST.store(count, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How many of the drafts that the self-test made the vault refuse are still to come.
+#[cfg(feature = "selftest")]
+pub fn refusals_left_for_selftest() -> usize {
+    REFUSE_NEXT_SELFTEST.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// What goes into the draft; every step of the ladder turns parts of it off.
@@ -576,6 +590,19 @@ impl Open {
         };
         self.wants_save = true;
         self.own_edits = true;
+        // What the draft that was made does not hold as it was typed (whatever the reason was).
+        let carried = |field: &&PreparedField| {
+            field.typed.is_some() || (plan.originals && field.original.is_some())
+        };
+        let fields_in_notes = match plan.fields {
+            Fields::AsText => fields.iter().filter(carried).count(),
+            Fields::Own | Fields::None => 0,
+        };
+        let fields_dropped = match plan.fields {
+            Fields::None => fields.iter().filter(|f| f.typed.is_some()).count(),
+            Fields::Own | Fields::AsText => 0,
+        };
+        let code_dropped = typed_code.is_some() && !plan.totp && !plan.code_field;
         let reason = match rejection.stale {
             Some(Stale::Changed { .. }) => DraftReason::Changed,
             Some(Stale::Binned) => DraftReason::Binned,
@@ -593,6 +620,9 @@ impl Open {
             reason,
             skipped_attachments: skipped,
             entry_files_left: files_left,
+            fields_in_notes,
+            fields_dropped,
+            code_dropped,
         })
     }
 }

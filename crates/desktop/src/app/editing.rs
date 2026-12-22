@@ -236,7 +236,7 @@ pub(super) struct Editing {
     copying: bool,
     confirm: Option<Confirm>,
     /// A lock or quit has been asked of the worker and is not answered yet.
-    closing: Option<Intent>,
+    pub(super) closing: Option<Intent>,
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
     lock_blocked: bool,
@@ -290,6 +290,27 @@ fn draft_message(notice: &DraftNotice) -> String {
             if skipped == 1 { "file" } else { "files" },
             if skipped == 1 { "was" } else { "were" }
         ));
+    }
+    // What of the typed fields and code the draft does not hold as typed, whatever the reason.
+    let in_notes = notice.draft.fields_in_notes;
+    if in_notes > 0 {
+        text.push_str(&format!(
+            " {in_notes} custom {} could not be kept as {} and {} put in the draft as text.",
+            if in_notes == 1 { "field" } else { "fields" },
+            if in_notes == 1 { "a field" } else { "fields" },
+            if in_notes == 1 { "was" } else { "were" }
+        ));
+    }
+    let dropped = notice.draft.fields_dropped;
+    if dropped > 0 {
+        text.push_str(&format!(
+            " {dropped} custom {} you typed could not be kept and {} left out.",
+            if dropped == 1 { "field" } else { "fields" },
+            if dropped == 1 { "was" } else { "were" }
+        ));
+    }
+    if notice.draft.code_dropped {
+        text.push_str(" The one-time code you typed was not valid and was left out.");
     }
     // The entry's own files that are not in the draft are still in the entry.
     let left = notice.draft.entry_files_left;
@@ -838,7 +859,7 @@ impl App {
         }
         if let Some(stale) = rejection.stale {
             // Nothing was tried: the entry is not what the form started from.
-            ui.set_form_busy(false);
+            self.free_form_unless_closing(ui);
             self.set_stale(ui, stale);
             self.observe(Observed::EntryRejected);
             self.continue_leave();
@@ -876,9 +897,18 @@ impl App {
             }
         }
         ui.set_form(d);
-        ui.set_form_busy(false);
+        self.free_form_unless_closing(ui);
         self.observe(Observed::EntryRejected);
         self.continue_leave();
+    }
+
+    /// The form takes edits again, unless a lock or quit is on its way: the form is closed by
+    /// it (or the draft of it is made from what is there now, an automatic lock), and what is
+    /// typed meanwhile would be lost.
+    fn free_form_unless_closing(&self, ui: &MainWindow) {
+        let closing = self.editing.borrow().closing.is_some();
+        ui.set_form_busy(closing);
+        self.observe(Observed::FormBusy { busy: closing });
     }
 
     // ---- an entry that another program changed under the form ----------------------------------
@@ -2353,7 +2383,16 @@ impl App {
             }
             Intent::Quit => {
                 self.close_main(ui);
-                let _ = ui.hide();
+                // The self-test keeps its window: the unlock screen is what is left of it.
+                #[cfg(feature = "selftest")]
+                if self.keep_window_on_quit.get() {
+                    let path = self.path.borrow().clone();
+                    match path {
+                        Some(path) => self.show_unlock(path),
+                        None => self.show_first_run(),
+                    }
+                }
+                self.finish_quit(ui);
             }
         }
     }
@@ -2451,6 +2490,20 @@ impl App {
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
+                // A lock or quit by hand that could not save, with an automatic lock queued
+                // behind it (a sleep): the lock behind will answer in a moment, and its answer
+                // is the end of it. No question is put up that it would make moot; the window
+                // waits for that lock as for any automatic one (a quit that was asked for is
+                // remembered, and carried out when it drops the vault).
+                if self.auto_closing.get().is_none()
+                    && let Some(reason) = self.lock_behind.take()
+                {
+                    self.auto_closing.set(Some(reason));
+                    self.mark_auto_closing();
+                    self.auto_empty_entry_view(ui);
+                    self.observe(Observed::CloseBlockedHeld);
+                    return;
+                }
                 self.editing.borrow_mut().closing = None;
                 ui.set_form_busy(false);
                 // A lock by itself asks nobody: the banner says what is wrong (see `autolocking`).
@@ -2701,6 +2754,22 @@ impl App {
         self.keep_window_on_quit.set(true);
     }
 
+    /// The form forgets the groups it was made with (it can then not be made into something that
+    /// goes along with a lock).
+    #[cfg(feature = "selftest")]
+    pub fn test_forget_form_groups(&self) {
+        if let Some(form) = self.editing.borrow_mut().form.as_mut() {
+            form.groups.clear();
+        }
+    }
+
+    /// Hold the editing state, as a callback of the app that the system's notice came in the
+    /// middle of would (the self-test).
+    #[cfg(feature = "selftest")]
+    pub fn test_hold_state(&self) -> impl Sized + '_ {
+        self.editing.borrow_mut()
+    }
+
     /// Quit from the menu (Cmd+Q).
     #[cfg(feature = "selftest")]
     pub fn test_quit(&self) {
@@ -2744,9 +2813,61 @@ mod tests {
                 reason: DraftReason::Changed,
                 skipped_attachments: skipped,
                 entry_files_left: left,
+                fields_in_notes: 0,
+                fields_dropped: 0,
+                code_dropped: false,
             },
             title: "T (unsaved draft)".into(),
         }
+    }
+
+    #[test]
+    fn the_banner_says_what_of_the_fields_and_the_code_was_not_kept_as_typed_for_any_reason() {
+        let with = |reason: DraftReason, in_notes, dropped, code| {
+            let mut n = notice(0, 0);
+            n.draft.reason = reason;
+            n.draft.fields_in_notes = in_notes;
+            n.draft.fields_dropped = dropped;
+            n.draft.code_dropped = code;
+            draft_message(&n)
+        };
+        // The entry was changed by another program, and fields went into the notes and a typed
+        // code was dropped: the reason AND the loss are said, in fixed words.
+        let stale = with(DraftReason::Changed, 2, 0, true);
+        assert_eq!(
+            stale,
+            "What you were editing could not be saved as it was: the entry was changed by \
+             another program. It was kept as a new entry, “T (unsaved draft)”. \
+             2 custom fields could not be kept as fields and were put in the draft as text. \
+             The one-time code you typed was not valid and was left out."
+        );
+        let binned = with(DraftReason::Binned, 0, 1, false);
+        assert!(
+            binned.ends_with("1 custom field you typed could not be kept and was left out."),
+            "{binned}"
+        );
+        assert!(!binned.contains("one-time code"), "{binned}");
+        // The same for a form that had to be adjusted: the reason, then the same words.
+        let adjusted = with(DraftReason::Adjusted(vec![DraftSpot::Fields]), 1, 0, false);
+        assert!(
+            adjusted.starts_with(
+                "What you were editing could not be saved as it was: a field had a name or \
+                 characters that cannot be stored. "
+            ),
+            "{adjusted}"
+        );
+        assert!(
+            adjusted.ends_with(
+                "1 custom field could not be kept as a field and was put in the draft as text."
+            ),
+            "{adjusted}"
+        );
+        // Nothing is said when nothing was left out.
+        let none = with(DraftReason::Deleted, 0, 0, false);
+        assert!(
+            !none.contains("custom") && !none.contains("one-time"),
+            "{none}"
+        );
     }
 
     #[test]

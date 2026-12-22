@@ -284,15 +284,25 @@ impl TotpConfig {
     /// `encoder=steam` for Steam Guard): what [`crate::NewEntry::with_totp`] takes to make an
     /// entry with the same codes from a configuration that was kept in other fields.
     pub(crate) fn to_otp_value(&self) -> Zeroizing<String> {
-        let mut uri = Zeroizing::new(String::from("otpauth://totp/Keedex?secret="));
-        uri.push_str(&encode_base32(&self.secret));
+        use std::fmt::Write as _;
+        const PREFIX: &str = "otpauth://totp/Keedex?secret=";
+        // Everything after the key: the longest hash name, a number of digits and a period (each
+        // at most 20 characters) and the encoder. The string is made at its full size, so that
+        // it never grows, and growing never leaves a copy of part of the key in memory that is
+        // freed without being wiped.
+        const REST: usize = "&algorithm=SHA512&digits=&period=&encoder=steam".len() + 2 * 20;
+        let key = encode_base32(&self.secret);
+        let mut uri = Zeroizing::new(String::with_capacity(PREFIX.len() + key.len() + REST));
+        uri.push_str(PREFIX);
+        uri.push_str(&key);
         uri.push_str("&algorithm=");
         uri.push_str(match self.algorithm {
             Algorithm::Sha1 => "SHA1",
             Algorithm::Sha256 => "SHA256",
             Algorithm::Sha512 => "SHA512",
         });
-        uri.push_str(&format!("&digits={}&period={}", self.digits, self.period));
+        // Digits and period are not secret; writing them in place makes no copy of the rest.
+        let _ = write!(uri, "&digits={}&period={}", self.digits, self.period);
         if self.encoding == Encoding::Steam {
             uri.push_str("&encoder=steam");
         }
@@ -793,6 +803,40 @@ mod tests {
 
     fn cfg(secret: &[u8], algorithm: Algorithm, digits: u32) -> TotpConfig {
         TotpConfig::new(z(secret), algorithm, digits, 30, Encoding::Standard).unwrap()
+    }
+
+    #[test]
+    fn the_otp_value_is_built_at_its_full_size_and_reads_back() {
+        // The longest values: a 64-byte key, SHA-512, the Steam encoder, long numbers. The string
+        // never grows (a growing string leaves freed, unwiped copies of part of the key).
+        let longest = TotpConfig::new(
+            z(SEED_SHA512),
+            Algorithm::Sha512,
+            10,
+            86_400,
+            Encoding::Steam,
+        )
+        .unwrap();
+        for config in [
+            longest,
+            cfg(SEED_SHA1, Algorithm::Sha1, 6),
+            cfg(SEED_SHA256, Algorithm::Sha256, 8),
+        ] {
+            let value = config.to_otp_value();
+            let key = encode_base32(&config.secret);
+            let initial = "otpauth://totp/Keedex?secret=".len()
+                + key.len()
+                + "&algorithm=SHA512&digits=&period=&encoder=steam".len()
+                + 2 * 20;
+            assert_eq!(value.capacity(), initial, "it grew: {}", value.len());
+            let back = TotpConfig::from_fields(|name| (name == "otp").then_some(value.as_str()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                back.code_at(1_111_111_111).code.as_str(),
+                config.code_at(1_111_111_111).code.as_str()
+            );
+        }
     }
 
     /// RFC 6238 Appendix B.

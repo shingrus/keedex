@@ -44,6 +44,17 @@
 //!   soon as the database is open. A sleep does not wait for that: the lock is sent to the worker
 //!   at once and runs right after the unlock (see `system_notice`); so it does for a form's Save
 //!   and for a lock or quit by hand that are on their way (`autolock::plan_for_sleep`).
+//!   Whatever the plan did, a sleep is never answered without a lock having been sent to the
+//!   worker since the notice came, or being on its way (`App::notice_event`: one rule, in one
+//!   place, which no state of the window can get round). The plan is chosen by the notice, not
+//!   by the reason of the clock's decision (the display's sleep may have come first).
+//! - A lock or quit by hand that cannot save, with a sleep's lock behind it: the question it
+//!   would put up is moot (the lock behind it answers next), so it is held; the window goes on
+//!   as for an automatic lock, which keeps the copy and names the sleep and the copy on the
+//!   unlock screen, and a quit that was asked for is carried out.
+//! - A notice that comes while the app is in the middle of a callback (its state is borrowed), or
+//!   that panics on its way, never unwinds into the system: the lock goes to the worker straight
+//!   and the notice waits for it (`App::notice_without_window`).
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
 
 use super::*;
@@ -94,6 +105,32 @@ impl App {
     /// The computer is going to sleep, or the screen was locked: lock at once if a database is
     /// open (see the module docs for what is in the way).
     pub fn system_event(&self, reason: Reason) {
+        self.notice_event(reason);
+    }
+
+    /// What a system notice does, short of waiting. For a sleep this is the one place of the rule
+    /// that a sleep is never answered without a lock: whatever the plan did, if no lock was sent
+    /// since the notice came and none is on its way, one is sent now (behind whatever is queued
+    /// at the worker). Nothing about the window decides it, so no state of the window can leave
+    /// a sleep with the vault open. Whether a lock was sent or is pending.
+    fn notice_event(&self, reason: Reason) -> bool {
+        let signal = self.worker.lock_signal();
+        let before = signal.asked_total();
+        self.apply_notice(reason);
+        if reason != Reason::Sleep {
+            return false;
+        }
+        if signal.asked_total() == before && !signal.pending() {
+            self.worker.send(Command::AutoLock { form: None });
+            self.observe(Observed::LockQueued {
+                why: QueuedWhy::Backstop,
+            });
+        }
+        signal.asked_total() != before || signal.pending()
+    }
+
+    /// The window's part of a system notice: the plan for what is on the screen.
+    fn apply_notice(&self, reason: Reason) {
         let Some(ui) = self.ui.upgrade() else { return };
         match *self.phase.borrow() {
             Phase::Open => {}
@@ -115,20 +152,13 @@ impl App {
                 }
                 return;
             }
-            // Nothing is open in the window; but an unlock that was given up may have finished
-            // in the worker all the same.
-            Phase::Closed => {
-                if reason == Reason::Sleep {
-                    self.worker.send(Command::AutoLock { form: None });
-                    self.observe(Observed::LockQueued {
-                        why: QueuedWhy::NothingOpen,
-                    });
-                }
-                return;
-            }
+            // Nothing is open in the window; a sleep is still answered with a lock (see
+            // `notice_event`), for an unlock that was given up may have finished in the worker.
+            Phase::Closed => return,
         }
-        let decision = self.auto.borrow_mut().system_event(clock(), reason);
-        self.act_on(&ui, decision);
+        let decision =
+            autolock::notice_decision(self.auto.borrow_mut().system_event(clock(), reason), reason);
+        self.act_on(&ui, decision, reason == Reason::Sleep);
     }
 
     /// The worker was asked to lock while the database was being unlocked, and the unlock is
@@ -152,12 +182,11 @@ impl App {
     /// answered and the ordinary path finishes the lock. A screen lock, a sleeping display and a
     /// switch of user do not wait: they do not make the memory of the machine reachable.
     pub fn system_notice(&self, reason: Reason) {
-        self.system_event(reason);
+        let waited = self.notice_event(reason);
         if reason != Reason::Sleep {
             return;
         }
         let signal = self.worker.lock_signal();
-        let waited = signal.pending();
         if waited {
             signal.wait_idle(SLEEP_WAIT);
         }
@@ -168,6 +197,55 @@ impl App {
             } else {
                 signal.last_outcome()
             },
+        });
+    }
+
+    /// Whether the state that a system notice looks at and changes is free: none of the cells is
+    /// borrowed by a callback of the app that this notice came in the middle of.
+    pub(super) fn state_is_free(&self) -> bool {
+        self.phase.try_borrow_mut().is_ok()
+            && self.auto.try_borrow_mut().is_ok()
+            && self.editing.try_borrow_mut().is_ok()
+            && self.panel.try_borrow_mut().is_ok()
+            && self.browsing.try_borrow_mut().is_ok()
+            && self.path.try_borrow_mut().is_ok()
+            && self.auto_kept.try_borrow_mut().is_ok()
+            && self.pending_draft.try_borrow_mut().is_ok()
+            && self.observer.try_borrow_mut().is_ok()
+    }
+
+    /// A system notice that does not touch the window's state (it is in use, or it panicked): a
+    /// sleep is answered by a lock that goes to the worker (unless one was sent since `since`, or
+    /// is on its way), and is waited for; the window is told in its own time, from the event
+    /// loop, where it applies the notice as usual (which finds the vault gone).
+    pub(super) fn notice_without_window(&self, reason: Reason, since: Option<u64>) {
+        let signal = self.worker.lock_signal();
+        if reason == Reason::Sleep {
+            let sent = since.is_some_and(|since| signal.asked_total() != since);
+            if !sent && !signal.pending() {
+                // The unlock screen names the sleep (a cell: nothing borrowed is needed).
+                if self.auto_closing.get().is_none() {
+                    self.auto_closing.set(Some(Reason::Sleep));
+                }
+                self.worker.send(Command::AutoLock { form: None });
+            }
+            signal.wait_idle(SLEEP_WAIT);
+            // (Only when nothing holds the observer: this is the path of a window in use.)
+            if self.observer.try_borrow_mut().is_ok() {
+                self.observe(Observed::SleepNoticeAnswered {
+                    waited: true,
+                    outcome: if signal.pending() {
+                        None
+                    } else {
+                        signal.last_outcome()
+                    },
+                });
+            }
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(app) = current() {
+                app.system_event(reason);
+            }
         });
     }
 
@@ -187,7 +265,7 @@ impl App {
             Some(reason) => self.auto.borrow_mut().session_locked(clock(), reason),
             None => self.auto.borrow_mut().tick(clock()),
         };
-        self.act_on(&ui, decision);
+        self.act_on(&ui, decision, false);
     }
 
     /// Look again after the current handler has finished (a form was closed).
@@ -202,12 +280,16 @@ impl App {
         });
     }
 
-    fn act_on(&self, ui: &MainWindow, decision: Decision) {
+    /// Do what a decision says. `sleep`: the decision is for the notice that the computer is
+    /// going to sleep. It is passed down from the notice itself and not taken from the
+    /// decision's reason (which is the first system reason the clock heard, the display's sleep
+    /// when the lid was closed).
+    fn act_on(&self, ui: &MainWindow, decision: Decision, sleep: bool) {
         let Decision::Lock(reason) = decision else {
             return;
         };
         let situation = self.auto_situation(ui);
-        let plan = if reason == Reason::Sleep {
+        let plan = if sleep {
             autolock::plan_for_sleep(situation, self.auto_closing.get().is_some())
         } else {
             autolock::plan(situation)
@@ -244,6 +326,9 @@ impl App {
                 // The form's Save is queued before this lock. The form goes along, to be kept
                 // as a draft if that Save is refused; if it worked it is not applied again.
                 let form = self.auto_form(ui);
+                if form.is_none() {
+                    self.auto_form_lost.set(true);
+                }
                 self.mask_form_secrets(ui);
                 self.observe(Observed::LockQueued {
                     why: QueuedWhy::AfterSave,
@@ -252,6 +337,14 @@ impl App {
             }
             Step::LockBehind => {
                 if !self.sleep_lock_queued.replace(true) {
+                    // The lock goes behind the one by hand; the window knows that the answer
+                    // of that one may not be the end (see `CloseBlocked`).
+                    self.lock_behind.set(Some(reason));
+                    match self.editing.borrow().closing {
+                        Some(Intent::Quit) => self.quit_after_auto.set(true),
+                        Some(Intent::Lock) => self.lock_after_auto.set(true),
+                        None => {}
+                    }
                     self.worker.send(Command::AutoLock { form: None });
                     self.observe(Observed::LockQueued {
                         why: QueuedWhy::BehindClose,
@@ -270,7 +363,7 @@ impl App {
 
     /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
     /// What is left on view: the lists (titles of entries, groups, tags, the search text).
-    fn auto_empty_entry_view(&self, ui: &MainWindow) {
+    pub(super) fn auto_empty_entry_view(&self, ui: &MainWindow) {
         self.set_selected(None);
         self.panel.borrow_mut().nothing_shown();
         self.reveal_timer.stop();
@@ -298,6 +391,7 @@ impl App {
     pub(super) fn auto_opened(&self) {
         self.auto_masked.set(false);
         self.sleep_lock_queued.set(false);
+        self.lock_behind.set(None);
         system_events::begin_open_activity();
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
@@ -310,6 +404,7 @@ impl App {
         self.auto_closing.set(None);
         self.auto_masked.set(false);
         self.sleep_lock_queued.set(false);
+        self.lock_behind.set(None);
         self.quit_after_auto.set(false);
         self.auto_draft.set(false);
         self.auto_form_lost.set(false);

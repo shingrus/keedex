@@ -353,6 +353,19 @@ pub fn plan(s: Situation) -> Plan {
     }
 }
 
+/// What a system notice makes of the decision that the idle clock gave for it. A notice that the
+/// computer is going to sleep is always a lock, and it is the sleep that is named: the clock
+/// keeps the FIRST system reason that came (the display sleeping before the computer does, when
+/// the lid is closed), and the decision's reason must not choose what is done, or what the
+/// unlock screen says. Every other notice is the decision as it is.
+pub fn notice_decision(decision: Decision, reason: Reason) -> Decision {
+    if reason == Reason::Sleep {
+        Decision::Lock(Reason::Sleep)
+    } else {
+        decision
+    }
+}
+
 /// What a sleep does, given what is on the screen. The computer sleeps when the notice is
 /// answered, so nothing is waited for in the window: what is on its way to the worker (the form's
 /// Save, a lock or quit by hand) is there before the lock that is sent now, and the worker runs
@@ -821,5 +834,40 @@ mod tests {
             sleep(&|s| s.form = FormStatus::Changed, false).step,
             Step::LockWithForm
         );
+    }
+
+    #[test]
+    fn a_sleep_notice_is_a_sleep_whatever_system_reason_came_first() {
+        // The lid is closed: the display's sleep comes first, the computer's sleep after it.
+        let mut lock = five();
+        let first = lock.system_event(t(1010), Reason::ScreenSlept);
+        assert_eq!(first, Decision::Lock(Reason::ScreenSlept));
+        // The clock keeps the first reason, so its decision for the sleep names the display...
+        let second = lock.system_event(t(1011), Reason::Sleep);
+        assert_eq!(second, Decision::Lock(Reason::ScreenSlept));
+        // ...and the notice makes it the sleep, which is what the plan and the note go by.
+        assert_eq!(
+            notice_decision(second, Reason::Sleep),
+            Decision::Lock(Reason::Sleep)
+        );
+        // Even a decision that waits (a retry that is not due) is a lock for a sleep.
+        assert_eq!(
+            notice_decision(Decision::Wait, Reason::Sleep),
+            Decision::Lock(Reason::Sleep)
+        );
+        // Other notices are as the clock decided.
+        assert_eq!(
+            notice_decision(Decision::Wait, Reason::ScreenLocked),
+            Decision::Wait
+        );
+        assert_eq!(
+            notice_decision(first, Reason::ScreenSlept),
+            Decision::Lock(Reason::ScreenSlept)
+        );
+        // With the form's Save on its way, the plan for that sleep puts the lock behind it.
+        let mut s = QUIET;
+        s.form = FormStatus::Saving;
+        assert_eq!(plan_for_sleep(s, false).step, Step::LockAfterSave);
+        assert_eq!(plan(s).step, Step::Wait);
     }
 }

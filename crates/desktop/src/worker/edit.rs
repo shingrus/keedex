@@ -630,8 +630,11 @@ impl Session {
     ) {
         // The form was saved by its own Save, which came before this lock: nothing more to do.
         let saved_before = form.as_ref().is_some_and(|form| {
-            form.after_save
-                .is_some_and(|request| self.last_save == Some((request, true)))
+            form.after_save.is_some_and(|request| {
+                self.open
+                    .as_ref()
+                    .is_some_and(|open| open.last_save == Some((request, true)))
+            })
         });
         if saved_before {
             emit(Event::AutoLockForm(None));
@@ -742,7 +745,6 @@ impl Session {
     ) {
         let Some(open) = self.open.as_mut() else {
             // The vault is gone (locked meanwhile): say so, so that nothing waits for an answer.
-            self.last_save = Some((request, false));
             emit(Event::EntryRejected {
                 request,
                 rejection: Rejection {
@@ -756,7 +758,7 @@ impl Session {
             return;
         };
         let result = open.apply_form(target, submit);
-        self.last_save = Some((request, result.is_ok()));
+        open.last_save = Some((request, result.is_ok()));
         let Some(open) = self.open.as_mut() else {
             return;
         };

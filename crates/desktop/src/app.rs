@@ -78,8 +78,10 @@ pub enum QueuedWhy {
     BehindClose,
     /// The form's own Save was on its way.
     AfterSave,
-    /// No database was open in the window (an unlock that was given up may have finished).
-    NothingOpen,
+    /// The plan for the sleep sent no lock and none was on its way (nothing open in the window,
+    /// a lock that was blocked and is over, ...): the rule that a sleep is never answered without
+    /// a lock having gone to the worker sends one all the same.
+    Backstop,
 }
 
 /// What a shell test can watch for: one value per event the UI has applied. Only a build with the
@@ -111,6 +113,11 @@ pub enum Observed {
     FormClosed,
     EntrySaved,
     EntryRejected,
+    /// The form was given back to the person after a refused Save (or kept busy, because a lock
+    /// or quit is on its way).
+    FormBusy {
+        busy: bool,
+    },
     Mutated,
     /// The file that another program changed was merged into the vault.
     Merged,
@@ -129,6 +136,9 @@ pub enum Observed {
     Asked,
     /// A lock or quit could not save first.
     CloseBlocked,
+    /// The same, with an automatic lock behind it: no question was put up, the lock behind
+    /// answers.
+    CloseBlockedHeld,
     // ---- the automatic lock
     /// The worker took the form that went with the automatic lock: applied as it was, or kept as
     /// a draft entry.
@@ -224,15 +234,36 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
 /// What the system's notices (sleep, screen lock, ...) call. They arrive on the main thread,
 /// where the app is: it acts at once (a sleep is not answered before the vault is gone, see
 /// `App::system_notice`). On another thread the notice is handed to the event loop.
+///
+/// This is called from the system's own callback, so nothing may unwind out of it, and it may
+/// come while the app is in the middle of a callback of its own (a nested run of the event
+/// loop). If the app's state is in use at that moment, or anything in the way panics, the window
+/// is not touched at all: the lock goes to the worker straight (that needs no window state), the
+/// sleep waits for it, and the window is told afterwards, from the event loop.
 pub fn system_notice(reason: crate::autolock::Reason) {
-    if let Some(app) = current() {
-        app.system_notice(reason);
-    } else {
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(app) = current() {
-                app.system_event(reason);
-            }
-        });
+    let app = current();
+    let since = app
+        .as_ref()
+        .map(|app| app.worker.lock_signal().asked_total());
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &app {
+        Some(app) if app.state_is_free() => app.system_notice(reason),
+        Some(app) => app.notice_without_window(reason, None),
+        None => {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = current() {
+                    app.system_event(reason);
+                }
+            });
+        }
+    }));
+    if outcome.is_err()
+        && let Some(app) = &app
+    {
+        // Something in the window's part of it panicked (the lock may have been sent already:
+        // the signal says so).
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.notice_without_window(reason, since)
+        }));
     }
 }
 
@@ -357,6 +388,10 @@ pub struct App {
     opening_lock_sent: Cell<bool>,
     /// A lock for a sleep was queued behind a lock or quit by hand (once).
     sleep_lock_queued: Cell<bool>,
+    /// The reason of that lock, while the lock or quit by hand that it is behind has not been
+    /// answered: if that one ends blocked, the question is not asked (the lock behind it makes
+    /// it moot), and the window goes on as for an automatic lock.
+    lock_behind: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
     /// writes the file, and whether a choice was made before the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
@@ -453,6 +488,7 @@ impl App {
             opening_system: Cell::new(None),
             opening_lock_sent: Cell::new(false),
             sleep_lock_queued: Cell::new(false),
+            lock_behind: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             settings_touched: Cell::new(false),

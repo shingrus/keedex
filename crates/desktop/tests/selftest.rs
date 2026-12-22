@@ -301,8 +301,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     );
     // 12 and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
     // that a blocked lock made is saved by the "Try again" at the end), "Saved by its own Save"
-    // and the draft of "Refused by its own Save", less "Mailbox 7".
-    assert_eq!(all.len(), 12 + 3 + 5 + 2 - 1);
+    // and the draft of "Refused by its own Save", "Lid closed during Save" and "Form without a
+    // group list", less "Mailbox 7".
+    assert_eq!(all.len(), 12 + 3 + 5 + 2 + 2 - 1);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -313,13 +314,20 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
             name.contains(".recovered-") && !name.ends_with(".lock")
         })
         .collect();
-    assert_eq!(copies.len(), 1, "{copies:?}");
-    let copy = Vault::open(&copies[0], &Credentials::password(PASSWORD)).unwrap();
-    assert!(
-        copy.entries(Filter::All)
-            .iter()
-            .any(|e| e.title == "Mailbox 1 (kept)")
-    );
+    // (One for the idle lock, one for a lock by hand and one for a quit by hand, each followed
+    // by a sleep.)
+    assert_eq!(copies.len(), 3, "{copies:?}");
+    let has = |title: &str| {
+        copies.iter().any(|path| {
+            Vault::open(path, &Credentials::password(PASSWORD))
+                .unwrap()
+                .entries(Filter::All)
+                .iter()
+                .any(|e| e.title == title)
+        })
+    };
+    assert!(has("Mailbox 1 (kept)"));
+    assert!(has("Mailbox 2 (lid)"));
 }
 
 /// The settings sheet in the real window: the keyboard, a choice that is applied and written to
