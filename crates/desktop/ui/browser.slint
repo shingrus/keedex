@@ -82,7 +82,8 @@ export component BrowserView inherits Rectangle {
     /// Up or down in the sidebar: -1 or 1.
     callback side-move(delta: int);
     /// Right (true) or left in the sidebar: open or close a group, or step into or out of it.
-    callback side-key(right: bool);
+    /// Says whether the focus is to go to the list: Right on a row with nothing to step into.
+    callback side-key(right: bool) -> bool;
     callback query-edited(query: string);
     callback widen;
     callback row-selected(index: int);
@@ -249,6 +250,12 @@ export component BrowserView inherits Rectangle {
             if (sidebar.has-focus) {
                 return reject;
             }
+            // Left in an empty search box goes back to the sidebar, the other half of Right there.
+            // With text in the box the key is the field's: it moves the text cursor.
+            if (event.text == Key.LeftArrow && !event.modifiers.shift && search.has-focus && search.text == "") {
+                sidebar.focus();
+                return accept;
+            }
             if (event.text == Key.DownArrow) {
                 root.select-row(root.current-row + 1);
                 return accept;
@@ -293,7 +300,13 @@ export component BrowserView inherits Rectangle {
                         return accept;
                     }
                     if (event.text == Key.RightArrow) {
-                        root.side-key(true);
+                        // On a row with nothing to open or step into, Right goes on to the list,
+                        // as Return does.
+                        if (root.side-key(true)) {
+                            root.find-key();
+                            search.focus();
+                            search.select-all();
+                        }
                         return accept;
                     }
                     if (event.text == Key.LeftArrow) {

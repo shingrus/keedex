@@ -1408,7 +1408,8 @@ impl App {
     }
 
     /// Right or left in the sidebar, on the selected row: see [`side_right`] and [`side_left`].
-    fn side_key(&self, right: bool) {
+    /// True when the focus is to go to the list; the window moves it, as only it can.
+    fn side_key(&self, right: bool) -> bool {
         let key = {
             let b = self.browsing.borrow();
             let decide = if right { side_right } else { side_left };
@@ -1421,8 +1422,10 @@ impl App {
                 }
             }
             SideKey::Select(target) => self.select_target(target),
+            SideKey::ToList => return true,
             SideKey::Nothing => {}
         }
+        false
     }
 
     fn query_edited(&self, query: &str) {
@@ -2255,17 +2258,20 @@ enum SideKey {
     /// Open or close the group on this line, as its chevron does.
     Toggle(usize),
     Select(Target),
+    /// Move the keyboard focus to the list, as Return does (only Right asks for it).
+    ToList,
     Nothing,
 }
 
 /// Right, as in a file manager: a closed group with groups in it opens; an open one hands the
-/// selection to its first child, the line below it. Anything else stays as it is.
+/// selection to its first child, the line below it. On anything else, and when no row is selected,
+/// there is nothing to step into here, so the focus goes on to the list.
 fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
     let Some(at) = lines
         .iter()
         .position(|l| current.is_some() && l.target.as_ref() == current)
     else {
-        return SideKey::Nothing;
+        return SideKey::ToList;
     };
     match lines[at].chevron {
         Some(false) => SideKey::Toggle(at),
@@ -2275,9 +2281,9 @@ fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
                 depth,
                 ..
             }) if *depth > lines[at].depth => SideKey::Select(child.clone()),
-            _ => SideKey::Nothing,
+            _ => SideKey::ToList,
         },
-        None => SideKey::Nothing,
+        None => SideKey::ToList,
     }
 }
 
@@ -2833,12 +2839,14 @@ mod tests {
             Target::Tag("prod".into()),
             Target::Bin(gid(9)),
         ] {
-            assert_eq!(
-                side_right(&all, Some(&still)),
-                SideKey::Nothing,
-                "{still:?}"
-            );
+            assert_eq!(side_right(&all, Some(&still)), SideKey::ToList, "{still:?}");
         }
+    }
+
+    #[test]
+    fn right_in_the_sidebar_with_nothing_selected_goes_to_the_list() {
+        let lines = side_lines(&sidebar(), &[false; 4]);
+        assert_eq!(side_right(&lines, None), SideKey::ToList);
     }
 
     #[test]
@@ -2889,7 +2897,7 @@ mod tests {
         );
         let lines = side_lines(&s, &[false, true, false, false, false]);
         let root = Target::Group { index: 0 };
-        assert_eq!(side_right(&lines, Some(&root)), SideKey::Nothing);
+        assert_eq!(side_right(&lines, Some(&root)), SideKey::ToList);
         assert_eq!(side_left(&lines, Some(&root)), SideKey::Nothing);
         // It is beside the top groups, not above them.
         assert_eq!(
@@ -2901,7 +2909,7 @@ mod tests {
     #[test]
     fn right_and_left_in_the_sidebar_never_panic_on_an_empty_one() {
         for current in [None, Some(&Target::All), Some(&Target::Group { index: 0 })] {
-            assert_eq!(side_right(&[], current), SideKey::Nothing);
+            assert_eq!(side_right(&[], current), SideKey::ToList);
             assert_eq!(side_left(&[], current), SideKey::Nothing);
         }
     }
