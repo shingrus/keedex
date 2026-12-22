@@ -92,6 +92,8 @@ pub enum QueuedWhy {
 #[derive(Debug, Clone)]
 #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
 pub enum Observed {
+    /// The one-time code in the entry form was refreshed.
+    FormCode,
     Unlocked {
         /// The worker's time to read, derive the key and decrypt.
         open_time: Duration,
@@ -252,6 +254,12 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
 /// sleep waits for it, and the window is told afterwards, from the event loop.
 pub fn system_notice(reason: crate::autolock::Reason) {
     let app = current();
+    // A sleep, a screen lock, a switch of user: a shown master password goes off the screen at
+    // once, before anything else is done (it is a property of the window, and no state of the
+    // app is used for it).
+    if let Some(app) = &app {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| app.hide_unlock_reveal()));
+    }
     let since = app
         .as_ref()
         .map(|app| app.worker.lock_signal().asked_total());
@@ -274,6 +282,13 @@ pub fn system_notice(reason: crate::autolock::Reason) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             app.notice_without_window(reason, since, true)
         }));
+    }
+}
+
+/// The application stopped being the active one (see `system_events::watch_resign`).
+pub fn resigned_active() {
+    if let Some(app) = current() {
+        app.hide_unlock_reveal();
     }
 }
 
@@ -367,6 +382,18 @@ pub struct App {
     editing: RefCell<editing::Editing>,
     toast_timer: Timer,
     code_timer: Timer,
+    /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
+    form_code_timer: Timer,
+    /// Takes the form's code off the screen when its time is up.
+    form_code_expiry: Timer,
+    /// The automatic lock masked the form's secrets: the form's code stays off until the person
+    /// is back (see `editing::App::form_code_allowed`).
+    form_code_held: Cell<bool>,
+    /// The person did something in the window since the automatic lock was given up.
+    person_back: Cell<bool>,
+    /// When the entry pane's request for its code was sent, while no answer has come: one at a
+    /// time (see `detail_code_due`).
+    detail_code_asked: Cell<Option<Instant>>,
     file_timer: Timer,
     /// When the database locks by itself, and the timer that asks (see `autolocking`).
     auto: RefCell<AutoLock>,
@@ -466,6 +493,11 @@ impl App {
             editing: RefCell::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
+            form_code_timer: Timer::default(),
+            form_code_expiry: Timer::default(),
+            form_code_held: Cell::new(false),
+            person_back: Cell::new(false),
+            detail_code_asked: Cell::new(None),
             file_timer: Timer::default(),
             auto: RefCell::new(AutoLock::new(Settings::default().idle)),
             auto_timer: Timer::default(),
@@ -1569,8 +1601,9 @@ impl App {
                         .into(),
                     );
                 } else {
-                    // On the create screen what fails is the file: the place is framed.
-                    ui.set_create_error_field(1);
+                    // On the create screen the place is framed when what failed is the file or its
+                    // place; any other failure has its message and no frame.
+                    ui.set_create_error_field(i32::from(failure.about_place));
                     ui.set_error(failure.message.as_str().into());
                 }
                 // The text stays in the field, selected, ready to be typed over.
@@ -1807,11 +1840,13 @@ impl App {
                 ui.set_has_detail(true);
                 if detail.code.is_some() {
                     let weak = self.ui.clone();
+                    self.detail_code_asked.set(None);
                     self.code_timer
                         .start(TimerMode::Repeated, Duration::from_secs(1), move || {
                             if weak.upgrade().is_some()
                                 && let Some(app) = current()
                                 && let Some(id) = app.shown_entry()
+                                && app.detail_code_due()
                             {
                                 app.worker.send(Command::RefreshCode(id));
                             }
@@ -1903,10 +1938,30 @@ impl App {
         }
     }
 
+    /// Is a request for the entry pane's code due? Only one is on its way at a time (a worker
+    /// that is busy with a save does not get one every second); one that has had no answer for
+    /// ten seconds is sent again.
+    fn detail_code_due(&self) -> bool {
+        if self
+            .detail_code_asked
+            .get()
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(10))
+        {
+            return false;
+        }
+        self.detail_code_asked.set(Some(Instant::now()));
+        true
+    }
+
     fn apply_code(&self, ui: &MainWindow, code: CodeLine) {
+        // The form of this entry (it has its own code, whatever the list and the entry pane show).
+        if self.apply_form_code(ui, &code) {
+            self.observe(Observed::FormCode);
+        }
         if !self.panel.borrow().is_shown(code.entry) {
             return;
         }
+        self.detail_code_asked.set(None);
         let mut detail = ui.get_detail();
         detail.code_text = code.text.as_str().into();
         detail.code_seconds = code.seconds as i32;
@@ -2431,6 +2486,7 @@ mod tests {
                 wrong_credentials: true,
                 message: String::new(),
                 kdf: None,
+                about_place: false,
             },
         };
         assert!(applies(&Phase::Closed, &failed));

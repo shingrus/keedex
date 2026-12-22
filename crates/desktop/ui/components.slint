@@ -217,19 +217,27 @@ export component ThinScroll inherits Rectangle {
         opacity: root.thumb-opacity;
     }
 
+    // Only the thumb (and 2 px round it) takes the mouse: a click anywhere else on the area goes
+    // through to what is under it (a row). While a drag is on, the area stays where the thumb was
+    // when it was taken (the thumb moves, the pointer is read against the place it started from).
+    property <length> thumb-top: root.thumb-inset + root.fraction * (root.track - root.thumb-height);
+    property <length> grab-top;
     if root.needed: TouchArea {
-        x: root.width - 14px;
-        width: 14px;
+        x: root.width - 3px - root.thumb-width - 2px;
+        width: root.thumb-width + 4px;
+        y: self.pressed ? root.grab-top : root.thumb-top;
+        height: root.thumb-height;
         mouse-cursor: MouseCursor.default;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
-                let thumb-top = root.thumb-inset + root.fraction * (root.track - root.thumb-height);
-                root.grab = self.mouse-y >= thumb-top && self.mouse-y <= thumb-top + root.thumb-height ? self.mouse-y - thumb-top : root.thumb-height / 2;
+                root.grab-top = root.thumb-top;
+                root.grab = self.mouse-y;
             }
         }
         moved => {
             if (self.pressed && root.track > root.thumb-height) {
-                let top = max(0px, min(root.track - root.thumb-height, self.mouse-y - root.grab - root.thumb-inset));
+                // Where the thumb's top is now, on the track.
+                let top = max(0px, min(root.track - root.thumb-height, root.grab-top - root.thumb-inset + self.mouse-y - root.grab));
                 root.content-y = -(top / (root.track - root.thumb-height)) * (root.content-height - root.view-height);
             }
         }
@@ -378,6 +386,58 @@ export component StrengthLine inherits Rectangle {
     }
 }
 
+/// A small icon button without a frame (reveal, copy, open, close).
+export component IconBtn inherits Rectangle {
+    in property <image> source;
+    in property <string> label;
+    in property <color> tint: Theme.text-2;
+    in property <bool> enabled: true;
+    /// Reached with Tab (Space or Return press it). Most icon buttons are mouse-only extras.
+    in property <bool> tab-stop: false;
+    /// The size of the picture in the button (the button itself is 28 px).
+    in property <length> icon-size: 16px;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: Theme.radius-small;
+    border-width: key-focus.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    background: touch.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        root.clicked();
+    }
+    Icon {
+        source: root.source;
+        tint: root.tint;
+        size: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+
+    key-focus := FocusScope {
+        enabled: root.enabled && root.tab-stop;
+        focus-on-tab-navigation: root.tab-stop;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 /// One-line text field. A password field masks its text.
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
@@ -408,10 +468,18 @@ export component Field inherits Rectangle {
     /// takes the pointer or the keys; a screen reader gets them as the field's description.
     in property <string> layout-badge;
     in property <bool> caps-lock: false;
+    /// The show-password eye inside the field, at the right end, left of the arrow and the badge
+    /// (it is a button of its own: reached with Tab, pressed with Space or the mouse); `eye-on` is
+    /// the state it shows (the password is shown: the crossed eye).
+    in property <bool> eye: false;
+    in property <bool> eye-on: false;
+    callback eye-clicked;
     /// What the badge and the arrow take from the right end, and the room the text keeps clear of
     /// them: nothing for a field without either.
     property <length> adornment: (root.layout-badge != "" ? Theme.kb-width : 0px) + (root.caps-lock ? Theme.kb-icon + (root.layout-badge != "" ? Theme.kb-icon-gap : 0px) : 0px);
-    property <length> adornment-room: root.adornment > 0px ? root.adornment + Theme.kb-text-gap : 0px;
+    /// The same with the eye, which keeps the same gap from what is on its right.
+    property <length> adornment-all: root.adornment + (root.eye ? Theme.kb-icon + (root.adornment > 0px ? Theme.kb-icon-gap : 0px) : 0px);
+    property <length> adornment-room: root.adornment-all > 0px ? root.adornment-all + Theme.kb-text-gap : 0px;
     property <string> adornment-description: (root.layout-badge != "" ? "Keyboard: " + root.layout-badge : "") + (root.layout-badge != "" && root.caps-lock ? ". " : "") + (root.caps-lock ? "Caps Lock is on" : "");
     in property <string> label;
     /// The bigger field of the compact screens.
@@ -441,6 +509,12 @@ export component Field inherits Rectangle {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         capture-key-pressed(event) => {
+            // A master password field (it has the eye) never copies or cuts, masked or shown:
+            // shown, it is a plain text input, and what it holds would go to the clipboard, which
+            // nothing clears. Paste and Select All are left to the input.
+            if root.eye && (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C" || event.text == "x" || event.text == "X") {
+                return EventResult.accept;
+            }
             return root.capture-key-pressed(event);
         }
         TouchArea {
@@ -485,6 +559,9 @@ export component Field inherits Rectangle {
             accessible-placeholder-text: root.placeholder-label;
             accessible-label: root.label;
             accessible-description: root.adornment-description;
+            // The text of a master password field is not handed to assistive programs (the
+            // default is the text itself, shown or not).
+            accessible-value: root.eye ? "" : self.text;
             accepted => {
                 root.accepted();
             }
@@ -526,6 +603,20 @@ export component Field inherits Rectangle {
             size: Theme.kb-icon;
             tint: Theme.warn;
             accessible-role: none;
+        }
+    }
+
+    // The eye: its picture is where the mockups draw it (16 px, `Theme.kb-icon-gap` left of what
+    // is at the right end), the button round it is 28 px.
+    if root.eye: IconBtn {
+        x: parent.width - Theme.field-inset - root.adornment-all - (self.width - Theme.kb-icon) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.eye-on ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+        label: root.eye-on ? "Hide the password" : "Show the password";
+        enabled: root.enabled;
+        tab-stop: true;
+        clicked => {
+            root.eye-clicked();
         }
     }
 }
@@ -573,6 +664,10 @@ export component Btn inherits Rectangle {
     in property <length> text-size: root.large ? Theme.text-body : Theme.text-normal;
     /// How far the text sits above the middle of the button.
     in property <length> text-lift: 0px;
+    /// The ring of the focus as the mockups draw it (`button.foc`: a 1 px frame and a ring of 1 px
+    /// round the box): the ring is outside the button's box, which keeps its size. Off: a frame
+    /// of 2 px inside the box.
+    in property <bool> ring-outside: false;
     callback clicked;
     out property <bool> has-focus: key-focus.has-focus;
 
@@ -581,7 +676,7 @@ export component Btn inherits Rectangle {
     min-width: root.shrinkable ? 0px : label.preferred-width + 2 * root.pad;
     border-radius: Theme.radius;
     background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
-    border-width: key-focus.has-focus ? 2px : (root.primary ? 0px : 1px);
+    border-width: key-focus.has-focus ? (root.ring-outside ? 1px : 2px) : (root.primary ? 0px : 1px);
     border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
@@ -591,6 +686,17 @@ export component Btn inherits Rectangle {
         if (root.enabled) {
             root.clicked();
         }
+    }
+
+    // The ring of a focused button, outside its box.
+    if root.ring-outside && key-focus.has-focus: Rectangle {
+        x: -1px;
+        y: -1px;
+        width: parent.width + 2px;
+        height: parent.height + 2px;
+        border-radius: Theme.radius + 1px;
+        border-width: 1px;
+        border-color: Theme.accent;
     }
 
     HorizontalLayout {
@@ -623,58 +729,6 @@ export component Btn inherits Rectangle {
         focus-on-click: false;
         key-pressed(event) => {
             // Not while the key is held down: a repeat would press it again and again.
-            if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
-                root.clicked();
-                return accept;
-            }
-            return reject;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: MouseCursor.pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-/// A small icon button without a frame (reveal, copy, open, close).
-export component IconBtn inherits Rectangle {
-    in property <image> source;
-    in property <string> label;
-    in property <color> tint: Theme.text-2;
-    in property <bool> enabled: true;
-    /// Reached with Tab (Space or Return press it). Most icon buttons are mouse-only extras.
-    in property <bool> tab-stop: false;
-    /// The size of the picture in the button (the button itself is 28 px).
-    in property <length> icon-size: 16px;
-    callback clicked;
-    width: 28px;
-    height: 28px;
-    border-radius: Theme.radius-small;
-    border-width: key-focus.has-focus ? 2px : 0px;
-    border-color: Theme.accent;
-    background: touch.has-hover ? Theme.hover : transparent;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => {
-        root.clicked();
-    }
-    Icon {
-        source: root.source;
-        tint: root.tint;
-        size: root.icon-size;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-    }
-
-    key-focus := FocusScope {
-        enabled: root.enabled && root.tab-stop;
-        focus-on-tab-navigation: root.tab-stop;
-        focus-on-click: false;
-        key-pressed(event) => {
             if (root.enabled && !event.repeat && (event.text == " " || event.text == "\n")) {
                 root.clicked();
                 return accept;
@@ -1254,9 +1308,10 @@ export component ChoiceList inherits Rectangle {
     property <length> list-height: root.view-height + 2 * root.inset;
     /// How far the list is scrolled (zero or less), as the Flickable's `content-y`.
     property <length> scroll-y;
-    /// The first row that is in view, and how many whole rows fit under the padding, in a list that
-    /// moves by whole rows.
-    property <int> first-row: round(-root.scroll-y / root.row-height);
+    /// The first row that is whole in view (the list, scrolled as far as its end, is not always on a
+    /// whole row: the row above the first whole one shows only in part), and how many whole rows fit
+    /// under the padding, in a list that moves by whole rows.
+    property <int> first-row: max(0, ceil((-root.scroll-y - root.pad) / root.row-height - 0.001));
     property <int> fit-rows: floor((root.view-height - root.pad) / root.row-height);
 
     changed enabled => {

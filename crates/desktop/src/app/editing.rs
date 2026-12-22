@@ -58,6 +58,9 @@ fn recovery_message(found: &[Recovered]) -> String {
 
 /// What the banner says when the master key of the file was changed by another program and
 /// nothing is unsaved here.
+/// A request for the form's code that has had no answer for this long is asked again.
+const CODE_REASK: Duration = Duration::from_secs(10);
+
 const DISK_KEY_CHANGED: &str = "The master key of this database was changed by another program. \
                                 Lock the database and unlock it again with the new key.";
 
@@ -217,6 +220,9 @@ pub(super) struct Editing {
     recovered: Vec<Recovered>,
     generator: GeneratorSettings,
     reveals: Vec<(Reveal, Instant)>,
+    /// When the form's request for the code of the entry it edits was sent, while no answer has
+    /// come (see `start_form_code`): there is one such request at a time.
+    code_asked: Option<Instant>,
     /// The stored password, as it was fetched to be shown: to tell it from what was typed.
     fetched_password: Option<Wiped>,
     /// Likewise for protected custom fields, by the name they had when the form opened.
@@ -445,24 +451,34 @@ pub(super) fn strength_of(text: &str) -> (i32, String) {
 fn strength_words(found: Option<vault::StrengthEstimate>) -> (i32, String) {
     match found {
         None => (0, String::new()),
-        Some(found) => {
-            let level = match found.strength {
-                vault::Strength::Weak => 1,
-                vault::Strength::Fair => 2,
-                vault::Strength::Good => 3,
-                _ => 4,
-            };
-            (
-                level,
-                format!("{} · {} characters", found.strength.label(), found.length),
-            )
-        }
+        Some(found) => (
+            strength_level(found.strength),
+            format!("{} · {} characters", found.strength.label(), found.length),
+        ),
+    }
+}
+
+fn strength_level(strength: vault::Strength) -> i32 {
+    match strength {
+        vault::Strength::Weak => 1,
+        vault::Strength::Fair => 2,
+        vault::Strength::Good => 3,
+        _ => 4,
+    }
+}
+
+/// What the line says about the stored password while it is still masked and not in the window:
+/// the level and its word only, not how long it is.
+fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
+    match found {
+        None => (0, String::new()),
+        Some(strength) => (strength_level(strength), strength.label().to_owned()),
     }
 }
 
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
-    let stored_strength = strength_words(seed.strength);
+    let stored_strength = stored_strength_words(seed.strength);
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
         letter: rows::letter_of(&seed.title).as_str().into(),
@@ -676,8 +692,133 @@ impl App {
         ui.set_form(data);
         ui.set_form_busy(false);
         ui.set_editing(true);
+        match seed.target {
+            FormTarget::Edit(id) if seed.has_totp => self.start_form_code(ui, id),
+            _ => self.stop_form_code(ui),
+        }
         ui.set_form_focus_ticket(ui.get_form_focus_ticket().wrapping_add(1));
         self.observe(Observed::FormOpened);
+    }
+
+    // ---- the one-time code of the entry being edited ---------------------------------------
+
+    /// The form shows the current code of the entry it edits, asked for here every second for as
+    /// long as the form is open, whatever the list and the entry pane show (the sidebar can be
+    /// clicked while the form is open, and the entry pane then goes).
+    ///
+    /// * One request is on its way at a time: if the worker is busy (a save, a merge) nothing
+    ///   piles up behind it. A request that stays unanswered for `CODE_REASK` is sent again (the
+    ///   entry may have lost its code, and have got one again since).
+    /// * A code goes off the screen when its own time runs out (`CodeLine::seconds`), and not
+    ///   before: a worker that is busy for a while does not take a valid code away.
+    /// * No code is on view while the secrets of the form are masked by an automatic lock (until
+    ///   the person is back, see `form_code_allowed`) or while a lock or quit is on its way.
+    fn start_form_code(&self, ui: &MainWindow, entry: EntryId) {
+        ui.set_form_code_text(SharedString::new());
+        self.form_code_expiry.stop();
+        self.editing.borrow_mut().code_asked = None;
+        self.ask_form_code(entry);
+        let weak = self.ui.clone();
+        self.form_code_timer
+            .start(TimerMode::Repeated, Duration::from_secs(1), move || {
+                let (Some(ui), Some(app)) = (weak.upgrade(), super::current()) else {
+                    return;
+                };
+                let asked = match app.editing.borrow().form.as_ref().map(|f| &f.target) {
+                    Some(FormTarget::Edit(id)) => Some(*id),
+                    _ => None,
+                };
+                let Some(id) = asked else {
+                    app.stop_form_code(&ui);
+                    return;
+                };
+                if !app.form_code_allowed() {
+                    app.blank_form_code(&ui);
+                    return;
+                }
+                app.ask_form_code(id);
+            });
+    }
+
+    /// Ask the worker for the code, unless an earlier request is still unanswered.
+    fn ask_form_code(&self, entry: EntryId) {
+        {
+            let mut e = self.editing.borrow_mut();
+            if e.code_asked.is_some_and(|at| at.elapsed() < CODE_REASK) {
+                return;
+            }
+            e.code_asked = Some(Instant::now());
+        }
+        self.worker.send(Command::RefreshCode(entry));
+    }
+
+    /// May the form show a code now?
+    ///
+    /// A code that was held (see `hold_form_code`) is let go when the person has done something in
+    /// the window since the automatic lock gave up (`person_back`, set by `App::activity` and
+    /// cleared by `auto_lock_blocked`), and the mask is clear again (the same moment the other
+    /// secrets of the form may be shown again).
+    fn form_code_allowed(&self) -> bool {
+        if self.closing() {
+            return false;
+        }
+        if self.form_code_held.get() {
+            if self.person_back.get() && !self.auto_masked.get() {
+                self.form_code_held.set(false);
+            } else {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Take the code off the screen (the form goes on asking for none).
+    pub(super) fn blank_form_code(&self, ui: &MainWindow) {
+        self.form_code_expiry.stop();
+        ui.set_form_code_text(SharedString::new());
+    }
+
+    fn stop_form_code(&self, ui: &MainWindow) {
+        self.form_code_timer.stop();
+        self.editing.borrow_mut().code_asked = None;
+        self.blank_form_code(ui);
+    }
+
+    /// A code from the worker: is it the one the form edits? Then the form shows it (for the
+    /// seconds it has left, and not longer).
+    pub(super) fn apply_form_code(&self, ui: &MainWindow, code: &CodeLine) -> bool {
+        {
+            let mut e = self.editing.borrow_mut();
+            let mine = matches!(e.form.as_ref().map(|f| &f.target), Some(FormTarget::Edit(id)) if *id == code.entry);
+            if !mine || !self.form_code_timer.running() {
+                return false;
+            }
+            e.code_asked = None;
+        }
+        if !self.form_code_allowed() {
+            self.blank_form_code(ui);
+            return false;
+        }
+        ui.set_form_code_text(code.text.as_str().into());
+        let weak = self.ui.clone();
+        self.form_code_expiry.start(
+            TimerMode::SingleShot,
+            Duration::from_secs(u64::from(code.seconds)),
+            move || {
+                if let (Some(ui), Some(app)) = (weak.upgrade(), super::current()) {
+                    app.blank_form_code(&ui);
+                }
+            },
+        );
+        true
+    }
+
+    /// An automatic lock masked the form's secrets: the code goes with them, and stays off until
+    /// `release_form_code` (the person is back and the mask is clear).
+    pub(super) fn hold_form_code(&self, ui: &MainWindow) {
+        self.form_code_held.set(true);
+        self.person_back.set(false);
+        self.blank_form_code(ui);
     }
 
     // ---- reading the form --------------------------------------------------------------------
@@ -731,6 +872,7 @@ impl App {
             e.generator = GeneratorSettings::default();
         }
         self.form_reveal_timer.stop();
+        self.stop_form_code(ui);
         ui.set_editing(false);
         // A new, empty form: the models and the strings the old one held are dropped.
         ui.set_form(FormData::default());
@@ -1001,6 +1143,10 @@ impl App {
                 "This entry was changed by another program. The form shows the new version.",
             );
             return;
+        }
+        // An entry that is gone has no code any more: none is shown for it (and none asked for).
+        if matches!(stale, Stale::Deleted) {
+            self.stop_form_code(ui);
         }
         let (text, choice) = stale_text(stale);
         if let Some(form) = self.editing.borrow_mut().form.as_mut() {
@@ -2509,6 +2655,7 @@ impl App {
     pub(super) fn reset_editing(&self, ui: &MainWindow) {
         *self.editing.borrow_mut() = Editing::default();
         self.form_reveal_timer.stop();
+        self.stop_form_code(ui);
         ui.set_editing(false);
         ui.set_form(FormData::default());
         ui.set_form_busy(false);
@@ -2774,6 +2921,8 @@ impl App {
         if !self.form_is_open() {
             return;
         }
+        // The one-time code is a secret of the form too.
+        self.hold_form_code(ui);
         let d = ui.get_form();
         let on_view = d.password_shown
             || d.otp_shown
@@ -2983,6 +3132,112 @@ impl App {
             change(&mut d);
             ui.set_form(d);
         }
+    }
+
+    /// Put one of the mockups' states of screens 11, 12 and 14 on the window (a question over
+    /// it, or a banner at its top), made by the same functions as the real ones, with the words
+    /// the mockup has: a save that failed, a master key changed by another program, a merge that
+    /// needs an answer, a copy that an earlier session kept, a draft. Every earlier state is
+    /// taken away first; "none" only does that. The questions are not answered by this.
+    #[cfg(feature = "selftest")]
+    pub fn test_show_state(&self, which: &str) {
+        // Any entry of the list: nothing is done to it, the questions are not answered.
+        let Some(id) = self.rows.id_at(0) else { return };
+        let key_changed = "The master key of this database was changed by another program, so \
+                           your changes cannot be saved in it. Keedex does not overwrite it.";
+        let busy_file = "The file keeps being changed by another program.";
+        let failed = |kind: FailureKind, message: &str, owed_only: bool| {
+            SaveStatus::Failed(SaveFailure {
+                kind,
+                message: message.into(),
+                owed_only,
+            })
+        };
+        if self.editing.borrow().confirm.is_some() {
+            self.confirm_answer(0);
+        }
+        {
+            let mut e = self.editing.borrow_mut();
+            e.save = SaveStatus::Idle;
+            e.merge = None;
+            e.disk_key_changed = false;
+            e.recovered.clear();
+            e.drafts.clear();
+            e.lock_blocked = false;
+        }
+        let blocked = |key_changed: bool, owed_only: bool| Confirm::CloseBlocked {
+            intent: Intent::Lock,
+            key_changed,
+            owed_only,
+        };
+        let saved = SaveStatus::Saved {
+            without_backup: false,
+        };
+        match which {
+            "saved" => self.editing.borrow_mut().save = saved,
+            "confirm-bin" => self.ask(Confirm::DeleteForever(id)),
+            "confirm-no-bin" => self.ask(Confirm::DeleteNoBin(id)),
+            "confirm-empty-bin" => self.ask(Confirm::EmptyBin),
+            "confirm-discard" => self.ask(Confirm::DiscardForm(After::CloseForm)),
+            "confirm-discard-lock" => self.ask(Confirm::DiscardForm(After::Leave(Intent::Lock))),
+            "confirm-blocked" => {
+                self.editing.borrow_mut().save = failed(FailureKind::Other, busy_file, false);
+                self.ask(blocked(false, false));
+            }
+            "confirm-blocked-key" => {
+                self.editing.borrow_mut().save =
+                    failed(FailureKind::KeyChanged, key_changed, false);
+                self.ask(blocked(true, false));
+            }
+            "confirm-blocked-owed" => {
+                self.editing.borrow_mut().save = failed(FailureKind::Other, busy_file, true);
+                self.ask(blocked(false, true));
+            }
+            "banner-save-failed" => {
+                self.editing.borrow_mut().save = failed(FailureKind::Other, busy_file, false);
+            }
+            "banner-merge-conflict" => {
+                let mut e = self.editing.borrow_mut();
+                e.save = saved;
+                e.merge = Some(MergeNotice {
+                    conflict_ids: vec![id],
+                    conflicts_listed: vec![id],
+                    ..MergeNotice::default()
+                });
+            }
+            "banner-key-changed" => {
+                self.editing.borrow_mut().save =
+                    failed(FailureKind::KeyChanged, key_changed, false);
+            }
+            "banner-key-changed-clean" => self.editing.borrow_mut().disk_key_changed = true,
+            "banner-recovered" => {
+                let mut e = self.editing.borrow_mut();
+                e.save = saved;
+                e.recovered = vec![Recovered {
+                    name: "Work.recovered-1797893119.kdbx".into(),
+                    beside: true,
+                }];
+            }
+            "banner-draft" => {
+                let mut e = self.editing.borrow_mut();
+                e.save = saved;
+                e.drafts = vec![DraftNotice {
+                    draft: Draft {
+                        entry: id,
+                        reason: DraftReason::Changed,
+                        skipped_attachments: 0,
+                        entry_files_left: 0,
+                        fields_in_notes: 0,
+                        fields_renamed: 0,
+                        fields_dropped: 0,
+                        code_dropped: None,
+                    },
+                    title: "Production database (draft)".into(),
+                }];
+            }
+            _ => {}
+        }
+        self.refresh_chrome();
     }
 
     #[cfg(feature = "selftest")]

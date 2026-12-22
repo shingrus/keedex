@@ -59,6 +59,17 @@ pub fn watch_with(names: Names, on_event: impl Fn(Reason) + Send + Sync + 'stati
 #[cfg(not(target_os = "macos"))]
 pub fn watch_with(_names: Names, _on_event: impl Fn(Reason) + Send + Sync + 'static) {}
 
+/// Tell `on_resign` when the application stops being the active one (another program came
+/// forward, the application was hidden), on the main thread. The window does not have to be
+/// closed or hidden for this: what is revealed on it goes (see `App::hide_unlock_reveal`).
+#[cfg(target_os = "macos")]
+pub fn watch_resign(on_resign: impl Fn() + 'static) {
+    mac::watch_resign(on_resign);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch_resign(_on_resign: impl Fn() + 'static) {}
+
 /// Whether the screen of the session is locked right now: the reason to lock, if there is one.
 pub fn session_state() -> Option<Reason> {
     // A self-test is deaf to the real session (it may well be locked while a test runs): it has
@@ -101,8 +112,9 @@ mod mac {
     use objc2::runtime::NSObject;
     use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
     use objc2_app_kit::{
-        NSWorkspace, NSWorkspaceScreensDidSleepNotification,
-        NSWorkspaceSessionDidResignActiveNotification, NSWorkspaceWillSleepNotification,
+        NSApplicationDidResignActiveNotification, NSWorkspace,
+        NSWorkspaceScreensDidSleepNotification, NSWorkspaceSessionDidResignActiveNotification,
+        NSWorkspaceWillSleepNotification,
     };
     use objc2_core_foundation::{CFBoolean, CFString, CFType};
     use objc2_core_graphics::CGSessionCopyCurrentDictionary;
@@ -203,6 +215,23 @@ mod mac {
         std::mem::forget(token);
     }
 
+    pub(super) fn watch_resign(on_resign: impl Fn() + 'static) {
+        let center = NSNotificationCenter::defaultCenter();
+        let block = RcBlock::new(move |_note: NonNull<NSNotification>| on_resign());
+        // SAFETY: the static is the system's notification name; the block is `Fn` and owns what
+        // it uses, and runs on the main thread (the queue is the main one).
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(NSApplicationDidResignActiveNotification),
+                None,
+                Some(&NSOperationQueue::mainQueue()),
+                &block,
+            )
+        };
+        // The centre keeps the observer for as long as the process lives; it is never removed.
+        std::mem::forget(token);
+    }
+
     /// What the session's dictionary says (see the module docs). A dictionary that cannot be had
     /// or a key that is not there says nothing.
     pub(super) fn session_state() -> Option<Reason> {
@@ -237,6 +266,8 @@ mod mac {
                     NSWorkspaceSessionDidResignActiveNotification,
                     None,
                 ),
+                super::Posted::AppResigned => NSNotificationCenter::defaultCenter()
+                    .postNotificationName_object(NSApplicationDidResignActiveNotification, None),
                 super::Posted::ScreenLocked => NSDistributedNotificationCenter::defaultCenter()
                     .postNotificationName_object(&NSString::from_str(names.screen_locked), None),
                 super::Posted::ScreensaverStarted => {
@@ -257,6 +288,8 @@ pub enum Posted {
     WillSleep,
     ScreensSlept,
     SessionResigned,
+    /// The application stopped being the active one.
+    AppResigned,
     ScreenLocked,
     ScreensaverStarted,
 }

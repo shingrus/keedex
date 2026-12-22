@@ -62,7 +62,7 @@ component FormSquare inherits Snap {
     SquareBtn {
         size: Theme.form-control;
         icon-size: Theme.button-icon;
-        icon-drop: 0.5px;
+        icon-drop: Theme.lift-small;
         source: root.source;
         label: root.label;
         enabled: root.enabled;
@@ -169,7 +169,7 @@ component FormLink inherits LinkText {
     icon-size: Theme.icon-size;
     height: Theme.form-line-body;
     icon-lift: 0px;
-    text-lift: 0.5px;
+    text-lift: Theme.lift-small;
 }
 
 /// "+ Add tag": the muted line at the end of the tags. It is a text box without a frame: what is

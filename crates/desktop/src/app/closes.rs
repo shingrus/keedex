@@ -268,7 +268,12 @@ impl App {
 
     /// A close that is going to be sent to the worker: it is known from now until it is answered.
     pub(super) fn ask_close(&self, intent: Intent, auto: Option<Reason>) -> Origin {
-        self.closes.borrow_mut().ask(intent, auto)
+        let origin = self.closes.borrow_mut().ask(intent, auto);
+        // While a lock or quit is on its way no one-time code is on view.
+        if let Some(ui) = self.ui.upgrade() {
+            self.blank_form_code(&ui);
+        }
+        origin
     }
 
     /// Send the close that `ask_close` made known. If the worker cannot take it (it has ended),

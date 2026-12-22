@@ -7,9 +7,10 @@ import { BannerData, ConfirmData } from "types.slint";
 /// A bar at the top of the main screen: a notice or a problem, and up to two things to do about it.
 export component Banner inherits Rectangle {
     in property <BannerData> data;
-    /// The banner as the form's mockups (12i, 12j) draw it: the message in lines of the mockups'
-    /// pitch, the buttons as wide as the form's, and a height of the content, the padding and the
-    /// line below, with no least height. Off: the banner of the main window, as it is.
+    /// The banner as the mockups (12a to 12j, 14) draw it: the message in lines of the mockups'
+    /// pitch, in the middle of the bar when it is one line, the buttons as wide as the mockups',
+    /// and a height of the content, the padding and the line below, with no least height. Both
+    /// the main window's banner and the form's are drawn so; off is the plainer bar it was.
     in property <bool> exact: false;
     callback action(which: int);
 
@@ -29,7 +30,7 @@ export component Banner inherits Rectangle {
     // the text's distance from the box is a pixel more or less, as the box's place falls: the
     // mockups' 12i and 12j differ by one. The buttons' text is lifted by what it takes to do the same.
     property <length> button-y: (root.height - 1px - 36px) / 2;
-    property <length> button-lift: root.exact ? (20 - (round((root.button-y + 9.91px) / 1phx) - round(root.button-y / 1phx))) * 1phx : 0px;
+    property <length> button-lift: root.exact ? Theme.button-text-lift(root.button-y) : 0px;
 
     row := HorizontalLayout {
         padding-left: 14px;
@@ -52,6 +53,9 @@ export component Banner inherits Rectangle {
             horizontal-stretch: 1;
         }
         if root.exact: FitLabel {
+            // A message of one line is in the middle of the bar, as the mockup's flex box puts it.
+            height: self.exact-height;
+            y: (parent.height - 1px - self.height) / 2;
             text: root.data.message;
             color: Theme.text;
             font-size: Theme.text-normal;
@@ -93,14 +97,54 @@ export component Banner inherits Rectangle {
     }
 }
 
+/// The frame of a question or of the settings, as the mockups' `.dlg` over its `.dim` or `.ov`: a
+/// card of at most 420 pt, 16 pt from the window's sides, in the middle of the window, a frame of
+/// 1 pt and a radius of 12 pt. It fills its parent, takes the mouse, and says where the card's
+/// content starts (`card-x`, `card-top`: the content is laid out from there, with the fractions of
+/// its layout) once the content's height is given. The edges are on whole pixels, each edge on its
+/// own, as a browser puts them: a box of 138.58 pt at 190.71 is 139 pt tall.
+component CardFrame inherits Rectangle {
+    /// The height of the content with its padding and frame.
+    in property <length> content-height;
+    out property <length> card-width: min(420px, root.width - 32px);
+    out property <length> card-x: (root.width - root.card-width) / 2;
+    out property <length> card-top: (root.height - root.content-height) / 2;
+    /// See `Theme.button-text-lift`.
+    pure public function button-lift(y: length) -> length {
+        return Theme.button-text-lift(y);
+    }
+
+    property <length> top-px: round(root.card-top / 1phx) * 1phx;
+    property <length> bottom-px: round((root.card-top + root.content-height) / 1phx) * 1phx;
+    TouchArea {
+        // Whatever is behind the card does not get the mouse either.
+    }
+
+    Rectangle {
+        width: root.card-width;
+        height: root.bottom-px - root.top-px;
+        x: root.card-x;
+        y: root.top-px;
+        border-radius: Theme.radius-large;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        TouchArea { }
+    }
+}
+
 /// A question over everything else: the buttons are the primary answer, an optional second one,
-/// and "cancel". Esc cancels. The window under it does not get keys while it is up.
+/// and "cancel". Esc cancels. The window under it does not get keys while it is up. Laid out as
+/// the mockups' `.dlg` (screen 11): a card of at most 420 pt, 16 pt from the window's sides, a
+/// title of 16 pt text in lines of 1.4, 8 pt, the message in lines of 1.4, 12 pt, and the buttons.
 export component ConfirmDialog inherits Rectangle {
     in property <ConfirmData> data;
     /// 1 primary, 2 secondary, 0 cancel.
     callback answer(which: int);
 
-    background: #00000073;
+    background: Theme.scrim-question;
+    /// Where the buttons' boxes are (the card ends with them, 21 pt under their 36 pt).
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
     accessible-role: groupbox;
     accessible-label: root.data.title;
 
@@ -113,58 +157,84 @@ export component ConfirmDialog inherits Rectangle {
             }
             return reject;
         }
-        // Whatever is behind the dialog does not get the mouse either.
         TouchArea { }
 
-        Rectangle {
-            width: min(420px, parent.width - 48px);
-            height: card.preferred-height + 40px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius-large;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.line-strong;
-            TouchArea { }
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
 
-            card := VerticalLayout {
-                padding: 20px;
+        // The content keeps the fractions of the layout (the frame is on whole pixels).
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 0px;
+            alignment: start;
+            FitLabel {
+                text: root.data.title;
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                height: 8px;
+            }
+
+            FitLabel {
+                text: root.data.message;
+                color: Theme.text-2;
+                font-size: Theme.text-normal;
+                line-ratio: Theme.line-ratio;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                padding-top: 12px;
                 spacing: 8px;
-                Label {
-                    text: root.data.title;
-                    color: Theme.text;
-                    font-size: Theme.text-title;
-                    font-weight: 500;
-                    wrap: word-wrap;
-                }
-
-                Label {
-                    text: root.data.message;
-                    color: Theme.text-2;
-                    font-size: Theme.text-normal;
-                    wrap: word-wrap;
-                }
-
-                HorizontalLayout {
-                    padding-top: 12px;
-                    spacing: 8px;
-                    alignment: end;
+                alignment: end;
+                height: 48px;
+                Snap {
+                    width: cancel.min-width;
+                    height: 36px;
                     cancel := Btn {
                         text: root.data.cancel;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
                         clicked => {
                             root.answer(0);
                         }
                     }
+                }
 
-                    if root.data.secondary != "": Btn {
+                if root.data.secondary != "": Snap {
+                    width: second.min-width;
+                    height: 36px;
+                    second := Btn {
                         text: root.data.secondary;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
                         clicked => {
                             root.answer(2);
                         }
                     }
+                }
+                Snap {
+                    width: primary.min-width;
+                    height: 36px;
                     primary := Btn {
                         text: root.data.primary;
                         primary: !root.data.danger;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
                         clicked => {
                             root.answer(1);
                         }
@@ -188,11 +258,18 @@ export component SettingsSection inherits Rectangle {
     vertical-stretch: 0;
     group := VerticalLayout {
         spacing: 4px;
-        Label {
-            text: root.title;
-            color: Theme.text-2;
-            font-size: Theme.text-small;
-            font-weight: 500;
+        // (A browser sets this one line half a point higher than Slint does.)
+        Rectangle {
+            height: caption.exact-height;
+            caption := FitLabel {
+                y: -Theme.lift-small;
+                width: parent.width;
+                text: root.title;
+                color: Theme.text-2;
+                font-size: Theme.text-small;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
         }
 
         @children
@@ -226,68 +303,84 @@ export component SettingsChoice inherits Rectangle {
 
     group := VerticalLayout {
         spacing: 2px;
-        Label {
-            text: root.title;
-            color: Theme.text;
-            font-size: Theme.text-normal;
-            font-weight: 500;
+        // (And this one half a point lower.)
+        Rectangle {
+            height: name.exact-height;
+            name := FitLabel {
+                y: Theme.lift-small;
+                width: parent.width;
+                text: root.title;
+                color: Theme.text;
+                font-size: Theme.text-normal;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
         }
 
-        for label[i] in root.labels: Rectangle {
-            height: 32px;
-            border-radius: Theme.radius-small;
-            border-width: scope.has-focus && i == root.selected ? 2px : 0px;
-            border-color: Theme.accent;
-            background: touch.has-hover ? Theme.hover : transparent;
-            accessible-role: radio-button;
-            accessible-label: label;
-            accessible-checked: i == root.selected;
-            accessible-action-default => {
-                root.choose(i);
-            }
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 10px;
-                Rectangle {
-                    width: 16px;
-                    height: 16px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 8px;
-                    border-width: 1.5px;
-                    border-color: i == root.selected ? Theme.accent : Theme.line-strong;
+        // The rows follow one another (the 2 pt are only above the first and under the last).
+        VerticalLayout {
+            spacing: 0px;
+            for label[i] in root.labels: Snap {
+              height: 32px;
+              Rectangle {
+                width: parent.width;
+                height: parent.height;
+                border-radius: Theme.radius-small;
+                border-width: scope.has-focus && i == root.selected ? 2px : 0px;
+                border-color: Theme.accent;
+                background: touch.has-hover ? Theme.hover : transparent;
+                accessible-role: radio-button;
+                accessible-label: label;
+                accessible-checked: i == root.selected;
+                accessible-action-default => {
+                    root.choose(i);
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
                     Rectangle {
-                        width: 8px;
-                        height: 8px;
-                        x: (parent.width - self.width) / 2;
+                        width: 16px;
+                        height: 16px;
                         y: (parent.height - self.height) / 2;
-                        border-radius: 4px;
-                        background: Theme.accent;
-                        visible: i == root.selected;
+                        border-radius: 8px;
+                        border-width: 1.5px;
+                        border-color: i == root.selected ? Theme.accent : Theme.line-strong;
+                        Rectangle {
+                            width: 8px;
+                            height: 8px;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 4px;
+                            background: Theme.accent;
+                            visible: i == root.selected;
+                        }
+                    }
+
+                    Label {
+                        text: label;
+                        color: Theme.text;
+                        font-size: Theme.text-normal;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
                 }
 
-                Label {
-                    text: label;
-                    color: Theme.text;
-                    font-size: Theme.text-normal;
-                    vertical-alignment: center;
-                    overflow: elide;
+                touch := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => {
+                        scope.focus();
+                        root.choose(i);
+                    }
                 }
-            }
-
-            touch := TouchArea {
-                mouse-cursor: MouseCursor.pointer;
-                clicked => {
-                    scope.focus();
-                    root.choose(i);
-                }
+              }
             }
         }
-        if root.hint != "": Label {
+        if root.hint != "": FitLabel {
             text: root.hint;
             color: Theme.text-3;
             font-size: Theme.text-small;
+            line-ratio: Theme.line-ratio;
             wrap: word-wrap;
         }
     }
@@ -326,7 +419,8 @@ export component SettingsDialog inherits Rectangle {
     callback choose-idle(index: int);
     callback close;
 
-    background: #00000066;
+    background: Theme.scrim-settings;
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
     accessible-role: groupbox;
     accessible-label: "Settings";
 
@@ -354,45 +448,54 @@ export component SettingsDialog inherits Rectangle {
         }
         TouchArea { }
 
-        Rectangle {
-            width: min(420px, parent.width - 48px);
-            height: card.preferred-height + 40px;
-            x: (parent.width - self.width) / 2;
-            y: (parent.height - self.height) / 2;
-            border-radius: Theme.radius-large;
-            background: Theme.surface;
-            border-width: 1px;
-            border-color: Theme.line-strong;
-            TouchArea { }
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
 
-            card := VerticalLayout {
-                padding: 20px;
-                spacing: 14px;
-                Label {
-                    text: "Settings";
-                    color: Theme.text;
-                    font-size: Theme.text-title;
-                    font-weight: 500;
-                }
+        // The mockup's `.dlg` (screen 13): the title, 14 pt, the sections (14 pt between two), 14
+        // pt, "Done" at the right.
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 14px;
+            alignment: start;
+            FitLabel {
+                text: "Settings";
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
 
-                SettingsSection {
-                    title: "Security";
-                    idle := SettingsChoice {
-                        title: "Lock after inactivity";
-                        labels: root.idle-labels;
-                        selected: root.idle-selected;
-                        hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
-                        choose(index) => {
-                            root.choose-idle(index);
-                        }
+            SettingsSection {
+                title: "Security";
+                idle := SettingsChoice {
+                    title: "Lock after inactivity";
+                    labels: root.idle-labels;
+                    selected: root.idle-selected;
+                    hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
+                    choose(index) => {
+                        root.choose-idle(index);
                     }
                 }
+            }
 
-                HorizontalLayout {
-                    alignment: end;
+            HorizontalLayout {
+                alignment: end;
+                height: 36px;
+                Snap {
+                    width: done.min-width;
+                    height: 36px;
                     done := Btn {
                         text: "Done";
                         primary: true;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
                         clicked => {
                             root.close();
                         }

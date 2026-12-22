@@ -23,6 +23,15 @@ export enum Screen {
 export component MainWindow inherits Window {
     title: "Keedex";
     icon: @image-url("icons/keedex-mark.svg");
+    // One device pixel, handed to `Theme` (which cannot ask for it) when the window starts and
+    // whenever its scale factor changes.
+    property <length> device-pixel: 1phx;
+    init => {
+        Theme.phx = root.device-pixel;
+    }
+    changed device-pixel => {
+        Theme.phx = root.device-pixel;
+    }
     // The application menu's Quit is ours, so that Cmd+Q goes the way closing the window goes
     // (unsaved changes are saved first, or asked about) and not straight to the end of the
     // process. The rest of the application menu is the system's. Only on macOS: in Slint 1.19 a
@@ -84,6 +93,7 @@ export component MainWindow inherits Window {
     in property <int> current-recent;
     in property <int> focus-password-ticket;
     in property <int> reset-password-ticket;
+    in property <int> hide-reveal-ticket;
     // first run / create
     in property <bool> has-recents;
     in property <bool> drag-over;
@@ -111,6 +121,8 @@ export component MainWindow inherits Window {
     in-out property <FormData> form;
     in property <bool> form-busy;
     in property <int> form-focus-ticket;
+    /// The one-time code of the entry the form edits, as the worker last said it (empty: none).
+    in property <string> form-code-text;
     in property <BannerData> banner;
     in property <string> save-text;
     in property <bool> save-problem;
@@ -127,6 +139,8 @@ export component MainWindow inherits Window {
     in property <int> refocus-ticket;
     /// How many characters the unlock field holds; for the self-test.
     out property <int> unlock-typed;
+    /// Whether the unlock screen shows the password it is typed (for the self-test).
+    out property <bool> unlock-revealed;
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// For the self-test: the busy spinner stands still.
@@ -273,6 +287,7 @@ export component MainWindow inherits Window {
             current-recent: root.current-recent;
             focus-ticket: root.focus-password-ticket;
             reset-ticket: root.reset-password-ticket;
+            hide-reveal-ticket: root.hide-reveal-ticket;
             unlock(password, allow-kdf) => {
                 root.unlock(password, allow-kdf);
             }
@@ -293,6 +308,9 @@ export component MainWindow inherits Window {
             }
             pick-recent(index) => {
                 root.pick-recent(index);
+            }
+            reveal-changed(shown) => {
+                root.unlock-revealed = shown;
             }
             typed-changed(length) => {
                 root.unlock-typed = length;
@@ -335,6 +353,7 @@ export component MainWindow inherits Window {
             form <=> root.form;
             form-busy: root.form-busy;
             form-focus-ticket: root.form-focus-ticket;
+            form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
             has-confirm: root.has-confirm || root.has-settings;
             banner: root.banner;
@@ -492,13 +511,16 @@ export component MainWindow inherits Window {
     if root.toast != "": Rectangle {
         y: parent.height - self.height - 18px - (root.editing ? Theme.form-bar : 0px);
         x: (parent.width - self.width) / 2;
-        width: toast-text.preferred-width + 32px;
+        // The text's width is that of its letters, each followed by the letter spacing, the last too.
+        width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast) + 32px;
         height: 34px;
         border-radius: 17px;
         background: Theme.primary;
         accessible-role: text;
         accessible-label: root.toast;
         toast-text := Label {
+            x: 16px;
+            y: (parent.height - self.height) / 2 - Theme.lift-small;
             text: root.toast;
             color: Theme.on-primary;
             font-size: Theme.text-small;

@@ -235,6 +235,16 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
             )
             .unwrap();
     }
+    // One entry with a one-time code: the form of it shows a code (the lock must take that off too).
+    vault
+        .add_entry(
+            root,
+            NewEntry::new("Mailbox with a code")
+                .with_user_name("coder@example.org")
+                .with_password("not-shown-anywhere")
+                .with_totp("otpauth://totp/Example:coder?secret=JBSWY3DPEHPK3PXP&issuer=Example"),
+        )
+        .unwrap();
     vault.save_as(&path).unwrap();
 
     let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
@@ -299,12 +309,12 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
             .expose(),
         "not a valid code!!"
     );
-    // 12 and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
+    // 12, "Mailbox with a code" and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
     // that a blocked lock made is saved by the "Try again" at the end), "Saved by its own Save"
     // and the draft of "Refused by its own Save", "Lid closed during Save" and "Form without a
     // group list", less "Mailbox 7", and "Typed while the notice panicked" and "Typed while the
     // state was read-only" (applied by the lock that the fallback sent).
-    assert_eq!(all.len(), 12 + 3 + 5 + 2 + 2 - 1 + 2);
+    assert_eq!(all.len(), 12 + 1 + 3 + 5 + 2 + 2 - 1 + 2);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()

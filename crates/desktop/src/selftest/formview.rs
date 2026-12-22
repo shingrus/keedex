@@ -102,10 +102,25 @@ impl Runner {
             "opens it again",
             self.form_open("Production database").await,
         );
+        // A stored password that is still masked and not in the window: the line says the level
+        // only (the worker does not send the length).
+        self.check(
+            "a masked stored password has its level only on the strength line",
+            ui.get_form().strength_level == 4 && ui.get_form().strength_text == "Strong",
+        );
         self.form_reveal_password().await;
+        self.check(
+            "a password that is in the window has its length on the strength line too",
+            ui.get_form().strength_text.ends_with(" characters")
+                && ui.get_form().strength_text.starts_with("Strong · "),
+        );
         self.form_snap("61-form-4-password-shown").await;
         ui.invoke_form_toggle_reveal(1);
         self.settle().await;
+        self.check(
+            "masked again, the line is the level only again",
+            ui.get_form().strength_text == "Strong",
+        );
         self.form_snap("61-form-4-password-masked").await;
         self.form_close().await;
 
@@ -153,14 +168,42 @@ impl Runner {
         );
         self.forget_seen();
         let ticked = self
-            .saw(Duration::from_secs(5), |o| matches!(o, Observed::Code))
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::FormCode))
             .await;
         self.check("the code in the form keeps being refreshed", ticked);
         self.check(
             "the row shows the entry's code",
-            !self.ui().get_detail().code_text.is_empty(),
+            self.ui().get_form_code_text().len() == 7,
         );
         self.form_snap("64-form-10cr-set-up").await;
+        // The sidebar can be clicked while the form is open: a group that does not hold the
+        // entry takes the entry pane away (and its code timer), and the form's code must go on
+        // being refreshed, never frozen.
+        self.check(
+            "clicks another group while the form is open",
+            self.click_side("Personal").await && ui.get_editing(),
+        );
+        self.check(
+            "the entry pane is gone, the form stays",
+            !ui.get_has_detail() && ui.get_editing(),
+        );
+        self.forget_seen();
+        let ticked = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::FormCode))
+            .await;
+        self.check(
+            "the form's code is still refreshed with the entry pane gone",
+            ticked && ui.get_form_code_text().len() == 7,
+        );
+        self.forget_seen();
+        let again = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::FormCode))
+            .await;
+        self.check(
+            "and again a second later (it is not a frozen code)",
+            again && ui.get_form_code_text().len() == 7,
+        );
+        self.click_side("All entries").await;
         ui.invoke_form_otp_action(2);
         self.settle().await;
         self.form_snap("64-form-10cr-will-be-removed").await;

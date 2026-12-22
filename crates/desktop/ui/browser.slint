@@ -29,6 +29,8 @@ export component BrowserView inherits Rectangle {
     in-out property <FormData> form;
     in property <bool> form-busy;
     in property <int> form-focus-ticket;
+    /// The one-time code of the entry the form edits (empty: none to show).
+    in property <string> form-code-text;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
     /// A question is up: the focus is the question's, and is not taken from it.
@@ -252,6 +254,7 @@ export component BrowserView inherits Rectangle {
         VerticalLayout {
             Banner {
                 data: root.banner;
+                exact: true;
                 action(which) => {
                     root.banner-action(which);
                 }
@@ -439,6 +442,8 @@ export component BrowserView inherits Rectangle {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/settings.svg");
+                            // The mockup colours every icon of a footer that says "not saved" red.
+                            tint: root.save-problem ? Theme.danger : Theme.text-2;
                             label: "Settings";
                             tab-stop: true;
                             clicked => {
@@ -464,7 +469,7 @@ export component BrowserView inherits Rectangle {
                 data <=> root.form;
                 busy: root.form-busy;
                 focus-ticket: root.form-focus-ticket + root.refocus-ticket;
-                code-text: root.detail.has-code ? root.detail.code-text : "";
+                code-text: root.form-code-text;
                 save => {
                     root.form-save();
                 }

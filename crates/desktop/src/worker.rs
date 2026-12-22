@@ -382,6 +382,10 @@ pub struct Failure {
     /// Set when the file's key derivation is over the usual limit: what it asks for, so the UI
     /// can offer to open anyway and hand the same request back in [`UnlockRequest::allow_kdf`].
     pub kdf: Option<KdfRequest>,
+    /// The failure is about the file itself or its place (it exists already, it cannot be
+    /// written or read there): on the create screen the field for the place is framed. Not set
+    /// for what is about the password or the database's contents.
+    pub about_place: bool,
 }
 
 #[derive(Debug)]
@@ -924,6 +928,7 @@ impl Session {
                     wrong_credentials: false,
                     message: "A file with this name already exists. Choose another name.".into(),
                     kdf: None,
+                    about_place: true,
                 },
             });
             return;
@@ -1212,6 +1217,7 @@ fn open_vault(request: UnlockRequest) -> Result<Vault, Failure> {
 fn failure(error: Error) -> Failure {
     Failure {
         wrong_credentials: matches!(error, Error::WrongCredentials),
+        about_place: matches!(error, Error::Io { .. }),
         kdf: match &error {
             Error::KdfTooExpensive { request, .. } => Some(*request),
             _ => None,
@@ -1228,6 +1234,7 @@ fn read_key_file(path: &std::path::Path) -> Result<Zeroizing<Vec<u8>>, Failure> 
     let fail = |message: String| Failure {
         wrong_credentials: false,
         kdf: None,
+        about_place: false,
         message,
     };
     let cannot =
@@ -1501,16 +1508,27 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
         }
     }
     // A command that changes who has the vault ends the stretch a later list could replace.
+    // A code is asked for per entry (the entry pane and the open form may ask for two).
     let mut keep = vec![true; batch.len()];
     let mut seen = [false; 4];
+    let mut seen_codes: Vec<EntryId> = Vec::new();
     for (index, command) in batch.iter().enumerate().rev() {
         let slot = match kind(command) {
             Kind::List => 0,
             Kind::Detail => 1,
-            Kind::Code => 2,
+            Kind::Code => {
+                if let Command::RefreshCode(entry) = command {
+                    keep[index] = !seen_codes.contains(entry);
+                    if keep[index] {
+                        seen_codes.push(*entry);
+                    }
+                }
+                continue;
+            }
             Kind::File => 3,
             Kind::Other => {
                 seen = [false; 4];
+                seen_codes.clear();
                 continue;
             }
         };
@@ -1766,6 +1784,7 @@ mod tests {
         };
         assert!(failure.wrong_credentials);
         assert!(failure.kdf.is_none());
+        assert!(!failure.about_place);
         assert_eq!(failure.message, "wrong password or key file");
         assert!(!session.is_open());
     }
@@ -1787,6 +1806,8 @@ mod tests {
             "{}",
             failure.message
         );
+        // A file that is not there is about the place.
+        assert!(failure.about_place);
 
         let damaged = dir.join("damaged.kdbx");
         std::fs::write(&damaged, b"this is not a database").unwrap();
@@ -1800,6 +1821,8 @@ mod tests {
             "{}",
             failure.message
         );
+        // A file that is damaged is about its contents, not its place.
+        assert!(!failure.about_place);
     }
 
     #[test]
@@ -1883,6 +1906,8 @@ mod tests {
             panic!("expected a failure, got {events:?}");
         };
         assert!(!failure.message.is_empty());
+        // It is the place that is refused: the create screen frames its field.
+        assert!(failure.about_place);
     }
 
     fn session_pair() -> (Session, FakeBoard) {
@@ -2619,6 +2644,30 @@ mod tests {
             })
             .collect();
         assert_eq!(kept, ["select", "browse git", "check", "lock", "browse xy"]);
+    }
+
+    #[test]
+    fn queued_code_requests_collapse_per_entry() {
+        let dir = temp_dir("codes");
+        let f = database(&dir);
+        let batch = vec![
+            Command::RefreshCode(f.mail),
+            Command::RefreshCode(f.wiki),
+            Command::RefreshCode(f.mail),
+            Command::Lock,
+            Command::RefreshCode(f.mail),
+            Command::RefreshCode(f.mail),
+        ];
+        let kept: Vec<_> = coalesce(batch)
+            .into_iter()
+            .map(|c| match c {
+                Command::RefreshCode(e) if e == f.mail => "mail",
+                Command::RefreshCode(_) => "wiki",
+                Command::Lock => "lock",
+                _ => "other",
+            })
+            .collect();
+        assert_eq!(kept, ["wiki", "mail", "lock", "mail"]);
     }
 
     #[test]

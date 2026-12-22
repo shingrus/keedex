@@ -11,7 +11,8 @@ scripts/package-macos.sh
 ```
 
 Run it from anywhere. It needs `cargo` and what macOS ships (`lipo`, `vtool`, `plutil`,
-`codesign`, `hdiutil`, `shasum`); no network if cargo's cache has the dependencies.
+`codesign`, `hdiutil`, `shasum`, `curl`); no network if cargo's cache has the dependencies and
+`dist/skia-binaries/` holds the verified Skia archive (see below).
 
 Output, in `dist/` (git-ignored):
 
@@ -36,6 +37,92 @@ The script prints the path, size and SHA-256 of the dmg at the end.
 - **Icon.** `crates/desktop/packaging/macos/Keedex.icns` is committed, rendered from
   `site/favicon.svg` at 80% of a transparent canvas. After changing the favicon, run
   `crates/desktop/packaging/macos/make-icon.sh` and commit the two files it rewrites.
+
+## Skia binary verification
+
+The desktop app renders with Skia (the `skia-bindings` crate, through Slint's Skia renderer).
+At build time `skia-bindings` downloads a **prebuilt** Skia archive from
+`https://github.com/rust-skia/skia-binaries/releases/download/<skia-bindings version>/skia-binaries-<key>.tar.gz`
+(`<key>` = first 20 hex of the rust-skia commit, the target, the Skia features) and links it.
+It checks nothing: the key is only part of the file name, and its own source says `TODO: verify key`.
+So `scripts/verify-skia.sh` pins the archive instead:
+
+- It holds, per target (`aarch64-apple-darwin`, `x86_64-apple-darwin`), the archive name and
+  SHA-256 for the pinned `skia-bindings` version, and refuses to run unless `Cargo.lock` still has
+  exactly that version and crates.io checksum.
+- It downloads the archive (https only) into `dist/skia-binaries/` (git-ignored; override with
+  `KEEDEX_SKIA_CACHE` or `--cache DIR`) or, if it is already there, only re-hashes it, with no
+  network. A mismatch fails the run: a bad download is kept as `<name>.rejected`, a bad cached file
+  is left in place; nothing is deleted.
+- It then runs the build with `SKIA_BINARIES_URL=file://<that file>`; `skia-bindings` supports
+  `file://` URLs and reads the file directly, so the build links exactly the verified bytes.
+  It refuses to run when any variable the build script reads to skip the archive is **set** (an
+  empty value counts too): `FORCE_SKIA_BUILD`, `FORCE_SKIA_BINARIES_DOWNLOAD`, `SKIA_SOURCE_DIR`,
+  `SKIA_LIBRARY_SEARCH_PATH`, `SKIA_USE_SYSTEM_LIBRARIES`, `SKIA_GN_ARGS`, `SKIA_GN_COMMAND`,
+  `SKIA_NINJA_COMMAND`, `SKIA_BUILD_DEFINES`; or `SKIA_DEBUG` / `DOCS_RS` set to anything but `0`;
+  or when a cargo config file (`.cargo/config.toml` here, above, or in `$CARGO_HOME`) names one.
+- In `-- cargo ...` mode it reads the command's own `--target` (`--target X` or `--target=X`; the
+  words after a second `--` are not cargo's), or `$CARGO_BUILD_TARGET`, or this Mac's target, and
+  fails if that differs from the target the archive is for (without `--target` of its own, the
+  script takes the command's).
+
+`scripts/package-macos.sh` does this for every target it builds, with two more locks on the same
+door (see "Residual risk" below). By hand:
+
+```sh
+scripts/verify-skia.sh                       # verify (download if needed) for this Mac, print the path
+scripts/verify-skia.sh --target all          # both Mac targets
+scripts/verify-skia.sh -- cargo build --profile dist -p keedex-desktop
+eval "$(scripts/verify-skia.sh --env)"       # or export SKIA_BINARIES_URL in the current shell
+# after a build for a target: did it use the verified archive? (package-macos.sh does this)
+scripts/verify-skia.sh --target aarch64-apple-darwin --check-build --profile dist
+```
+
+Plain `cargo build` without it still works and still downloads the unchecked archive; the pin only
+covers builds that go through the script.
+
+**Residual risk, and the two locks on it.** If the archive is unreadable when the build script runs,
+`skia-bindings` does not fail: it falls back to building Skia from source (downloading Skia's source
+from GitHub). `scripts/package-macos.sh` closes that two ways:
+
+1. It builds with `--features pinned-skia`. That feature (macOS only; nothing on other systems)
+   adds `skia-bindings`, at its exact pinned version and with no default features, as a direct
+   dependency with its `no-compile` feature switched on, so the fallback is a **build error**
+   (`Refusing to full-build skia with no-compile feature`) and not a silent source build. It is the
+   same crate that Slint's Skia renderer already depends on: the resolved versions and the Skia
+   features (so the archive's name) do not change, and a plain `cargo build` does not use it. In
+   `Cargo.lock` it only shows as one more entry in `keedex-desktop`'s dependency list.
+2. After each build it runs `scripts/verify-skia.sh --check-build`, which reads what the
+   `skia-bindings` build script printed for that target and profile
+   (`target/<target>/dist/build/skia-bindings*/...`) and fails unless it says
+   `DOWNLOAD AND INSTALL SUCCEEDED` from `file://<the verified archive>` and has no line about a
+   failed download, a retry or a build from source.
+
+**Updating the pin** (when `skia-bindings` in `Cargo.lock` changes; the script will say so):
+
+```sh
+# 1. new version, crates.io checksum and the Skia features cargo enables
+grep -A3 '^name = "skia-bindings"' Cargo.lock
+cargo tree -p keedex-desktop -e features -i skia-bindings | grep 'skia-bindings feature'
+# 2. the key's commit: first 20 hex of "sha1" in the crate's vcs info
+cat ~/.cargo/registry/src/*/skia-bindings-<version>/.cargo_vcs_info.json
+# 3. fetch both archives and hash them. Features in the name are sorted, joined by '-', and
+#    jpeg-decode / jpeg-encode become jpegd / jpege, e.g. ganesh-gl-jpegd-jpege-metal-pdf
+v=<version>; commit=<20-hex>; features=<features>
+for t in aarch64-apple-darwin x86_64-apple-darwin; do
+  curl -fL -o /tmp/s-$t.tar.gz "https://github.com/rust-skia/skia-binaries/releases/download/$v/skia-binaries-$commit-$t-$features.tar.gz"
+  shasum -a 256 /tmp/s-$t.tar.gz
+done
+```
+
+Put the new version, crates.io checksum (`pinned_version`, `pinned_crate_checksum`), `key_commit`,
+`key_features` and the two SHA-256 values into `scripts/verify-skia.sh`, and the same version (`=<version>`)
+into the `skia-bindings` line of `crates/desktop/Cargo.toml` (cargo refuses to build if it does not match
+the lock), then run
+`scripts/verify-skia.sh --target all` and review the diff. Compare the hashes against a second
+source if you can (another machine, or the archive `cargo build` itself cached under
+`target/*/build/skia-bindings/*/out/.cache/`) before trusting them: a pin only protects against later
+changes, not against a bad first download.
 
 ## Using it: what "unsigned" means
 

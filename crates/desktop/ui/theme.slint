@@ -3,6 +3,13 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
+    /// One device pixel, as the window has it now (`1phx`; a global cannot say it itself, the window
+    /// sets it when it starts and whenever its scale factor changes: see `MainWindow`).
+    in-out property <length> phx: 1px;
+    /// A length rounded to a whole number of device pixels (never to a half one at 1x).
+    pure public function phx-round(length: length) -> length {
+        return round(length / Theme.phx) * Theme.phx;
+    }
     /// 0 = follow the system, 1 = light, 2 = dark. Only the self-test sets it.
     in-out property <int> force-scheme: 0;
     /// Only the self-test sets it: the busy spinner holds its arc at the top, so that pictures of it
@@ -34,6 +41,9 @@ export global Theme {
     out property <color> danger-fill: dark ? #3a1f1f : #fbeaea;
     out property <color> warn-fill: dark ? #33291a : #fdf3dc;
     out property <color> primary: dark ? #efefef : #191919;
+    /// What dims the window under a question (the mockups' `.dim`) and under the settings (`.ov`).
+    out property <color> scrim-question: #00000073;
+    out property <color> scrim-settings: #00000066;
     out property <color> on-primary: dark ? #191919 : #ffffff;
 
     // sizes
@@ -100,7 +110,7 @@ export global Theme {
     out property <length> unlock-note-icon: 13px;
     out property <length> unlock-note-icon-space: 5px;
     /// How far the icon sits above the middle of the line (the mockup's `vertical-align: -2px`).
-    out property <length> unlock-note-icon-lift: 0.5px;
+    out property <length> unlock-note-icon-lift: Theme.phx-round(0.5px);
     /// The gap between the field and the buttons, between the buttons, and above the bottom row.
     out property <length> unlock-field-gap: 8px;
     out property <length> unlock-row-gap: 16px;
@@ -169,7 +179,7 @@ export global Theme {
     out property <length> area-inset: 9px;
     /// A text box of the mockups has lines of 18.2 px; the text of one of the app's is as tall as its
     /// letters need, and sits this much higher in its line than the browser's.
-    out property <length> area-lift: 1.5px;
+    out property <length> area-lift: Theme.phx-round(1.5px);
     /// The edit form (mockup screens 4, 10, 12 and 15b). A caption (`label`: 12 px at 1.4, 12 px
     /// above, 4 below), a field (36 px), the muted line under a field (6 px above), the bar of
     /// Save and Cancel under the scrolling part (64 px with its rule, the buttons 14.5 px down).
@@ -213,12 +223,22 @@ export global Theme {
     /// a box that is a little taller than the icon).
     out property <length> side-lock-lift: 0.7px;
     /// How far a Slint text sits lower than the same text in a browser, in the places where it was
-    /// measured: 12 px texts in a box of their line, the titles and sub-titles of the list.
-    out property <length> lift-small: 0.5px;
+    /// measured: 12 px texts in a box of their line, the titles and sub-titles of the list. These
+    /// are measured at 2x, where they are whole device pixels (1, 2 or 3); at any other scale they
+    /// are put on a whole device pixel too (`phx-round`), never on a half one.
+    out property <length> lift-small: Theme.phx-round(0.5px);
+    /// How far the text of a 36 pt button whose box is at `y` (from the window's top, with the
+    /// fractions of the layout) sits above the middle of the box: a browser puts the box on a whole
+    /// pixel and the text, 9.91 pt below the box's top, on a whole pixel of its own, so the text's
+    /// distance from the box is a pixel more or less as the fraction of `y` falls. The text of Slint
+    /// is 10 pt below the box's top (20 pixels at 2x, 10 at 1x), in whole device pixels.
+    pure public function button-text-lift(y: length) -> length {
+        return (round(10px / Theme.phx) - (round((y + 9.91px) / Theme.phx) - round(y / Theme.phx))) * Theme.phx;
+    }
     out property <length> list-title-lift: 0px;
     /// The same for an 18 px title on a compact screen.
-    out property <length> lift-title: 0.5px;
-    out property <length> list-sub-lift: 0.5px;
+    out property <length> lift-title: Theme.phx-round(0.5px);
+    out property <length> list-sub-lift: Theme.phx-round(0.5px);
     /// The icon in a button (the mockup's `button` sets 13 px text, and an icon is 1em).
     out property <length> button-icon: 13px;
     /// The space between a button's edge and its content: 10 px of padding and the 1 px frame.

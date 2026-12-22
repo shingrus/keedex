@@ -28,8 +28,13 @@ export component UnlockView inherits Rectangle {
     in property <int> focus-ticket;
     /// Changed by the owner to put the focus back in the password field, as it is (not selected).
     in property <int> refocus-ticket;
-    /// Changed by the owner when the screen is for another database now: the typed text goes.
+    /// Changed by the owner when the screen is for another database now: the typed text goes, and
+    /// the field is hidden again.
     in property <int> reset-ticket;
+    /// The person left (another program came forward, the window was hidden, the screen was
+    /// locked): the password is not shown any more (what is typed stays).
+    in property <int> hide-reveal-ticket;
+    in-out property <bool> reveal: false;
 
     callback unlock(password: string, allow-kdf: bool);
     callback cancel;
@@ -40,12 +45,21 @@ export component UnlockView inherits Rectangle {
     callback pick-recent(index: int);
     /// How many characters are typed in the password field (for the self-test; never the text).
     callback typed-changed(length: int);
+    /// Whether the password is shown (for the self-test).
+    callback reveal-changed(shown: bool);
     property <int> typed: pw.text.character-count;
     changed typed => {
         root.typed-changed(root.typed);
     }
+    changed reveal => {
+        root.reveal-changed(root.reveal);
+    }
+    changed hide-reveal-ticket => {
+        root.reveal = false;
+    }
     changed reset-ticket => {
         pw.text = "";
+        root.reveal = false;
     }
 
     changed refocus-ticket => {
@@ -59,6 +73,7 @@ export component UnlockView inherits Rectangle {
     init => {
         pw.focus();
         root.typed-changed(root.typed);
+        root.reveal-changed(root.reveal);
     }
 
     function submit(allow-kdf: bool) {
@@ -192,7 +207,12 @@ export component UnlockView inherits Rectangle {
         }
 
         pw := Field {
-            password: true;
+            password: !root.reveal;
+            eye: true;
+            eye-on: root.reveal;
+            eye-clicked => {
+                root.reveal = !root.reveal;
+            }
             placeholder: "Master password";
             enabled: !root.busy;
             invalid: root.error != "";

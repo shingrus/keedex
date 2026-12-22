@@ -17,6 +17,14 @@
 //! - `NSApplicationDidBecomeActiveNotification`: the window came forward, and Caps Lock or the
 //!   layout may have changed meanwhile, in another program.
 //!
+//! How many layouts are enabled is asked of the system only at the start, when the enabled sources
+//! change and when the window comes forward; every other event (a key that moves Shift is one) uses
+//! the number kept. A plain layout counts by itself. The input modes of an input method count by
+//! the method and the language they are for: two modes for different languages (the Japanese and
+//! the Chinese ones of one method, say) are two layouts, and the badge is shown, since the person
+//! types in two languages; two modes of the same language (Hiragana and Katakana of one method)
+//! are one, since they do not tell one keyboard from another. See [`layout_count`].
+//!
 //! The Text Input Sources calls are made on the main thread only (the system insists on it): the
 //! observers run there, and so does whoever calls [`current`]. Other systems have nothing to show:
 //! [`current`] is empty there and [`watch`] does nothing.
@@ -41,6 +49,36 @@ pub fn badge_from_languages<S: AsRef<str>>(languages: &[S]) -> Option<String> {
         .take(2)
         .collect();
     (letters.chars().count() == 2).then(|| letters.to_ascii_uppercase())
+}
+
+/// An enabled input source, as far as counting the layouts goes.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Debug, Clone)]
+pub struct InputSource {
+    /// The source's own id ("com.apple.keylayout.US").
+    pub id: String,
+    /// The bundle id of the input method, for an input mode (one of the modes of a method).
+    pub method: Option<String>,
+    /// The languages it lists, the first one being its primary language.
+    pub languages: Vec<String>,
+}
+
+/// How many keyboard layouts the person can tell apart: a plain layout counts by its id, an input
+/// mode by its input method and its primary language (the first it lists).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn layout_count(sources: &[InputSource]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for source in sources {
+        let key = match &source.method {
+            Some(method) => format!(
+                "mode:{method}:{}",
+                source.languages.first().map_or("", String::as_str)
+            ),
+            None => format!("layout:{}", source.id),
+        };
+        seen.insert(key);
+    }
+    seen.len()
 }
 
 /// The badge to show: the layout's two letters, but only when more than one layout is enabled.
@@ -151,6 +189,7 @@ pub fn post_for_test(_what: Posted, _names: Names) {}
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::cell::Cell;
     use std::ptr::{self, NonNull};
     use std::rc::Rc;
 
@@ -164,7 +203,7 @@ mod mac {
         NSString,
     };
 
-    use super::{Keyboard, Names, badge_to_show, read_now};
+    use super::{InputSource, Keyboard, Names, badge_to_show, layout_count, read_now};
 
     type Callback = Rc<dyn Fn(Keyboard)>;
 
@@ -187,12 +226,37 @@ mod mac {
         static kTISPropertyInputSourceCategory: &'static CFString;
         static kTISCategoryKeyboardInputSource: &'static CFString;
         static kTISPropertyInputSourceIsSelectCapable: &'static CFString;
+        static kTISPropertyInputSourceID: &'static CFString;
+        static kTISPropertyInputSourceType: &'static CFString;
+        static kTISPropertyBundleID: &'static CFString;
+        static kTISTypeKeyboardInputMode: &'static CFString;
+    }
+
+    thread_local! {
+        /// How many layouts are enabled, as last asked of the system (main thread only, as every
+        /// call here is); `None` until asked, and after the enabled sources changed.
+        static ENABLED: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// The number kept, or the system's answer if there is none yet.
+    fn enabled_layouts_kept() -> Option<usize> {
+        if let Some(count) = ENABLED.with(Cell::get) {
+            return Some(count);
+        }
+        let count = enabled_layouts()?;
+        ENABLED.with(|kept| kept.set(Some(count)));
+        Some(count)
+    }
+
+    /// The enabled sources changed, or the window came forward: ask the system again next time.
+    fn forget_enabled_layouts() {
+        ENABLED.with(|kept| kept.set(None));
     }
 
     /// The state now: the layout, how many layouts are enabled, and Caps Lock (the keyboard's own
     /// flags are read when no event says). Main thread only.
     pub(super) fn read(caps_lock: Option<bool>) -> Keyboard {
-        let badge = match (current_languages(), enabled_layouts()) {
+        let badge = match (current_languages(), enabled_layouts_kept()) {
             (Some(languages), Some(count)) => badge_to_show(&languages, count),
             _ => String::new(),
         };
@@ -211,7 +275,12 @@ mod mac {
         // SAFETY: the pointer is NULL or a CF object that this call owns, released when `source`
         // is dropped.
         let source = unsafe { CFRetained::from_raw(NonNull::new(source.cast_mut())?) };
-        let languages = property(&source, unsafe { kTISPropertyInputSourceLanguages })?;
+        languages_of(&source)
+    }
+
+    /// The languages of an input source, as the system lists them.
+    fn languages_of(source: &CFType) -> Option<Vec<String>> {
+        let languages = property(source, unsafe { kTISPropertyInputSourceLanguages })?;
         let languages = languages.downcast_ref::<CFArray>()?;
         // SAFETY: the languages of an input source are an array of strings.
         let languages = unsafe { languages.cast_unchecked::<CFString>() };
@@ -223,7 +292,7 @@ mod mac {
         )
     }
 
-    /// How many keyboard layouts (and input modes) are enabled and can be chosen.
+    /// How many keyboard layouts are enabled and can be chosen (see [`layout_count`]).
     fn enabled_layouts() -> Option<usize> {
         // SAFETY: NULL for no filter, and false for the enabled sources only; a call from the main
         // thread.
@@ -233,7 +302,7 @@ mod mac {
         let list = unsafe { CFRetained::from_raw(NonNull::new(list.cast_mut())?) };
         // SAFETY: the list holds input sources, which are CF objects.
         let sources = unsafe { list.cast_unchecked::<CFType>() };
-        let keyboards = (0..sources.len())
+        let keyboards: Vec<InputSource> = (0..sources.len())
             .filter_map(|i| sources.get(i))
             .filter(|source| {
                 // SAFETY: the keys are the system's constants.
@@ -250,8 +319,31 @@ mod mac {
                         .and_then(|s| s.downcast_ref::<CFBoolean>())
                         .is_some_and(CFBoolean::value)
             })
-            .count();
-        Some(keyboards)
+            .filter_map(|source| {
+                // SAFETY: the keys are the system's constants.
+                let (id, kind, bundle) = unsafe {
+                    (
+                        property(&source, kTISPropertyInputSourceID),
+                        property(&source, kTISPropertyInputSourceType),
+                        property(&source, kTISPropertyBundleID),
+                    )
+                };
+                let text = |value: Option<&CFType>| {
+                    value
+                        .and_then(|v| v.downcast_ref::<CFString>())
+                        .map(|s| s.to_string())
+                };
+                let is_mode = text(kind)
+                    .is_some_and(|k| k == unsafe { kTISTypeKeyboardInputMode }.to_string());
+                // A mode is told by its input method's bundle; without one, it is a plain source.
+                Some(InputSource {
+                    id: text(id)?,
+                    method: if is_mode { text(bundle) } else { None },
+                    languages: languages_of(&source).unwrap_or_default(),
+                })
+            })
+            .collect();
+        Some(layout_count(&keyboards))
     }
 
     /// A property of an input source, if it has it.
@@ -262,9 +354,13 @@ mod mac {
     }
 
     pub(super) fn watch(names: Names, on_change: Callback) {
-        // Every event reads the whole state again (a key that only moves Shift costs a read, which
-        // is cheap): what is told is never older than the event.
-        let tell = move |caps_lock: Option<bool>| {
+        // Every event reads the state again, but the number of enabled layouts only where it can
+        // have changed (a key that only moves Shift costs no call to the system for it).
+        // `forget`: the number of enabled layouts is asked of the system again.
+        let tell = move |caps_lock: Option<bool>, forget: bool| {
+            if forget {
+                forget_enabled_layouts();
+            }
             // Nothing may unwind into the system's code.
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 on_change(read_now(caps_lock));
@@ -274,9 +370,14 @@ mod mac {
 
         // The layout in use, and the layouts there are: the distributed centre, on the main queue.
         let distributed = NSDistributedNotificationCenter::defaultCenter();
-        for name in [names.selected_changed, names.enabled_changed] {
+        for (name, forget) in [
+            (names.selected_changed, false),
+            (names.enabled_changed, true),
+        ] {
             let tell = tell.clone();
-            observe(&distributed, &NSString::from_str(name), move || tell(None));
+            observe(&distributed, &NSString::from_str(name), move || {
+                tell(None, forget);
+            });
         }
 
         // The window came forward: everything may have changed while it was behind.
@@ -285,7 +386,7 @@ mod mac {
         let active = unsafe { NSApplicationDidBecomeActiveNotification };
         {
             let tell = tell.clone();
-            observe(&center, active, move || tell(None));
+            observe(&center, active, move || tell(None, true));
         }
 
         // Caps Lock, while the window is the active one.
@@ -294,7 +395,7 @@ mod mac {
             move |event: NonNull<NSEvent>| -> *mut NSEvent {
                 // SAFETY: the event is alive while the handler runs.
                 let flags = unsafe { event.as_ref() }.modifierFlags();
-                tell(Some(flags.contains(NSEventModifierFlags::CapsLock)));
+                tell(Some(flags.contains(NSEventModifierFlags::CapsLock)), false);
                 event.as_ptr()
             }
         });
@@ -386,6 +487,57 @@ mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn source(id: &str, method: Option<&str>, languages: &[&str]) -> InputSource {
+        InputSource {
+            id: id.into(),
+            method: method.map(Into::into),
+            languages: languages.iter().map(|l| (*l).into()).collect(),
+        }
+    }
+
+    #[test]
+    fn plain_layouts_count_by_id_and_modes_by_method_and_primary_language() {
+        // Two plain layouts: two.
+        let plain = [
+            source("com.apple.keylayout.US", None, &["en"]),
+            source("com.apple.keylayout.Russian", None, &["ru"]),
+        ];
+        assert_eq!(layout_count(&plain), 2);
+        // The same layout twice (as the system may list it) is one.
+        assert_eq!(layout_count(&[plain[0].clone(), plain[0].clone()]), 1);
+        // Two modes of one method for the same language (Hiragana and Katakana): one.
+        let same = [
+            source("im.Kana", Some("im"), &["ja"]),
+            source("im.Katakana", Some("im"), &["ja"]),
+        ];
+        assert_eq!(layout_count(&same), 1);
+        // Two modes of one method for two languages: two.
+        let two = [
+            source("im.Pinyin", Some("im"), &["zh-Hans"]),
+            source("im.Kana", Some("im"), &["ja"]),
+        ];
+        assert_eq!(layout_count(&two), 2);
+        // The same language from two methods: two.
+        let methods = [
+            source("a.Pinyin", Some("a"), &["zh-Hans"]),
+            source("b.Pinyin", Some("b"), &["zh-Hans"]),
+        ];
+        assert_eq!(layout_count(&methods), 2);
+        // A mode and a plain layout of the same language: two (the person switches between them).
+        assert_eq!(
+            layout_count(&[plain[0].clone(), source("im.En", Some("im"), &["en"])]),
+            2
+        );
+        // The first language is the primary one; a mode without languages still counts once.
+        let many = [
+            source("im.A", Some("im"), &["ja", "en"]),
+            source("im.B", Some("im"), &["ja"]),
+            source("im.C", Some("im"), &[]),
+        ];
+        assert_eq!(layout_count(&many), 2);
+        assert_eq!(layout_count(&[]), 0);
+    }
 
     #[test]
     fn the_badge_is_the_first_two_letters_of_the_first_language_in_capitals() {

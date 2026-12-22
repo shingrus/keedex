@@ -97,8 +97,20 @@ impl App {
     /// The person did something in the window (a key, the mouse). Called for every mouse move, so
     /// it does as little as it can, and does nothing if the clock is in use at this very moment.
     pub fn activity(&self) {
+        self.person_back.set(true);
         if let Ok(mut auto) = self.auto.try_borrow_mut() {
             auto.activity(clock());
+        }
+    }
+
+    /// The person leaves (the application stops being the active one, the window is hidden, the
+    /// screen is locked, the computer sleeps): a master password that is shown on the unlock
+    /// screen is hidden again. The text stays in the field.
+    pub fn hide_unlock_reveal(&self) {
+        if let Some(ui) = self.ui.upgrade()
+            && ui.get_unlock_revealed()
+        {
+            ui.set_hide_reveal_ticket(ui.get_hide_reveal_ticket().wrapping_add(1));
         }
     }
 
@@ -495,6 +507,8 @@ impl App {
         self.worker.send(Command::ClearClipboard);
         // The next lock (the retry) takes the secrets off the screen again, whatever is there.
         self.auto_masked.set(false);
+        // The form's code (if one was held back) waits for the person to do something now.
+        self.person_back.set(false);
         self.auto.borrow_mut().blocked(clock(), reason);
         self.observe(Observed::AutoLockBlocked);
     }
@@ -504,6 +518,7 @@ impl App {
     /// The idle clock starts, with a tick that suits the idle time.
     pub(super) fn auto_opened(&self) {
         self.auto_masked.set(false);
+        self.form_code_held.set(false);
         system_events::begin_open_activity();
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
@@ -514,6 +529,7 @@ impl App {
         self.auto.borrow_mut().closed();
         system_events::end_open_activity();
         self.auto_masked.set(false);
+        self.form_code_held.set(false);
         self.closes.borrow_mut().end_session();
         self.auto_timer.stop();
     }

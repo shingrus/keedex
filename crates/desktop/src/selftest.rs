@@ -10,6 +10,8 @@
 //!   the checks may rely on its contents (otherwise they adapt to whatever the file holds).
 //! * `KEEDEX_DESKTOP_SNAPSHOTS=<dir>` writes what the window shows, in the light and in the dark
 //!   look, to `<dir>/<name>-light.bmp` and `-dark.bmp`, at every state.
+//! * `SLINT_SCALE_FACTOR=1` (Slint's own variable) runs the window at one pixel to the point, for the
+//!   snapshots at that scale; the checks do not depend on the scale (the default is the screen's).
 //! * `KEEDEX_DESKTOP_KEY_FILE=<file>` unlocks with that key file as well.
 //! * `KEEDEX_DESKTOP_SELFTEST=hold` stops at the end with the vault open (to look at, to measure).
 //! * `KEEDEX_DESKTOP_TIMINGS=1` adds frame and memory numbers.
@@ -35,10 +37,12 @@ mod edit;
 mod formview;
 mod mainview;
 mod minsize;
+mod overlayview;
 mod passwordview;
 mod settings;
 
 use crate::app::{App, Observed};
+use crate::system_events;
 use crate::window_mode;
 use crate::{MainWindow, Screen, SelectProbe};
 
@@ -82,6 +86,7 @@ impl Plan {
                     | "mainview"
                     | "formview"
                     | "passwordview"
+                    | "overlayview"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -546,6 +551,10 @@ impl Runner {
         }
         if scenario == "minsize" {
             self.minsize_scenario().await;
+            return;
+        }
+        if scenario == "overlayview" {
+            self.overlayview_scenario().await;
             return;
         }
         if scenario == "passwordview" {
@@ -1276,6 +1285,19 @@ impl Runner {
             self.app.rows().len() == 3,
         );
         self.snap("10-main-search-widened").await;
+        // The control for the copy checks of the master password field (see `unlock_scenario`): in
+        // an ordinary field Cmd+A, Cmd+C do put the text on the clipboard.
+        if let Ok(mut board) = arboard::Clipboard::new() {
+            let _ = board.set_text("before the copy");
+        }
+        self.chord("f");
+        self.chord("a");
+        self.chord("c");
+        self.settle().await;
+        self.check(
+            "Select All and Copy in the search box copy its text (so that the same keys in the master password field mean something)",
+            clipboard_text().as_deref() == Some("billing"),
+        );
         self.press(Key::Escape);
         self.lists().await;
 
@@ -1878,10 +1900,12 @@ impl Runner {
         .is_some()
     }
 
-    /// Tab from the password field to "Open another database" (the field, the Unlock button, the
-    /// key file link, then this one) and open its menu with Space. Whether the menu is open.
+    /// Tab four times from the password field to "Open another database" (the eye, the Unlock
+    /// button, "Add key file", then the link) and open its menu with Space. Whether the menu is
+    /// open.
     async fn open_databases_menu(&self) -> bool {
-        for _ in 0..3 {
+        // From the password field: the eye, Unlock, "Add key file", then the link.
+        for _ in 0..4 {
             self.press(Key::Tab);
         }
         self.type_text(" ");
@@ -2057,7 +2081,108 @@ impl Runner {
         self.settle().await;
         self.check(
             "text is typed in the password field",
-            ui.get_unlock_typed() == 19,
+            ui.get_unlock_typed() == 19 && !ui.get_unlock_revealed(),
+        );
+        // The eye in the field is the next stop after the field.
+        self.press(Key::Tab);
+        key(ui.window(), " ");
+        self.settle().await;
+        self.check(
+            "the eye is reached with Tab and pressed with Space",
+            ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
+        );
+        self.snap("24-unlock-revealed").await;
+        key(ui.window(), " ");
+        self.settle().await;
+        self.check(
+            "pressed again, the eye hides the password again",
+            !ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
+        );
+        key(ui.window(), " ");
+        self.settle().await;
+        self.check(
+            "and shows it once more (the text is still there)",
+            ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
+        );
+        // The shown password cannot be copied or cut (it is plain text then, and the clipboard
+        // is not cleared by anything): Select All works, Copy and Cut do nothing, shown or not.
+        if let Ok(mut board) = arboard::Clipboard::new() {
+            let _ = board.set_text("before the copy");
+        }
+        self.focus_password().await;
+        self.chord("a");
+        self.chord("c");
+        self.chord("x");
+        self.settle().await;
+        self.check(
+            "shown, the master password is not copied or cut with the keys: the clipboard is as it was, the text is still all there",
+            clipboard_text().as_deref() == Some("before the copy")
+                && ui.get_unlock_typed() == 19
+                && ui.get_unlock_revealed(),
+        );
+        // Hidden: the same (the input refuses itself).
+        self.press(Key::Tab);
+        key(ui.window(), " ");
+        self.settle().await;
+        self.focus_password().await;
+        self.chord("a");
+        self.chord("c");
+        self.chord("x");
+        self.settle().await;
+        self.check(
+            "hidden, the master password is not copied or cut either",
+            clipboard_text().as_deref() == Some("before the copy")
+                && ui.get_unlock_typed() == 19
+                && !ui.get_unlock_revealed(),
+        );
+        // The person leaves while it is shown: the application stops being the active one, the
+        // display sleeps, the user is switched, the screen is locked; each takes it off the screen.
+        // (The system's own notices are posted, to this process only, on names of the self-test's
+        // own where they are distributed ones; the text stays in the field.)
+        system_events::watch_with(UNLOCK_NAMES, crate::app::system_notice);
+        system_events::watch_resign(crate::app::resigned_active);
+        for what in [
+            "the application stops being the active one",
+            "the display sleeps",
+            "the user is switched",
+            "the screen is locked",
+        ] {
+            self.press(Key::Tab);
+            key(ui.window(), " ");
+            self.settle().await;
+            let shown = ui.get_unlock_revealed();
+            match what {
+                "the application stops being the active one" => {
+                    system_events::post_for_test(system_events::Posted::AppResigned, UNLOCK_NAMES);
+                }
+                "the display sleeps" => {
+                    system_events::post_for_test(system_events::Posted::ScreensSlept, UNLOCK_NAMES);
+                }
+                "the user is switched" => {
+                    system_events::post_for_test(
+                        system_events::Posted::SessionResigned,
+                        UNLOCK_NAMES,
+                    );
+                }
+                _ => {
+                    system_events::post_for_test(system_events::Posted::ScreenLocked, UNLOCK_NAMES)
+                }
+            }
+            let hidden = self
+                .until(Duration::from_secs(5), || !ui.get_unlock_revealed())
+                .await;
+            self.check(
+                &format!("shown, and then {what}: hidden again, the text is still there"),
+                shown && hidden && ui.get_unlock_typed() == 19,
+            );
+            self.focus_password().await;
+        }
+        self.press(Key::Tab);
+        key(ui.window(), " ");
+        self.settle().await;
+        self.check(
+            "shown once more for the switch of database below",
+            ui.get_unlock_revealed() && ui.get_unlock_typed() == 19,
         );
         let name = ui.get_file_name();
         let other = ui
@@ -2065,6 +2190,8 @@ impl Runner {
             .iter()
             .position(|r| !r.current)
             .map_or(0, |i| i as i32);
+        // The keys are on the eye now: back to the field, then the way to the link.
+        self.focus_password().await;
         let opened = self.open_databases_menu().await;
         self.check("the menu opens for choosing a database", opened);
         self.press(Key::Home);
@@ -2074,13 +2201,23 @@ impl Runner {
         self.press(Key::Return);
         self.settle().await;
         self.check(
-            "choosing another database in the menu switches to it and empties the field",
-            ui.get_file_name() != name && ui.get_unlock_typed() == 0 && !probe.get_open(),
+            "choosing another database in the menu switches to it, empties the field and hides it again",
+            ui.get_file_name() != name
+                && ui.get_unlock_typed() == 0
+                && !ui.get_unlock_revealed()
+                && !probe.get_open(),
         );
         self.app.reopen_command_line();
         self.settle().await;
     }
 }
+
+/// The names the unlock part of the self-test posts the distributed notices on (not the system's:
+/// posting those would tell every other program that the screen was locked).
+const UNLOCK_NAMES: system_events::Names = system_events::Names {
+    screen_locked: "keedex.selftest.unlock.screenIsLocked",
+    screensaver_started: "keedex.selftest.unlock.screensaver.didstart",
+};
 
 /// More time to wait for something that must happen, when the machine is busy (see [`crowd`]).
 /// The waits for an event are upper bounds that end when it comes, so this slows nothing down on a

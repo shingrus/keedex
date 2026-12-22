@@ -12,7 +12,10 @@
 #   1. cargo build --profile dist -p keedex-desktop (default features: no `selftest` hooks).
 #      Host architecture only, unless rustup has BOTH aarch64-apple-darwin and x86_64-apple-darwin
 #      installed: then both are built and joined with lipo into a universal binary. It never
-#      installs a target.
+#      installs a target. The prebuilt Skia archive each build links is first checked against a
+#      pinned SHA-256 by scripts/verify-skia.sh, and the build uses that verified file. The
+#      build then stops if Skia would be built from source (`--features pinned-skia`), and the
+#      script fails if the build script's own output does not say that it took the verified file.
 #   2. Assembles dist/Keedex.app: the binary, Info.plist (the version comes from the crate, the
 #      minimum macOS version from the built binary), Keedex.icns (committed, see
 #      crates/desktop/packaging/macos/make-icon.sh) and the LICENSE.
@@ -21,7 +24,8 @@
 #   4. Builds the dmg with hdiutil and prints its path, size and SHA-256.
 #
 # Needs only cargo (rustup's, for the target check) and what macOS ships: lipo, vtool, plutil,
-# codesign, spctl, hdiutil, shasum. Works offline when cargo's cache has the dependencies.
+# codesign, spctl, hdiutil, shasum, curl. Works offline when cargo's cache has the dependencies and
+# dist/skia-binaries/ already holds the verified Skia archive.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -72,8 +76,14 @@ echo "==> Keedex $version, architecture: $arch_label (${targets[*]})"
 # `dist` is the release profile with thin LTO, one codegen unit and stripped symbols (Cargo.toml).
 binaries=()
 for target in "${targets[@]}"; do
-    echo "==> cargo build --profile dist --target $target"
-    cargo build --profile dist --locked -p keedex-desktop --target "$target"
+    echo "==> cargo build --profile dist --target $target (Skia archive verified first)"
+    # `pinned-skia`: the Skia crate stops the build, instead of building Skia from source, when
+    # the verified archive cannot be used. The check after the build reads what its build script
+    # said (the archive it took, and that it did not fall back), as a second lock on the same door.
+    "$root/scripts/verify-skia.sh" --target "$target" -- \
+        cargo build --profile dist --locked -p keedex-desktop --features pinned-skia --target "$target"
+    "$root/scripts/verify-skia.sh" --target "$target" --check-build --profile dist --target-dir "$root/target" \
+        || die "the $target build did not use the verified Skia archive"
     binaries+=("$root/target/$target/dist/keedex-desktop")
 done
 

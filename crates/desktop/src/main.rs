@@ -131,6 +131,8 @@ fn watch_system() {
     // The notices come on the main thread, where the app is used: a sleep is answered once the
     // vault is gone (see `App::system_notice`).
     system_events::watch(app::system_notice);
+    // Another program coming forward takes a shown master password off the screen.
+    system_events::watch_resign(app::resigned_active);
     // The keyboard layout and Caps Lock, for the master password fields (see `keyboard`).
     keyboard::watch(app::keyboard_notice);
 }
@@ -192,6 +194,9 @@ mod window_events {
                 }
                 match event {
                     WindowEvent::Focused(focused) => FOCUSED.store(*focused, Ordering::Relaxed),
+                    // The window is hidden (minimised, or covered by the system): what is shown
+                    // of the master password goes.
+                    WindowEvent::Occluded(true) => app.hide_unlock_reveal(),
                     WindowEvent::HoveredFile(_) => app.set_drag_over(true),
                     WindowEvent::HoveredFileCancelled => app.set_drag_over(false),
                     WindowEvent::DroppedFile(path) => {

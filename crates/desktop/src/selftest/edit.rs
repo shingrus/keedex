@@ -749,8 +749,17 @@ impl Runner {
     /// Press Tab, like a person, until what is typed next lands in the field that `lands` looks
     /// at; the probe is taken out again. Returns how many presses it took (None if never).
     fn tab_until(&self, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
+        self.keys_until(Key::Tab, lands)
+    }
+
+    /// The same, going backwards (Shift+Tab).
+    fn back_tab_until(&self, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
+        self.keys_until(Key::Backtab, lands)
+    }
+
+    fn keys_until(&self, key: Key, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
         for n in 1..=60 {
-            self.press(Key::Tab);
+            self.press(key);
             self.type_text(&Self::PROBE.to_string());
             let found = lands(&self.form());
             self.press(Key::Backspace);
@@ -837,6 +846,19 @@ impl Runner {
                         == ["typed-tag"]
                     && self.form().tag_draft == "unconfirmed"
             },
+        );
+        // The code's field is reached with the keys as well: Shift+Tab back from the tag box
+        // passes the notes and comes to it, and what is typed lands in it.
+        self.check(
+            "Shift+Tab from the tag box reaches the one-time code's field, and typing goes into it",
+            self.back_tab_until(|d| d.otp_text.contains(Self::PROBE))
+                .is_some(),
+        );
+        // Forward again: Tab from the code's field reaches the notes and then the tag box.
+        self.check(
+            "Tab from the one-time code's field goes on to the tag box",
+            self.tab_until(|d| d.tag_draft.contains(Self::PROBE))
+                .is_some(),
         );
         ui.invoke_form_add_field();
         ui.invoke_form_add_field();

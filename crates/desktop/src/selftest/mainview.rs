@@ -61,6 +61,31 @@ impl Runner {
         );
     }
 
+    /// A click in the right 14 points of the list (where the scroll bar's hit area used to lie,
+    /// all along the list) reaches the row under it: two clicks at different heights select two
+    /// different rows.
+    async fn click_the_row_at_the_edge(&self) {
+        let ui = self.ui();
+        let window = ui.window();
+        let button = slint::platform::PointerEventButton::Left;
+        let x = 224.0 + 309.0 - 12.0;
+        let mut chosen = Vec::new();
+        for y in [110.0f32, 300.0] {
+            let position = slint::LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerMoved { position });
+            window.dispatch_event(WindowEvent::PointerPressed { position, button });
+            window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            self.settle().await;
+            sleep(Duration::from_millis(300)).await;
+            chosen.push(ui.get_current_row());
+        }
+        eprintln!("selftest: clicks at the list's right edge chose rows {chosen:?}");
+        self.check(
+            "a click at the right edge of a row (list longer than the window) selects that row",
+            chosen[0] >= 0 && chosen[1] >= 0 && chosen[0] != chosen[1],
+        );
+    }
+
     pub(super) async fn mainview_scenario(self: &Rc<Self>) {
         let ui = self.ui();
         let opened = self.unlock_now().await;
@@ -98,6 +123,7 @@ impl Runner {
             sleep(Duration::from_millis(300)).await;
             self.snap("31-main-min-list-scrolled").await;
             self.drag_the_list_bar().await;
+            self.click_the_row_at_the_edge().await;
         }
 
         // The Recycle Bin's entry (it has no user name), selected.

@@ -2837,6 +2837,7 @@ dependencies = [
  "rfd",
  "sha2",
  "signal-hook",
+ "skia-bindings",
  "slint",
  "slint-build",
  "uuid",

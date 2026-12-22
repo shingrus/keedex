@@ -2069,6 +2069,84 @@ impl Runner {
             "the form is given up",
             !ui.get_editing() && !ui.get_has_confirm(),
         );
+
+        // The form of an entry with a one-time code, and a lock that ends blocked (nothing can be
+        // kept): the code goes off the screen with the other secrets, stays off while no one is
+        // there, and is there again when the person is.
+        let opened = self.select_title("Mailbox with a code").await && {
+            self.forget_seen();
+            self.open_edit().await
+        };
+        let shown = self
+            .until(Duration::from_secs(5), || {
+                ui.get_form_code_text()
+                    .chars()
+                    .filter(|c| c.is_ascii_digit())
+                    .count()
+                    == 6
+            })
+            .await;
+        self.check(
+            "the form of an entry with a code shows the code",
+            opened && shown,
+        );
+        self.set_form(|d| d.username = "bad\u{1}name".into());
+        ui.invoke_form_typed(2);
+        self.forget_seen();
+        crate::worker::refuse_next_drafts_for_selftest(2);
+        self.app.system_event(Reason::Sleep);
+        let at_once = ui.get_form_code_text().is_empty();
+        let lost = self
+            .saw(Duration::from_secs(25), |o| {
+                matches!(o, Observed::AutoLockFormLost)
+            })
+            .await;
+        let blocked = self
+            .saw(Duration::from_secs(25), |o| {
+                matches!(o, Observed::AutoLockBlocked)
+            })
+            .await;
+        self.settle().await;
+        // Two ticks of the form's timer, with the lock given up and no one there.
+        self.forget_seen();
+        sleep(Duration::from_millis(2500)).await;
+        let no_code_back = !self
+            .saw(Duration::from_millis(1), |o| {
+                matches!(o, Observed::FormCode)
+            })
+            .await;
+        self.check(
+            "the lock ended blocked with the form of an entry with a code open: the form is still there, and no code is on view, at once and 2.5 s later, with no one there",
+            lost && blocked
+                && ui.get_editing()
+                && at_once
+                && no_code_back
+                && ui.get_form_code_text().is_empty(),
+        );
+        self.forget_seen();
+        self.press(Key::Shift);
+        let back = self
+            .saw(Duration::from_secs(5), |o| matches!(o, Observed::FormCode))
+            .await;
+        self.check(
+            "the person is back: the form shows a code again",
+            back && ui
+                .get_form_code_text()
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .count()
+                == 6,
+        );
+        ui.invoke_form_cancel();
+        self.settle().await;
+        if ui.get_has_confirm() {
+            ui.invoke_confirm_answer(1);
+            self.settle().await;
+        }
+        self.check(
+            "the form with a code is given up",
+            !ui.get_editing() && !ui.get_has_confirm(),
+        );
         // The folder can be written again and the other program puts the key back: Try again saves,
         // and the next idle lock is a plain one.
         set_writable(&folder, true);
