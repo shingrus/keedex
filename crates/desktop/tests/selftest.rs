@@ -269,6 +269,7 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     assert!(has("Mailbox 5 (theirs)") && !has("Mailbox 5 (mine)"));
     assert!(has("Mailbox 6 (theirs)") && !has("Mailbox 7"));
     assert!(has("Applied by the lock") && has("Idle with a form"));
+    assert!(has("Saved by its own Save") && !has("Lost while blocked"));
     assert!(!has("Mailbox 6 (typed)") && !has("Mailbox 7 (typed)"));
     assert!(!all.iter().any(|e| e.title.contains("(kept)")));
     assert!(!has("Refused one") && !has("Refused twice") && !has("Half typed"));
@@ -278,6 +279,7 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
         "Mailbox 6 (typed) (unsaved draft)",
         "Mailbox 7 (typed) (unsaved draft)",
         "Draft while blocked (unsaved draft)",
+        "Refused by its own Save (unsaved draft)",
     ] {
         assert!(has(draft), "{draft}");
     }
@@ -298,8 +300,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
         "not a valid code!!"
     );
     // 12 and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
-    // that a blocked lock made is saved by the "Try again" at the end), less "Mailbox 7".
-    assert_eq!(all.len(), 12 + 3 + 5 - 1);
+    // that a blocked lock made is saved by the "Try again" at the end), "Saved by its own Save"
+    // and the draft of "Refused by its own Save", less "Mailbox 7".
+    assert_eq!(all.len(), 12 + 3 + 5 + 2 - 1);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()

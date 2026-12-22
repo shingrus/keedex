@@ -116,6 +116,39 @@ impl Vault {
             .map(|config| config.code_at(unix_seconds)))
     }
 
+    /// The one-time password setting of an entry, in a form that [`crate::NewEntry::with_totp`]
+    /// (and [`crate::TotpChange::Set`]) takes, so that a copy of the entry has the same codes.
+    /// `Ok(None)` when the entry has none; an error when it has one that cannot be used, exactly
+    /// as for [`Vault::totp`].
+    ///
+    /// A setting kept in the `otp` field is returned as it is stored. One kept the other ways
+    /// (KeePass 2's `TimeOtp-*` fields, the legacy `TOTP Seed` and `TOTP Settings`) is returned as
+    /// an `otpauth://` URI with the same key, hash, digits and period (and the Steam encoding),
+    /// which gives the same codes. This is the one place where the key leaves the vault other
+    /// than as a code: the value is a [`Secret`], wiped when dropped.
+    pub fn totp_setting(&self, entry: EntryId) -> Result<Option<Secret>> {
+        let found = self
+            .db()
+            .entry(entry.to_kdbx())
+            .ok_or(Error::EntryNotFound(entry))?;
+        let Some(config) = totp_config_of(&found)? else {
+            return Ok(None);
+        };
+        // The `otp` field decides when no legacy settings field overrules it (the reader's own
+        // order, see `TotpConfig::from_fields`).
+        let otp = found
+            .fields
+            .get(fields::OTP)
+            .map(|value| value.get().as_str().trim())
+            .filter(|value| !value.is_empty());
+        if found.fields.get("TOTP Settings").is_none()
+            && let Some(otp) = otp
+        {
+            return Ok(Some(Secret::new(otp.to_owned())));
+        }
+        Ok(Some(Secret::new(config.to_otp_value().to_string())))
+    }
+
     fn totp_config(&self, entry: EntryId) -> Result<Option<TotpConfig>> {
         let found = self
             .db()

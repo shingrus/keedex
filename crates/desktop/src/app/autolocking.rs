@@ -14,9 +14,10 @@
 //!   binned or deleted the entry; a text the vault refuses; a bad code, group or field name; a
 //!   file that cannot be read), what was typed is saved as a new entry, a draft, with the lock
 //!   (see `worker::draft`); the entry itself is not touched. A form that is still asking about an
-//!   entry that another program changed is never applied over it. A form that is not even
-//!   a draft (nothing could be stored) keeps the lock from happening: the copy of the file that
-//!   a failed save makes is then the way, or the vault stays open with its banner.
+//!   entry that another program changed is never applied over it. A form is never the reason
+//!   for the lock not to happen: if not even the last draft is taken, the lock goes on, the form
+//!   stays in the window until the lock is done, and the unlock screen says in one fixed line
+//!   that what was typed could not be kept.
 //! - A form whose save is already on its way is waited for; its secrets are masked and our text
 //!   taken off the clipboard meanwhile (once).
 //! - The draft is told twice, and nothing of the entry is on the unlock screen: one line there
@@ -40,7 +41,9 @@
 //!   (locked: the window closes; blocked: the usual way out, which asks). The entry view, the
 //!   selection and the reveals are emptied the moment the lock is sent.
 //! - A sleep or a screen lock that comes while an unlock is running is remembered and applied as
-//!   soon as the database is open.
+//!   soon as the database is open. A sleep does not wait for that: the lock is sent to the worker
+//!   at once and runs right after the unlock (see `system_notice`); so it does for a form's Save
+//!   and for a lock or quit by hand that are on their way (`autolock::plan_for_sleep`).
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
 
 use super::*;
@@ -94,27 +97,58 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         match *self.phase.borrow() {
             Phase::Open => {}
-            // An unlock is running: the database is locked as soon as it is open.
+            // An unlock is running: the database is locked as soon as it is open. For a sleep
+            // the worker is asked at once: its lock runs right after the unlock, and the notice
+            // can be answered when the vault is gone (the worker has the vault open meanwhile,
+            // whatever the window shows).
             Phase::Opening { .. } => {
-                if self.opening_system.get().is_none() {
+                if reason == Reason::Sleep {
+                    self.opening_system.set(Some(reason));
+                    if !self.opening_lock_sent.replace(true) {
+                        self.worker.send(Command::AutoLock { form: None });
+                        self.observe(Observed::LockQueued {
+                            why: QueuedWhy::Opening,
+                        });
+                    }
+                } else if self.opening_system.get().is_none() {
                     self.opening_system.set(Some(reason));
                 }
                 return;
             }
-            Phase::Closed => return,
+            // Nothing is open in the window; but an unlock that was given up may have finished
+            // in the worker all the same.
+            Phase::Closed => {
+                if reason == Reason::Sleep {
+                    self.worker.send(Command::AutoLock { form: None });
+                    self.observe(Observed::LockQueued {
+                        why: QueuedWhy::NothingOpen,
+                    });
+                }
+                return;
+            }
         }
         let decision = self.auto.borrow_mut().system_event(clock(), reason);
         self.act_on(&ui, decision);
     }
 
+    /// The worker was asked to lock while the database was being unlocked, and the unlock is
+    /// over: the window waits for the lock as for any other.
+    pub(super) fn auto_lock_sent_already(&self, ui: &MainWindow, reason: Reason) {
+        let _ = self.auto.borrow_mut().system_event(clock(), reason);
+        self.auto_closing.set(Some(reason));
+        self.auto_empty_entry_view(ui);
+        self.mark_auto_closing();
+    }
+
     /// The system's notice that the computer is going to sleep or the screen was locked, on the
     /// main thread (see `system_events`). A sleep is not answered before the vault is gone: the
     /// computer sleeps when the notice is answered, and a vault that was still open then would
-    /// be decrypted in memory all the time it sleeps. The lock is carried out here, and this waits
-    /// for the worker to say that it has dropped the vault (or could not), at most
-    /// [`SLEEP_WAIT`]; the worker's events reach the window through the event loop, which does
-    /// not run meanwhile, so it says so through [`crate::worker::LockSignal`], and the window
-    /// catches up with the ordinary events afterwards. If the time is up, the notice is
+    /// be decrypted in memory all the time it sleeps. A lock is sent to the worker (behind
+    /// whatever is queued already: an unlock, the form's Save, a lock or quit by hand), and this
+    /// waits for the worker to say that it has finished (dropped the vault, or could not), at
+    /// most [`SLEEP_WAIT`] in all; the worker's events reach the window through the event loop,
+    /// which does not run meanwhile, so it says so through [`crate::worker::LockSignal`], and the
+    /// window catches up with the ordinary events afterwards. If the time is up, the notice is
     /// answered and the ordinary path finishes the lock. A screen lock, a sleeping display and a
     /// switch of user do not wait: they do not make the memory of the machine reachable.
     pub fn system_notice(&self, reason: Reason) {
@@ -123,11 +157,17 @@ impl App {
             return;
         }
         let signal = self.worker.lock_signal();
-        if signal.pending() {
+        let waited = signal.pending();
+        if waited {
             signal.wait_idle(SLEEP_WAIT);
         }
         self.observe(Observed::SleepNoticeAnswered {
-            vault_dropped: !signal.pending(),
+            waited,
+            outcome: if signal.pending() {
+                None
+            } else {
+                signal.last_outcome()
+            },
         });
     }
 
@@ -167,7 +207,11 @@ impl App {
             return;
         };
         let situation = self.auto_situation(ui);
-        let plan = autolock::plan(situation);
+        let plan = if reason == Reason::Sleep {
+            autolock::plan_for_sleep(situation, self.auto_closing.get().is_some())
+        } else {
+            autolock::plan(situation)
+        };
         if plan.hide_secrets && !self.auto_masked.get() {
             self.auto_masked.set(true);
             self.mask_form_secrets(ui);
@@ -188,8 +232,31 @@ impl App {
                 // The form goes along with the lock: the worker applies it or keeps it as a draft
                 // (see `worker::draft`). Nothing typed is lost, and the lock always happens.
                 let form = self.auto_form(ui);
+                if form.is_none() {
+                    // Nothing could be made of the form: it is not kept, and the lock goes on.
+                    self.auto_form_lost.set(true);
+                }
                 self.mask_form_secrets(ui);
                 self.auto_start_lock(ui, reason, form);
+            }
+            Step::LockAfterSave => {
+                self.clear_for_auto_lock(ui, &plan, false);
+                // The form's Save is queued before this lock. The form goes along, to be kept
+                // as a draft if that Save is refused; if it worked it is not applied again.
+                let form = self.auto_form(ui);
+                self.mask_form_secrets(ui);
+                self.observe(Observed::LockQueued {
+                    why: QueuedWhy::AfterSave,
+                });
+                self.auto_start_lock(ui, reason, form);
+            }
+            Step::LockBehind => {
+                if !self.sleep_lock_queued.replace(true) {
+                    self.worker.send(Command::AutoLock { form: None });
+                    self.observe(Observed::LockQueued {
+                        why: QueuedWhy::BehindClose,
+                    });
+                }
             }
         }
     }
@@ -230,6 +297,7 @@ impl App {
     /// The idle clock starts, with a tick that suits the idle time.
     pub(super) fn auto_opened(&self) {
         self.auto_masked.set(false);
+        self.sleep_lock_queued.set(false);
         system_events::begin_open_activity();
         self.auto.borrow_mut().opened(clock());
         self.start_auto_timer();
@@ -241,6 +309,7 @@ impl App {
         system_events::end_open_activity();
         self.auto_closing.set(None);
         self.auto_masked.set(false);
+        self.sleep_lock_queued.set(false);
         self.quit_after_auto.set(false);
         self.auto_draft.set(false);
         self.auto_form_lost.set(false);
@@ -317,10 +386,10 @@ impl App {
     }
 }
 
-/// The one line of the unlock screen about a draft: nothing of the entry in it.
 /// The longest a sleep notice waits for the lock.
 const SLEEP_WAIT: Duration = Duration::from_secs(20);
 
+/// The one line of the unlock screen about a draft: nothing of the entry in it.
 pub(super) const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. \
                                      What you typed was kept as a separate draft entry.";
 

@@ -34,6 +34,8 @@ mod draft;
 mod edit;
 mod merge;
 mod recovery;
+#[cfg(feature = "selftest")]
+pub use draft::refuse_next_drafts_for_selftest;
 pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
@@ -478,39 +480,86 @@ pub struct Session {
     recovery_folder: Option<PathBuf>,
     /// Told when an automatic lock is over (see [`LockSignal`]).
     lock_signal: Option<Arc<LockSignal>>,
+    /// The form's Save that was run last, and whether the vault took it: an automatic lock that
+    /// was sent after it knows whether the form it carries was saved already.
+    last_save: Option<(u64, bool)>,
 }
 
-/// How many automatic locks were asked of the worker and how many it has finished (locked, or
-/// blocked). The sleep notice is answered by the shell on the UI thread, which waits for this
-/// (bounded) so that the vault is gone before the computer sleeps: the worker's events reach the
-/// UI thread through its event loop, which does not run while it waits, so this is the way the
-/// worker tells it directly.
+/// How an automatic lock ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockOutcome {
+    /// The vault was dropped.
+    Dropped,
+    /// The vault is still open: the lock could not happen.
+    Blocked,
+    /// There was no vault to drop (an unlock that failed, a lock that came after another).
+    NoVault,
+}
+
+#[derive(Debug, Default)]
+struct LockState {
+    asked: u64,
+    finished: u64,
+    last: Option<LockOutcome>,
+    /// The worker thread has ended (it will answer nothing).
+    gone: bool,
+}
+
+/// How many locks were asked of the worker and how many it has finished (locked, or blocked). The
+/// sleep notice is answered by the shell on the UI thread, which waits for this (bounded) so that
+/// the vault is gone before the computer sleeps: the worker's events reach the UI thread through
+/// its event loop, which does not run while it waits, so this is the way the worker tells it
+/// directly. A lock is counted from the moment it is in the worker's queue, and ends when the
+/// worker has finished it or has ended itself: nobody waits for an answer that cannot come.
 #[derive(Debug, Default)]
 pub struct LockSignal {
-    state: std::sync::Mutex<(u64, u64)>,
+    state: std::sync::Mutex<LockState>,
     changed: std::sync::Condvar,
 }
 
 impl LockSignal {
-    fn state(&self) -> std::sync::MutexGuard<'_, (u64, u64)> {
+    fn state(&self) -> std::sync::MutexGuard<'_, LockState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A lock was sent to the worker.
+    /// A lock is about to be sent to the worker. [`Self::not_sent`] takes it back if the send
+    /// fails.
     pub fn asked(&self) {
-        self.state().0 += 1;
+        self.state().asked += 1;
     }
 
-    /// The worker has finished a lock, whatever its end.
-    pub fn finished(&self) {
-        self.state().1 += 1;
+    /// The lock that was counted by [`Self::asked`] could not be sent.
+    pub fn not_sent(&self) {
+        let mut state = self.state();
+        state.asked = state.asked.saturating_sub(1);
+        drop(state);
         self.changed.notify_all();
     }
 
-    /// A lock was asked for and is not finished.
+    /// The worker has finished a lock, whatever its end.
+    pub fn finished(&self, outcome: LockOutcome) {
+        let mut state = self.state();
+        state.finished += 1;
+        state.last = Some(outcome);
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// The worker thread ended: whatever was asked and not finished never will be.
+    pub fn worker_ended(&self) {
+        self.state().gone = true;
+        self.changed.notify_all();
+    }
+
+    /// A lock was asked for and will be answered, and is not yet.
     pub fn pending(&self) -> bool {
         let state = self.state();
-        state.0 > state.1
+        !state.gone && state.asked > state.finished
+    }
+
+    /// How the lock that finished last ended.
+    pub fn last_outcome(&self) -> Option<LockOutcome> {
+        self.state().last
     }
 
     /// Wait until no lock is pending, at most `limit`. Whether none is.
@@ -518,9 +567,45 @@ impl LockSignal {
         let guard = self.state();
         let (guard, _) = self
             .changed
-            .wait_timeout_while(guard, limit, |state| state.0 > state.1)
+            .wait_timeout_while(guard, limit, |state| {
+                !state.gone && state.asked > state.finished
+            })
             .unwrap_or_else(|e| e.into_inner());
-        guard.0 <= guard.1
+        guard.gone || guard.asked <= guard.finished
+    }
+}
+
+/// Tells [`LockSignal`] that a lock is finished, however the code that ran it ends (a panic
+/// included).
+pub(crate) struct LockFinish {
+    signal: Option<Arc<LockSignal>>,
+    pub(crate) outcome: LockOutcome,
+}
+
+impl LockFinish {
+    pub(crate) fn new(signal: Option<Arc<LockSignal>>) -> Self {
+        // Until the lock says otherwise, it did not drop the vault.
+        Self {
+            signal,
+            outcome: LockOutcome::Blocked,
+        }
+    }
+}
+
+impl Drop for LockFinish {
+    fn drop(&mut self) {
+        if let Some(signal) = &self.signal {
+            signal.finished(self.outcome);
+        }
+    }
+}
+
+/// Tells [`LockSignal`] that the worker thread is over, however it ends.
+struct WorkerEnd(Arc<LockSignal>);
+
+impl Drop for WorkerEnd {
+    fn drop(&mut self) {
+        self.0.worker_ended();
     }
 }
 
@@ -613,6 +698,7 @@ impl Session {
             clip: Clip::new(board),
             recovery_folder: folder,
             lock_signal: None,
+            last_save: None,
         }
     }
 
@@ -1181,7 +1267,8 @@ impl Worker {
     }
 
     pub fn send(&self, command: Command) {
-        if matches!(command, Command::AutoLock { .. }) {
+        let is_lock = matches!(command, Command::AutoLock { .. });
+        if is_lock {
             self.lock_signal.asked();
         }
         // A command that will change the vault is counted from here until the thread has run it
@@ -1192,8 +1279,13 @@ impl Worker {
         }
         // The thread only ends when every sender is gone, so a failed send means the process is
         // shutting down.
-        if self.tx.send(command).is_err() && changes {
-            self.queued.fetch_sub(1, Ordering::SeqCst);
+        if self.tx.send(command).is_err() {
+            if changes {
+                self.queued.fetch_sub(1, Ordering::SeqCst);
+            }
+            if is_lock {
+                self.lock_signal.not_sent();
+            }
         }
     }
 
@@ -1250,6 +1342,8 @@ pub fn spawn_with(
     thread::Builder::new()
         .name("vault-worker".into())
         .spawn(move || {
+            // Whatever the way out (a panic too), nobody waits for this thread's answers.
+            let _end = WorkerEnd(lock_signal_for_thread.clone());
             let mut session = make();
             session.lock_signal = Some(lock_signal_for_thread);
             let mut emit = |event| sink(event);
@@ -3972,7 +4066,11 @@ mod tests {
         let mut events = Vec::new();
         session.auto_lock_with(
             fallback,
-            Some(Box::new(AutoForm { target, submit })),
+            Some(Box::new(AutoForm {
+                target,
+                submit,
+                after_save: None,
+            })),
             &mut |event| events.push(event),
         );
         events
@@ -4402,7 +4500,7 @@ mod tests {
             [
                 ("Pin".to_owned(), false),
                 ("Pin 2".to_owned(), false),
-                ("Title (field)".to_owned(), false),
+                ("Field Title".to_owned(), false),
                 ("Field".to_owned(), false),
                 ("bad".to_owned(), true),
                 ("padded".to_owned(), false),
@@ -4717,7 +4815,8 @@ mod tests {
         let mut submit = same_as(&session, id);
         submit.notes = "typed notes\u{1}".into();
         submit.added_attachments = vec![good, dir.join("missing.bin")];
-        draft::REFUSE_NEXT.with(|n| n.set(1));
+        // The whole draft is refused, and the same with the fields as text.
+        draft::REFUSE_NEXT.with(|n| n.set(2));
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         let draft = made_draft(&events);
@@ -4730,8 +4829,10 @@ mod tests {
         assert_eq!(text_of(&file, d, FieldRef::Password), "");
         assert_eq!(text_of(&file, d, FieldRef::Custom("Secret".into())), "");
         assert!(attachment_names(&file, d).is_empty());
-        // The file that could not be read, the one added, the one of the entry: each once.
-        assert_eq!(draft.skipped_attachments, 3);
+        // The file that could not be read and the one added: each once. The file of the entry is
+        // told apart: it is still in the entry.
+        assert_eq!(draft.skipped_attachments, 2);
+        assert_eq!(draft.entry_files_left, 1);
     }
 
     #[test]
@@ -4741,7 +4842,8 @@ mod tests {
         let before = reopened(&path).entry(id).unwrap().summary.title;
         let mut submit = same_as(&session, id);
         submit.notes = "typed notes\u{1}".into();
-        draft::REFUSE_NEXT.with(|n| n.set(2));
+        // The whole draft, the fields as text, the typed texts alone, and the last: all refused.
+        draft::REFUSE_NEXT.with(|n| n.set(4));
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         assert!(
@@ -4834,14 +4936,43 @@ mod tests {
         assert!(!signal.wait_idle(Duration::from_millis(30)));
         // The worker finishes it from its own thread: the wait ends with the answer.
         let worker = signal.clone();
-        let finisher = thread::spawn(move || worker.finished());
+        let finisher = thread::spawn(move || worker.finished(LockOutcome::Dropped));
         assert!(signal.wait_idle(Duration::from_secs(20)));
         finisher.join().unwrap();
         assert!(!signal.pending());
+        assert_eq!(signal.last_outcome(), Some(LockOutcome::Dropped));
     }
 
     #[test]
-    fn the_worker_tells_that_an_automatic_lock_is_finished_whatever_its_end() {
+    fn a_lock_that_could_not_be_sent_and_a_worker_that_is_gone_are_not_waited_for() {
+        let signal = LockSignal::default();
+        signal.asked();
+        signal.not_sent();
+        assert!(!signal.pending());
+        signal.asked();
+        assert!(signal.pending());
+        signal.worker_ended();
+        assert!(!signal.pending(), "nothing will answer");
+        assert!(
+            signal.wait_idle(Duration::from_secs(20)),
+            "and it is known at once"
+        );
+    }
+
+    #[test]
+    fn a_lock_that_ends_without_saying_how_is_blocked() {
+        // The way a panic in the middle of a lock ends: the guard is dropped as it is.
+        let signal = Arc::new(LockSignal::default());
+        signal.asked();
+        drop(LockFinish::new(Some(signal.clone())));
+        assert!(!signal.pending());
+        assert_eq!(signal.last_outcome(), Some(LockOutcome::Blocked));
+    }
+
+    #[test]
+    fn the_worker_tells_how_each_automatic_lock_ended() {
+        let dir = temp_dir("lock-outcome");
+        let fixture = database(&dir);
         let (events_tx, _events) = channel::<Event>();
         let worker = spawn_with(
             move |event| {
@@ -4849,9 +4980,399 @@ mod tests {
             },
             || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
         );
+        // No vault: it just says so.
+        worker.send(Command::AutoLock { form: None });
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
+        assert_eq!(
+            worker.lock_signal().last_outcome(),
+            Some(LockOutcome::NoVault)
+        );
+        // An unlock and a lock sent right behind it: the lock runs after it and drops the vault.
+        worker.send(Command::Unlock(request(&fixture.path, PASSWORD)));
+        worker.send(Command::AutoLock { form: None });
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(60)));
+        assert_eq!(
+            worker.lock_signal().last_outcome(),
+            Some(LockOutcome::Dropped)
+        );
+        assert!(!worker.lock_signal().pending());
+    }
+
+    #[test]
+    fn a_lock_behind_an_unlock_that_failed_just_says_it_is_finished() {
+        let dir = temp_dir("lock-after-failed-unlock");
+        let fixture = database(&dir);
+        let (events_tx, events) = channel::<Event>();
+        let worker = spawn_with(
+            move |event| {
+                let _ = events_tx.send(event);
+            },
+            || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
+        );
+        worker.send(Command::Unlock(request(&fixture.path, "not the password")));
+        worker.send(Command::AutoLock { form: None });
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(60)));
+        assert_eq!(
+            worker.lock_signal().last_outcome(),
+            Some(LockOutcome::NoVault)
+        );
+        let told: Vec<Event> = events.try_iter().collect();
+        assert!(
+            told.iter().any(|e| matches!(e, Event::UnlockFailed { .. })),
+            "{told:?}"
+        );
+        assert!(!told.iter().any(|e| matches!(e, Event::CloseBlocked { .. })));
+    }
+
+    #[test]
+    fn a_worker_that_ended_or_never_started_leaves_nobody_waiting() {
+        // A worker whose thread ends at once (its session cannot be made).
+        let worker = spawn_with(|_| {}, || panic!("no session"));
+        for _ in 0..50 {
+            worker.send(Command::AutoLock { form: None });
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
+        assert!(!worker.lock_signal().pending());
+        // A worker that was shut down: a lock sent after it is not counted for ever.
+        let (events_tx, _events) = channel::<Event>();
+        let worker = spawn_with(
+            move |event| {
+                let _ = events_tx.send(event);
+            },
+            || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
+        );
+        assert!(worker.shutdown(Duration::from_secs(20)));
         worker.send(Command::AutoLock { form: None });
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
         assert!(!worker.lock_signal().pending());
+        // And one that is behind a Shutdown in the same batch.
+        let (events_tx, _events) = channel::<Event>();
+        let worker = spawn_with(
+            move |event| {
+                let _ = events_tx.send(event);
+            },
+            || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
+        );
+        worker.send(Command::Shutdown);
+        worker.send(Command::AutoLock { form: None });
+        assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
+    }
+
+    // ---- custom fields the vault refuses, and the rungs after them ---------------------------------
+
+    fn new_field(name: &str, value: &str, protected: bool) -> SubmitField {
+        SubmitField {
+            original: None,
+            name: name.into(),
+            value: Some(secret(value)),
+            protected,
+            was_protected: false,
+        }
+    }
+
+    /// A form for a new entry with these fields and a title, and nothing else.
+    fn new_entry_form(title: &str, fields: Vec<SubmitField>) -> Submit {
+        Submit {
+            title: title.into(),
+            username: "ann".into(),
+            url: "https://example.org".into(),
+            notes: "typed notes".into(),
+            tags: vec!["one".into()],
+            group: GroupId::from_uuid(uuid::Uuid::nil()),
+            password: Some(secret("typed-password")),
+            totp: TotpEdit::Keep,
+            fields,
+            removed_fields: vec![],
+            removed_attachments: vec![],
+            added_attachments: vec![],
+            revision: None,
+        }
+    }
+
+    fn typed_fields() -> Vec<SubmitField> {
+        vec![
+            new_field("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP", true),
+            new_field("HmacOtp-Counter", "7", false),
+            new_field("Notes", "a standard name", false),
+            new_field("", "no name at all", false),
+            new_field("same", "first", false),
+            new_field("same", "second", true),
+        ]
+    }
+
+    fn root_group(session: &Session) -> GroupId {
+        session.open.as_ref().unwrap().vault.groups().root.id
+    }
+
+    #[test]
+    fn custom_fields_with_names_the_vault_refuses_are_in_the_draft_with_every_value() {
+        let dir = temp_dir("draft-field-names");
+        let (mut session, path, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", typed_fields());
+        submit.group = root_group(&session);
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        let draft = made_draft(&events);
+        assert!(
+            matches!(&draft.reason, DraftReason::Adjusted(spots) if spots.contains(&DraftSpot::Fields)),
+            "{draft:?}"
+        );
+        let file = reopened(&path);
+        let d = draft.entry;
+        let field = |name: &str| text_of(&file, d, FieldRef::Custom(name.into()));
+        assert_eq!(field("Field TimeOtp-Secret-Base32"), "JBSWY3DPEHPK3PXP");
+        assert_eq!(field("Field HmacOtp-Counter"), "7");
+        assert_eq!(field("Field Notes"), "a standard name");
+        assert_eq!(field("Field"), "no name at all");
+        assert_eq!(field("same"), "first");
+        assert_eq!(field("same 2"), "second");
+        // The password the form held, and the rest of what was typed.
+        assert_eq!(text_of(&file, d, FieldRef::Password), "typed-password");
+        assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
+        // The one that was a code by its name is no code.
+        assert!(!file.entry(d).unwrap().summary.has_totp);
+    }
+
+    #[test]
+    fn fields_the_vault_still_refuses_are_kept_as_text_and_in_protected_fields_of_safe_names() {
+        let dir = temp_dir("draft-fields-as-text");
+        let (mut session, path, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", typed_fields());
+        submit.group = root_group(&session);
+        draft::REFUSE_NEXT.with(|n| n.set(1));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        let file = reopened(&path);
+        let d = draft.entry;
+        // Unprotected values: in the notes, each with its name.
+        let notes = text_of(&file, d, FieldRef::Notes);
+        for line in [
+            "typed notes",
+            "Field HmacOtp-Counter: 7",
+            "Field Notes: a standard name",
+            "Field: no name at all",
+            "same: first",
+        ] {
+            assert!(notes.contains(line), "{line:?} in {notes:?}");
+        }
+        // Protected ones: protected fields of names made here, in the order they were typed.
+        assert_eq!(
+            custom_names(&file, d),
+            [("Field 1".to_owned(), true), ("Field 2".to_owned(), true)]
+        );
+        assert_eq!(
+            text_of(&file, d, FieldRef::Custom("Field 1".into())),
+            "JBSWY3DPEHPK3PXP"
+        );
+        assert_eq!(
+            text_of(&file, d, FieldRef::Custom("Field 2".into())),
+            "second"
+        );
+    }
+
+    #[test]
+    fn the_last_draft_is_title_user_name_password_address_notes_and_tags() {
+        let dir = temp_dir("draft-bare");
+        let (mut session, path, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", typed_fields());
+        submit.group = root_group(&session);
+        // The whole draft, the fields as text and the typed texts alone are refused.
+        draft::REFUSE_NEXT.with(|n| n.set(3));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        let file = reopened(&path);
+        let d = draft.entry;
+        assert_eq!(
+            text_of(&file, d, FieldRef::Title),
+            "A new one (unsaved draft)"
+        );
+        assert_eq!(text_of(&file, d, FieldRef::UserName), "ann");
+        assert_eq!(text_of(&file, d, FieldRef::Password), "typed-password");
+        assert_eq!(text_of(&file, d, FieldRef::Url), "https://example.org");
+        assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
+        assert_eq!(file.entry(d).unwrap().summary.tags, ["one"]);
+        assert!(custom_names(&file, d).is_empty());
+        // One more refusal and there is no draft, and the lock goes on.
+        let (mut session, _, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", typed_fields());
+        submit.group = root_group(&session);
+        draft::REFUSE_NEXT.with(|n| n.set(4));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        assert!(events.iter().any(|e| matches!(e, Event::AutoLockFormLost)));
+        assert!(!session.is_open());
+    }
+
+    #[test]
+    fn a_form_without_custom_fields_has_no_rung_for_them() {
+        let dir = temp_dir("draft-no-field-rung");
+        let (mut session, path, _) = odd_session(&dir, Odd::default());
+        let mut submit = new_entry_form("A new one", vec![]);
+        submit.notes = "typed\u{1} notes".into();
+        submit.group = root_group(&session);
+        // The whole draft is refused; the next is the last one (there are no fields to keep as
+        // text, and nothing of an entry to leave out).
+        draft::REFUSE_NEXT.with(|n| n.set(1));
+        let events =
+            auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit, None);
+        draft::REFUSE_NEXT.with(|n| n.set(0));
+        let draft = made_draft(&events);
+        assert_eq!(
+            text_of(&reopened(&path), draft.entry, FieldRef::Notes),
+            "typed notes"
+        );
+    }
+
+    #[test]
+    fn the_files_of_the_entry_that_are_not_in_the_draft_are_counted_apart_from_the_added_ones() {
+        let dir = temp_dir("draft-files-left");
+        let (mut session, path, id) = odd_session(&dir, Odd::default());
+        let good = dir.join("added.txt");
+        std::fs::write(&good, b"added").unwrap();
+        // A file of the entry that cannot be read is left out and counted: it is in the entry.
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        submit.added_attachments = vec![good.clone(), dir.join("missing.bin")];
+        draft::UNREADABLE_KEPT.with(|n| n.set(true));
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        draft::UNREADABLE_KEPT.with(|n| n.set(false));
+        let draft = made_draft(&events);
+        assert_eq!(draft.entry_files_left, 1);
+        assert_eq!(
+            draft.skipped_attachments, 1,
+            "only the added file that is not there"
+        );
+        let file = reopened(&path);
+        assert_eq!(
+            attachment_names(&file, draft.entry),
+            ["added.txt".to_owned()]
+        );
+        assert!(
+            matches!(&draft.reason, DraftReason::Adjusted(spots) if spots.contains(&DraftSpot::Attachments))
+        );
+        // The entry itself keeps its file.
+        assert_eq!(attachment_names(&file, id), ["a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn a_code_kept_in_the_native_fields_of_the_entry_is_in_the_draft_as_a_code() {
+        let dir = temp_dir("draft-native-code");
+        let mut db = kdbx::new_database("Native");
+        let id = db
+            .root_mut()
+            .add_entry()
+            .edit(|e| {
+                e.set_unprotected("Title", "Native code");
+                e.set_protected("TimeOtp-Secret-Base32", "JBSWY3DPEHPK3PXP");
+                e.set_unprotected("TimeOtp-Period", "60");
+                e.set_unprotected("TimeOtp-Length", "8");
+            })
+            .id();
+        let id = EntryId::from_uuid(id.uuid());
+        let creds = Credentials::password(PASSWORD);
+        let path = dir.join("native.kdbx");
+        std::fs::write(&path, kdbx::save(&db, &creds).unwrap()).unwrap();
+        let (mut session, _) = self::session();
+        run(&mut session, Command::Unlock(request(&path, PASSWORD)));
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit, None);
+        let draft = made_draft(&events);
+        let file = reopened(&path);
+        // The same codes, with the same digits and period.
+        for at in [59, 1_700_000_000] {
+            let want = file.totp_at(id, at).unwrap().unwrap();
+            let got = file.totp_at(draft.entry, at).unwrap().unwrap();
+            assert_eq!(
+                (want.code(), want.digits(), want.period()),
+                (got.code(), got.digits(), got.period())
+            );
+        }
+        assert_eq!(file.totp_at(id, 59).unwrap().unwrap().digits(), 8);
+    }
+
+    // ---- a lock sent behind the form's own Save ------------------------------------------------
+
+    #[test]
+    fn a_form_that_its_own_save_took_is_not_applied_again_by_the_lock_behind_it() {
+        let dir = temp_dir("lock-after-save-ok");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Saved once".into();
+        // The Save (request 7) runs first, then the lock with the same form.
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit.clone());
+        assert!(events.iter().any(|e| matches!(e, Event::EntrySaved { .. })));
+        let mut events = Vec::new();
+        session.auto_lock_with(
+            None,
+            Some(Box::new(AutoForm {
+                target: FormTarget::Edit(f.wiki),
+                submit: submit.clone(),
+                after_save: Some(7),
+            })),
+            &mut |event| events.push(event),
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockForm(None))),
+            "{events:?}"
+        );
+        let file = reopened(&f.path);
+        assert_eq!(text_of(&file, f.wiki, FieldRef::Title), "Saved once");
+        assert!(
+            !file
+                .entries(vault::Filter::All)
+                .iter()
+                .any(|e| e.title.contains("unsaved draft")),
+            "no draft of a form that was saved"
+        );
+        // Without the number of the Save, the same form is stale: that is what the number is for.
+        let dir = temp_dir("lock-after-save-ok-2");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Saved once".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit.clone());
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
+        assert_eq!(made_draft(&events).reason, DraftReason::Changed);
+    }
+
+    #[test]
+    fn a_form_that_its_own_save_refused_is_kept_as_a_draft_by_the_lock_behind_it() {
+        let dir = temp_dir("lock-after-save-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "bad\u{1}notes".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit.clone());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::EntryRejected { .. }))
+        );
+        let mut events = Vec::new();
+        session.auto_lock_with(
+            None,
+            Some(Box::new(AutoForm {
+                target: FormTarget::Edit(f.wiki),
+                submit,
+                after_save: Some(7),
+            })),
+            &mut |event| events.push(event),
+        );
+        let draft = made_draft(&events);
+        let file = reopened(&f.path);
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "badnotes");
+        assert_eq!(
+            text_of(&file, f.wiki, FieldRef::Notes),
+            "line one\nline two",
+            "the entry is as it was"
+        );
     }
 
     #[test]

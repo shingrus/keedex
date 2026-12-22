@@ -22,8 +22,9 @@
 //! "not on the console" for an ssh login too. A user switch is the workspace's resign-active
 //! notice above.)
 //!
-//! The observers stay for as long as the process runs. The callback is called on the main thread,
-//! and is to do no more than hand the event over (the shell posts it to the event loop). Other
+//! The observers stay for as long as the process runs. The callback is called on the main thread.
+//! It may take a while: for a sleep, the shell does not answer the notice before the vault is
+//! gone (see `App::system_notice`), and the notice is answered when the callback returns. Other
 //! systems have no such watch yet: [`watch`] does nothing there, and [`session_state`] says
 //! nothing.
 

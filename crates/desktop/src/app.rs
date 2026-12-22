@@ -69,6 +69,19 @@ const FULLSCREEN_POLLS: u32 = 50;
 /// How often the file on disk is looked at while a database is open.
 const FILE_CHECK_EVERY: Duration = Duration::from_secs(5);
 
+/// Why a lock for a sleep was sent behind commands that were queued already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QueuedWhy {
+    /// An unlock (or a create) was on its way.
+    Opening,
+    /// A lock or quit by hand was on its way.
+    BehindClose,
+    /// The form's own Save was on its way.
+    AfterSave,
+    /// No database was open in the window (an unlock that was given up may have finished).
+    NothingOpen,
+}
+
 /// What a shell test can watch for: one value per event the UI has applied. Only a build with the
 /// `selftest` feature has an observer to receive them.
 #[derive(Debug, Clone)]
@@ -122,10 +135,16 @@ pub enum Observed {
     AutoLockFormTaken {
         draft: bool,
     },
-    /// The notice that the computer is going to sleep was answered; whether the vault was
-    /// already dropped by then.
+    /// The notice that the computer is going to sleep was answered. `waited`: a lock was on its
+    /// way and the answer waited for it; `outcome`: how the last lock ended, if none is still
+    /// pending (a vault that was dropped is `Dropped`).
     SleepNoticeAnswered {
-        vault_dropped: bool,
+        waited: bool,
+        outcome: Option<crate::worker::LockOutcome>,
+    },
+    /// A lock was sent to the worker at once for a sleep, behind what was queued before.
+    LockQueued {
+        why: QueuedWhy,
     },
     /// The form that went with the automatic lock could not be kept, not even as a draft; the
     /// lock went on.
@@ -321,7 +340,7 @@ pub struct App {
     lock_after_auto: Cell<bool>,
     /// The draft that the last automatic lock made, for the person to be told after an unlock.
     /// An entry id and a reason: nothing of the vault.
-    pending_draft: RefCell<Option<PendingDraft>>,
+    pending_draft: RefCell<Vec<PendingDraft>>,
     /// What the unlock screen is to say besides the reason: the copy that kept unsaved changes,
     /// the entry whose form was dropped, and what a merge decided.
     auto_kept: RefCell<Option<AutoKept>>,
@@ -333,6 +352,11 @@ pub struct App {
     keep_window_on_quit: Cell<bool>,
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
+    /// The lock for a sleep that came while the unlock ran was sent to the worker already (it
+    /// runs after the unlock): the database is "locking" as soon as it is open.
+    opening_lock_sent: Cell<bool>,
+    /// A lock for a sleep was queued behind a lock or quit by hand (once).
+    sleep_lock_queued: Cell<bool>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
     /// writes the file, and whether a choice was made before the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
@@ -420,13 +444,15 @@ impl App {
             auto_draft: Cell::new(false),
             auto_form_lost: Cell::new(false),
             lock_after_auto: Cell::new(false),
-            pending_draft: RefCell::new(None),
+            pending_draft: RefCell::new(Vec::new()),
             auto_kept: RefCell::new(None),
             quit_after_auto: Cell::new(false),
             auto_masked: Cell::new(false),
             #[cfg(feature = "selftest")]
             keep_window_on_quit: Cell::new(false),
             opening_system: Cell::new(None),
+            opening_lock_sent: Cell::new(false),
+            sleep_lock_queued: Cell::new(false),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             settings_touched: Cell::new(false),
@@ -719,6 +745,25 @@ impl App {
     #[cfg(feature = "selftest")]
     pub fn rows(&self) -> &EntryRows {
         &self.rows
+    }
+
+    /// Hand the window an answer of the worker, as if it had come (the self-test: drafts that
+    /// two locks made before either was told).
+    #[cfg(feature = "selftest")]
+    pub fn test_apply(&self, event: Event) {
+        self.apply(event);
+    }
+
+    /// How many drafts that a lock made are waiting to be told.
+    #[cfg(feature = "selftest")]
+    pub fn test_pending_drafts(&self) -> usize {
+        self.pending_draft.borrow().len()
+    }
+
+    /// Ask the worker about the drafts that wait to be told (as an unlock does).
+    #[cfg(feature = "selftest")]
+    pub fn test_announce_drafts(&self) {
+        self.announce_pending_draft();
     }
 
     /// Wait for the worker to finish what it does at the end: clear the clipboard if it is still
@@ -1029,6 +1074,7 @@ impl App {
     fn cancel_opening(&self) {
         let phase = std::mem::replace(&mut *self.phase.borrow_mut(), Phase::Closed);
         self.opening_system.set(None);
+        self.opening_lock_sent.set(false);
         if let Phase::Opening { cancel, .. } = phase {
             cancel.store(true, Ordering::SeqCst);
         }
@@ -1466,6 +1512,7 @@ impl App {
                 }
                 *self.phase.borrow_mut() = Phase::Closed;
                 self.opening_system.set(None);
+                self.opening_lock_sent.set(false);
                 ui.set_busy(false);
                 if failure.wrong_credentials {
                     ui.set_error("Wrong password or key file. Try again.".into());
@@ -1591,7 +1638,13 @@ impl App {
         });
         // A sleep or a screen lock that came while this was being unlocked: lock at once.
         if let Some(reason) = self.opening_system.take() {
-            self.system_event(reason);
+            if self.opening_lock_sent.take() {
+                // The worker was asked to lock when the sleep came, and does it right after the
+                // unlock: the window only follows.
+                self.auto_lock_sent_already(ui, reason);
+            } else {
+                self.system_event(reason);
+            }
         }
     }
 

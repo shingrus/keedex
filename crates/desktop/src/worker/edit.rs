@@ -610,10 +610,16 @@ impl Session {
         form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
+        let had_vault = self.open.is_some();
+        let mut finish = super::LockFinish::new(self.lock_signal.clone());
         self.auto_lock_steps(fallback, form, emit);
-        if let Some(signal) = &self.lock_signal {
-            signal.finished();
-        }
+        finish.outcome = if !had_vault {
+            super::LockOutcome::NoVault
+        } else if self.open.is_none() {
+            super::LockOutcome::Dropped
+        } else {
+            super::LockOutcome::Blocked
+        };
     }
 
     fn auto_lock_steps(
@@ -622,7 +628,14 @@ impl Session {
         form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
-        if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
+        // The form was saved by its own Save, which came before this lock: nothing more to do.
+        let saved_before = form.as_ref().is_some_and(|form| {
+            form.after_save
+                .is_some_and(|request| self.last_save == Some((request, true)))
+        });
+        if saved_before {
+            emit(Event::AutoLockForm(None));
+        } else if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
             if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
                 && stamp_of(&path) != open.stamp
             {
@@ -729,6 +742,7 @@ impl Session {
     ) {
         let Some(open) = self.open.as_mut() else {
             // The vault is gone (locked meanwhile): say so, so that nothing waits for an answer.
+            self.last_save = Some((request, false));
             emit(Event::EntryRejected {
                 request,
                 rejection: Rejection {
@@ -741,7 +755,12 @@ impl Session {
             });
             return;
         };
-        match open.apply_form(target, submit) {
+        let result = open.apply_form(target, submit);
+        self.last_save = Some((request, result.is_ok()));
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        match result {
             Ok(entry) => {
                 open.wants_save = true;
                 open.own_edits = true;

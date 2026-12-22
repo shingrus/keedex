@@ -289,6 +289,13 @@ pub enum Step {
     /// Lock, with the form that has changes: the worker applies it as a Save would, or, when it
     /// cannot, keeps what was typed as a draft entry. The lock always happens.
     LockWithForm,
+    /// A sleep, while the form's own Save is on its way: lock at once, behind that Save in the
+    /// worker's queue, with the form (kept as a draft if the Save is refused; not applied again
+    /// if it worked).
+    LockAfterSave,
+    /// A sleep, while a lock or quit by hand is on its way: another lock goes behind it, so that
+    /// the vault is gone even if that one is not carried out.
+    LockBehind,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -344,6 +351,42 @@ pub fn plan(s: Situation) -> Plan {
         drop_form_request: s.form_requested,
         hide_secrets: false,
     }
+}
+
+/// What a sleep does, given what is on the screen. The computer sleeps when the notice is
+/// answered, so nothing is waited for in the window: what is on its way to the worker (the form's
+/// Save, a lock or quit by hand) is there before the lock that is sent now, and the worker runs
+/// them in order. Otherwise as [`plan`].
+///
+/// `auto_closing`: the lock on its way is an automatic one (it needs no other behind it).
+pub fn plan_for_sleep(s: Situation, auto_closing: bool) -> Plan {
+    let nothing = Plan {
+        step: Step::Wait,
+        dismiss_question: false,
+        close_sheet: false,
+        drop_form_request: false,
+        hide_secrets: false,
+    };
+    if s.closing {
+        return if auto_closing {
+            nothing
+        } else {
+            Plan {
+                step: Step::LockBehind,
+                ..nothing
+            }
+        };
+    }
+    if s.form == FormStatus::Saving {
+        return Plan {
+            step: Step::LockAfterSave,
+            dismiss_question: s.question,
+            close_sheet: s.sheet,
+            drop_form_request: s.form_requested,
+            hide_secrets: true,
+        };
+    }
+    plan(s)
 }
 
 #[cfg(test)]
@@ -737,5 +780,46 @@ mod tests {
             assert_eq!(p.step, Step::Wait, "{form:?}");
             assert!(!p.dismiss_question && !p.close_sheet && !p.hide_secrets);
         }
+    }
+
+    #[test]
+    fn a_sleep_does_not_wait_for_what_is_on_its_way_to_the_worker() {
+        let sleep = |change: &dyn Fn(&mut Situation), auto: bool| {
+            let mut s = QUIET;
+            change(&mut s);
+            plan_for_sleep(s, auto)
+        };
+        // The form's Save on its way: the lock goes behind it, with the form; the rest is cleared.
+        let p = sleep(
+            &|s| {
+                s.form = FormStatus::Saving;
+                s.question = true;
+                s.sheet = true;
+            },
+            false,
+        );
+        assert_eq!(p.step, Step::LockAfterSave);
+        assert!(p.hide_secrets && p.dismiss_question && p.close_sheet);
+        // A lock or quit by hand on its way: another lock goes behind it, whatever the form.
+        for form in [FormStatus::None, FormStatus::Changed, FormStatus::Saving] {
+            let p = sleep(
+                &|s| {
+                    s.closing = true;
+                    s.form = form;
+                },
+                false,
+            );
+            assert_eq!(p.step, Step::LockBehind, "{form:?}");
+            assert!(!p.hide_secrets && !p.dismiss_question);
+        }
+        // An automatic lock on its way is the lock: nothing more is sent.
+        let p = sleep(&|s| s.closing = true, true);
+        assert_eq!(p.step, Step::Wait);
+        // Anything else is as for any automatic lock.
+        assert_eq!(sleep(&|_| {}, false).step, Step::Lock);
+        assert_eq!(
+            sleep(&|s| s.form = FormStatus::Changed, false).step,
+            Step::LockWithForm
+        );
     }
 }

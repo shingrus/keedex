@@ -240,9 +240,9 @@ pub(super) struct Editing {
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
     lock_blocked: bool,
-    /// A draft that the automatic lock made of a form that could not be applied, said in a banner
-    /// until it is dismissed.
-    draft: Option<DraftNotice>,
+    /// Drafts that the automatic lock made of forms that could not be applied, said in a banner
+    /// (the first of them) until each is dismissed.
+    drafts: Vec<DraftNotice>,
 }
 
 /// A draft entry that the automatic lock made, as the banner tells it.
@@ -286,9 +286,19 @@ fn draft_message(notice: &DraftNotice) -> String {
     let skipped = notice.draft.skipped_attachments;
     if skipped > 0 {
         text.push_str(&format!(
-            " {skipped} {} could not be kept and {} left out.",
+            " {skipped} {} you added could not be kept and {} left out.",
             if skipped == 1 { "file" } else { "files" },
             if skipped == 1 { "was" } else { "were" }
+        ));
+    }
+    // The entry's own files that are not in the draft are still in the entry.
+    let left = notice.draft.entry_files_left;
+    if left > 0 {
+        text.push_str(&format!(
+            " {left} {} of the entry {} not copied to the draft; {} still in the entry.",
+            if left == 1 { "file" } else { "files" },
+            if left == 1 { "was" } else { "were" },
+            if left == 1 { "it is" } else { "they are" }
         ));
     }
     text
@@ -1829,10 +1839,19 @@ impl App {
         if e.disk_key_changed {
             return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
         }
-        if let Some(notice) = &e.draft {
+        if let Some(notice) = e.drafts.first() {
+            let more = e.drafts.len() - 1;
+            let mut message = draft_message(notice);
+            if more > 0 {
+                message.push_str(&format!(
+                    " {more} more {} like it {} waiting.",
+                    if more == 1 { "draft" } else { "drafts" },
+                    if more == 1 { "is" } else { "are" }
+                ));
+            }
             return plan(
                 1,
-                &draft_message(notice),
+                &message,
                 Some(("Show", BannerAct::ShowDraft)),
                 Some(("Dismiss", BannerAct::DismissDraft)),
             );
@@ -1895,7 +1914,12 @@ impl App {
             Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
             Some(BannerAct::ShowDraft) => self.show_draft(),
             Some(BannerAct::DismissDraft) => {
-                self.editing.borrow_mut().draft = None;
+                {
+                    let mut e = self.editing.borrow_mut();
+                    if !e.drafts.is_empty() {
+                        e.drafts.remove(0);
+                    }
+                }
                 self.refresh_chrome();
             }
             None => {}
@@ -1937,12 +1961,10 @@ impl App {
 
     // ---- the draft that the automatic lock made ---------------------------------------------
 
-    /// The worker could not keep even a draft of the form: the lock went on, and the unlock
-    /// screen says so in one fixed line.
-    fn auto_form_lost(&self, ui: &MainWindow) {
-        if self.form_is_open() {
-            self.close_form(ui);
-        }
+    /// The worker could not keep even a draft of the form: the lock goes on, and the unlock
+    /// screen says so in one fixed line. The form stays in the window until the lock is done:
+    /// if the lock ends blocked, the vault is open and what was typed is still where it was.
+    fn auto_form_lost(&self) {
         self.auto_form_lost.set(true);
         self.observe(Observed::AutoLockFormLost);
     }
@@ -1957,7 +1979,9 @@ impl App {
         let made = draft.is_some();
         if let Some(draft) = draft {
             self.auto_draft.set(true);
-            *self.pending_draft.borrow_mut() = Some(PendingDraft {
+            // A draft that was not told yet stays: a second lock before the first was told
+            // makes a second one.
+            self.pending_draft.borrow_mut().push(PendingDraft {
                 path: self.path.borrow().clone(),
                 draft,
             });
@@ -1969,13 +1993,14 @@ impl App {
     /// made in it, if it was for this database.
     pub(super) fn announce_pending_draft(&self) {
         let pending = self.pending_draft.borrow().clone();
-        let Some(pending) = pending else { return };
-        if pending.path != *self.path.borrow() {
-            return;
+        for pending in pending {
+            if pending.path != *self.path.borrow() {
+                continue;
+            }
+            self.worker.send(Command::FindDraft {
+                draft: pending.draft,
+            });
         }
-        self.worker.send(Command::FindDraft {
-            draft: pending.draft,
-        });
     }
 
     /// The worker found the draft in the open vault (`None`: it is not there, because the save
@@ -1986,10 +2011,18 @@ impl App {
         if self.editing.borrow().closing.is_some() {
             return;
         }
-        *self.pending_draft.borrow_mut() = None;
+        // This one is told now; the others (if any) are told as their answers come.
+        self.pending_draft
+            .borrow_mut()
+            .retain(|pending| pending.draft.entry != draft.entry);
         let Some(title) = title else { return };
         let entry = draft.entry;
-        self.editing.borrow_mut().draft = Some(DraftNotice { draft, title });
+        // The newest is shown; an older one that was not dismissed waits behind it.
+        {
+            let mut e = self.editing.borrow_mut();
+            e.drafts.retain(|notice| notice.draft.entry != entry);
+            e.drafts.insert(0, DraftNotice { draft, title });
+        }
         self.refresh_chrome();
         self.select_in_all(ui, entry);
         self.observe(Observed::DraftAnnounced);
@@ -2002,7 +2035,7 @@ impl App {
             self.toast("Finish editing this entry first.");
             return;
         }
-        let entry = self.editing.borrow().draft.as_ref().map(|d| d.draft.entry);
+        let entry = self.editing.borrow().drafts.first().map(|d| d.draft.entry);
         if let Some(entry) = entry {
             self.select_in_all(&ui, entry);
         }
@@ -2253,11 +2286,16 @@ impl App {
 
     /// The automatic lock goes to the worker (see `autolocking`).
     pub(super) fn begin_auto_close(&self, form: Option<Box<AutoForm>>) {
+        self.mark_auto_closing();
+        self.worker.send(Command::AutoLock { form });
+    }
+
+    /// An automatic lock is on its way (it was sent already): the window takes no more edits.
+    pub(super) fn mark_auto_closing(&self) {
         self.editing.borrow_mut().closing = Some(Intent::Lock);
         if let Some(ui) = self.ui.upgrade() {
             ui.set_form_busy(true);
         }
-        self.worker.send(Command::AutoLock { form });
     }
 
     /// The window was asked to close.
@@ -2409,7 +2447,7 @@ impl App {
                 });
             }
             Event::AutoLockForm(draft) => self.auto_form_taken(ui, draft),
-            Event::AutoLockFormLost => self.auto_form_lost(ui),
+            Event::AutoLockFormLost => self.auto_form_lost(),
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(intent) => self.finish_close(ui, intent),
             Event::CloseBlocked { intent, failure } => {
@@ -2427,9 +2465,8 @@ impl App {
                     // The lock did not happen: what the unlock screen would have said about it
                     // is not for the next one.
                     self.auto_draft.set(false);
-                    if self.auto_form_lost.take() {
-                        self.toast("What you were typing in one entry could not be kept.");
-                    }
+                    // A form that could not be kept is still in the window.
+                    self.auto_form_lost.set(false);
                     *self.auto_kept.borrow_mut() = None;
                     self.auto_lock_blocked(ui, reason);
                     // A draft that was made lives in the open vault: it is told now.
@@ -2538,6 +2575,8 @@ impl App {
         Some(Box::new(AutoForm {
             target: form.target.clone(),
             submit,
+            // A Save that is on its way is queued before the lock that this goes with.
+            after_save: form.saving,
         }))
     }
 
@@ -2697,6 +2736,43 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn notice(skipped: usize, left: usize) -> DraftNotice {
+        DraftNotice {
+            draft: Draft {
+                entry: EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16])),
+                reason: DraftReason::Changed,
+                skipped_attachments: skipped,
+                entry_files_left: left,
+            },
+            title: "T (unsaved draft)".into(),
+        }
+    }
+
+    #[test]
+    fn the_banner_of_a_draft_tells_files_that_were_lost_apart_from_files_that_are_in_the_entry() {
+        let none = draft_message(&notice(0, 0));
+        assert!(!none.contains("file"), "{none}");
+        let added = draft_message(&notice(2, 0));
+        assert!(
+            added.ends_with("2 files you added could not be kept and were left out."),
+            "{added}"
+        );
+        // The entry's own files are not "left out" for good: they are still in the entry.
+        let left = draft_message(&notice(0, 1));
+        assert!(
+            left.ends_with(
+                "1 file of the entry was not copied to the draft; it is still in the entry."
+            ),
+            "{left}"
+        );
+        assert!(!left.contains("could not be kept"), "{left}");
+        let both = draft_message(&notice(1, 3));
+        assert!(both.contains("1 file you added could not be kept and was left out."));
+        assert!(both.contains(
+            "3 files of the entry were not copied to the draft; they are still in the entry."
+        ));
+    }
 
     #[test]
     fn a_blocked_close_with_only_owed_versions_does_not_say_that_changes_are_not_saved() {

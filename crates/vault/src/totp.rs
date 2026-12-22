@@ -279,6 +279,26 @@ impl TotpConfig {
         Ok(None)
     }
 
+    /// This configuration as a value for the `otp` field that reads back as the same
+    /// configuration (an `otpauth://` URI with the key, the hash, the digits and the period, and
+    /// `encoder=steam` for Steam Guard): what [`crate::NewEntry::with_totp`] takes to make an
+    /// entry with the same codes from a configuration that was kept in other fields.
+    pub(crate) fn to_otp_value(&self) -> Zeroizing<String> {
+        let mut uri = Zeroizing::new(String::from("otpauth://totp/Keedex?secret="));
+        uri.push_str(&encode_base32(&self.secret));
+        uri.push_str("&algorithm=");
+        uri.push_str(match self.algorithm {
+            Algorithm::Sha1 => "SHA1",
+            Algorithm::Sha256 => "SHA256",
+            Algorithm::Sha512 => "SHA512",
+        });
+        uri.push_str(&format!("&digits={}&period={}", self.digits, self.period));
+        if self.encoding == Encoding::Steam {
+            uri.push_str("&encoder=steam");
+        }
+        uri
+    }
+
     /// The code for the time `unix_seconds` (seconds since 1970-01-01 UTC).
     pub fn code_at(&self, unix_seconds: u64) -> TotpCode {
         let counter = unix_seconds / self.period;
