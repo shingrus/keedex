@@ -433,6 +433,27 @@ impl Runner {
         } else {
             self.fail("two entries are listed");
         }
+        // The answer of a lock that the window does not know leaves the form where it is; the
+        // answer of one that it knows lets go of it.
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.app.test_apply(crate::worker::Event::AutoLockForm(
+            crate::worker::Origin::automatic(9999, Reason::Sleep),
+            None,
+        ));
+        self.settle().await;
+        self.check(
+            "an answer of a lock that is not known leaves the form in the window",
+            ui.get_editing(),
+        );
+        let known = self.app.test_ask_auto_close();
+        self.app
+            .test_apply(crate::worker::Event::AutoLockForm(known, None));
+        self.settle().await;
+        self.check(
+            "the answer of a lock that is known lets go of the form",
+            !ui.get_editing(),
+        );
+        self.app.test_end_session();
         self.lock_now().await;
 
         // ---- a text with a character that cannot be stored: the character goes, the rest is kept ---
@@ -826,6 +847,69 @@ impl Runner {
                 && locked.is_some()
                 && ui.get_screen() == Screen::Unlock
                 && ui.get_lock_note() == SLEEP_NOTE,
+        );
+        // The registry of closes is in use too: the lock goes with an origin that nobody knows, is
+        // always sent, and the window catches up through the notice that follows.
+        self.check("unlocks", self.open_database().await);
+        self.forget_seen();
+        {
+            let _held = self.app.test_hold_state_and_closes();
+            crate::app::system_notice(Reason::Sleep);
+        }
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let straight = answer.as_ref().and_then(|a| a.fallback);
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "a notice that comes while the registry of closes is in use: the lock was sent all the same (the vault was gone before the answer), and the window caught up with the note",
+            answer.is_some_and(|a| a.waited_for_the_drop())
+                && straight == Some(false)
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE,
+        );
+        // A form that has no changes, and the state can be read (not written): it goes with
+        // nothing, and the unlock screen does not say that anything was lost.
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.forget_seen();
+        {
+            let _held = self.app.test_hold_state_shared();
+            crate::app::system_notice(Reason::Sleep);
+        }
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "a form without changes, the state read-only: the lock was sent without it, and the unlock screen says nothing of a lost form",
+            answer.is_some_and(|a| a.waited_for_the_drop() && a.fallback == Some(false))
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE,
+        );
+        // A form with changes, the same: it is read, and goes with the lock.
+        self.check("unlocks", self.open_database().await);
+        self.check("Cmd+N opens a form", self.open_new().await);
+        self.type_text("Typed while the state was read-only");
+        self.forget_seen();
+        {
+            let _held = self.app.test_hold_state_shared();
+            crate::app::system_notice(Reason::Sleep);
+        }
+        let answer = self.sleep_answer(Duration::from_secs(5)).await;
+        let locked = self.locks_within(Duration::from_secs(10)).await;
+        self.settle().await;
+        self.check(
+            "a form with changes, the state read-only: it went with the lock and was applied, and nothing is said to be lost",
+            answer.is_some_and(|a| a.waited_for_the_drop() && a.fallback == Some(false))
+                && locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note() == SLEEP_NOTE
+                && self
+                    .file_now()
+                    .entries(vault::Filter::All)
+                    .iter()
+                    .any(|e| e.title == "Typed while the state was read-only"),
         );
         // With a form open that cannot be read (the state is in use), the lock goes on all the
         // same, and the unlock screen says that what was typed could not be kept.
@@ -1305,16 +1389,27 @@ impl Runner {
             self.app.system_notice(Reason::Sleep);
             let answer = self.sleep_answer(Duration::from_secs(25)).await;
             let asked = self
-                .saw(Duration::from_secs(25), |o| {
-                    matches!(o, Observed::CloseBlocked)
+                .until(Duration::from_secs(25), || {
+                    self.seen
+                        .borrow()
+                        .iter()
+                        .any(|o| matches!(o, Observed::CloseBlocked))
                 })
                 .await;
             self.settle().await;
+            // (Questions put to the person since the lock by hand: counted, not guessed.)
+            let questions = self
+                .seen
+                .borrow()
+                .iter()
+                .filter(|o| matches!(o, Observed::Asked))
+                .count();
             self.check(
                 "a lock by hand and a sleep behind it that both end blocked: the notice was answered with the lock blocked, and the person is asked once about the lock by hand (the window stays)",
                 answer.is_some_and(|a| {
                     a.queued_for(QueuedWhy::BehindClose) && a.outcome == Some(LockOutcome::Blocked)
                 }) && asked
+                    && questions == 1
                     && ui.get_has_confirm()
                     && ui.get_screen() == Screen::Main,
             );
@@ -1389,6 +1484,183 @@ impl Runner {
         );
         self.check("unlocks", self.open_database().await);
         self.settle().await;
+
+        // ---- a quit asked for while a lock by hand is on its way -----------------------------------
+        self.app.test_keep_window_on_quit();
+        self.forget_seen();
+        ui.invoke_lock();
+        self.app.test_quit();
+        let quit = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::QuitCarriedOut)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "Cmd+Q asked while Cmd+L is on its way: the vault is locked and the quit is carried out",
+            quit && ui.get_screen() == Screen::Unlock && ui.get_lock_note().is_empty(),
+        );
+        // The same when the lock cannot save: the question is the quit's.
+        self.check("unlocks", self.open_database().await);
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password(NEW_KEY))
+                .expect("the key is changed");
+        });
+        let taken = self.rename("Mailbox 2", "Mailbox 2 (quit wanted)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: true })
+            })
+            .await;
+        self.settle().await;
+        self.app.test_keep_window_on_quit();
+        self.forget_seen();
+        ui.invoke_lock();
+        self.app.test_quit();
+        let asked = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CloseBlocked)
+            })
+            .await;
+        self.settle().await;
+        let confirm = ui.get_confirm();
+        self.check(
+            "Cmd+Q asked while Cmd+L is on its way and cannot save: one question, and it is the quit's",
+            taken
+                && failed
+                && asked
+                && ui.get_has_confirm()
+                && confirm.primary == "Save a copy and quit"
+                && confirm.secondary == "Discard and quit",
+        );
+        self.forget_seen();
+        ui.invoke_confirm_answer(2);
+        let quit = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::QuitCarriedOut)
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "\"Discard and quit\" quits",
+            quit && ui.get_screen() == Screen::Unlock && !ui.get_has_confirm(),
+        );
+        self.other_program_with(NEW_KEY, |other| {
+            other
+                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
+                .expect("the key is changed back");
+        });
+        self.check("unlocks", self.open_database().await);
+        self.settle().await;
+        if ui.get_banner().kind == 1 {
+            ui.invoke_banner_action(1);
+            self.settle().await;
+        }
+
+        // ---- a question for a quit is dismissed by an automatic lock: the quit is not forgotten ----------
+        self.other_program(|other| {
+            other
+                .set_credentials(vault::Credentials::password(NEW_KEY))
+                .expect("the key is changed");
+        });
+        let taken = self.rename("Mailbox 2", "Mailbox 2 (dismissed)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: true })
+            })
+            .await;
+        self.settle().await;
+        {
+            // The lock cannot keep a copy: it ends blocked, and the quit asks again.
+            let _restore = Restore {
+                folder: folder.clone(),
+                blocker: config.join("recovered"),
+            };
+            let _ = std::fs::remove_dir_all(config.join("recovered"));
+            std::fs::write(config.join("recovered"), b"in the way").expect("a file is put there");
+            set_writable(&folder, false);
+            self.app.test_keep_window_on_quit();
+            self.forget_seen();
+            self.app.test_quit();
+            let asked = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::CloseBlocked)
+                })
+                .await;
+            self.settle().await;
+            self.forget_seen();
+            self.app.system_notice(Reason::Sleep);
+            let answer = self.sleep_answer(Duration::from_secs(25)).await;
+            let again = self
+                .saw(Duration::from_secs(25), |o| {
+                    matches!(o, Observed::CloseBlocked)
+                })
+                .await;
+            self.settle().await;
+            self.check(
+                "a question for a quit that a sleep's lock dismissed, and the lock ends blocked: the quit asks again (once), and the window stays",
+                taken
+                    && failed
+                    && asked
+                    && answer.is_some_and(|a| a.outcome == Some(LockOutcome::Blocked))
+                    && again
+                    && ui.get_has_confirm()
+                    && ui.get_confirm().secondary == "Discard and quit"
+                    && ui.get_screen() == Screen::Main
+                    && !self.app.test_closing(),
+            );
+            ui.invoke_confirm_answer(0);
+            self.settle().await;
+        }
+        // The folder can be written again: the same question, and this time the lock keeps a copy
+        // and drops the vault, and the quit is carried out.
+        let before = recovered_copies(&folder);
+        self.app.test_keep_window_on_quit();
+        self.forget_seen();
+        self.app.test_quit();
+        let asked = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::CloseBlocked)
+            })
+            .await;
+        self.settle().await;
+        self.forget_seen();
+        self.app.system_notice(Reason::Sleep);
+        let answer = self.sleep_answer(Duration::from_secs(25)).await;
+        let quit = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::QuitCarriedOut)
+            })
+            .await;
+        self.settle().await;
+        let now = recovered_copies(&folder);
+        let new: Vec<_> = now.iter().filter(|n| !before.contains(n)).collect();
+        self.check(
+            "a question for a quit that a sleep's lock dismissed, and the lock drops the vault: the quit is carried out, and the note names the sleep and the copy",
+            asked
+                && quit
+                && answer.is_some_and(|a| a.waited_for_the_drop())
+                && !ui.get_has_confirm()
+                && ui.get_screen() == Screen::Unlock
+                && new.len() == 1
+                && ui.get_lock_note()
+                    == format!(
+                        "{SLEEP_NOTE}\nUnsaved changes were kept in a copy: {}",
+                        new.first().map_or("", |n| n.as_str())
+                    ),
+        );
+        self.other_program_with(NEW_KEY, |other| {
+            other
+                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
+                .expect("the key is changed back");
+        });
+        self.check("unlocks", self.open_database().await);
+        self.settle().await;
+        if ui.get_banner().kind == 1 {
+            ui.invoke_banner_action(1);
+            self.settle().await;
+        }
 
         // ---- a copy that cannot be made for a lock by hand, and the lid is closed behind it -----------
         // "Save a copy and lock" is on its way when the sleep comes. The copy fails; the lock

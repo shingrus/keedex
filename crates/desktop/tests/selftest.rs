@@ -302,9 +302,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     // 12 and "External one", "Applied by the lock", "Idle with a form", the five drafts (the one
     // that a blocked lock made is saved by the "Try again" at the end), "Saved by its own Save"
     // and the draft of "Refused by its own Save", "Lid closed during Save" and "Form without a
-    // group list", less "Mailbox 7", and "Typed while the notice panicked" (applied by the lock that
-    // the fallback sent).
-    assert_eq!(all.len(), 12 + 3 + 5 + 2 + 2 - 1 + 1);
+    // group list", less "Mailbox 7", and "Typed while the notice panicked" and "Typed while the
+    // state was read-only" (applied by the lock that the fallback sent).
+    assert_eq!(all.len(), 12 + 3 + 5 + 2 + 2 - 1 + 2);
     // The copy that the lock kept for a changed master key has the change that could not be saved.
     let copies: Vec<_> = std::fs::read_dir(&dir)
         .unwrap()
@@ -317,8 +317,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
         .collect();
     // (One for the idle lock, one for a lock by hand and one for a quit by hand, each followed
     // by a sleep; one for the quit by hand after a held lock in the same session; one for the
-    // copy that failed, with the sleep's lock behind it.)
-    assert_eq!(copies.len(), 5, "{copies:?}");
+    // copy that failed, with the sleep's lock behind it; one for the quit whose question a sleep's
+    // lock dismissed.)
+    assert_eq!(copies.len(), 6, "{copies:?}");
     let has = |title: &str| {
         copies.iter().any(|path| {
             Vault::open(path, &Credentials::password(PASSWORD))

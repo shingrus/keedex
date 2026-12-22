@@ -16,9 +16,9 @@
 //! - A close that drops the vault builds the unlock screen's note with the reason and the copy of
 //!   ITS answers.
 //!
-//! The person's wishes are not closes: a quit (or a lock) asked for while an automatic close is
-//! on its way is remembered, and done when the vault is gone, or asked in the usual way when the
-//! automatic close ends blocked.
+//! The person's wishes are not closes: a quit asked for while any close that is not a quit is on
+//! its way (or a lock asked for while an automatic one is) is remembered, and done when the vault
+//! is gone, or asked in the usual way when that close ends blocked.
 //!
 //! This is plain state with no window in it, so that its rules are tested alone (see the tests).
 
@@ -44,8 +44,9 @@ pub(super) enum Blocked {
     /// A close by hand, with an automatic one behind it that is not answered yet: the question
     /// waits for it.
     Hold,
-    /// A close by hand: ask.
-    Question,
+    /// A close by hand: ask. `intent`: what the person wants now (a quit that was asked for
+    /// while a lock by hand was on its way makes the question a quit's).
+    Question { intent: Intent },
     /// An automatic close: say it in the banner. `then`: what the person asked for meanwhile (or
     /// what was held), to be taken the usual way now that nothing else is on its way.
     Auto {
@@ -112,15 +113,35 @@ impl Closes {
         self.asked.iter().find_map(|origin| origin.auto)
     }
 
-    /// The person asked for `intent` while a close was on its way: if that is an automatic one,
-    /// it is remembered. A close by hand that is on its way answers for itself.
+    /// The person asked for `intent` while a close was on its way: it is remembered, unless the
+    /// close that is on its way answers for it (a quit while a quit; a lock while any close by
+    /// hand, which is a lock or a quit already).
     pub fn wants(&mut self, intent: Intent) {
-        if self.auto_reason().is_none() {
-            return;
-        }
         match intent {
-            Intent::Quit => self.quit_wanted = true,
-            Intent::Lock => self.lock_wanted = true,
+            Intent::Quit => {
+                if !self.asked.is_empty() && !self.asked.iter().any(|o| o.intent == Intent::Quit) {
+                    self.quit_wanted = true;
+                }
+            }
+            Intent::Lock => {
+                if self.auto_reason().is_some() {
+                    self.lock_wanted = true;
+                }
+            }
+        }
+    }
+
+    /// Whether this close is one that is on its way.
+    pub fn knows(&self, serial: u64) -> bool {
+        self.asked.iter().any(|origin| origin.serial == serial)
+    }
+
+    /// A close that could not be sent to the worker (it has ended): nobody will answer it.
+    pub fn forget(&mut self, origin: Origin) {
+        self.asked.retain(|o| o.serial != origin.serial);
+        self.reports.retain(|(serial, _)| *serial != origin.serial);
+        if self.held.is_some_and(|held| held.serial == origin.serial) {
+            self.held = None;
         }
     }
 
@@ -191,16 +212,24 @@ impl Closes {
             self.held = Some(origin);
             return Blocked::Hold;
         }
-        Blocked::Question
+        // What the person wants now: a quit that was asked for meanwhile, or what they asked.
+        let quit = std::mem::take(&mut self.quit_wanted);
+        Blocked::Question {
+            intent: if quit { Intent::Quit } else { origin.intent },
+        }
     }
 
     /// The copy that a close by hand waited for was not made: that close is off. Whether it was
-    /// one that is known.
+    /// one that is known. A quit that it was is not lost if an automatic close is still on its
+    /// way: if that one drops the vault the app quits, and if it ends blocked the quit asks.
     pub fn copy_failed(&mut self, origin: Origin) -> bool {
         let Some(at) = self.asked.iter().position(|o| o.serial == origin.serial) else {
             return false;
         };
         self.asked.remove(at);
+        if origin.intent == Intent::Quit && self.auto_reason().is_some() {
+            self.quit_wanted = true;
+        }
         true
     }
 
@@ -216,19 +245,57 @@ impl Closes {
 }
 
 impl App {
-    /// Something is on its way to the worker that will drop the vault or say why not.
+    /// Something is on its way to the worker that will drop the vault or say why not. A worker
+    /// that has ended answers nothing: then nothing is on its way, and what was asked is
+    /// forgotten.
     pub(super) fn closing(&self) -> bool {
+        if self.worker.lock_signal().is_gone() {
+            if let Ok(mut closes) = self.closes.try_borrow_mut() {
+                closes.end_session();
+            }
+            return false;
+        }
         self.closes.borrow().is_closing()
     }
 
     /// The reason of the automatic lock that is on its way, if there is one.
     pub(super) fn auto_closing(&self) -> Option<Reason> {
+        if self.worker.lock_signal().is_gone() {
+            return None;
+        }
         self.closes.borrow().auto_reason()
     }
 
     /// A close that is going to be sent to the worker: it is known from now until it is answered.
     pub(super) fn ask_close(&self, intent: Intent, auto: Option<Reason>) -> Origin {
         self.closes.borrow_mut().ask(intent, auto)
+    }
+
+    /// Send the close that `ask_close` made known. If the worker cannot take it (it has ended),
+    /// nobody will answer: the close is forgotten, so that nothing stays "closing" for ever, and
+    /// the banner says so in fixed words.
+    pub(super) fn send_close(&self, origin: Origin, command: Command) -> bool {
+        if self.worker.send(command) {
+            return true;
+        }
+        if let Ok(mut closes) = self.closes.try_borrow_mut() {
+            closes.forget(origin);
+        }
+        self.worker_stopped();
+        false
+    }
+
+    /// The worker thread is gone: say so (as far as the window can be touched), and let the form
+    /// take edits again.
+    fn worker_stopped(&self) {
+        if !self.set_worker_gone() {
+            return;
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_form_busy(false);
+        }
+        self.refresh_chrome();
+        self.observe(Observed::WorkerStopped);
     }
 
     /// What the answers of an automatic close say, if it is a close that is known.
@@ -278,7 +345,12 @@ mod tests {
     fn a_close_by_hand_that_is_blocked_asks_unless_an_automatic_one_is_behind_it() {
         let mut closes = Closes::default();
         let manual = closes.ask(Intent::Quit, None);
-        assert_eq!(closes.blocked(manual), Blocked::Question);
+        assert_eq!(
+            closes.blocked(manual),
+            Blocked::Question {
+                intent: Intent::Quit
+            }
+        );
         assert!(!closes.is_closing());
         // With a lock behind it the question waits.
         let manual = closes.ask(Intent::Quit, None);
@@ -355,16 +427,137 @@ mod tests {
                 then: Some(Intent::Lock)
             }
         );
-        // A wish while only a close by hand is on its way is not remembered: it answers itself.
+        // A lock asked for while a close by hand is on its way answers for itself.
+        let manual = closes.ask(Intent::Lock, None);
+        closes.wants(Intent::Lock);
+        assert!(!closes.closed(manual).unwrap().quit);
+        // So does a quit while a quit is on its way.
+        let manual = closes.ask(Intent::Quit, None);
+        closes.wants(Intent::Quit);
+        assert_eq!(
+            closes.blocked(manual),
+            Blocked::Question {
+                intent: Intent::Quit
+            }
+        );
+        // Nothing is on its way: nothing is remembered.
+        closes.wants(Intent::Quit);
+        let manual = closes.ask(Intent::Lock, None);
+        assert!(!closes.closed(manual).unwrap().quit);
+    }
+
+    #[test]
+    fn a_quit_asked_for_while_a_lock_by_hand_is_on_its_way_is_carried_out_when_it_locks() {
+        let mut closes = Closes::default();
         let manual = closes.ask(Intent::Lock, None);
         closes.wants(Intent::Quit);
+        let done = closes.closed(manual).unwrap();
+        assert!(done.quit);
+        // The wish does not outlive the session.
+        let manual = closes.ask(Intent::Lock, None);
         assert!(!closes.closed(manual).unwrap().quit);
+    }
+
+    #[test]
+    fn a_quit_asked_for_while_a_lock_by_hand_is_on_its_way_makes_its_question_a_quits() {
+        let mut closes = Closes::default();
+        let manual = closes.ask(Intent::Lock, None);
+        closes.wants(Intent::Quit);
+        assert_eq!(
+            closes.blocked(manual),
+            Blocked::Question {
+                intent: Intent::Quit
+            }
+        );
+        // Asked once: the next question is the lock's again.
+        let manual = closes.ask(Intent::Lock, None);
+        assert_eq!(
+            closes.blocked(manual),
+            Blocked::Question {
+                intent: Intent::Lock
+            }
+        );
+        // With a lock behind it, the quit is held with the close and comes out of the lock's
+        // answer, whichever it is.
+        let manual = closes.ask(Intent::Lock, None);
+        closes.wants(Intent::Quit);
+        let behind = closes.ask(Intent::Lock, sleep());
+        assert_eq!(closes.blocked(manual), Blocked::Hold);
+        assert_eq!(
+            closes.blocked(behind),
+            Blocked::Auto {
+                reason: Reason::Sleep,
+                then: Some(Intent::Quit)
+            }
+        );
+    }
+
+    #[test]
+    fn a_quit_whose_copy_failed_stays_wanted_while_an_automatic_close_is_on_its_way() {
+        let mut closes = Closes::default();
+        let manual = closes.ask(Intent::Quit, None);
+        let behind = closes.ask(Intent::Lock, sleep());
+        assert!(closes.copy_failed(manual));
+        // The lock behind drops the vault: the app quits.
+        assert!(closes.closed(behind).unwrap().quit);
+        // Blocked: the quit asks in the usual way.
+        let manual = closes.ask(Intent::Quit, None);
+        let behind = closes.ask(Intent::Lock, sleep());
+        assert!(closes.copy_failed(manual));
+        assert_eq!(
+            closes.blocked(behind),
+            Blocked::Auto {
+                reason: Reason::Sleep,
+                then: Some(Intent::Quit)
+            }
+        );
+        // A lock whose copy failed is not a quit, and with nothing behind it nothing is wanted.
+        let manual = closes.ask(Intent::Lock, None);
+        let behind = closes.ask(Intent::Lock, sleep());
+        assert!(closes.copy_failed(manual));
+        assert!(!closes.closed(behind).unwrap().quit);
+        let manual = closes.ask(Intent::Quit, None);
+        assert!(closes.copy_failed(manual));
+        let again = closes.ask(Intent::Lock, sleep());
+        assert!(!closes.closed(again).unwrap().quit);
+    }
+
+    #[test]
+    fn a_quit_whose_question_an_automatic_lock_dismissed_is_wanted_by_the_lock() {
+        let mut closes = Closes::default();
+        let auto = closes.ask(Intent::Lock, sleep());
+        closes.wants(Intent::Quit);
+        assert!(closes.closed(auto).unwrap().quit);
+        let auto = closes.ask(Intent::Lock, sleep());
+        closes.wants(Intent::Quit);
+        assert_eq!(
+            closes.blocked(auto),
+            Blocked::Auto {
+                reason: Reason::Sleep,
+                then: Some(Intent::Quit)
+            }
+        );
+    }
+
+    #[test]
+    fn a_close_that_could_not_be_sent_is_forgotten_and_nothing_stays_closing() {
+        let mut closes = Closes::default();
+        let manual = closes.ask(Intent::Lock, None);
+        let behind = closes.ask(Intent::Lock, sleep());
+        assert_eq!(closes.blocked(manual), Blocked::Hold);
+        closes.forget(behind);
+        closes.forget(manual);
+        assert!(!closes.is_closing());
+        assert!(!closes.knows(manual.serial) && !closes.knows(behind.serial));
+        // Nothing of the held close comes out of a later answer.
+        let auto = closes.ask(Intent::Lock, sleep());
+        assert!(!closes.closed(auto).unwrap().quit);
     }
 
     #[test]
     fn a_copy_that_could_not_be_made_ends_that_close_and_nothing_else() {
         let mut closes = Closes::default();
-        let manual = closes.ask(Intent::Quit, None);
+        let manual = closes.ask(Intent::Lock, None);
         let behind = closes.ask(Intent::Lock, sleep());
         assert!(closes.copy_failed(manual));
         assert!(closes.is_closing(), "the lock behind is still on its way");

@@ -58,7 +58,7 @@
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
 
 use super::*;
-use crate::autolock::{self, Decision, FormStatus, Reason, Step};
+use crate::autolock::{self, Decision, Reason, Step};
 use crate::settings::Settings;
 use crate::system_events;
 use crate::worker::{Intent, LockForm, MergeNotice};
@@ -138,10 +138,20 @@ impl App {
         } else {
             self.closes.borrow_mut().ask_unanswered(Reason::Sleep)
         };
-        self.worker.send(Command::AutoLock {
-            origin,
-            form: LockForm::None,
-        });
+        if open {
+            self.send_close(
+                origin,
+                Command::AutoLock {
+                    origin,
+                    form: LockForm::None,
+                },
+            );
+        } else {
+            self.worker.send(Command::AutoLock {
+                origin,
+                form: LockForm::None,
+            });
+        }
         self.observe(Observed::LockQueued {
             why: QueuedWhy::Backstop,
         });
@@ -165,10 +175,13 @@ impl App {
                     self.opening_system.set(Some(reason));
                     if self.auto_closing().is_none() {
                         let origin = self.ask_close(Intent::Lock, Some(reason));
-                        self.worker.send(Command::AutoLock {
+                        self.send_close(
                             origin,
-                            form: LockForm::None,
-                        });
+                            Command::AutoLock {
+                                origin,
+                                form: LockForm::None,
+                            },
+                        );
                         self.observe(Observed::LockQueued {
                             why: QueuedWhy::Opening,
                         });
@@ -277,37 +290,36 @@ impl App {
     }
 
     /// The lock of [`Self::notice_without_window`]: made known to the window if a database is open
-    /// or being opened (so that its answers are the window's to apply), not otherwise.
+    /// or being opened (so that its answers are the window's to apply), not otherwise. The
+    /// registry may be in use too (this is the path of a window in use): then the lock goes with
+    /// an origin that nobody knows, and the window catches up through the notice that follows.
     fn send_lock_without_window(&self) {
         let phase = self.phase.try_borrow().ok().map(|phase| match &*phase {
             Phase::Closed => 0,
             Phase::Opening { .. } => 1,
             Phase::Open => 2,
         });
+        let known = |known: bool| match self.closes.try_borrow_mut() {
+            Ok(mut closes) if known => closes.ask(Intent::Lock, Some(Reason::Sleep)),
+            Ok(mut closes) => closes.ask_unanswered(Reason::Sleep),
+            Err(_) => unregistered_lock(Reason::Sleep),
+        };
         let (origin, form) = match phase {
-            Some(0) => (
-                self.closes.borrow_mut().ask_unanswered(Reason::Sleep),
-                LockForm::None,
-            ),
+            Some(0) => (known(false), LockForm::None),
             Some(1) => {
                 // The database must not be shown open before the lock that is queued behind its
                 // unlock has answered.
                 self.opening_system.set(Some(Reason::Sleep));
-                (
-                    self.ask_close(Intent::Lock, Some(Reason::Sleep)),
-                    LockForm::None,
-                )
+                (known(true), LockForm::None)
             }
-            _ => (
-                self.ask_close(Intent::Lock, Some(Reason::Sleep)),
-                self.form_without_window(),
-            ),
+            _ => (known(true), self.form_without_window()),
         };
-        self.worker.send(Command::AutoLock { origin, form });
+        self.send_close(origin, Command::AutoLock { origin, form });
     }
 
     /// The form with changes that goes with a lock sent without the window's state: taken if
-    /// the state can be read, `Unreadable` if there is a form and it cannot.
+    /// it can be read with shared borrows alone, `Unreadable` if there is a form and even that
+    /// fails (a callback holds the editing state for writing).
     fn form_without_window(&self) -> LockForm {
         let Some(ui) = self.ui.upgrade() else {
             return LockForm::None;
@@ -315,17 +327,24 @@ impl App {
         if !ui.get_editing() {
             return LockForm::None;
         }
-        if self.editing.try_borrow().is_err() {
+        let Some((open, saving)) = self.form_and_saving() else {
             return LockForm::Unreadable { after_save: None };
+        };
+        if !open {
+            return LockForm::None;
         }
-        let saving = self.saving_request();
         let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            (self.auto_situation(&ui).form, self.auto_form(&ui))
+            if saving.is_some() || self.form_is_changed() {
+                Some(self.auto_form(&ui))
+            } else {
+                None
+            }
         }));
         match read {
-            Ok((FormStatus::Changed | FormStatus::Saving, Some(form))) => LockForm::Form(form),
-            Ok((FormStatus::None | FormStatus::Unchanged, _)) => LockForm::None,
-            _ => LockForm::Unreadable { after_save: saving },
+            // A form without changes goes with nothing.
+            Ok(None) => LockForm::None,
+            Ok(Some(Some(form))) => LockForm::Form(form),
+            Ok(Some(None)) | Err(_) => LockForm::Unreadable { after_save: saving },
         }
     }
 
@@ -382,24 +401,24 @@ impl App {
         match plan.step {
             Step::Wait => {}
             Step::Lock => {
-                self.clear_for_auto_lock(ui, &plan, false);
-                self.auto_start_lock(ui, reason, LockForm::None);
+                let quit = self.clear_for_auto_lock(ui, &plan, false);
+                self.auto_start_lock(ui, reason, LockForm::None, quit);
             }
             Step::CloseFormThenLock => {
-                self.clear_for_auto_lock(ui, &plan, true);
-                self.auto_start_lock(ui, reason, LockForm::None);
+                let quit = self.clear_for_auto_lock(ui, &plan, true);
+                self.auto_start_lock(ui, reason, LockForm::None, quit);
             }
             Step::LockWithForm => {
-                self.clear_for_auto_lock(ui, &plan, false);
+                let quit = self.clear_for_auto_lock(ui, &plan, false);
                 // The form goes along with the lock: the worker applies it or keeps it as a draft
                 // (see `worker::draft`). Nothing typed is lost, and the lock always happens. If
                 // nothing could be made of the form, the lock goes on and says so.
                 let form = self.lock_form(ui);
                 self.mask_form_secrets(ui);
-                self.auto_start_lock(ui, reason, form);
+                self.auto_start_lock(ui, reason, form, quit);
             }
             Step::LockAfterSave => {
-                self.clear_for_auto_lock(ui, &plan, false);
+                let quit = self.clear_for_auto_lock(ui, &plan, false);
                 // The form's Save is queued before this lock. The form goes along, to be kept
                 // as a draft if that Save is refused; if it worked it is not applied again.
                 let form = self.lock_form(ui);
@@ -407,16 +426,19 @@ impl App {
                 self.observe(Observed::LockQueued {
                     why: QueuedWhy::AfterSave,
                 });
-                self.auto_start_lock(ui, reason, form);
+                self.auto_start_lock(ui, reason, form, quit);
             }
             Step::LockBehind => {
                 // A lock or quit by hand is on its way: the lock goes behind it. Which answer
                 // is whose is told by the origin in each.
                 let origin = self.ask_close(Intent::Lock, Some(reason));
-                self.worker.send(Command::AutoLock {
+                self.send_close(
                     origin,
-                    form: LockForm::None,
-                });
+                    Command::AutoLock {
+                        origin,
+                        form: LockForm::None,
+                    },
+                );
                 self.observe(Observed::LockQueued {
                     why: QueuedWhy::BehindClose,
                 });
@@ -436,10 +458,21 @@ impl App {
         }
     }
 
-    fn auto_start_lock(&self, ui: &MainWindow, reason: Reason, form: LockForm) {
+    /// `quit_dismissed`: the question that this lock took off the screen was a quit's: the lock
+    /// carries the quit out if it drops the vault, and if it ends blocked the usual way asks again.
+    fn auto_start_lock(
+        &self,
+        ui: &MainWindow,
+        reason: Reason,
+        form: LockForm,
+        quit_dismissed: bool,
+    ) {
         // No entry stays on view while the worker saves (which may take a while, or hang).
         self.auto_empty_entry_view(ui);
         self.begin_auto_close(reason, form);
+        if quit_dismissed {
+            self.closes.borrow_mut().wants(Intent::Quit);
+        }
     }
 
     /// Nothing of an entry stays in the window: no selection, no entry view, nothing revealed.
@@ -600,6 +633,15 @@ pub(super) fn lock_note(
         note.push_str(FORM_LOST_LINE);
     }
     note
+}
+
+/// A lock that no registry knows (the registry was in use when it was sent): its serial is taken
+/// from a range that the registry never reaches, so that nothing it answers is mistaken for a
+/// close that is known.
+fn unregistered_lock(reason: Reason) -> crate::worker::Origin {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(u64::MAX / 2);
+    crate::worker::Origin::automatic(NEXT.fetch_add(1, Ordering::Relaxed), reason)
 }
 
 #[cfg(test)]

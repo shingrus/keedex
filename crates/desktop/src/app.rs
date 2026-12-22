@@ -153,6 +153,8 @@ pub enum Observed {
         waited: bool,
         outcome: Option<crate::worker::LockOutcome>,
     },
+    /// A close could not be sent: the worker thread has ended.
+    WorkerStopped,
     /// The notice was not handled by the window (its state was in use, or the window's part of
     /// it panicked): the lock went to the worker straight. `panicked`: it was the second.
     NoticeWithoutWindow {

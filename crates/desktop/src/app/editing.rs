@@ -241,6 +241,11 @@ pub(super) struct Editing {
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
     lock_blocked: bool,
+    /// The worker thread has ended: nothing can be saved or locked any more.
+    worker_gone: bool,
+    /// A lock or quit that was to be asked in the usual way while another question was up: it
+    /// goes on when that one is answered.
+    leave_after_question: Option<Intent>,
     /// Drafts that the automatic lock made of forms that could not be applied, said in a banner
     /// (the first of them) until each is dismissed.
     drafts: Vec<DraftNotice>,
@@ -1854,6 +1859,15 @@ impl App {
                 [first.map(|(_, act)| act), second.map(|(_, act)| act)],
             )
         };
+        if e.worker_gone {
+            return plan(
+                2,
+                "Keedex's background work has stopped, so the database can no longer be saved or \
+                 locked from here. Close Keedex and open it again.",
+                None,
+                None,
+            );
+        }
         if let SaveStatus::Failed(f) = &e.save {
             // An automatic lock that could not drop the vault says so first: the person must see
             // that the database is still open.
@@ -1938,7 +1952,9 @@ impl App {
             .ok()
             .and_then(|i| acts.get(i).copied().flatten());
         match act {
-            Some(BannerAct::Retry) => self.worker.send(Command::Retry),
+            Some(BannerAct::Retry) => {
+                self.worker.send(Command::Retry);
+            }
             Some(BannerAct::SaveCopy) => {
                 // One copy at a time: a second click does not make a second file.
                 self.editing.borrow_mut().copying = true;
@@ -2016,7 +2032,10 @@ impl App {
     /// kept as a draft. The window lets go of it (nothing is asked), and what is needed to tell
     /// the person after the next unlock is kept: an entry id and a reason, nothing of the vault.
     fn auto_form_taken(&self, ui: &MainWindow, origin: Origin, draft: Option<Draft>) {
-        if self.form_is_open() {
+        // The form is let go of only for a lock that is known: an answer of one that is not
+        // (stale, or sent while the registry was in use) leaves the window's form where it is.
+        // A draft that was made is told all the same: it is in the vault.
+        if self.closes.borrow().knows(origin.serial) && self.form_is_open() {
             self.close_form(ui);
         }
         let made = draft.is_some();
@@ -2216,8 +2235,47 @@ impl App {
         self.observe(Observed::Asked);
     }
 
+    /// A lock or quit that is to be asked in the usual way (an automatic close ended blocked, and
+    /// the person had asked for it meanwhile). If a question is up already, it is not lost: if
+    /// that one is for the same, it is that question; if it is another, this goes on when that
+    /// one is answered.
+    fn leave_when_free_to_ask(&self, intent: Intent) {
+        let up = match &self.editing.borrow().confirm {
+            None => None,
+            Some(
+                Confirm::CloseBlocked { intent: asked, .. }
+                | Confirm::DiscardForm(After::Leave(asked)),
+            ) if *asked == intent => Some(true),
+            Some(_) => Some(false),
+        };
+        match up {
+            None => self.leave(intent),
+            Some(true) => {}
+            Some(false) => {
+                let mut e = self.editing.borrow_mut();
+                // A quit is not given up for a lock.
+                if e.leave_after_question != Some(Intent::Quit) {
+                    e.leave_after_question = Some(intent);
+                }
+            }
+        }
+    }
+
     /// 1 the primary answer, 2 the second one, 0 cancel.
     pub(super) fn confirm_answer(&self, which: i32) {
+        self.answer_question(which);
+        // What waited for the question to be answered goes on.
+        let waiting = self.editing.borrow_mut().leave_after_question.take();
+        match waiting {
+            Some(Intent::Quit) => self.quit_requested(),
+            Some(Intent::Lock) if matches!(*self.phase.borrow(), Phase::Open) => {
+                self.leave(Intent::Lock);
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_question(&self, which: i32) {
         let Some(ui) = self.ui.upgrade() else { return };
         let Some(what) = self.editing.borrow_mut().confirm.take() else {
             return;
@@ -2227,6 +2285,15 @@ impl App {
         bump_refocus(&ui);
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
+            return;
+        }
+        // A lock or quit that is on its way already (an automatic one came while this was up):
+        // the answer is a wish, not a second close.
+        if let Confirm::DiscardForm(After::Leave(intent)) | Confirm::CloseBlocked { intent, .. } =
+            &what
+            && self.closing()
+        {
+            self.closes.borrow_mut().wants(*intent);
             return;
         }
         match what {
@@ -2255,7 +2322,7 @@ impl App {
                         self.editing.borrow_mut().copying = true;
                         let origin = self.ask_close(intent, None);
                         ui.set_form_busy(true);
-                        self.worker.send(Command::SaveCopy { then: Some(origin) });
+                        self.send_close(origin, Command::SaveCopy { then: Some(origin) });
                     } else {
                         self.worker.send(Command::Retry);
                         self.begin_close(intent);
@@ -2315,7 +2382,7 @@ impl App {
     pub(super) fn begin_close(&self, intent: Intent) {
         let origin = self.ask_close(intent, None);
         self.close_sent();
-        self.worker.send(Command::Close(origin));
+        self.send_close(origin, Command::Close(origin));
     }
 
     /// A close is on its way: a form that is still there (it had no changes) takes no more edits.
@@ -2329,7 +2396,7 @@ impl App {
     pub(super) fn begin_auto_close(&self, reason: Reason, form: LockForm) {
         let origin = self.ask_close(Intent::Lock, Some(reason));
         self.close_sent();
-        self.worker.send(Command::AutoLock { origin, form });
+        self.send_close(origin, Command::AutoLock { origin, form });
     }
 
     /// The window was asked to close.
@@ -2529,12 +2596,12 @@ impl App {
                 // a screen lock that came while this lock was on its way is not waited for: it is
                 // tried at once.
                 match then {
-                    Some(intent) => self.leave(intent),
+                    Some(intent) => self.leave_when_free_to_ask(intent),
                     None if !self.closing() => self.auto_check(),
                     None => {}
                 }
             }
-            Blocked::Question => {
+            Blocked::Question { intent } => {
                 ui.set_form_busy(false);
                 let key_changed = failure.kind == FailureKind::KeyChanged;
                 let owed_only = failure.owed_only;
@@ -2543,7 +2610,7 @@ impl App {
                 self.release_held_merge();
                 self.refresh_chrome();
                 self.ask(Confirm::CloseBlocked {
-                    intent: origin.intent,
+                    intent,
                     key_changed,
                     owed_only,
                 });
@@ -2589,13 +2656,31 @@ impl App {
 
     /// Answer the question that is up as "Cancel", give up a form that was asked for and has not
     /// come, and close a form that is open (the plan decided this is right).
-    pub(super) fn clear_for_auto_lock(&self, ui: &MainWindow, plan: &Plan, close_form: bool) {
+    /// Whether the question that was dismissed was one for a quit: the lock that follows is then
+    /// to carry the quit out if it drops the vault (see `closes`).
+    pub(super) fn clear_for_auto_lock(
+        &self,
+        ui: &MainWindow,
+        plan: &Plan,
+        close_form: bool,
+    ) -> bool {
+        let mut quit_dismissed = false;
         if plan.drop_form_request {
             self.editing.borrow_mut().opening = None;
         }
-        if plan.dismiss_question && self.editing.borrow_mut().confirm.take().is_some() {
-            ui.set_has_confirm(false);
-            ui.set_confirm(ConfirmData::default());
+        if plan.dismiss_question {
+            let dismissed = self.editing.borrow_mut().confirm.take();
+            if let Some(question) = dismissed {
+                quit_dismissed = matches!(
+                    question,
+                    Confirm::CloseBlocked {
+                        intent: Intent::Quit,
+                        ..
+                    } | Confirm::DiscardForm(After::Leave(Intent::Quit))
+                );
+                ui.set_has_confirm(false);
+                ui.set_confirm(ConfirmData::default());
+            }
         }
         if plan.close_sheet {
             self.close_settings_quietly(ui);
@@ -2603,9 +2688,31 @@ impl App {
         if close_form && self.form_is_open() {
             self.close_form(ui);
         }
+        quit_dismissed
     }
 
-    /// The request number of the form's own Save that is on its way, if there is one. `None` also
+    /// Whether a form is open and the request number of its own Save, if one is on its way: read
+    /// with a shared borrow. `None` when the editing state is in use for writing.
+    pub(super) fn form_and_saving(&self) -> Option<(bool, Option<u64>)> {
+        let e = self.editing.try_borrow().ok()?;
+        Some((
+            e.form.is_some(),
+            e.form.as_ref().and_then(|form| form.saving),
+        ))
+    }
+
+    /// The worker has ended: the banner says so.
+    pub(super) fn set_worker_gone(&self) -> bool {
+        match self.editing.try_borrow_mut() {
+            Ok(mut e) => {
+                e.worker_gone = true;
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// The request number of the form's own Save `None` also
     /// when the editing state is in use.
     pub(super) fn saving_request(&self) -> Option<u64> {
         self.editing
@@ -2753,9 +2860,13 @@ impl App {
                     None => true,
                 };
                 if known {
-                    ui.set_form_busy(self.closing());
-                    if !self.closing() {
-                        self.release_held_merge();
+                    // Only a close that waited for the copy is off: the form of a Save that is
+                    // on its way (a copy asked for from the banner) is not given back here.
+                    if then.is_some() {
+                        ui.set_form_busy(self.closing());
+                        if !self.closing() {
+                            self.release_held_merge();
+                        }
                     }
                     self.toast(&format!("Cannot save a copy: {why}"));
                 }
@@ -2807,6 +2918,32 @@ impl App {
     #[cfg(feature = "selftest")]
     pub fn test_hold_state(&self) -> impl Sized + '_ {
         self.editing.borrow_mut()
+    }
+
+    /// Hold the editing state and the registry of closes, both for writing.
+    #[cfg(feature = "selftest")]
+    pub fn test_hold_state_and_closes(&self) -> impl Sized + '_ {
+        (self.editing.borrow_mut(), self.closes.borrow_mut())
+    }
+
+    /// Hold the editing state for reading only, and the registry of closes for writing: what a
+    /// callback that only looks at the form would hold.
+    #[cfg(feature = "selftest")]
+    pub fn test_hold_state_shared(&self) -> impl Sized + '_ {
+        (self.editing.borrow(), self.closes.borrow_mut())
+    }
+
+    /// Make an automatic close known, as a lock that was sent would be (the self-test applies
+    /// the answers of the worker by hand).
+    #[cfg(feature = "selftest")]
+    pub fn test_ask_auto_close(&self) -> Origin {
+        self.ask_close(Intent::Lock, Some(Reason::Sleep))
+    }
+
+    /// Forget what was asked of the worker.
+    #[cfg(feature = "selftest")]
+    pub fn test_end_session(&self) {
+        self.closes.borrow_mut().end_session();
     }
 
     /// Quit from the menu (Cmd+Q).

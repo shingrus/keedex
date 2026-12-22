@@ -557,6 +557,11 @@ impl LockSignal {
         self.changed.notify_all();
     }
 
+    /// The worker thread has ended: nothing sent to it is answered any more.
+    pub fn is_gone(&self) -> bool {
+        self.state().gone
+    }
+
     /// A lock was asked for and will be answered, and is not yet.
     pub fn pending(&self) -> bool {
         let state = self.state();
@@ -1284,7 +1289,9 @@ impl Worker {
         &self.lock_signal
     }
 
-    pub fn send(&self, command: Command) {
+    /// Send a command. Whether it was sent: `false` when the thread has ended, and nothing will
+    /// answer it.
+    pub fn send(&self, command: Command) -> bool {
         let is_lock = matches!(command, Command::AutoLock { .. });
         if is_lock {
             self.lock_signal.asked();
@@ -1295,8 +1302,8 @@ impl Worker {
         if changes {
             self.queued.fetch_add(1, Ordering::SeqCst);
         }
-        // The thread only ends when every sender is gone, so a failed send means the process is
-        // shutting down.
+        // The thread ends when every sender is gone, or when it panics: a failed send means the
+        // process is shutting down, or the thread is gone.
         if self.tx.send(command).is_err() {
             if changes {
                 self.queued.fetch_sub(1, Ordering::SeqCst);
@@ -1304,7 +1311,9 @@ impl Worker {
             if is_lock {
                 self.lock_signal.not_sent();
             }
+            return false;
         }
+        true
     }
 
     /// Whether something is waiting to be saved: a command that changes the vault (or a look at
@@ -5546,6 +5555,194 @@ mod tests {
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit.clone());
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit, None);
         assert_eq!(made_draft(&events).reason, DraftReason::Changed);
+    }
+
+    #[test]
+    fn every_answer_to_a_close_carries_the_origin_it_was_asked_with() {
+        let dir = temp_dir("origin-echo");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_changes_the_key(&f.path);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        // A close by hand that is blocked: the answer is the one that was asked.
+        let manual = Origin::manual(41, Intent::Quit);
+        let events = run(&mut session, Command::Close(manual));
+        assert!(
+            matches!(events.last(), Some(Event::CloseBlocked { origin, .. }) if *origin == manual),
+            "{events:?}"
+        );
+        // A copy for a close by hand: its answer and the close that follows it.
+        let events = run(&mut session, Command::SaveCopy { then: Some(manual) });
+        assert!(
+            matches!(events.first(), Some(Event::CopySaved { then: Some(o), result: Ok(_) }) if *o == manual),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(Event::Closed(o)) if *o == manual),
+            "{events:?}"
+        );
+        // A close that finds nothing to lock still answers with its own origin.
+        let auto = Origin::automatic(42, crate::autolock::Reason::Sleep);
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::None,
+            },
+        );
+        assert!(
+            matches!(events.last(), Some(Event::Closed(o)) if *o == auto),
+            "{events:?}"
+        );
+        // An automatic lock with a form and a copy: every answer of it carries its origin.
+        let dir = temp_dir("origin-echo-2");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_changes_the_key(&f.path);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        let mut typed = same_as(&session, f.mail);
+        typed.title = "Typed".into();
+        let auto = Origin::automatic(43, crate::autolock::Reason::Sleep);
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::Form(Box::new(AutoForm {
+                    target: FormTarget::Edit(f.mail),
+                    submit: typed,
+                    after_save: None,
+                })),
+            },
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockForm(o, _) if *o == auto)),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockCopy { origin, .. } if *origin == auto)),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(Event::Closed(o)) if *o == auto),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().all(|e| match e {
+                Event::AutoLockForm(o, _) | Event::AutoLockFormLost(o) | Event::Closed(o) =>
+                    *o == auto,
+                Event::AutoLockCopy { origin, .. } | Event::CloseBlocked { origin, .. } =>
+                    *origin == auto,
+                _ => true,
+            }),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_form_that_could_not_be_read_is_lost_unless_its_own_save_took_it() {
+        let auto = Origin::automatic(9, crate::autolock::Reason::Sleep);
+        let lost = |events: &[Event]| {
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockFormLost(o) if *o == auto))
+        };
+        // No Save of its own: lost.
+        let dir = temp_dir("unreadable-none");
+        let (mut session, _, _f) = unlocked(&dir);
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::Unreadable { after_save: None },
+            },
+        );
+        assert!(lost(&events), "{events:?}");
+        assert!(!session.is_open(), "the lock went on");
+        // Its own Save took it (request 7): nothing is lost.
+        let dir = temp_dir("unreadable-taken");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Saved once".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(events.iter().any(|e| matches!(e, Event::EntrySaved { .. })));
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::Unreadable {
+                    after_save: Some(7),
+                },
+            },
+        );
+        assert!(!lost(&events), "{events:?}");
+        assert!(!session.is_open());
+        // Its own Save refused it: lost.
+        let dir = temp_dir("unreadable-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        let mut submit = same_as(&session, f.wiki);
+        submit.notes = "bad\u{1}notes".into();
+        let events = save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::EntryRejected { .. }))
+        );
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::Unreadable {
+                    after_save: Some(7),
+                },
+            },
+        );
+        assert!(lost(&events), "{events:?}");
+        // Nothing open: nothing is said to be lost.
+        let events = run(
+            &mut session,
+            Command::AutoLock {
+                origin: auto,
+                form: LockForm::Unreadable { after_save: None },
+            },
+        );
+        assert!(!lost(&events), "{events:?}");
+    }
+
+    #[test]
+    fn a_command_sent_to_a_worker_that_has_ended_says_it_was_not_sent() {
+        let (events_tx, _events) = channel::<Event>();
+        let worker = spawn_with(
+            move |event| {
+                let _ = events_tx.send(event);
+            },
+            || Session::with_recovery_folder(Box::new(FakeBoard::default()), None),
+        );
+        assert!(worker.send(Command::ClearClipboard));
+        assert!(!worker.lock_signal().is_gone());
+        worker.shutdown(Duration::from_secs(20));
+        // The thread is over (the receiver goes with it): nothing is accepted, a lock is not
+        // counted as asked, and nobody waits for it.
+        let started = Instant::now();
+        let mut sent = true;
+        while sent && started.elapsed() < Duration::from_secs(10) {
+            sent = worker.send(Command::AutoLock {
+                origin: Origin::automatic(1, crate::autolock::Reason::Sleep),
+                form: LockForm::None,
+            });
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(!sent, "a send to a worker that has ended must fail");
+        assert!(worker.lock_signal().is_gone());
+        assert!(!worker.lock_signal().pending());
+        assert!(!worker.send(Command::Close(Origin::manual(2, Intent::Lock))));
     }
 
     #[test]
