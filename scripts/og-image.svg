@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>Keedex: a fast, lightweight KeePass app, written in Rust</title>
+  <rect width="1200" height="630" fill="#ececea"/>
+  <!-- Keedex mark from favicon.svg, scaled 3.5x (32 -> 112) -->
+  <g transform="translate(80 80) scale(3.5)">
+    <rect x=".75" y=".75" width="30.5" height="30.5" rx="7.25" fill="#191919" stroke="#8a8a8a" stroke-width="1.5"/>
+    <g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="17" r="4.5"/>
+      <path d="M15.4 13.8L24 7.5M20.5 10.4l2.6 2.8"/>
+    </g>
+  </g>
+  <g font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" fill="#1a1a1a">
+    <text x="220" y="162" font-size="64" font-weight="700" letter-spacing="-0.6">Keedex</text>
+    <text x="80" y="330" font-size="72" font-weight="700" letter-spacing="-1">A fast, lightweight</text>
+    <text x="80" y="414" font-size="72" font-weight="700" letter-spacing="-1">KeePass app, written in Rust</text>
+    <text x="80" y="480" font-size="32" fill="#5f5f5f">Free and open source · Your passwords, in a file you own</text>
+  </g>
+  <rect x="80" y="528" width="1040" height="1" fill="#000" fill-opacity=".12"/>
+  <text x="80" y="574" font-family="'Helvetica Neue', Helvetica, Arial, sans-serif" font-size="26" fill="#5f5f5f">keedex.app · Mac (Apple silicon)</text>
+</svg>

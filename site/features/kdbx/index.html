@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KDBX compatibility: opens 3.0, 3.1 and 4.x, saves 4.1</title>
+<meta name="description" content="Keedex opens .kdbx files from KeePass 2, KeePassXC and other apps (KDBX 3.0, 3.1, 4.x), saves KDBX 4.1 and keeps custom data, history and attachments.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="KDBX compatibility: opens 3.0, 3.1 and 4.x, saves 4.1">
+<meta property="og:description" content="Keedex opens .kdbx files from KeePass 2, KeePassXC and other apps (KDBX 3.0, 3.1, 4.x), saves KDBX 4.1 and keeps custom data, history and attachments.">
+<meta property="og:url" content="https://keedex.app/features/kdbx/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://keedex.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Keedex: a fast, lightweight KeePass app, written in Rust">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://keedex.app/features/kdbx/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Features","item":"https://keedex.app/features/"},{"@type":"ListItem","position":3,"name":"KDBX compatibility","item":"https://keedex.app/features/kdbx/"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/" aria-current="true">Features</a><a href="/guides/">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/features/">Features</a></li><li aria-current="page">KDBX compatibility</li></ol></nav>
+<div class="page-head">
+<h1>KDBX compatibility with KeePass 2 and KeePassXC</h1>
+<p class="lead">Keedex opens your existing .kdbx file from KeePass 2, KeePassXC and other apps, and saves it in KDBX 4.1. Custom data, custom fields, attachments and history are kept when it saves.</p>
+</div>
+
+<div class="prose">
+<p>Keedex is a KDBX-compatible KeePass client: it opens the <code>.kdbx</code> file you already have and saves it back in a form other KeePass apps still read. KDBX is the database format of KeePass 2 and KeePassXC, and Keedex does not use a format of its own. This page says which versions Keedex 0.0.1 handles and how it avoids losing data.</p>
+
+<h2>Which KDBX versions Keedex opens and saves</h2>
+<ul>
+<li><strong>Opens:</strong> KDBX 3.0, 3.1 and 4.x. That covers files from KeePass 2, KeePassXC, Strongbox, KeeWeb and other clients that write standard KDBX.</li>
+<li><strong>Saves:</strong> KDBX 4.1. A KDBX 3 or 4.0 file is upgraded the first time you save it, and the upgrade is one-way.</li>
+<li><strong>Not supported:</strong> KeePass 1 files (<code>.kdb</code>). Keedex cannot open them. Convert them to KDBX in KeePass 2 first.</li>
+</ul>
+<p>Files can use AES-256, ChaCha20 or Twofish as the outer cipher (Twofish is rare: KeePassXC offers it), AES-KDF, Argon2d or Argon2id for key derivation, and gzip or no compression. New databases that Keedex creates are KDBX 4.1 with AES-256, ChaCha20 for protected values, gzip and Argon2d key derivation with 64 MiB of memory, 10 passes and 2 lanes. If you want to know what the versions mean, read <a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a> and <a href="/guides/what-is-a-kdbx-file/">what is a .kdbx file</a>.</p>
+<div class="callout"><p><strong>If you use another KeePass app too, keep it up to date.</strong> Keedex saves KDBX 4.1. A recent KeePass 2, KeePassXC, Strongbox or KeePassium reads it, but an old release that was written before 4.1 may not. Update the other app before you save with Keedex.</p></div>
+
+<h2>Passwords and key files</h2>
+<p>A KDBX file is locked with a master password, a key file or both. Keedex opens all three kinds. A key file is a small file that you keep apart from the database, so that stealing the database alone is not enough. You choose it on the unlock screen with <em>Add key file</em>; leave the password empty if the database has only a key file. Keedex reads XML key files (versions 1 and 2), files of exactly 32 bytes, files of 64 hexadecimal characters, and any other file, whose content it hashes, as KeePass does. For how key files work and how to keep one safe, see <a href="/guides/keepass-key-file/">KeePass key files</a>.</p>
+<p>Keedex 0.0.1 creates new databases with a master password only. To make a database with a key file, create it in KeePass 2 or KeePassXC and open it in Keedex.</p>
+
+<h2>What is kept when Keedex saves</h2>
+<p>Every KeePass client adds its own extras to the format: custom data, custom icons, tags, history, deleted-item records and settings. A client that does not read one of them can drop it when it saves, and you lose it without any warning. Keedex keeps custom data, custom fields, attachments, history, tags, custom icons, deleted-item records and the order of fields and attachments. It does not keep XML elements that the KDBX library it uses does not know: if another app writes its own element into the file, that element is dropped on every save. Round-trip tests check all of this on sample files from KeePass 2, KeePassXC, Strongbox and KeeWeb.</p>
+<p>We test this on sample files. For each sample database the test harness opens it, adds one entry, saves it, opens the result and compares everything else field by field with the original: groups, entries, custom fields, attachments, history, tags, one-time code settings, custom data, deleted items and metadata. Any difference fails the test and names the item that changed. Where KeePassXC&#8217;s command-line tool is installed, the test also exports both files with KeePassXC and compares those, which proves KeePassXC can read what Keedex wrote.</p>
+<p>A few differences are expected, and the tests list them by name:</p>
+<ul>
+<li>A KDBX 3 file stores attachments and its header hash in places that KDBX 4 does not, so those move when the file is upgraded.</li>
+<li>A new <code>SettingsChanged</code> time is added when a KDBX 3 file is upgraded.</li>
+<li>If an entry in the original had no expiry time, the saved file gets a placeholder time. The entry still does not expire.</li>
+</ul>
+
+<h2>Files from which apps were tested</h2>
+<div class="table-wrap" role="region" aria-label="KeePass apps whose files were used in Keedex's round-trip tests" tabindex="0">
+<table>
+<caption>Round-trip tests of files by the app that last saved them</caption>
+<thead><tr><th scope="col">App</th><th scope="col">Tested</th></tr></thead>
+<tbody>
+<tr><th scope="row">KeePass 2</th><td>Yes</td></tr>
+<tr><th scope="row">KeePassXC</th><td>Yes</td></tr>
+<tr><th scope="row">Strongbox</th><td>Yes, two small files so far</td></tr>
+<tr><th scope="row">KeeWeb</th><td>Yes</td></tr>
+<tr><th scope="row">KeePassDX</th><td>Not yet</td></tr>
+</tbody>
+</table>
+</div>
+<p>Most of the samples are public test files of other open-source projects, plus databases made with the apps&#8217; own tools. They contain throwaway data only, never a real database. Apps that write standard KDBX but are not in the table, such as KeePassium and MacPass, have not been tested file by file. Open a copy of your own database first.</p>
+
+<h2>Opening files safely</h2>
+<p>A KDBX file says how much work it takes to unlock it: how much memory and how many passes the key derivation needs, and how large its compressed data may become. A damaged or hostile file could ask for more than your computer has. Keedex checks those settings against limits before it does the expensive part. If a file asks for too much, the unlock screen says so and asks whether you want to go on, instead of freezing.</p>
+
+<h2>Try it on a copy</h2>
+<ol class="steps">
+<li><strong>Copy your database</strong> Copy the <code>.kdbx</code> file to a safe place. See <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</li>
+<li><strong>Open the copy in Keedex</strong> Use the same master password and key file. The guide <a href="/guides/open-kdbx-file/">how to open a .kdbx file</a> has the steps.</li>
+<li><strong>Check a few entries</strong> Look at one with attachments, one with a one-time code and one with custom fields.</li>
+<li><strong>Use the real file</strong> Once you are happy, open the original. Keedex keeps a backup of the previous file when it replaces one it did not write itself. See <a href="/features/sync/">how Keedex merges a changed file</a>.</li>
+</ol>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>Which KDBX versions does Keedex open?</h3>
+<p>KDBX 3.0, 3.1 and 4.x, protected by a master password, a key file or both.</p>
+<h3>Does saving change my file&#8217;s format?</h3>
+<p>Yes, if the file is older than KDBX 4.1. Keedex saves KDBX 4.1, so a KDBX 3 or 4.0 file is upgraded the first time you save it, and the upgrade is one-way. Make a copy first if you still need the old file for another app.</p>
+<h3>Will my file still open in KeePassXC or KeePass 2 after Keedex saves it?</h3>
+<p>Yes, as long as that app is recent enough to read KDBX 4.1. Keedex&#8217;s round-trip tests check that KeePassXC can read what Keedex wrote, when KeePassXC is installed on the test machine.</p>
+<h3>Does Keedex open KeePassDX files?</h3>
+<p>KeePassDX saves ordinary KDBX files, so it should. We have not run KeePassDX files through the round-trip tests yet, so open a copy first and check a few entries.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Open and save KDBX in Keedex</h2>
+      <p>Keedex 0.0.1 opens KDBX 3.0, 3.1 and 4.x and saves KDBX 4.1. Free, for Macs with Apple silicon, no account.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,6 +1,6 @@
 # Keedex
 
-> Keedex is an open-source, KeePass-compatible password manager, licensed GPL-3.0-only. Version 0.0.1 of the desktop app for macOS is released (Apple silicon, macOS 11 or later); it is early software.
+> Keedex is a free, open source, KeePass-compatible password manager, licensed GPL-3.0-only, written in Rust and built to be fast and light: the Mac app is an 8.9 MB download, it does not use a web view or Electron, and search runs in memory. Version 0.0.1 of the desktop app for macOS is released (Apple silicon, macOS 11 or later); it is early software.
 
 Keedex reads and writes ordinary .kdbx files. Your database is a single file that you keep, with no account and no server of its own holding it.
 
@@ -9,21 +9,34 @@ Status today: the macOS desktop app, version 0.0.1, is out as a signed and notar
 Key facts:
 
 - Opens KDBX 3.0, 3.1 and 4.x files; saves KDBX 4.1, so older files are upgraded when saved.
-- No account. If you share an entry or field as a one-time link, the encrypted secret is stored on 1time.io until it is opened or expires.
+- No account. The Mac app cannot share yet (planned for desktop version 1); the unreleased command-line tool can share one field as a one-time link, and the encrypted secret is stored on 1time.io until it is opened or expires.
 - When another program or device changed the file, a save merges it entry by entry: the newer version of an entry is kept and the other stays in its history (unless the database is set to keep no history).
 
 ## Download
 
 - [Keedex 0.0.1 for macOS (Apple silicon)](https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg): disk image signed with a Developer ID and notarized by Apple, about 8.9 MB
 
+## Pages on keedex.app
+
+- [Download](https://keedex.app/download/): requirements, install steps and the SHA-256 checksum of the 0.0.1 disk image
+- [KeePass for Mac](https://keedex.app/mac/): what the Mac app does today and what it does not do yet
+- [Features](https://keedex.app/features/): the feature list of 0.0.1 and a "not yet" list
+- [How Keedex merges a changed file](https://keedex.app/features/sync/): the entry-by-entry merge on save; conflicted copies made by sync services are not merged yet
+- [KDBX compatibility](https://keedex.app/features/kdbx/): opens KDBX 3.0, 3.1 and 4.x, saves KDBX 4.1
+- [Security](https://keedex.app/security/): what Keedex does with your data, and its limits
+- [FAQ](https://keedex.app/faq/): short answers, including what is not supported yet
+- [Guides](https://keedex.app/guides/): general KeePass how-tos (conflicted copies, syncing, .kdbx files, key files, backups)
+- [Compare](https://keedex.app/compare/): Keedex next to KeePassXC, KeePass 2 and other KeePass clients for Mac
+- [Offline password managers](https://keedex.app/offline-password-manager/): what "offline" means and how to sync one
+
 ## Project
 
 - [Keedex website](https://keedex.app/): overview, design principles and roadmap
 - [Source code on GitHub](https://github.com/shingrus/keedex): the Rust core, the macOS desktop app, the command-line tool and the tests
 - [Release page for 0.0.1](https://github.com/shingrus/keedex/releases/tag/v0.0.1): release notes and the disk image
-- [TASK.md](https://github.com/shingrus/keedex/blob/master/TASK.md): the design and plan document
+- [TASK.md](https://github.com/shingrus/keedex/blob/master/TASK.md): the original design brief; the current plan is the roadmap on keedex.app
 - [LICENSE](https://github.com/shingrus/keedex/blob/master/LICENSE): GNU GPL version 3 (GPL-3.0-only)
 
 ## Optional
 
-- [1time.io](https://1time.io): the one-time-link service Keedex uses for sharing
+- [1time.io](https://1time.io): the one-time-link service planned for sharing from Keedex

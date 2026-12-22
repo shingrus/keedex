@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is Keedex safe? What the code does with your passwords</title>
+<meta name="description" content="What Keedex 0.0.1 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Is Keedex safe? What the code does with your passwords">
+<meta property="og:description" content="What Keedex 0.0.1 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta property="og:url" content="https://keedex.app/security/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://keedex.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Keedex: a fast, lightweight KeePass app, written in Rust">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://keedex.app/security/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Security","item":"https://keedex.app/security/"}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/">Features</a><a href="/guides/">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Security</li></ol></nav>
+<div class="page-head">
+<h1>Is Keedex safe? How Keedex protects your passwords</h1>
+<p class="lead">Keedex keeps your passwords in an encrypted file on your own computer. This page says what the app does to protect them, what it does not send, and what it cannot protect you from.</p>
+</div>
+
+<div class="prose">
+<p>Is Keedex safe? This page gives facts you can check in the <a href="https://github.com/shingrus/keedex">source code</a>: where your data lives, how Keedex handles it while the app runs, and what it cannot protect you from. Keedex is a KeePass-compatible password manager, so your database is an ordinary encrypted <code>.kdbx</code> file that you own and can open in other apps. Version 0.0.1 is early software, and it has not had an independent security audit.</p>
+
+<h2>No account, no server, no network use</h2>
+<p>Keedex has no account and no server of its own. Your passwords are in a file on your computer, in a folder you choose. If you put that file in Dropbox or iCloud Drive, that company holds an encrypted file it cannot read, and only you hold the key to it.</p>
+<p>The Mac app does not use the network. Its dependencies include no web client, and it does not contain the code that talks to 1time.io. It checks for no updates, and it sends no usage data. The one thing that leaves the app is the web address of an entry, and only when you click it: Keedex asks macOS to open it in your browser. This website uses no scripts, no trackers and no third-party requests.</p>
+
+<h2>How the file is encrypted</h2>
+<p>Keedex uses the KDBX format that KeePass uses. A new Keedex database is KDBX 4.1 with AES-256 encryption, ChaCha20 for protected values and Argon2d key derivation set to 64 MiB of memory, 10 passes and 2 lanes. The key derivation is slow on purpose, so guessing a master password costs an attacker time. See <a href="/features/kdbx/">KDBX compatibility</a> for the formats Keedex reads and writes.</p>
+
+<h2>Secrets stay in the Rust core</h2>
+<p>Keedex is written in Rust, and the part that decrypts and holds your database runs on its own thread, apart from the part that draws the window. The window asks it for what is on screen. A password is shown only when you ask, and it is hidden again after 15 seconds. When you copy a password, the copy goes from the core straight to the clipboard.</p>
+<p>Passwords and other secret values are held in buffers that are wiped when Keedex is done with them, and they are not printed in logs or error messages. Keedex does not use a web view or Electron, so no browser engine reads the database.</p>
+<p>No program can promise to erase every trace from memory. The operating system, the swap file and the hardware can keep copies that an app does not control. Two limits are known. The window toolkit holds the text of a password field, and of a secret while it is revealed, in strings that are not wiped when they are freed. And in a new database, only the password is marked as protected in memory; the title, user name, address and notes are not. So Keedex keeps decrypted data in one small place and wipes what it can, which limits what could leak, but it does not make memory safe from a program that already runs on your computer.</p>
+
+<h2>Clipboard and auto-lock</h2>
+<ul>
+<li><strong>Clipboard.</strong> A copied password, user name or code goes to the clipboard marked as concealed, so that clipboard managers that follow that convention do not keep it. After 30 seconds Keedex clears the clipboard, but only if it still holds what Keedex put there; something you copied meanwhile stays. Keedex also clears it when the database locks and when the app quits.</li>
+<li><strong>Auto-lock.</strong> Keedex locks the database after idle time (5 minutes unless you change it to 1, 15, 30 or 60 minutes, or never), when the Mac goes to sleep, when the screen or display sleeps or locks, and when you switch user. Locking saves what is unsaved, removes the database from memory and clears Keedex&#8217;s text from the clipboard. A locked database needs the master password again.</li>
+</ul>
+
+<h2>Saving without damaging the file</h2>
+<p>A password manager that corrupts its file is a worse problem than most leaks. Keedex saves in steps that keep the previous complete file safe:</p>
+<ul>
+<li>It reads the new file back and checks it before it writes anything. A file that cannot be reopened is never written.</li>
+<li>It writes to a temporary file with an unpredictable name, readable by you only, and then renames it over the old one, so a crash leaves the old file whole.</li>
+<li>It keeps a <code>.bak</code> backup of a file it did not write itself, such as a version from your sync tool or another app.</li>
+<li>If the file changed on disk while it was open, Keedex merges the two versions entry by entry instead of overwriting the newer one. See <a href="/features/sync/">how Keedex merges a changed file</a>.</li>
+</ul>
+<p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, delete the backup too.</p>
+
+<h2>What Keedex stores besides your database</h2>
+<p>Keedex remembers the paths of the last ten databases you opened, in a small file in <code>~/Library/Application Support/Keedex</code>, so that it can list them. The file holds a path and a time per line, readable by you only. It holds no password, no key file content and no key file path. A second small file holds the idle time for auto-lock.</p>
+
+<h2>Opening files from other people</h2>
+<p>Keedex checks what an unknown file asks for before it does the costly work of opening it: the memory and time of the key derivation, the size of the data after decompression and how deeply groups are nested. A file that asks for more than the limits allow is refused, or Keedex asks whether you want to go on, instead of freezing your computer.</p>
+
+<h2>One-time links are not in the app yet</h2>
+<p>The Mac app cannot share an entry as a one-time link yet. The developer command-line tool in the repository can send one field to <a href="https://1time.io">1time.io</a>, and only after it asks you to confirm. That code encrypts the secret on your device with AES-256-GCM and sends the ciphertext. The key goes into the link&#8217;s fragment, the part after the <code>#</code>, which a browser does not send to a server. So 1time.io holds an encrypted secret that it cannot read until it is opened or expires.</p>
+
+<h2>Open source, and no audit yet</h2>
+<p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only). The source is on <a href="https://github.com/shingrus/keedex">GitHub</a> for anyone to read, build and check. The code that handles your files is covered by automated tests, including round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb, mostly public test files from other open-source projects.</p>
+<p>The Mac app is signed with a Developer ID and notarized by Apple. That tells macOS who made the app and that Apple scanned it for malware; it is not a review of the code. There has been no independent security audit. Until one happens, treat Keedex as software you can read and test, not as software that someone else has certified.</p>
+
+<h2>Report a vulnerability</h2>
+<p>If you find a security problem, report it privately through GitHub: open the <a href="https://github.com/shingrus/keedex/security">Security tab</a> of the repository and choose <em>Report a vulnerability</em>. Say which version and macOS version you use and what you did. Never attach a real database.</p>
+
+<h2>What Keedex does not protect against</h2>
+<p>No password manager can protect you from everything. These are the limits.</p>
+<ul>
+<li><strong>Malware on your computer.</strong> A keylogger, a screen recorder or a program with the same rights as you can read your master password as you type it, or the database while it is open. Keep your system updated and do not run software you do not trust.</li>
+<li><strong>A weak master password.</strong> If someone gets a copy of your file, only the master password, and the key file if you use one, stands in their way. Use a long one that is not used anywhere else.</li>
+<li><strong>Someone at an unlocked computer.</strong> Auto-lock helps, but an unlocked database is open to whoever sits there.</li>
+<li><strong>Passwords you copy.</strong> The clipboard is cleared after 30 seconds, but another program may have read it before that.</li>
+<li><strong>A lost master password.</strong> There is no reset and no recovery. Make a backup of the file, and keep your master password somewhere safe.</li>
+</ul>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>Does Keedex send my passwords anywhere?</h3>
+<p>No. Your database is a file on your computer. The Keedex 0.0.1 app makes no network connections of its own. If you click an entry&#8217;s web address, it asks macOS to open that address in your browser.</p>
+<h3>Can Keedex recover a lost master password?</h3>
+<p>No. Nothing is stored anywhere that could reset it: there is no Keedex account and no Keedex server. Without the password, and the key file if the database uses one, the file cannot be opened. Write the password down and keep it somewhere safe, and back up the file.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Read the code, then try it</h2>
+      <p>Keedex is open source. Download version 0.0.1 for Macs with Apple silicon and open a copy of your database.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+</body>
+</html>
