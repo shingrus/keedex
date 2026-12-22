@@ -438,7 +438,12 @@ fn strings(items: &[String]) -> ModelRc<SharedString> {
 
 /// What the strength bar says about a text: its level (0 for none) and its words.
 fn strength_of(text: &str) -> (i32, String) {
-    match vault::estimate_strength(text) {
+    strength_words(vault::estimate_strength(text))
+}
+
+/// The same for what was found already.
+fn strength_words(found: Option<vault::StrengthEstimate>) -> (i32, String) {
+    match found {
         None => (0, String::new()),
         Some(found) => {
             let level = match found.strength {
@@ -457,6 +462,7 @@ fn strength_of(text: &str) -> (i32, String) {
 
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
+    let stored_strength = strength_words(seed.strength);
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
         letter: rows::letter_of(&seed.title).as_str().into(),
@@ -481,6 +487,13 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
             seed.groups
                 .iter()
                 .map(|g| SharedString::from(g.name.as_str()))
+                .collect::<Vec<_>>(),
+        )),
+        group_depths: ModelRc::new(VecModel::from(
+            seed.groups
+                .iter()
+                // The groups the person made sit at the root's own indent, theirs one step in.
+                .map(|g| (g.depth as i32 - 1).max(0))
                 .collect::<Vec<_>>(),
         )),
         group_paths: ModelRc::new(VecModel::from(
@@ -524,8 +537,8 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
                 })
                 .collect::<Vec<_>>(),
         )),
-        strength_level: 0,
-        strength_text: SharedString::new(),
+        strength_level: stored_strength.0,
+        strength_text: stored_strength.1.as_str().into(),
         gen_open: false,
         gen_length: settings.length as i32,
         gen_lower: settings.lowercase,
@@ -633,6 +646,7 @@ impl App {
             e.opening = None;
             e.serial += 1;
             let mut data = form_data(&seed, &e.generator);
+            let stored_strength = (data.strength_level, data.strength_text.to_string());
             if let Some(password) = &starting_password {
                 data.password = password.expose().into();
                 data.password_loaded = true;
@@ -651,6 +665,7 @@ impl App {
                 revision: seed.revision,
                 acknowledged: None,
                 stale: None,
+                stored_strength,
             });
             e.reveals.clear();
             e.fetched_password = None;
@@ -1554,8 +1569,15 @@ impl App {
                 if fetched.is_some_and(|w| w.as_str() == d.password.as_str()) {
                     d.password = SharedString::new();
                     d.password_loaded = false;
-                    d.strength_level = 0;
-                    d.strength_text = SharedString::new();
+                    let (level, words) = self
+                        .editing
+                        .borrow()
+                        .form
+                        .as_ref()
+                        .map(|f| f.stored_strength.clone())
+                        .unwrap_or_default();
+                    d.strength_level = level;
+                    d.strength_text = words.as_str().into();
                     self.editing.borrow_mut().fetched_password = None;
                 }
                 ui.set_form(d);

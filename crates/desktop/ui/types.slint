@@ -120,6 +120,8 @@ export struct FormData {
     groups: [string],
     /// The same groups without the indentation, for the closed select.
     group-names: [string],
+    /// How deep each group is (the root is 0): the list of the select indents by it.
+    group-depths: [int],
     /// The full path of each group ("Work / Email"), for a screen reader (the root is left out).
     group-paths: [string],
     group-index: int,

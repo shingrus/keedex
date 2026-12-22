@@ -192,23 +192,29 @@ export component ThinScroll inherits Rectangle {
     in-out property <length> content-y;
     property <bool> needed: root.content-height > root.view-height + 0.5px;
     /// The room the thumb moves in: the height of the area less 4 px at each end.
-    property <length> track: root.height - 8px;
+    property <length> track: root.height - 2 * root.thumb-inset;
     property <length> thumb-height: min(root.track, max(18px, root.view-height / max(1px, root.content-height) * root.track));
     property <float> fraction: max(0, min(1, (-root.content-y) / max(1px, root.content-height - root.view-height)));
     /// Where in the thumb a drag took hold.
     property <length> grab;
+    /// How the thumb looks: 4 px wide and 3 px from the edge; the edit form's (mockup 15b) is 6 px
+    /// wide, half see-through, and starts 6 px below the top.
+    in property <length> thumb-width: 4px;
+    in property <float> thumb-opacity: 1;
+    in property <length> thumb-inset: 4px;
 
     visible: root.needed;
     // Not a control of its own for a screen reader: the area it lies over scrolls with the keys.
     accessible-role: none;
 
     Rectangle {
-        x: root.width - 7px;
-        y: 4px + root.fraction * (root.track - root.thumb-height);
-        width: 4px;
+        x: root.width - 3px - root.thumb-width;
+        y: root.thumb-inset + root.fraction * (root.track - root.thumb-height);
+        width: root.thumb-width;
         height: root.thumb-height;
-        border-radius: 2px;
+        border-radius: root.thumb-width / 2;
         background: Theme.text-3;
+        opacity: root.thumb-opacity;
     }
 
     if root.needed: TouchArea {
@@ -217,13 +223,13 @@ export component ThinScroll inherits Rectangle {
         mouse-cursor: MouseCursor.default;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
-                let thumb-top = 4px + root.fraction * (root.track - root.thumb-height);
+                let thumb-top = root.thumb-inset + root.fraction * (root.track - root.thumb-height);
                 root.grab = self.mouse-y >= thumb-top && self.mouse-y <= thumb-top + root.thumb-height ? self.mouse-y - thumb-top : root.thumb-height / 2;
             }
         }
         moved => {
             if (self.pressed && root.track > root.thumb-height) {
-                let top = max(0px, min(root.track - root.thumb-height, self.mouse-y - root.grab - 4px));
+                let top = max(0px, min(root.track - root.thumb-height, self.mouse-y - root.grab - root.thumb-inset));
                 root.content-y = -(top / (root.track - root.thumb-height)) * (root.content-height - root.view-height);
             }
         }
@@ -264,6 +270,26 @@ export component ListView inherits Rectangle {
     }
 }
 
+/// Puts what it holds on whole physical pixels. A layout that keeps the mockups' fractions (a
+/// caption of 16.8 pt) puts a box at 82.8 pt, and a border drawn there is spread over three rows of
+/// pixels; a browser rounds the box to the pixel grid, so the mockup's border is two sharp rows.
+/// The content is moved the little that takes it to the nearest pixel (never more than half a
+/// pixel), whatever the scale of the screen and however far the area is scrolled. The size is the
+/// holder's own: give it the content's.
+export component Snap inherits Rectangle {
+    /// Off: the content stays where its layout put it.
+    in property <bool> active: true;
+    property <length> top: self.absolute-position.y;
+    property <length> left: self.absolute-position.x;
+    holder := Rectangle {
+        x: root.active ? round(root.left / 1phx) * 1phx - root.left : 0px;
+        y: root.active ? round(root.top / 1phx) * 1phx - root.top : 0px;
+        width: parent.width;
+        height: parent.height;
+        @children
+    }
+}
+
 /// A single-colour icon.
 export component Icon inherits Image {
     in property <color> tint: Theme.text-2;
@@ -278,7 +304,18 @@ export component Icon inherits Image {
 export component Field inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
+    /// How far the text (and its placeholder) sits below the middle of the box.
+    in property <length> text-drop: 0px;
+    /// The colour of the placeholder (muted; the form's masked stand-in for a stored password is
+    /// drawn like the dots of a password, in the text's colour).
+    in property <color> placeholder-color: Theme.text-3;
+    /// What a screen reader says about the empty field, when it is not the placeholder itself.
+    in property <string> placeholder-label: root.placeholder;
     in property <bool> password: false;
+    /// A masked field draws the mockups' small spaced dots instead of the stock large ones: the
+    /// stock mask is the "●" of the text's face at the text's size, which touches its neighbours;
+    /// here it is set smaller, and spaced out to the width of a letter of the mono face.
+    in property <bool> dots: false;
     in property <bool> enabled: true;
     in property <bool> invalid: false;
     out property <bool> has-focus <=> input.has-focus;
@@ -324,31 +361,36 @@ export component Field inherits Rectangle {
 
         if input.text == "": Label {
             x: Theme.field-inset;
+            y: root.text-drop;
+            height: parent.height;
             width: parent.width - 2 * Theme.field-inset - root.right-inset;
             text: root.placeholder;
-            color: Theme.text-3;
-            font-size: root.large ? Theme.text-body : Theme.text-normal;
+            color: root.placeholder-color;
+            font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
+            font-weight: root.emphasis ? 500 : 400;
+            font-family: root.mono ? Theme.mono : "";
             vertical-alignment: center;
             overflow: elide;
         }
         input := TextInput {
-            x: Theme.field-inset;
-            width: parent.width - 2 * Theme.field-inset - root.right-inset;
+            x: Theme.field-inset + (root.password && root.dots ? Theme.dot-lead : 0px);
+            width: parent.width - 2 * Theme.field-inset - root.right-inset - (root.password && root.dots ? Theme.dot-lead : 0px);
             height: parent.height;
             vertical-alignment: center;
-            font-size: root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal);
+            y: (root.password && root.dots ? Theme.dot-drop : 0px) + root.text-drop;
+            font-size: root.password && root.dots ? Theme.dot-size : (root.large ? Theme.text-body : (root.emphasis ? 15px : Theme.text-normal));
             font-weight: root.emphasis ? 500 : 400;
             font-family: root.mono ? Theme.mono : "";
             // A masked field never looks at its text (a spacing that follows it would tell an onlooker
             // that the password has a non-Latin character, and where); shown as plain text, it may.
-            letter-spacing: root.mono ? 0px : (root.password ? Theme.tracking(self.font-size) : Theme.tracking-for(self.font-size, self.text));
+            letter-spacing: root.password && root.dots ? Theme.dot-gap : (root.mono ? 0px : (root.password ? Theme.tracking(self.font-size) : Theme.tracking-for(self.font-size, self.text)));
             color: Theme.text;
             selection-background-color: Theme.accent;
             selection-foreground-color: Theme.surface;
             enabled: root.enabled;
             input-type: root.password ? InputType.password : InputType.text;
             single-line: true;
-            accessible-placeholder-text: root.placeholder;
+            accessible-placeholder-text: root.placeholder-label;
             accessible-label: root.label;
             accepted => {
                 root.accepted();
@@ -378,6 +420,10 @@ export component Btn inherits Rectangle {
     /// The size of the icon before the text, and how far it sits below the middle.
     in property <length> icon-size: 16px;
     in property <length> icon-drop: 0px;
+    /// The size of the text (the small buttons of the mockups, `button.sm`, are 12 px).
+    in property <length> text-size: root.large ? Theme.text-body : Theme.text-normal;
+    /// How far the text sits above the middle of the button.
+    in property <length> text-lift: 0px;
     callback clicked;
     out property <bool> has-focus: key-focus.has-focus;
 
@@ -410,9 +456,11 @@ export component Btn inherits Rectangle {
             y: (parent.height - self.height) / 2 + root.icon-drop;
         }
         label := Label {
+            y: -root.text-lift;
+            height: parent.height;
             text: root.text;
             color: root.primary ? Theme.on-primary : Theme.text;
-            font-size: root.large ? Theme.text-body : Theme.text-normal;
+            font-size: root.text-size;
             // The mockups' buttons are all at the regular weight, the filled one too.
             font-weight: 400;
             vertical-alignment: center;
@@ -451,6 +499,8 @@ export component IconBtn inherits Rectangle {
     in property <bool> enabled: true;
     /// Reached with Tab (Space or Return press it). Most icon buttons are mouse-only extras.
     in property <bool> tab-stop: false;
+    /// The size of the picture in the button (the button itself is 28 px).
+    in property <length> icon-size: 16px;
     callback clicked;
     width: 28px;
     height: 28px;
@@ -466,6 +516,9 @@ export component IconBtn inherits Rectangle {
     Icon {
         source: root.source;
         tint: root.tint;
+        size: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
     }
 
     key-focus := FocusScope {
@@ -530,6 +583,9 @@ export component LinkText inherits Rectangle {
     in property <length> icon-size: 14px;
     /// How far the pictures sit above the middle of the link's height.
     in property <length> icon-lift: 0px;
+    /// How far the text sits above the middle (a text of this app sits a little lower than the same
+    /// text in a browser).
+    in property <length> text-lift: 0px;
     /// The line pitch as a multiple of the font size (see `Label.line-ratio`); 0 keeps Slint's own.
     in property <float> line-ratio: 0;
     /// More text after the main one (after a gap); the main one is cut short (with "…") to keep this in view.
@@ -565,6 +621,8 @@ export component LinkText inherits Rectangle {
             y: (parent.height - self.height) / 2 - root.icon-lift;
         }
         Label {
+            y: -root.text-lift;
+            height: parent.height;
             text: root.text;
             color: touch.has-hover || key-focus.has-focus ? Theme.text : root.tint;
             font-size: root.font-size;
@@ -687,12 +745,18 @@ export component Area inherits Rectangle {
     in property <string> label;
     in property <bool> invalid: false;
     in property <bool> enabled: true;
+    /// The least height of the box: the mockup's two rows (2 lines of 13 px at 1.4, 8 px of padding
+    /// above and below and the 1 px frame).
+    in property <length> least-height: 56px;
     out property <bool> has-focus <=> input.has-focus;
     callback edited(text: string);
 
     forward-focus: input;
-    // The mockup's 56 px at the least; it grows with the text up to 160 px, then the text scrolls.
-    height: min(160px, max(56px, input.preferred-height + 16px));
+    // At least `least-height`; it grows with the text up to 160 px, then the text scrolls.
+    /// The height the content asks for, before the box is brought to whole pixels: what a layout
+    /// that follows a browser's fractions makes room for.
+    out property <length> exact-height: min(160px, max(root.least-height, input.preferred-height + 2 * Theme.area-inset));
+    height: round(root.exact-height / 1phx) * 1phx;
     background: Theme.surface;
     border-radius: Theme.radius;
     border-width: 1px;
@@ -729,9 +793,9 @@ export component Area inherits Rectangle {
     }
 
     if input.text == "": Label {
-        x: 10px;
-        y: 8px;
-        width: parent.width - 20px;
+        x: Theme.field-inset;
+        y: Theme.area-inset + Theme.area-lift;
+        width: parent.width - 2 * Theme.field-inset;
         text: root.placeholder;
         color: Theme.text-3;
         font-size: Theme.text-normal;
@@ -746,11 +810,11 @@ export component Area inherits Rectangle {
             root.clamp-scroll();
         }
         content-width: self.width;
-        content-height: max(self.height, input.preferred-height + 16px);
+        content-height: max(self.height, input.preferred-height + 2 * Theme.area-inset);
         input := TextInput {
-            x: 10px;
-            y: 8px;
-            width: flick.width - 20px;
+            x: Theme.field-inset;
+            y: Theme.area-inset + Theme.area-lift;
+            width: flick.width - 2 * Theme.field-inset;
             wrap: word-wrap;
             single-line: false;
             font-size: Theme.text-normal;
@@ -769,8 +833,8 @@ export component Area inherits Rectangle {
                 if (position.y + flick.content-y < 0px) {
                     flick.content-y = -position.y;
                 }
-                if (position.y + flick.content-y + 20px > flick.height - 8px) {
-                    flick.content-y = flick.height - 8px - position.y - 20px;
+                if (position.y + flick.content-y + 20px > flick.height - Theme.area-inset) {
+                    flick.content-y = flick.height - Theme.area-inset - position.y - 20px;
                 }
                 root.clamp-scroll();
             }
@@ -786,6 +850,9 @@ export component SquareBtn inherits Rectangle {
     /// 30 px beside the search box, 36 px beside a form field.
     in property <length> size: 30px;
     in property <length> icon-size: 16px;
+    /// How far the icon sits below the middle of the button (a browser puts a 13 px icon of a
+    /// 36 px button half a point lower than the middle).
+    in property <length> icon-drop: 0px;
     in property <color> tint: Theme.text-2;
     callback clicked;
     width: root.size;
@@ -807,6 +874,8 @@ export component SquareBtn inherits Rectangle {
         source: root.source;
         tint: root.tint;
         size: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 + root.icon-drop;
     }
 
     key-focus := FocusScope {
@@ -835,9 +904,11 @@ export component Pill inherits Rectangle {
     in property <string> text;
     in property <bool> on: false;
     in property <bool> enabled: true;
+    /// How far the text sits above the middle of the pill.
+    in property <length> text-lift: 0px;
     callback clicked;
     height: 26px;
-    width: label.preferred-width + 22px;
+    width: label.preferred-width + 24px;
     border-radius: 13px;
     background: root.on ? Theme.primary : (touch.has-hover ? Theme.hover : Theme.surface);
     border-width: key-focus.has-focus ? 2px : 1px;
@@ -853,6 +924,8 @@ export component Pill inherits Rectangle {
         }
     }
     label := Label {
+        y: -root.text-lift;
+        height: parent.height;
         text: root.text;
         color: root.on ? Theme.on-primary : Theme.text;
         font-size: Theme.text-small;
@@ -902,6 +975,8 @@ export component ChoiceItem inherits Rectangle {
     in property <string> label;
     in property <bool> checked;
     in property <bool> highlighted;
+    /// How far the text is moved in from the row's usual 8 px.
+    in property <length> indent: 0px;
     /// Where the row is in the list, and how many rows the list has (for a screen reader).
     in property <int> position;
     in property <int> count;
@@ -920,7 +995,7 @@ export component ChoiceItem inherits Rectangle {
         root.clicked();
     }
     HorizontalLayout {
-        padding-left: 8px;
+        padding-left: 8px + root.indent;
         padding-right: 8px;
         spacing: 6px;
         Label {
@@ -994,6 +1069,14 @@ export component ChoiceList inherits Rectangle {
     in property <length> list-max-height: Theme.unbounded;
     /// The space between the control and the list.
     in property <length> gap: 2px;
+    /// The open list casts a soft shadow (the form's group list does).
+    in property <bool> shadow: false;
+    /// The rows are shown through a window this far inside the frame (the form's group list has 5 px:
+    /// its border and 4 px of padding), and the window holds whole rows; zero for a window that fills
+    /// the frame, with the padding of `Theme.choice-padding` inside it.
+    in property <length> inset: 0px;
+    /// How far the scroll bar's right edge is from the frame's.
+    in property <length> thumb-edge: 7px;
     /// The list is open (it was opened, and has not been closed since: by a choice, Esc, a click
     /// outside or `close()`).
     out property <bool> is-open: popup.is-open;
@@ -1009,9 +1092,16 @@ export component ChoiceList inherits Rectangle {
     property <length> separator-height: 2 * Theme.choice-separator-space + 1px;
     property <length> extra: root.separator-at >= 0 && root.separator-at < root.count ? root.separator-height : 0px;
     property <length> content-height: root.count * root.row-height + root.extra + 2 * root.pad;
-    property <length> list-height: min(root.content-height, min(root.list-max-height, min(root.count, root.visible-rows) * root.row-height + root.extra + 2 * root.pad));
+    /// The height of the window the rows are seen through.
+    property <length> view-height: min(root.content-height, min(root.list-max-height - 2 * root.inset, min(root.count, root.visible-rows) * root.row-height + root.extra + (root.inset > 0px ? 0px : 2 * root.pad)));
+    /// The height of the whole open list.
+    property <length> list-height: root.view-height + 2 * root.inset;
     /// How far the list is scrolled (zero or less), as the Flickable's `content-y`.
     property <length> scroll-y;
+    /// The first row that is in view, and how many whole rows fit under the padding, in a list that
+    /// moves by whole rows.
+    property <int> first-row: round(-root.scroll-y / root.row-height);
+    property <int> fit-rows: floor((root.view-height - root.pad) / root.row-height);
 
     changed enabled => {
         // A list that is switched off while open goes away.
@@ -1046,11 +1136,21 @@ export component ChoiceList inherits Rectangle {
     /// Move the highlight, and scroll the list so that its row is in view.
     function move-to(index: int) {
         root.highlight = index;
+        if (root.inset > 0px) {
+            // A list in a window of whole rows moves by whole rows, as far as the end of the list.
+            if (index < root.first-row) {
+                root.scroll-y = -index * root.row-height;
+            } else if (index >= root.first-row + root.fit-rows) {
+                root.scroll-y = max(-(root.content-height - root.view-height), -(index - root.fit-rows + 1) * root.row-height);
+            }
+            SelectProbe.highlight = index;
+            return;
+        }
         // The top of the row in the list, and its bottom with the padding below it.
         if (root.top-of(index) < -root.scroll-y) {
             root.scroll-y = -root.top-of(index);
-        } else if (root.pad + root.top-of(index) + root.row-height + root.pad > -root.scroll-y + root.list-height) {
-            root.scroll-y = -(root.pad + root.top-of(index) + root.row-height + root.pad - root.list-height);
+        } else if (root.pad + root.top-of(index) + root.row-height + root.pad > -root.scroll-y + root.view-height) {
+            root.scroll-y = -(root.pad + root.top-of(index) + root.row-height + root.pad - root.view-height);
         }
         SelectProbe.highlight = index;
     }
@@ -1104,12 +1204,25 @@ export component ChoiceList inherits Rectangle {
                 return reject;
             }
 
-            Rectangle {
+            // The soft shadow under the list (the mockups' 0 6 18 at 12 % black) is cast by a plain
+            // box of its own behind the frame, so that the frame itself does not take part in it.
+            if root.shadow: Rectangle {
                 background: Theme.surface;
+                border-radius: Theme.radius;
+                drop-shadow-blur: 18px;
+                drop-shadow-offset-y: Theme.popup-shadow-drop;
+                drop-shadow-color: Theme.popup-shadow;
+            }
+            Rectangle {
+                background: root.shadow ? transparent : Theme.surface;
                 border-radius: Theme.radius;
                 border-width: 1px;
                 border-color: Theme.line-strong;
                 Flickable {
+                    x: root.inset;
+                    y: root.inset;
+                    width: parent.width - 2 * root.inset;
+                    height: parent.height - 2 * root.inset;
                     content-y <=> root.scroll-y;
                     content-height: root.content-height;
                     // What the list really shows, as the self-test sees it.
@@ -1131,12 +1244,12 @@ export component ChoiceList inherits Rectangle {
 
                 // A thin bar at the right edge says that the list goes on, and where in it the
                 // rows shown are.
-                if root.content-height > root.list-height: Rectangle {
-                    x: parent.width - 7px;
+                if root.content-height > root.view-height: Rectangle {
+                    x: parent.width - root.thumb-edge;
                     width: 4px;
-                    height: max(18px, root.list-height / root.content-height * (parent.height - 8px));
+                    height: max(18px, root.view-height / root.content-height * (parent.height - 8px));
                     // Along the track and never past its end.
-                    y: 4px + max(0, min(1, (-root.scroll-y) / (root.content-height - root.list-height))) * (parent.height - 8px - self.height);
+                    y: 4px + max(0, min(1, (-root.scroll-y) / (root.content-height - root.view-height))) * (parent.height - 8px - self.height);
                     border-radius: 2px;
                     background: Theme.text-3;
                 }
@@ -1161,13 +1274,28 @@ export component Select inherits Rectangle {
     in property <bool> invalid: false;
     /// The width of the open list (at least the select's own); it opens towards the left.
     in property <length> list-width: 180px;
+    /// How far down each choice is indented in the list (a number per choice, a step of
+    /// `Theme.choice-indent` each); none for a flat list.
+    in property <[int]> depths;
+    /// The space between the select and its list.
+    in property <length> list-gap: 2px;
+    /// The list casts a soft shadow.
+    in property <bool> list-shadow: false;
+    /// The focus frame stays on the select while its list is open (the list has the keys then).
+    in property <bool> frame-while-open: false;
+    /// The width of the accent frame of a select that has the keys (or whose list is open).
+    in property <length> focus-border: 2px;
+    /// See `ChoiceList.inset` and `ChoiceList.thumb-edge`.
+    in property <length> list-inset: 0px;
+    in property <length> list-thumb-edge: 7px;
 
+    property <bool> framed: key-focus.has-focus || (root.frame-while-open && list.is-open);
     forward-focus: key-focus;
     height: 36px;
     border-radius: Theme.radius;
     background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: root.invalid ? Theme.danger : (key-focus.has-focus ? Theme.accent : Theme.line-strong);
+    border-width: framed ? root.focus-border : 1px;
+    border-color: root.invalid ? Theme.danger : (framed ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: combobox;
     accessible-label: root.label;
@@ -1189,6 +1317,10 @@ export component Select inherits Rectangle {
         count: root.model.length;
         enabled: root.enabled;
         list-width: root.list-width;
+        gap: root.list-gap;
+        shadow: root.list-shadow;
+        inset: root.list-inset;
+        thumb-edge: root.list-thumb-edge;
         chosen(index) => {
             root.current-index = index;
         }
@@ -1200,6 +1332,7 @@ export component Select inherits Rectangle {
             label: root.full-labels.length == root.model.length ? root.full-labels[index] : item;
             checked: index == root.current-index;
             highlighted: index == list.highlight;
+            indent: (root.depths.length == root.model.length ? root.depths[index] : 0) * Theme.choice-indent;
             position: index;
             count: root.model.length;
             clicked => {

@@ -110,13 +110,13 @@ impl Runner {
         let ui = self.ui();
         let area = ui.global::<AreaProbe>();
         // The box takes its height when the form has been laid out.
-        self.until(Duration::from_secs(3), || area.get_height() > 56.5)
+        self.until(Duration::from_secs(3), || area.get_height() > 50.0)
             .await;
         sleep(Duration::from_millis(300)).await;
         let height = area.get_height();
         self.check(
-            "the notes box is between 56 and 160 px tall",
-            (56.0..=160.0).contains(&height),
+            "the notes box is between 54 and 160 px tall",
+            (54.0..=160.0).contains(&height),
         );
         let mut scrolled = 0.0;
         if height >= 159.5 {
@@ -146,14 +146,17 @@ impl Runner {
         eprintln!("selftest: notes box is {height:.0} px tall, scrolled {scrolled:.0}");
     }
 
-    /// The group select, on the title's row: Tab reaches it, Space opens its list, Down moves the
-    /// highlight, Return chooses. With more rows than the list shows, the highlighted row is
-    /// always in view, including at the end of the list and when the list opens on the last row.
+    /// The group select, on the title's row: Tab reaches it (nothing has the focus when an
+    /// entry's form opens: the first Tab goes to the title, the second to the select), Space opens
+    /// its list, Down moves the highlight, Return chooses. With more rows than the list shows, the
+    /// highlighted row is always in view, including at the end of the list and when the list opens
+    /// on the last row.
     async fn group_select(&self) {
         let ui = self.ui();
         let probe = ui.global::<SelectProbe>();
         let count = ui.get_form().groups.row_count() as i32;
         let before = ui.get_form().group_index;
+        self.press(Key::Tab);
         self.press(Key::Tab);
         self.type_text(" ");
         self.settle().await;

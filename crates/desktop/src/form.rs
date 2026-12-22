@@ -230,6 +230,10 @@ pub struct FormState {
     /// What another program did to the entry since, once the form was told (it asks what to do
     /// before it saves anything).
     pub stale: Option<Stale>,
+    /// What the strength line says about the stored password (level, words), which the form
+    /// shows without having the password; it comes back when a password that was only fetched
+    /// to be seen is hidden again.
+    pub stored_strength: (i32, String),
 }
 
 impl FormState {
@@ -578,6 +582,7 @@ mod tests {
             revision: None,
             acknowledged: None,
             stale: None,
+            stored_strength: (0, String::new()),
         };
         assert!(state.entry().is_none());
     }

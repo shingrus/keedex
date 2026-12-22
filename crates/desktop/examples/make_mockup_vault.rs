@@ -2,9 +2,12 @@
 //! that the app's pictures can be laid beside the mockups' and measured: the same titles, user
 //! names, groups and tags, and the Production database with a one-time code. With `full` as the
 //! third argument the Production database has the extra rows of screen 9c (a recovery key, a
-//! region, notes, two attachments); the Recycle Bin has the three entries of screen 9d.
+//! region, notes, two attachments); the Recycle Bin has the three entries of screen 9d. With
+//! `form` the database is the `full` one with what the edit form's screens 4, 10 and 15 draw: the
+//! ten groups of the group picker (screen 10f) and the attachments of screen 10d (`ca-bundle.pem`
+//! and `old-notes.txt`; `id_ed25519.pub` is the file the picture chooses).
 //!
-//! `KEEDEX_PASSWORD=… cargo run -p keedex-desktop --example make_mockup_vault -- Work.kdbx [full]`
+//! `KEEDEX_PASSWORD=… cargo run -p keedex-desktop --example make_mockup_vault -- Work.kdbx [full|form]`
 //!
 //! The password comes from the environment, never from the command line. Write it under a temp
 //! directory, never into `samples/`.
@@ -18,11 +21,13 @@ const OTP: &str = "otpauth://totp/Example:admin?secret=JBSWY3DPEHPK3PXP&issuer=E
 fn main() -> ExitCode {
     let (Some(path), Ok(password)) = (std::env::args().nth(1), std::env::var("KEEDEX_PASSWORD"))
     else {
-        eprintln!("usage: KEEDEX_PASSWORD=… make_mockup_vault out.kdbx [full]");
+        eprintln!("usage: KEEDEX_PASSWORD=… make_mockup_vault out.kdbx [full|form]");
         return ExitCode::FAILURE;
     };
-    let full = std::env::args().nth(2).is_some_and(|a| a == "full");
-    match make(&path, &password, full) {
+    let mode = std::env::args().nth(2).unwrap_or_default();
+    let form = mode == "form";
+    let full = form || mode == "full";
+    match make(&path, &password, full, form) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("cannot make the database: {error}");
@@ -31,12 +36,22 @@ fn main() -> ExitCode {
     }
 }
 
-fn make(path: &str, password: &str, full: bool) -> vault::Result<()> {
+fn make(path: &str, password: &str, full: bool, form: bool) -> vault::Result<()> {
     let mut vault = Vault::create(&Credentials::password(password), "Work")?;
     let root = vault.groups().root.id;
     let servers = vault.add_group(root, NewGroup::new("Servers"))?;
-    vault.add_group(root, NewGroup::new("Clients"))?;
-    vault.add_group(root, NewGroup::new("Personal"))?;
+    let clients = vault.add_group(root, NewGroup::new("Clients"))?;
+    let personal = vault.add_group(root, NewGroup::new("Personal"))?;
+    if form {
+        // The group picker of screen 10f: ten groups, three levels.
+        let databases = vault.add_group(servers, NewGroup::new("Databases"))?;
+        vault.add_group(databases, NewGroup::new("Replicas"))?;
+        vault.add_group(servers, NewGroup::new("Staging"))?;
+        vault.add_group(clients, NewGroup::new("Acme Ltd"))?;
+        vault.add_group(clients, NewGroup::new("Globex"))?;
+        vault.add_group(personal, NewGroup::new("Family"))?;
+        vault.add_group(personal, NewGroup::new("Travel"))?;
+    }
 
     vault.add_entry(
         servers,
@@ -60,7 +75,11 @@ fn make(path: &str, password: &str, full: bool) -> vault::Result<()> {
     let prod = vault.add_entry(servers, prod)?;
     if full {
         vault.add_attachment(prod, "ca-bundle.pem", &[b'x'; 2100])?;
-        vault.add_attachment(prod, "runbook.pdf", &[b'x'; 184_000])?;
+        if form {
+            vault.add_attachment(prod, "old-notes.txt", &[b'x'; 400])?;
+        } else {
+            vault.add_attachment(prod, "runbook.pdf", &[b'x'; 184_000])?;
+        }
     }
     for round in 1..=4 {
         vault.update_entry(

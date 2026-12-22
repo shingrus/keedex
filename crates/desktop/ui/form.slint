@@ -1,34 +1,243 @@
-import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Area, Btn, Field, Glyph, Icon, IconBtn, LinkText, Pill, Label, Select, SquareBtn } from "components.slint";
+import { Area, Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, Pill, Label, Select, Snap, SquareBtn, ThinScroll } from "components.slint";
 import { FormData } from "types.slint";
 import { Banner } from "overlays.slint";
 
-component Caption inherits Label {
-    font-size: Theme.text-small;
-    color: Theme.text-2;
+/// A caption above a field (the mockup's `.ef label`).
+component Caption inherits Rectangle {
+    in property <string> text;
+    height: Theme.form-line;
+    FitLabel {
+        y: -Theme.lift-small;
+        width: parent.width;
+        text: root.text;
+        font-size: Theme.text-small;
+        line-ratio: Theme.line-ratio;
+        color: Theme.text-2;
+    }
 }
 
-/// The vault's words about one field, under it.
-component Problem inherits Label {
-    color: Theme.danger;
-    font-size: Theme.text-small;
-    wrap: word-wrap;
-    accessible-role: text;
+/// The vault's words about one field, under it (the mockup's `.prob`: 4 px below the field).
+component Problem inherits VerticalLayout {
+    in property <string> message;
+    padding-top: 4px;
+    FitLabel {
+        text: root.message;
+        color: Theme.danger;
+        font-size: Theme.text-small;
+        line-ratio: Theme.line-ratio;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
 }
 
 /// One form row: a caption, what goes in it, and the problem with it, if any.
 component Row inherits VerticalLayout {
     in property <string> caption;
     in property <string> problem;
-    spacing: 4px;
-    padding-top: 12px;
+    spacing: 0px;
+    padding-top: Theme.form-row-gap;
     if root.caption != "": Caption {
         text: root.caption;
     }
+    if root.caption != "": Rectangle {
+        height: Theme.form-caption-gap;
+    }
     @children
     if root.problem != "": Problem {
-        text: root.problem;
+        message: root.problem;
+    }
+}
+
+/// A square button of the form (the mockup's `.sq`): 36 px, its icon 13 px (the button's text size)
+/// in the colour of the text.
+component FormSquare inherits Snap {
+    in property <image> source;
+    in property <string> label;
+    in property <bool> enabled: true;
+    in property <color> tint: Theme.text;
+    callback clicked;
+    width: Theme.form-control;
+    height: Theme.form-control;
+    SquareBtn {
+        size: Theme.form-control;
+        icon-size: Theme.button-icon;
+        icon-drop: 0.5px;
+        source: root.source;
+        label: root.label;
+        enabled: root.enabled;
+        tint: root.tint;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A button of the form (36 px high unless said otherwise), on whole pixels.
+component FormBtn inherits Snap {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <length> text-size: Theme.text-normal;
+    in property <length> text-lift: 0px;
+    callback clicked;
+    width: btn.min-width;
+    height: Theme.form-control;
+    btn := Btn {
+        height: root.height;
+        text: root.text;
+        primary: root.primary;
+        enabled: root.enabled;
+        text-size: root.text-size;
+        text-lift: root.text-lift;
+        pad: Theme.button-pad;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A pill of the generator, on whole pixels.
+component FormPill inherits Snap {
+    in property <string> text;
+    in property <bool> on: false;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: pill.width;
+    height: 26px;
+    pill := Pill {
+        text: root.text;
+        text-lift: Theme.lift-small;
+        on: root.on;
+        enabled: root.enabled;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A field of the form, on whole pixels.
+component FormField inherits Snap {
+    in-out property <string> text <=> field.text;
+    in property <string> placeholder <=> field.placeholder;
+    in property <length> text-drop <=> field.text-drop;
+    in property <color> placeholder-color <=> field.placeholder-color;
+    in property <string> placeholder-label <=> field.placeholder-label;
+    in property <bool> password <=> field.password;
+    in property <bool> enabled <=> field.enabled;
+    in property <bool> invalid <=> field.invalid;
+    out property <bool> has-focus <=> field.has-focus;
+    /// The field has the keys as soon as it is there (from a timer: a focus set while a change is
+    /// handled does not stay).
+    in property <bool> autofocus: false;
+    property <bool> focus-pending: root.autofocus;
+    init => {
+        if (root.autofocus) {
+            field.focus();
+        }
+    }
+    Timer {
+        interval: 30ms;
+        running: root.focus-pending;
+        triggered => {
+            root.focus-pending = false;
+            field.focus();
+        }
+    }
+    in property <string> label <=> field.label;
+    in property <bool> mono <=> field.mono;
+    in property <bool> emphasis <=> field.emphasis;
+    callback edited(text: string);
+    callback accepted;
+    forward-focus: field;
+    height: Theme.form-control;
+    field := Field {
+        dots: true;
+        edited(t) => {
+            root.edited(t);
+        }
+        accepted => {
+            root.accepted();
+        }
+    }
+}
+
+/// A quiet link of the form with its 16 px icon ("Set up", "Replace", "Add field"): the mockup's
+/// muted 13 px text with the icon before it, 4 px apart.
+component FormLink inherits LinkText {
+    font-size: Theme.text-normal;
+    icon-size: Theme.icon-size;
+    height: Theme.form-line-body;
+    icon-lift: 0px;
+    text-lift: 0.5px;
+}
+
+/// "+ Add tag": the muted line at the end of the tags. It is a text box without a frame: what is
+/// typed in it is the tag, Return adds it (and what is left unconfirmed counts as a tag all the
+/// same, see `read_values`).
+component TagAdder inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <bool> enabled: true;
+    callback accepted;
+    out property <bool> has-focus <=> input.has-focus;
+
+    height: Theme.form-line;
+    width: 14px + Theme.form-space + min(160px, max(hint.preferred-width, input.preferred-width + 2px));
+    forward-focus: input;
+    accessible-role: none;
+
+    Icon {
+        x: 0px;
+        y: Theme.lift-small;
+        source: @image-url("icons/plus.svg");
+        size: 14px;
+        tint: root.has-focus ? Theme.accent : Theme.text-2;
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    hint := Label {
+        visible: input.text == "";
+        x: 14px + Theme.form-space;
+        y: -Theme.lift-small;
+        text: "Add tag";
+        font-size: Theme.text-small;
+        color: root.has-focus ? Theme.text : Theme.text-2;
+        vertical-alignment: center;
+        height: parent.height;
+    }
+    input := TextInput {
+        x: 14px + Theme.form-space;
+        y: -Theme.lift-small;
+        width: parent.width - self.x;
+        height: parent.height;
+        vertical-alignment: center;
+        single-line: true;
+        font-size: Theme.text-small;
+        letter-spacing: Theme.tracking-for(self.font-size, self.text);
+        color: Theme.text;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.surface;
+        enabled: root.enabled;
+        accessible-label: "Add a tag";
+        accessible-placeholder-text: "Add tag, then Return";
+        accepted => {
+            root.accepted();
+        }
+    }
+
+    // The focus: a line under the text.
+    if root.has-focus: Rectangle {
+        y: parent.height - 1px;
+        x: 14px + Theme.form-space;
+        width: parent.width - self.x;
+        height: 1px;
+        background: Theme.accent;
     }
 }
 
@@ -40,6 +249,9 @@ export component FormView inherits Rectangle {
     in property <bool> busy;
     /// Changed by the owner to put the cursor in the title.
     in property <int> focus-ticket;
+    /// The current one-time code of the entry being edited, as the entry's pane has it (empty when
+    /// it has none, or none could be made).
+    in property <string> code-text;
 
     callback save;
     callback cancel;
@@ -73,22 +285,57 @@ export component FormView inherits Rectangle {
 
     background: Theme.surface;
 
-    // The focus goes to the title when the form opens, and back to it after a question; from a
-    // timer, because a focus set while a change is handled does not stay.
+    /// The colour of the strength line and of its words.
+    property <color> strength-color: root.data.strength-level >= 4 ? Theme.ok : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
+    property <color> strength-fill: root.data.strength-level >= 4 ? Theme.ok-fill : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
+    /// The column of the form, as far from the pane's edges as the pane is wide.
+    property <length> side: max(16px, (root.width - Theme.form-width) / 2);
+
+    // The focus goes to the title when a new entry's form opens; editing an entry starts with
+    // nothing focused (the form itself has the keys, Tab goes to the title). The same after a
+    // question. From a timer, because a focus set while a change is handled does not stay.
     property <bool> focus-pending: true;
     Timer {
         interval: 20ms;
         running: root.focus-pending;
         triggered => {
             root.focus-pending = false;
-            title-field.focus();
+            if (root.data.is-new) {
+                title-field.focus();
+            } else {
+                rest.focus();
+            }
         }
     }
     init => {
-        title-field.focus();
+        // Read once now, so that the first change of it is told (see `otp-editing`).
+        if (root.otp-editing) {
+            root.rest-pending = false;
+        }
+        if (root.data.is-new) {
+            title-field.focus();
+        } else {
+            rest.focus();
+        }
     }
     changed focus-ticket => {
         root.focus-pending = true;
+    }
+
+    // The code's field has the focus while it is there; when it goes (the replacing is called off),
+    // the keys go back to the form itself, or Esc and Cmd+S would have nowhere to go.
+    property <bool> otp-editing: root.data.otp-state == 2;
+    property <bool> rest-pending: false;
+    changed otp-editing => {
+        root.rest-pending = !root.otp-editing;
+    }
+    Timer {
+        interval: 20ms;
+        running: root.rest-pending;
+        triggered => {
+            root.rest-pending = false;
+            rest.focus();
+        }
     }
 
     // The entry was changed by another program while this form was open: said above everything,
@@ -97,6 +344,7 @@ export component FormView inherits Rectangle {
         x: 0px;
         y: 0px;
         width: root.width;
+        exact: true;
         data: {
             kind: root.data.stale == "" ? 0 : (root.data.stale-choice ? 1 : 2),
             message: root.data.stale,
@@ -108,35 +356,49 @@ export component FormView inherits Rectangle {
         }
     }
 
-    ScrollView {
+    flick := Flickable {
         x: 0px;
         y: stale-banner.height;
         width: root.width;
-        height: root.height - bar.height - stale-banner.height;
+        height: root.height - Theme.form-bar - stale-banner.height;
+        mouse-drag-pan-enabled: false;
         VerticalLayout {
+            width: flick.width;
             // A column of its own width (the mockup's 440 px less its 18 px sides) in a wide window.
-            padding-left: max(16px, (root.width - Theme.form-width) / 2);
-            padding-right: max(16px, (root.width - Theme.form-width) / 2);
-            padding-top: 14px;
+            padding-left: root.side;
+            padding-right: root.side;
+            padding-top: Theme.pane-pad-y;
             padding-bottom: 16px;
             spacing: 0px;
+
+            // Where the keys are when nothing is focused: no frame, no caret; Tab goes on to the title.
+            rest := FocusScope {
+                width: 0px;
+                height: 0px;
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+            }
 
             // Title and group.
             HorizontalLayout {
                 spacing: 8px;
-                Glyph {
-                    size: 36px;
-                    radius: 8px;
-                    letter: root.data.letter;
-                    icon: root.data.icon;
-                    y: 0px;
+                height: Theme.form-control;
+                Snap {
+                    width: Theme.form-control;
+                    Glyph {
+                        size: Theme.form-control;
+                        radius: Theme.radius;
+                        letter: root.data.title == "" ? "" : root.data.letter;
+                        icon: root.data.icon;
+                    }
                 }
 
-                title-field := Field {
+                title-field := FormField {
                     text <=> root.data.title;
                     placeholder: "Title";
                     label: "Title";
                     emphasis: true;
+                    text-drop: Theme.lift-small;
                     enabled: !root.busy;
                     invalid: root.data.title-error != "";
                     edited(t) => {
@@ -145,28 +407,36 @@ export component FormView inherits Rectangle {
                 }
 
                 // The group, on the title's row (the mockup's 120 px select).
-                Select {
+                Snap {
                     width: 120px;
-                    enabled: !root.busy;
-                    model: root.data.groups;
-                    short-labels: root.data.group-names;
-                    full-labels: root.data.group-paths;
-                    list-width: Theme.form-width;
-                    current-index <=> root.data.group-index;
-                    label: "Group";
-                    invalid: root.data.group-error != "";
+                    Select {
+                        enabled: !root.busy;
+                        model: root.data.group-names;
+                        depths: root.data.group-depths;
+                        full-labels: root.data.group-paths;
+                        list-width: Theme.form-width;
+                        list-gap: 4px;
+                        list-shadow: true;
+                        frame-while-open: true;
+                        focus-border: 1px;
+                        list-inset: 5px;
+                        list-thumb-edge: 8px;
+                        current-index <=> root.data.group-index;
+                        label: "Group";
+                        invalid: root.data.group-error != "";
+                    }
                 }
             }
             if root.data.title-error != "": Problem {
-                text: root.data.title-error;
+                message: root.data.title-error;
             }
             if root.data.group-error != "": Problem {
-                text: root.data.group-error;
+                message: root.data.group-error;
             }
             Row {
                 caption: "Username";
                 problem: root.data.username-error;
-                Field {
+                FormField {
                     enabled: !root.busy;
                     text <=> root.data.username;
                     label: "Username";
@@ -184,21 +454,25 @@ export component FormView inherits Rectangle {
                 problem: root.data.password-error;
                 HorizontalLayout {
                     spacing: 8px;
-                    Field {
+                    FormField {
                         enabled: !root.busy;
                         text <=> root.data.password;
                         label: "Password";
                         mono: true;
                         password: !root.data.password-shown;
-                        placeholder: root.data.password-stored && !root.data.password-loaded ? "•••••••• unchanged" : "";
+                        // A stored password that was not fetched is drawn as the dots of a
+                        // password (the mockup's field): there is nothing in the field until the
+                        // person types or asks to see it.
+                        placeholder: root.data.password-stored && !root.data.password-loaded ? "••••••••••••••••••••" : "";
+                        placeholder-color: Theme.text;
+                        placeholder-label: root.data.password-stored && !root.data.password-loaded ? "unchanged" : "";
                         invalid: root.data.password-error != "";
                         edited(t) => {
                             root.password-edited(t);
                         }
                     }
 
-                    SquareBtn {
-                        size: 36px;
+                    FormSquare {
                         source: root.data.password-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
                         label: root.data.password-shown ? "Hide the password" : "Show the password";
                         enabled: (root.data.password-loaded || root.data.password-stored) && !root.busy;
@@ -207,8 +481,7 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    SquareBtn {
-                        size: 36px;
+                    FormSquare {
                         enabled: !root.busy;
                         source: @image-url("icons/refresh.svg");
                         label: "Generate a new password";
@@ -217,10 +490,9 @@ export component FormView inherits Rectangle {
                         }
                     }
 
-                    SquareBtn {
-                        size: 36px;
+                    FormSquare {
                         enabled: !root.busy;
-                        source: @image-url("icons/sliders.svg");
+                        source: @image-url("icons/adjustments.svg");
                         label: "Generator settings";
                         clicked => {
                             root.toggle-generator();
@@ -228,172 +500,190 @@ export component FormView inherits Rectangle {
                     }
                 }
             }
-            if root.data.password-loaded && root.data.strength-level > 0: HorizontalLayout {
-                spacing: 8px;
-                padding-top: 6px;
-                height: 4px + 6px + 8px;
-                Rectangle {
-                    height: 4px;
-                    y: 6px;
-                    border-radius: 2px;
-                    background: Theme.neutral;
-                    Rectangle {
-                        x: 0px;
-                        width: parent.width * root.data.strength-level / 4;
-                        border-radius: 2px;
-                        background: root.data.strength-level >= 4 ? Theme.ok-fill : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
-                    }
-                }
-
-                Label {
+            // How strong the password is: a bar and words, 6 px under the field.
+            if root.data.strength-level > 0: Rectangle {
+                height: Theme.form-note-gap + Theme.form-line;
+                strength-text := FitLabel {
+                    x: parent.width - self.width;
+                    y: Theme.form-note-gap - Theme.lift-small;
+                    width: self.preferred-width;
                     text: root.data.strength-text;
                     font-size: Theme.text-small;
-                    color: root.data.strength-level >= 4 ? Theme.ok : (root.data.strength-level >= 3 ? Theme.accent : (root.data.strength-level == 2 ? Theme.warn : Theme.danger));
-                    vertical-alignment: center;
-                    horizontal-stretch: 0;
+                    line-ratio: Theme.line-ratio;
+                    color: root.strength-color;
+                }
+
+                Snap {
+                    x: 0px;
+                    y: Theme.form-note-gap + (Theme.form-line - 4px) / 2;
+                    width: strength-text.x - 8px;
+                    height: 4px;
+                    Rectangle {
+                        border-radius: 2px;
+                        background: Theme.neutral;
+                        Rectangle {
+                            x: 0px;
+                            width: parent.width * root.data.strength-level / 4;
+                            border-radius: 2px;
+                            background: root.strength-fill;
+                        }
+                    }
                 }
             }
             if root.data.gen-open: Rectangle {
                 height: 8px;
             }
-            if root.data.gen-open: Rectangle {
-                border-width: 1px;
-                border-color: Theme.line-strong;
-                border-radius: Theme.radius;
-                background: Theme.side;
-                height: gen.preferred-height + 24px;
-                gen := VerticalLayout {
-                    padding: 12px;
-                    spacing: 8px;
-                    Label {
-                        text: root.data.gen-preview == "" ? " " : root.data.gen-preview;
-                        font-family: Theme.mono;
-                        font-size: Theme.text-normal;
-                        color: Theme.text;
-                        overflow: elide;
-                        vertical-stretch: 0;
-                        accessible-role: text;
-                        accessible-label: "Preview of the generated password";
-                    }
-
-                    Label {
-                        text: root.data.gen-info;
-                        font-size: Theme.text-small;
-                        color: Theme.text-2;
-                        wrap: word-wrap;
-                        vertical-stretch: 0;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        Label {
-                            text: "Length " + root.data.gen-length;
-                            font-size: Theme.text-small;
-                            color: Theme.text-2;
-                            vertical-alignment: center;
-                            accessible-role: text;
-                        }
-
-                        Btn {
-                            text: "Shorter";
-                            height: 26px;
-                            clicked => {
-                                root.generator-changed(1);
-                            }
-                        }
-
-                        Btn {
-                            text: "Longer";
-                            height: 26px;
-                            clicked => {
-                                root.generator-changed(2);
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        Pill {
-                            enabled: !root.busy;
-                            text: "a–z";
-                            on: root.data.gen-lower;
-                            clicked => {
-                                root.generator-changed(3);
-                            }
-                        }
-
-                        Pill {
-
-                            enabled: !root.busy;
-                            text: "A–Z";
-                            on: root.data.gen-upper;
-                            clicked => {
-                                root.generator-changed(4);
-                            }
-                        }
-
-                        Pill {
-
-                            enabled: !root.busy;
-                            text: "0–9";
-                            on: root.data.gen-digits;
-                            clicked => {
-                                root.generator-changed(5);
-                            }
-                        }
-
-                        Pill {
-
-                            enabled: !root.busy;
-                            text: "#$%";
-                            on: root.data.gen-symbols;
-                            clicked => {
-                                root.generator-changed(6);
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-                        Pill {
-                            enabled: !root.busy;
-                            text: "No look-alikes (0 O 1 l)";
-                            on: root.data.gen-avoid;
-                            clicked => {
-                                root.generator-changed(7);
-                            }
-                        }
-                    }
-
-                    HorizontalLayout {
+            if root.data.gen-open: Snap {
+                height: gen.preferred-height;
+                Rectangle {
+                    border-width: 1px;
+                    border-color: Theme.line-strong;
+                    border-radius: Theme.radius;
+                    background: Theme.side;
+                    gen := VerticalLayout {
+                        padding: 13px;
                         spacing: 8px;
-                        alignment: end;
-                        Btn {
-                            text: "Another";
-                            clicked => {
-                                root.generator-changed(0);
+                        FitLabel {
+                            text: root.data.gen-preview == "" ? " " : root.data.gen-preview;
+                            font-family: Theme.mono;
+                            font-size: Theme.text-normal;
+                            line-ratio: Theme.line-ratio;
+                            color: Theme.text;
+                            overflow: elide;
+                            accessible-role: text;
+                            accessible-label: "Preview of the generated password";
+                        }
+
+                        Rectangle {
+                            height: gen-info.exact-height;
+                            gen-info := FitLabel {
+                                y: -Theme.lift-small;
+                                width: parent.width;
+                                text: root.data.gen-info;
+                                font-size: Theme.text-small;
+                                line-ratio: Theme.line-ratio;
+                                color: Theme.text-2;
+                                wrap: word-wrap;
                             }
                         }
 
-                        Btn {
-                            text: "Use this";
-                            primary: true;
-                            enabled: root.data.gen-preview != "";
-                            clicked => {
-                                root.use-generated();
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+                            height: 26px;
+                            Label {
+                                y: -Theme.lift-small;
+                                height: parent.height;
+                                text: "Length " + root.data.gen-length;
+                                font-size: Theme.text-small;
+                                color: Theme.text-2;
+                                vertical-alignment: center;
+                                accessible-role: text;
+                            }
+
+                            FormBtn {
+                                text: "Shorter";
+                                height: 26px;
+                                text-size: Theme.text-small;
+                                text-lift: Theme.lift-small;
+                                clicked => {
+                                    root.generator-changed(1);
+                                }
+                            }
+
+                            FormBtn {
+                                text: "Longer";
+                                height: 26px;
+                                text-size: Theme.text-small;
+                                text-lift: Theme.lift-small;
+                                clicked => {
+                                    root.generator-changed(2);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            height: 26px;
+                            FormPill {
+                                enabled: !root.busy;
+                                text: "a–z";
+                                on: root.data.gen-lower;
+                                clicked => {
+                                    root.generator-changed(3);
+                                }
+                            }
+
+                            FormPill {
+                                enabled: !root.busy;
+                                text: "A–Z";
+                                on: root.data.gen-upper;
+                                clicked => {
+                                    root.generator-changed(4);
+                                }
+                            }
+
+                            FormPill {
+                                enabled: !root.busy;
+                                text: "0–9";
+                                on: root.data.gen-digits;
+                                clicked => {
+                                    root.generator-changed(5);
+                                }
+                            }
+
+                            FormPill {
+                                enabled: !root.busy;
+                                text: "#$%";
+                                on: root.data.gen-symbols;
+                                clicked => {
+                                    root.generator-changed(6);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            height: 26px;
+                            FormPill {
+                                enabled: !root.busy;
+                                text: "No look-alikes (0 O 1 l)";
+                                on: root.data.gen-avoid;
+                                clicked => {
+                                    root.generator-changed(7);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+                            height: Theme.form-control;
+                            FormBtn {
+                                text: "Another";
+                                clicked => {
+                                    root.generator-changed(0);
+                                }
+                            }
+
+                            FormBtn {
+                                text: "Use this";
+                                primary: true;
+                                enabled: root.data.gen-preview != "";
+                                clicked => {
+                                    root.use-generated();
+                                }
                             }
                         }
                     }
                 }
             }
-
             Row {
                 caption: "Address";
                 problem: root.data.url-error;
-                Field {
+                FormField {
                     enabled: !root.busy;
                     text <=> root.data.url;
                     label: "Address";
@@ -410,18 +700,46 @@ export component FormView inherits Rectangle {
                 caption: "One-time code";
                 problem: root.data.otp-error;
                 if root.data.otp-state != 2: HorizontalLayout {
-                    spacing: 12px;
-                    height: 28px;
-                    Label {
+                    spacing: 8px;
+                    height: Theme.form-line-body;
+                    // A code that stays is shown as the entry's pane shows it (its secret is not in
+                    // this window); when there is none to show, the row says "Set up".
+                    if root.data.otp-state == 1 && root.code-text != "": HorizontalLayout {
+                        spacing: Theme.form-code-gap;
+                        horizontal-stretch: 1;
+                        FitLabel {
+                            text: root.code-text;
+                            font-family: Theme.mono;
+                            font-size: Theme.text-normal;
+                            line-ratio: Theme.line-ratio;
+                            color: Theme.text;
+                            accessible-label: "One-time code " + root.code-text;
+                        }
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            // The smaller text sits on the baseline of the code, a point lower
+                            // than its own line would put it.
+                            FitLabel {
+                                y: Theme.form-code-note-drop;
+                                width: parent.width;
+                                text: "· set up";
+                                font-family: Theme.mono;
+                                font-size: Theme.text-small;
+                                line-ratio: Theme.line-ratio;
+                                color: Theme.text-3;
+                            }
+                        }
+                    }
+                    if !(root.data.otp-state == 1 && root.code-text != ""): FitLabel {
                         text: root.data.otp-state == 1 ? "Set up" : (root.data.otp-state == 3 ? "Will be removed" : "None");
                         font-size: Theme.text-normal;
+                        line-ratio: Theme.line-ratio;
                         color: root.data.otp-state == 3 ? Theme.danger : Theme.text;
-                        vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
 
-                    if root.data.otp-state == 0: LinkText {
-
+                    if root.data.otp-state == 0: FormLink {
                         enabled: !root.busy;
                         text: "Set up";
                         icon: @image-url("icons/plus.svg");
@@ -429,15 +747,15 @@ export component FormView inherits Rectangle {
                             root.otp-action(1);
                         }
                     }
-                    if root.data.otp-state == 1: LinkText {
+                    if root.data.otp-state == 1: FormLink {
                         enabled: !root.busy;
                         text: "Replace";
-                        icon: @image-url("icons/edit.svg");
+                        icon: @image-url("icons/qrcode.svg");
                         clicked => {
                             root.otp-action(1);
                         }
                     }
-                    if root.data.otp-state == 1: LinkText {
+                    if root.data.otp-state == 1: FormLink {
                         enabled: !root.busy;
                         text: "Remove";
                         icon: @image-url("icons/trash.svg");
@@ -445,7 +763,7 @@ export component FormView inherits Rectangle {
                             root.otp-action(2);
                         }
                     }
-                    if root.data.otp-state == 3: LinkText {
+                    if root.data.otp-state == 3: FormLink {
                         enabled: !root.busy;
                         text: "Undo";
                         clicked => {
@@ -453,39 +771,49 @@ export component FormView inherits Rectangle {
                         }
                     }
                 }
-                if root.data.otp-state == 2: HorizontalLayout {
-                    spacing: 8px;
-                    Field {
-                        enabled: !root.busy;
-                        text <=> root.data.otp-text;
-                        label: "One-time code secret";
-                        placeholder: "otpauth:// address or secret key";
-                        mono: true;
-                        password: !root.data.otp-shown;
-                        invalid: root.data.otp-error != "";
-                        edited(t) => {
-                            root.otp-edited(t);
+                if root.data.otp-state == 2: VerticalLayout {
+                    spacing: Theme.form-note-gap;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        otp-field := FormField {
+                            autofocus: true;
+                            enabled: !root.busy;
+                            text <=> root.data.otp-text;
+                            label: "One-time code secret";
+                            placeholder: "otpauth:// address or secret key";
+                            mono: true;
+                            password: !root.data.otp-shown;
+                            invalid: root.data.otp-error != "";
+                            edited(t) => {
+                                root.otp-edited(t);
+                            }
+                        }
+
+                        FormSquare {
+                            enabled: !root.busy;
+                            source: root.data.otp-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                            label: root.data.otp-shown ? "Hide the secret" : "Show the secret";
+                            clicked => {
+                                root.toggle-reveal(2);
+                            }
+                        }
+
+                        FormSquare {
+                            enabled: !root.busy;
+                            source: @image-url("icons/x.svg");
+                            label: "Stop entering a one-time code";
+                            clicked => {
+                                root.otp-action(4);
+                            }
                         }
                     }
 
-                    SquareBtn {
-                        size: 36px;
-                        enabled: !root.busy;
-                        source: root.data.otp-shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
-                        label: root.data.otp-shown ? "Hide the secret" : "Show the secret";
-                        clicked => {
-                            root.toggle-reveal(2);
-                        }
-                    }
-
-                    SquareBtn {
-                        size: 36px;
-                        enabled: !root.busy;
-                        source: @image-url("icons/x.svg");
-                        label: "Stop entering a one-time code";
-                        clicked => {
-                            root.otp-action(4);
-                        }
+                    FitLabel {
+                        text: "Paste an otpauth:// address or the secret key.";
+                        font-size: Theme.text-small;
+                        line-ratio: Theme.line-ratio;
+                        color: Theme.text-2;
+                        wrap: word-wrap;
                     }
                 }
             }
@@ -493,64 +821,86 @@ export component FormView inherits Rectangle {
             Row {
                 caption: "Notes";
                 problem: root.data.notes-error;
-                Area {
-                    enabled: !root.busy;
-                    text <=> root.data.notes;
-                    label: "Notes";
-                    invalid: root.data.notes-error != "";
-                    edited(t) => {
-                        root.typed(4);
-                    }
-                }
-            }
-
-            // Tags.
-            Row {
-                caption: "Tags";
-                problem: root.data.tags-error;
-                HorizontalLayout {
-                    height: root.data.tags.length > 0 ? 24px : 0px;
-                    spacing: 6px;
-                    alignment: start;
-                    for tag[i] in root.data.tags: Rectangle {
-                        height: 24px;
-                        width: tag-row.preferred-width + 8px;
-                        border-radius: 8px;
-                        background: Theme.neutral;
-                        tag-row := HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 2px;
-                            spacing: 2px;
-                            Label {
-                                text: tag;
-                                font-size: Theme.text-small;
-                                color: Theme.text-2;
-                                vertical-alignment: center;
-                            }
-
-                            IconBtn {
-
-                                enabled: !root.busy;
-                                width: 20px;
-                                height: 20px;
-                                y: (parent.height - self.height) / 2;
-                                tab-stop: true;
-                                source: @image-url("icons/x.svg");
-                                label: "Remove the tag " + tag;
-                                clicked => {
-                                    root.remove-tag(i);
-                                }
-                            }
+                Snap {
+                    height: notes-area.exact-height;
+                    notes-area := Area {
+                        enabled: !root.busy;
+                        text <=> root.data.notes;
+                        label: "Notes";
+                        least-height: Theme.form-notes;
+                        invalid: root.data.notes-error != "";
+                        edited(t) => {
+                            root.typed(4);
                         }
                     }
                 }
-                Field {
-                    enabled: !root.busy;
-                    text <=> root.data.tag-draft;
-                    placeholder: "Add a tag, then Return";
-                    label: "Add a tag";
-                    accepted => {
-                        root.add-tag(self.text);
+                // A text box sits on the baseline of its line in a browser, which leaves the
+                // descender's room under it.
+                Rectangle {
+                    height: Theme.form-notes-gap;
+                }
+            }
+
+            // Tags: the chips, and "Add tag" after them.
+            Row {
+                caption: "Tags";
+                problem: root.data.tags-error;
+                Rectangle {
+                    height: root.data.tags.length > 0 ? Theme.tag-height : Theme.form-line;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for tag[i] in root.data.tags: Snap {
+                            width: tag-row.preferred-width;
+                            Rectangle {
+                                border-radius: Theme.radius;
+                                background: Theme.neutral;
+                                tag-row := HorizontalLayout {
+                                    padding-left: Theme.tag-pad;
+                                    padding-right: Theme.tag-pad;
+                                    spacing: Theme.form-space;
+                                    Label {
+                                        y: -Theme.lift-small;
+                                        height: parent.height;
+                                        text: tag;
+                                        font-size: Theme.text-small;
+                                        color: Theme.text-2;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        width: 12px;
+                                        IconBtn {
+                                            enabled: !root.busy;
+                                            x: -4px;
+                                            width: 20px;
+                                            height: 20px;
+                                            y: (parent.height - self.height) / 2;
+                                            tab-stop: true;
+                                            tint: Theme.text-2;
+                                            icon-size: 12px;
+                                            source: @image-url("icons/x.svg");
+                                            label: "Remove the tag " + tag;
+                                            clicked => {
+                                                root.remove-tag(i);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            width: tag-adder.width;
+                            tag-adder := TagAdder {
+                                y: (parent.height - self.height) / 2;
+                                enabled: !root.busy;
+                                text <=> root.data.tag-draft;
+                                accepted => {
+                                    root.add-tag(self.text);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -559,76 +909,73 @@ export component FormView inherits Rectangle {
             if root.data.fields.length > 0: Row {
                 caption: "Custom fields";
             }
-            for field[i] in root.data.fields: Row {
-                VerticalLayout {
-                    spacing: 6px;
-                    padding-top: 4px;
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Field {
-                            enabled: !root.busy;
-                            text <=> field.name;
-                            placeholder: "Field name";
-                            label: "Name of custom field " + (i + 1);
-                            invalid: field.error != "";
-                            edited(t) => {
-                                root.typed(5);
-                            }
-                        }
-
-                        SquareBtn {
-                            size: 36px;
-                            enabled: !root.busy;
-                            source: @image-url("icons/lock.svg");
-                            tint: field.protected ? Theme.accent : Theme.text-3;
-                            label: field.protected ? "Protected: click to make it plain" : "Not protected: click to protect it";
-                            clicked => {
-                                root.field-protect(i);
-                            }
-                        }
-
-                        if field.protected: SquareBtn {
-                            size: 36px;
-                            enabled: !root.busy;
-                            source: field.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
-                            label: field.shown ? "Hide the value" : "Show the value";
-                            clicked => {
-                                root.toggle-reveal(100 + i);
-                            }
-                        }
-
-                        SquareBtn {
-                            size: 36px;
-                            enabled: !root.busy;
-                            source: @image-url("icons/x.svg");
-                            label: "Remove this field";
-                            clicked => {
-                                root.remove-field(i);
-                            }
-                        }
-                    }
-
-                    Field {
-
+            for field[i] in root.data.fields: VerticalLayout {
+                padding-top: i == 0 ? 0px : Theme.form-row-gap;
+                HorizontalLayout {
+                    spacing: 8px;
+                    FormField {
                         enabled: !root.busy;
-                        text <=> field.value;
-                        placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
-                        label: "Value of custom field " + (i + 1);
-                        mono: field.protected;
-                        password: field.protected && !field.shown;
+                        text <=> field.name;
+                        placeholder: "Field name";
+                        label: "Name of custom field " + (i + 1);
                         invalid: field.error != "";
                         edited(t) => {
-                            root.field-edited(i, t);
+                            root.typed(5);
                         }
                     }
 
-                    if field.error != "": Problem {
-                        text: field.error;
+                    FormSquare {
+                        enabled: !root.busy;
+                        source: @image-url("icons/lock.svg");
+                        tint: field.protected ? Theme.accent : Theme.text-3;
+                        label: field.protected ? "Protected: click to make it plain" : "Not protected: click to protect it";
+                        clicked => {
+                            root.field-protect(i);
+                        }
                     }
+
+                    if field.protected: FormSquare {
+                        enabled: !root.busy;
+                        source: field.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                        label: field.shown ? "Hide the value" : "Show the value";
+                        clicked => {
+                            root.toggle-reveal(100 + i);
+                        }
+                    }
+
+                    FormSquare {
+                        enabled: !root.busy;
+                        source: @image-url("icons/x.svg");
+                        label: "Remove this field";
+                        clicked => {
+                            root.remove-field(i);
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: Theme.form-note-gap;
+                }
+
+                FormField {
+                    enabled: !root.busy;
+                    text <=> field.value;
+                    placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
+                    label: "Value of custom field " + (i + 1);
+                    mono: field.protected;
+                    password: field.protected && !field.shown;
+                    invalid: field.error != "";
+                    edited(t) => {
+                        root.field-edited(i, t);
+                    }
+                }
+
+                if field.error != "": Problem {
+                    message: field.error;
                 }
             }
             if root.data.fields-error != "": Problem {
-                text: root.data.fields-error;
+                message: root.data.fields-error;
             }
 
             // Attachments.
@@ -638,7 +985,7 @@ export component FormView inherits Rectangle {
             for file[i] in root.data.attachments: HorizontalLayout {
                 spacing: 8px;
                 padding-top: 8px;
-                height: 28px + 8px;
+                height: 36px;
                 Icon {
                     source: @image-url("icons/paperclip.svg");
                     y: (parent.height - self.height) / 2 + 4px;
@@ -654,43 +1001,55 @@ export component FormView inherits Rectangle {
                     horizontal-stretch: 1;
                 }
 
-                Label {
-                    text: file.removed ? "will be removed" : (file.added ? "will be added · " + file.size : file.size);
-                    font-size: Theme.text-small;
-                    color: Theme.text-3;
-                    vertical-alignment: center;
+                Rectangle {
+                    width: size-label.preferred-width;
+                    size-label := Label {
+                        y: -Theme.lift-small;
+                        width: parent.width;
+                        height: parent.height;
+                        text: file.removed ? "will be removed" : (file.added ? "will be added · " + file.size : file.size);
+                        font-size: Theme.text-small;
+                        color: Theme.text-3;
+                        vertical-alignment: center;
+                    }
                 }
 
-                IconBtn {
-
-                    enabled: !root.busy;
-                    tab-stop: true;
-                    source: file.removed ? @image-url("icons/refresh.svg") : @image-url("icons/x.svg");
-                    label: file.removed ? "Keep " + file.name : "Remove " + file.name;
-                    clicked => {
-                        root.attachment-action(i);
+                Rectangle {
+                    width: 16px;
+                    IconBtn {
+                        enabled: !root.busy;
+                        x: -6px;
+                        y: (parent.height - self.height) / 2 - 1px;
+                        tab-stop: true;
+                        source: file.removed ? @image-url("icons/refresh.svg") : @image-url("icons/x.svg");
+                        label: file.removed ? "Keep " + file.name : "Remove " + file.name;
+                        clicked => {
+                            root.attachment-action(i);
+                        }
                     }
                 }
             }
             if root.data.attachments-error != "": Problem {
-                text: root.data.attachments-error;
+                message: root.data.attachments-error;
             }
 
-            // Add a field, attach a file.
+            // Add a field, attach a file: under a line, 16 px below what is above it.
             Rectangle {
-                height: 14px;
+                height: 16px;
             }
 
-            Rectangle {
+            Snap {
                 height: 1px;
-                background: Theme.line;
+                Rectangle {
+                    background: Theme.line;
+                }
             }
 
             HorizontalLayout {
                 spacing: 18px;
-                padding-top: 8px;
+                padding-top: 12px;
                 alignment: start;
-                LinkText {
+                FormLink {
                     enabled: !root.busy;
                     text: "Add field";
                     icon: @image-url("icons/plus.svg");
@@ -699,8 +1058,7 @@ export component FormView inherits Rectangle {
                     }
                 }
 
-                LinkText {
-
+                FormLink {
                     enabled: !root.busy;
                     text: "Attach file";
                     icon: @image-url("icons/paperclip.svg");
@@ -711,13 +1069,27 @@ export component FormView inherits Rectangle {
             }
         }
     }
+
+    ThinScroll {
+        x: 0px;
+        y: stale-banner.height;
+        width: root.width;
+        height: flick.height;
+        content-height: flick.content-height;
+        view-height: flick.height;
+        content-y <=> flick.content-y;
+        thumb-width: 6px;
+        thumb-opacity: 0.5;
+        thumb-inset: 6px;
+    }
+
     // Save and Cancel stay where they are, whatever the length of the form: a bar of their own
     // under the scrolling part, with the problem that is not about one field next to them.
     bar := Rectangle {
         x: 0px;
         y: root.height - self.height;
         width: root.width;
-        height: 64px;
+        height: Theme.form-bar;
         background: Theme.surface;
         Rectangle {
             y: 0px;
@@ -726,19 +1098,17 @@ export component FormView inherits Rectangle {
         }
 
         HorizontalLayout {
-            padding-left: max(16px, (root.width - Theme.form-width) / 2);
-            padding-right: max(16px, (root.width - Theme.form-width) / 2);
-            padding-top: 12px;
-            padding-bottom: 12px;
+            y: Theme.form-bar-buttons;
+            padding-left: root.side;
+            padding-right: root.side;
+            height: Theme.form-control;
             spacing: 8px;
             Problem {
-                text: root.data.general-error;
-                vertical-alignment: center;
+                message: root.data.general-error;
                 horizontal-stretch: 1;
-                overflow: elide;
             }
 
-            Btn {
+            FormBtn {
                 text: "Cancel";
                 enabled: !root.busy;
                 clicked => {
@@ -746,7 +1116,7 @@ export component FormView inherits Rectangle {
                 }
             }
 
-            Btn {
+            FormBtn {
                 text: root.busy ? "Saving…" : "Save";
                 primary: true;
                 enabled: !root.busy && root.data.stale == "";

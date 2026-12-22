@@ -154,7 +154,7 @@ impl Runner {
         taken && saved
     }
 
-    fn dir_of_database(&self) -> std::path::PathBuf {
+    pub(super) fn dir_of_database(&self) -> std::path::PathBuf {
         self.app
             .current_path()
             .and_then(|p| p.parent().map(Into::into))
@@ -537,6 +537,8 @@ impl Runner {
         );
         self.snap("37-form-error-at-field").await;
         ui.invoke_form_otp_action(4);
+        // The field that had the keys is gone; they go back to the form (Esc and Cmd+S work).
+        self.settle().await;
         self.check(
             "and the code is the saved one again",
             self.form().otp_state == 1,
@@ -808,13 +810,14 @@ impl Runner {
         );
         ui.invoke_form_otp_action(1);
         self.settle().await;
-        self.check("Tab reaches the one-time code, and typing goes into it", {
-            let found = self
-                .tab_until(|d| d.otp_text.contains(Self::PROBE))
-                .is_some();
-            self.type_text("JBSWY3DPEHPK3PXP");
-            found && self.form().otp_text == "JBSWY3DPEHPK3PXP"
-        });
+        // The code's field has the keys as soon as it is there (no Tab is needed to reach it).
+        self.check(
+            "the one-time code's field has the keys when it opens, and typing goes into it",
+            {
+                self.type_text("JBSWY3DPEHPK3PXP");
+                self.form().otp_text == "JBSWY3DPEHPK3PXP"
+            },
+        );
         self.check(
             "Tab reaches the tag box; Return adds the tag, and a second one stays unconfirmed",
             {

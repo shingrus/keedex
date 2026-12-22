@@ -84,6 +84,9 @@ pub struct FormSeed {
     pub group: GroupId,
     pub groups: Vec<GroupChoice>,
     pub has_password: bool,
+    /// How strong the stored password is (the form says so under the masked field; the password
+    /// itself does not leave the worker).
+    pub strength: Option<vault::StrengthEstimate>,
     pub has_totp: bool,
     pub fields: Vec<FieldSeed>,
     pub attachments: Vec<(String, u64)>,
@@ -1111,6 +1114,7 @@ impl Open {
                     group,
                     groups,
                     has_password: false,
+                    strength: None,
                     has_totp: false,
                     fields: Vec::new(),
                     attachments: Vec::new(),
@@ -1135,10 +1139,11 @@ impl Open {
                         .map(|s| s.expose().to_owned())
                         .unwrap_or_default()
                 };
-                let has_password = self
-                    .vault
-                    .reveal(id, &FieldRef::Password)
-                    .is_ok_and(|secret| !secret.is_empty());
+                let stored = self.vault.reveal(id, &FieldRef::Password).ok();
+                let has_password = stored.as_ref().is_some_and(|secret| !secret.is_empty());
+                let strength = stored
+                    .as_ref()
+                    .and_then(|secret| vault::estimate_strength(secret.expose()));
                 let fields = view
                     .fields
                     .iter()
@@ -1159,6 +1164,7 @@ impl Open {
                     group: view.summary.group,
                     groups,
                     has_password,
+                    strength,
                     has_totp: view.summary.has_totp,
                     fields,
                     attachments: view

@@ -119,6 +119,44 @@ export global Theme {
     out property <length> text-display: 28px;
     /// The edit form's column: the mockup's 440 px less 18 px at each side.
     out property <length> form-width: 404px;
+    /// How far each level of the group list is moved in (the mockup's 8, 22 and 36 px).
+    out property <length> choice-indent: 14px;
+    /// The padding of a text box above and below its text (8 px) and its frame (1 px).
+    /// The shadow under the form's open group list (the mockups' 0 6 18 at 12 % black, in both looks), and how far down it is cast.
+    out property <color> popup-shadow: #0000001f;
+    out property <length> popup-shadow-drop: 6px;
+    /// The dots of a masked field of the form: the size of the stock "●", the space between two of
+    /// them (so that a dot takes the width of a letter of the mono face), and how far down they
+    /// are moved.
+    out property <length> dot-size: 6.2px;
+    out property <length> dot-gap: 4.1px;
+    out property <length> dot-drop: -1px;
+    /// A dot sits this far inside its letter's cell (the "●" of the stock mask fills the cell).
+    out property <length> dot-lead: 2px;
+    /// The space between a one-time code and "· set up" after it (a letter of the mono face).
+    out property <length> form-code-gap: 7.8px;
+    out property <length> form-code-note-drop: 1px;
+    out property <length> area-inset: 9px;
+    /// A text box of the mockups has lines of 18.2 px; the text of one of the app's is as tall as its
+    /// letters need, and sits this much higher in its line than the browser's.
+    out property <length> area-lift: 1.5px;
+    /// The edit form (mockup screens 4, 10, 12 and 15b). A caption (`label`: 12 px at 1.4, 12 px
+    /// above, 4 below), a field (36 px), the muted line under a field (6 px above), the bar of
+    /// Save and Cancel under the scrolling part (64 px with its rule, the buttons 14.5 px down).
+    out property <length> form-row-gap: 12px;
+    out property <length> form-caption-gap: 4px;
+    out property <length> form-control: 36px;
+    out property <length> form-line: 16.8px;
+    out property <length> form-line-body: 18.2px;
+    out property <length> form-note-gap: 6px;
+    out property <length> form-bar: 64px;
+    out property <length> form-bar-buttons: 14.5px;
+    /// The least height of the notes box: two lines of 13 px at 1.4, 8 px above and below, the frame.
+    out property <length> form-notes: 54.4px;
+    /// The room a browser leaves under a text box (the descender of its line).
+    out property <length> form-notes-gap: 4.18px;
+    /// The width of the space between a word and the icon after it (12 px text).
+    out property <length> form-space: 3.3px;
 
     // The main window (the mockups' screens 3, 9 and 15). The sidebar is 224 pt wide with its
     // 1 pt rule, the list 310 with its rule; the entry takes the rest. The CSS lengths that have
