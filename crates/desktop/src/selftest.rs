@@ -902,8 +902,15 @@ impl Runner {
         self.app.set_drag_over(true);
         self.snap("01-first-run-drag").await;
         self.app.set_drag_over(false);
-        // With databases known there is a way back to the last one; with the one made below, the
-        // unlock screen has a list of three to show.
+        self.app.dropped("/tmp/not-a-database.txt".into());
+        self.settle().await;
+        self.check(
+            "a dropped file that is not .kdbx is refused with a notice",
+            !ui.get_toast().is_empty(),
+        );
+        self.snap("01-first-run-refused").await;
+
+        // With the database made below, the unlock screen has a list of three to show.
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
@@ -913,15 +920,6 @@ impl Runner {
             (home.join("Dropbox").join("Work.kdbx"), now - 6 * 86_400),
             (current, now - 2 * 3_600),
         ]);
-        self.app.show_first_run();
-        self.snap("01-first-run-with-recents").await;
-        self.app.dropped("/tmp/not-a-database.txt".into());
-        self.settle().await;
-        self.check(
-            "a dropped file that is not .kdbx is refused with a notice",
-            !ui.get_toast().is_empty(),
-        );
-        self.snap("01-first-run-refused").await;
 
         // Create a database through the create screen, with the keys.
         ui.invoke_create_database();

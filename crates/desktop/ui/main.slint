@@ -195,7 +195,6 @@ export component MainWindow inherits Window {
     in property <int> reset-password-ticket;
     in property <int> hide-reveal-ticket;
     // first run / create
-    in property <bool> has-recents;
     in property <bool> drag-over;
     in-out property <string> new-path;
     /// The field that the error on the create screen is about (1 place, 2 password, 3 repeat).
@@ -386,16 +385,12 @@ export component MainWindow inherits Window {
 
         // Each screen exists only while it is shown: locking drops the whole entry tree.
         if root.screen == Screen.first-run && root.content-visible: FirstRunView {
-            has-recents: root.has-recents;
             drag-over: root.drag-over;
             open-database => {
                 root.open-database();
             }
             create-database => {
                 root.create-database();
-            }
-            back => {
-                root.back();
             }
         }
         if root.screen == Screen.unlock && root.content-visible: UnlockView {

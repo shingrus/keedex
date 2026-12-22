@@ -449,7 +449,7 @@ fn now_unix() -> i64 {
 
 impl App {
     /// Start the worker, wire the window's callbacks to it, and choose the first screen:
-    /// unlock for `path` (the command line) or for the most recent database, else first run.
+    /// unlock for `path` (the command line), else the home screen ([`App::show_home`]).
     pub fn install(ui: &MainWindow, path: Option<PathBuf>) -> Rc<App> {
         Self::install_with(ui, path, worker::spawn)
     }
@@ -753,21 +753,14 @@ impl App {
         self.recents.borrow_mut().absorb(loaded);
         let Some(ui) = self.ui.upgrade() else { return };
         match ui.get_screen() {
-            // Nothing was chosen yet: the most recent database, or the first-run screen.
-            Screen::Starting => {
-                let first = self.recents.borrow().most_recent().map(|r| r.path.clone());
-                match first {
-                    Some(path) => self.show_unlock(path),
-                    None => self.show_first_run(),
-                }
-            }
+            // Nothing was chosen yet (or the first-run screen came up before the list did).
+            Screen::Starting | Screen::FirstRun => self.show_home(),
             Screen::Unlock => {
                 let current = self.path.borrow().clone();
                 if let Some(current) = current {
                     self.fill_recents(&current, dirs::home_dir().as_deref());
                 }
             }
-            Screen::FirstRun => ui.set_has_recents(!self.recents.borrow().items().is_empty()),
             _ => {}
         }
     }
@@ -953,10 +946,19 @@ impl App {
         window_mode::switch(&ui, mode, self.main_size.get());
     }
 
+    /// The screen to be on when no database was named: the unlock screen of the most recent
+    /// database, or the first-run screen when none is remembered.
+    fn show_home(&self) {
+        let last = self.recents.borrow().most_recent().map(|r| r.path.clone());
+        match last {
+            Some(path) => self.show_unlock(path),
+            None => self.show_first_run(),
+        }
+    }
+
     pub fn show_first_run(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         *self.phase.borrow_mut() = Phase::Closed;
-        ui.set_has_recents(!self.recents.borrow().items().is_empty());
         ui.set_error(SharedString::new());
         ui.set_busy(false);
         ui.set_drag_over(false);
@@ -1062,15 +1064,7 @@ impl App {
         if matches!(*self.phase.borrow(), Phase::Opening { .. }) {
             return;
         }
-        let last = self.recents.borrow().most_recent().map(|r| r.path.clone());
-        let on_create = self
-            .ui
-            .upgrade()
-            .is_some_and(|ui| ui.get_screen() == Screen::Create);
-        match last {
-            Some(path) if !on_create => self.show_unlock(path),
-            _ => self.show_first_run(),
-        }
+        self.show_home();
     }
 
     /// A database was chosen (dialog, drop, recent list): go to its unlock screen.

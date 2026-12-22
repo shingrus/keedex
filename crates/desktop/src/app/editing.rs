@@ -2624,7 +2624,7 @@ impl App {
                 let path = self.path.borrow().clone();
                 match path {
                     Some(path) => self.show_unlock(path),
-                    None => self.show_first_run(),
+                    None => self.show_home(),
                 }
                 self.observe(Observed::Locked);
                 // A quit that was asked for meanwhile: the vault is locked, so it is done.
@@ -2640,7 +2640,7 @@ impl App {
                     let path = self.path.borrow().clone();
                     match path {
                         Some(path) => self.show_unlock(path),
-                        None => self.show_first_run(),
+                        None => self.show_home(),
                     }
                 }
                 self.finish_quit(ui);

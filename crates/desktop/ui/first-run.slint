@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Column, DashedFrame, Icon, LinkText, FitLabel, WholeStack } from "components.slint";
+import { Column, DashedFrame, Icon, FitLabel, WholeStack } from "components.slint";
 
 /// A card of the first-run screen: an icon, what it does, and a line about it (two side by side,
 /// as in the mockup).
@@ -88,11 +88,9 @@ component ActionRow inherits Rectangle {
 
 /// Screen 1: nothing is known yet. The drop area is the biggest target.
 export component FirstRunView inherits Rectangle {
-    in property <bool> has-recents;
     in property <bool> drag-over;
     callback open-database;
     callback create-database;
-    callback back;
 
     background: Theme.surface;
     accessible-role: groupbox;
@@ -239,22 +237,6 @@ export component FirstRunView inherits Rectangle {
                 font-size: Theme.text-small;
                 line-ratio: Theme.line-ratio;
                 vertical-alignment: center;
-            }
-        }
-
-        if root.has-recents: Rectangle {
-            // The link's own box has about 5 px of air above its text.
-            height: 3px;
-        }
-
-        if root.has-recents: HorizontalLayout {
-            alignment: center;
-            LinkText {
-                text: "Back to the last database";
-                font-size: Theme.text-small;
-                clicked => {
-                    root.back();
-                }
             }
         }
     }

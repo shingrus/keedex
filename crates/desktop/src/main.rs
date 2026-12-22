@@ -1,7 +1,7 @@
 //! Keedex desktop: a Slint shell over the vault.
 //!
-//! `keedex-desktop [database.kdbx]` opens the window: the first-run screen when no database is
-//! known, the unlock screen otherwise (for the file on the command line, or the one opened last).
+//! `keedex-desktop [database.kdbx]` opens the window: the unlock screen (for the file on the
+//! command line, or the one opened last), and the first-run screen only when there is neither.
 //! See the module docs of `worker` for how the vault is owned, `shutdown` for the ways out, and
 //! `selftest` (a build with the `selftest` feature only) for the scripted test mode.
 
