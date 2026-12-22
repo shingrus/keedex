@@ -619,6 +619,10 @@ impl App {
             let app = app.clone();
             move |delta| app.side_move(delta)
         });
+        ui.on_side_key({
+            let app = app.clone();
+            move |right| app.side_key(right)
+        });
         ui.on_query_edited({
             let app = app.clone();
             move |query| app.query_edited(&query)
@@ -1400,6 +1404,24 @@ impl App {
         };
         if let Some(target) = target {
             self.select_target(target);
+        }
+    }
+
+    /// Right or left in the sidebar, on the selected row: see [`side_right`] and [`side_left`].
+    fn side_key(&self, right: bool) {
+        let key = {
+            let b = self.browsing.borrow();
+            let decide = if right { side_right } else { side_left };
+            decide(&b.lines, b.scope_target.as_ref())
+        };
+        match key {
+            SideKey::Toggle(line) => {
+                if let Ok(line) = i32::try_from(line) {
+                    self.side_toggled(line);
+                }
+            }
+            SideKey::Select(target) => self.select_target(target),
+            SideKey::Nothing => {}
         }
     }
 
@@ -2227,6 +2249,62 @@ fn next_side_target(lines: &[SideLine], current: Option<&Target>, delta: i32) ->
     items.get(usize::try_from(next).ok()?).map(|t| (*t).clone())
 }
 
+/// What Right or Left in the sidebar does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SideKey {
+    /// Open or close the group on this line, as its chevron does.
+    Toggle(usize),
+    Select(Target),
+    Nothing,
+}
+
+/// Right, as in a file manager: a closed group with groups in it opens; an open one hands the
+/// selection to its first child, the line below it. Anything else stays as it is.
+fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
+    let Some(at) = lines
+        .iter()
+        .position(|l| current.is_some() && l.target.as_ref() == current)
+    else {
+        return SideKey::Nothing;
+    };
+    match lines[at].chevron {
+        Some(false) => SideKey::Toggle(at),
+        Some(true) => match lines.get(at + 1) {
+            Some(SideLine {
+                target: Some(child @ Target::Group { .. }),
+                depth,
+                ..
+            }) if *depth > lines[at].depth => SideKey::Select(child.clone()),
+            _ => SideKey::Nothing,
+        },
+        None => SideKey::Nothing,
+    }
+}
+
+/// Left, the way back: an open group closes (and stays selected); on any other row the selection
+/// goes to the group that holds it, the nearest group above that is less deep. Rows that are in no
+/// group (the library, the top groups, the tags, the recycle bin) stay as they are.
+fn side_left(lines: &[SideLine], current: Option<&Target>) -> SideKey {
+    let Some(at) = lines
+        .iter()
+        .position(|l| current.is_some() && l.target.as_ref() == current)
+    else {
+        return SideKey::Nothing;
+    };
+    if lines[at].chevron == Some(true) {
+        return SideKey::Toggle(at);
+    }
+    lines[..at]
+        .iter()
+        .rev()
+        .filter(|l| l.depth < lines[at].depth)
+        .find_map(|l| match &l.target {
+            Some(parent @ Target::Group { .. }) => Some(SideKey::Select(parent.clone())),
+            _ => None,
+        })
+        .unwrap_or(SideKey::Nothing)
+}
+
 /// The path typed for a new database, made into one: it has to be absolute (a bare name would be
 /// made in whatever folder the app happens to run in), and gets `.kdbx` when it has no extension.
 fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
@@ -2722,6 +2800,110 @@ mod tests {
             Some(Target::Codes),
             "no current row counts as the first"
         );
+    }
+
+    /// The line of the sidebar that selects `target`.
+    fn line_of(lines: &[SideLine], target: &Target) -> usize {
+        lines
+            .iter()
+            .position(|l| l.target.as_ref() == Some(target))
+            .unwrap()
+    }
+
+    #[test]
+    fn right_in_the_sidebar_opens_a_group_and_then_steps_into_it() {
+        let s = sidebar();
+        let servers = Target::Group { index: 0 };
+        let closed = side_lines(&s, &[false; 4]);
+        assert_eq!(
+            side_right(&closed, Some(&servers)),
+            SideKey::Toggle(line_of(&closed, &servers))
+        );
+        let open = side_lines(&s, &[true, false, false, false]);
+        assert_eq!(
+            side_right(&open, Some(&servers)),
+            SideKey::Select(Target::Group { index: 1 })
+        );
+        let all = side_lines(&s, &[true, true, false, false]);
+        for still in [
+            Target::Group { index: 2 },
+            Target::Group { index: 3 },
+            Target::All,
+            Target::Codes,
+            Target::Tag("prod".into()),
+            Target::Bin(gid(9)),
+        ] {
+            assert_eq!(
+                side_right(&all, Some(&still)),
+                SideKey::Nothing,
+                "{still:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn left_in_the_sidebar_closes_a_group_and_then_steps_out_of_it() {
+        let s = sidebar();
+        let lines = side_lines(&s, &[true, true, false, false]);
+        let db = Target::Group { index: 1 };
+        assert_eq!(
+            side_left(&lines, Some(&db)),
+            SideKey::Toggle(line_of(&lines, &db))
+        );
+        assert_eq!(
+            side_left(&lines, Some(&Target::Group { index: 2 })),
+            SideKey::Select(db.clone())
+        );
+        // A closed group with groups in it goes out too.
+        let closed_db = side_lines(&s, &[true, false, false, false]);
+        assert_eq!(
+            side_left(&closed_db, Some(&db)),
+            SideKey::Select(Target::Group { index: 0 })
+        );
+        let shut = side_lines(&s, &[false; 4]);
+        for still in [
+            Target::Group { index: 0 },
+            Target::Group { index: 3 },
+            Target::All,
+            Target::Codes,
+            Target::Tag("prod".into()),
+            Target::Bin(gid(9)),
+        ] {
+            assert_eq!(
+                side_left(&shut, Some(&still)),
+                SideKey::Nothing,
+                "{still:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_roots_own_row_has_nothing_to_open_and_nowhere_to_go_back_to() {
+        let mut s = sidebar();
+        s.groups.insert(
+            0,
+            GroupItem {
+                direct_only: true,
+                ..group(8, "Root", 0, false)
+            },
+        );
+        let lines = side_lines(&s, &[false, true, false, false, false]);
+        let root = Target::Group { index: 0 };
+        assert_eq!(side_right(&lines, Some(&root)), SideKey::Nothing);
+        assert_eq!(side_left(&lines, Some(&root)), SideKey::Nothing);
+        // It is beside the top groups, not above them.
+        assert_eq!(
+            side_left(&lines, Some(&Target::Group { index: 4 })),
+            SideKey::Nothing
+        );
+    }
+
+    #[test]
+    fn right_and_left_in_the_sidebar_never_panic_on_an_empty_one() {
+        for current in [None, Some(&Target::All), Some(&Target::Group { index: 0 })] {
+            assert_eq!(side_right(&[], current), SideKey::Nothing);
+            assert_eq!(side_left(&[], current), SideKey::Nothing);
+        }
     }
 
     #[test]

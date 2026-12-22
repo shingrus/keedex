@@ -81,6 +81,8 @@ export component BrowserView inherits Rectangle {
     callback side-toggled(index: int);
     /// Up or down in the sidebar: -1 or 1.
     callback side-move(delta: int);
+    /// Right (true) or left in the sidebar: open or close a group, or step into or out of it.
+    callback side-key(right: bool);
     callback query-edited(query: string);
     callback widen;
     callback row-selected(index: int);
@@ -256,6 +258,8 @@ export component BrowserView inherits Rectangle {
                 return accept;
             }
             if (event.text == Key.Return) {
+                // One press copies once, and a Return held in the sidebar (which moves the focus here) copies nothing.
+                if (event.repeat) { return accept; }
                 // Enter copies the password, Shift+Enter the user name (as in quick search), of
                 // the highlighted row, or of the first one when none is. The shell does it: it
                 // knows whether the list on screen is the answer to what was typed last.
@@ -286,6 +290,22 @@ export component BrowserView inherits Rectangle {
                     }
                     if (event.text == Key.DownArrow) {
                         root.side-move(1);
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow) {
+                        root.side-key(true);
+                        return accept;
+                    }
+                    if (event.text == Key.LeftArrow) {
+                        root.side-key(false);
+                        return accept;
+                    }
+                    // Return goes to the search box, as Cmd+F does, and copies nothing: the next
+                    // thing is to type, walk the list and press Return there.
+                    if (event.text == Key.Return) {
+                        root.find-key();
+                        search.focus();
+                        search.select-all();
                         return accept;
                     }
                     reject
