@@ -209,7 +209,6 @@ export component MainWindow inherits Window {
     in property <[EntryRow]> entries;
     in property <string> count-text;
     in property <string> empty-text;
-    in property <string> widen-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
     in property <int> clear-search-ticket;
@@ -311,7 +310,6 @@ export component MainWindow inherits Window {
     callback side-move(delta: int);
     callback side-key(right: bool) -> bool;
     callback query-edited(query: string);
-    callback widen;
     callback row-selected(index: int);
     callback copy(what: int);
     callback list-copy(what: int, first-if-none: bool) -> bool;
@@ -474,7 +472,6 @@ export component MainWindow inherits Window {
             current-row <=> root.current-row;
             count-text: root.count-text;
             empty-text: root.empty-text;
-            widen-text: root.widen-text;
             has-detail: root.has-detail;
             detail: root.detail;
             editing: root.editing;
@@ -593,9 +590,6 @@ export component MainWindow inherits Window {
             }
             query-edited(query) => {
                 root.query-edited(query);
-            }
-            widen => {
-                root.widen();
             }
             row-selected(index) => {
                 root.row-selected(index);
