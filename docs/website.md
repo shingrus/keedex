@@ -111,10 +111,12 @@ first build. Clear the old DNS records first (see above).
 4. After the first deploy, open the Worker's **Settings → Build** and set the build watch paths:
    include `site/*, wrangler.jsonc`, leave exclude empty. Without this, every push redeploys,
    including Rust-only changes. Rules are exact paths or use `*` at the start or end.
+   This is set for the current setup (since 2026-12-22).
 
-A push to `master` that touches the watched paths builds and deploys. Other branches build a
-Preview (with its own URL, under the Worker's **Previews**), not a production deploy. These URLs
-are on `workers.dev` and are enabled by `preview_urls: true` in `wrangler.jsonc`.
+A push to `master` that touches the watched paths builds and deploys; a push that touches
+nothing under them does not deploy. Other branches build a Preview (with its own URL, under the
+Worker's **Previews**), not a production deploy. These URLs are on `workers.dev` and are enabled
+by `preview_urls: true` in `wrangler.jsonc`.
 
 ### Custom domain
 

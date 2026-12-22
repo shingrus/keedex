@@ -151,12 +151,16 @@
       <li>
         <div class="h"><strong>Core and command line</strong><span class="st now">In progress</span></div>
         <p>Working in the repository today: reading and writing KDBX files, opening KDBX 3.0, 3.1 and 4.x and saving KDBX 4.1 (older files are upgraded on save), with round-trip tests on sample databases from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly test files of other open-source projects; KeePassDX is not tested yet); the vault model; search; one-time codes (TOTP); a password generator; attachments; one-time-link sharing through 1time.io; safe saving (atomic write, backup); merging a file that another program changed, entry by entry; and a developer command-line tool.</p>
-        <p>Still to do: the polish needed for a public command-line release.</p>
+        <p>A public release of the command-line tool comes after version 1 of the desktop app.</p>
       </li>
       <li>
         <div class="h"><strong>Desktop app for Windows and macOS</strong><span class="st now">macOS available</span></div>
         <p>Version 0.0.1 for macOS is out (Apple silicon, macOS 11 or later), built with Slint: <a href="https://github.com/shingrus/keedex/releases/download/v0.0.1/Keedex-0.0.1-arm64.dmg">download the disk image (8.9 MB)</a>. It creates databases, opens them (with a password and an optional key file), browses them by group and tag, searches, adds, edits and deletes entries, generates passwords, attaches files, sets up and shows one-time codes, copies with clipboard auto-clear, locks itself after idle time, on sleep and on a locked screen, and merges a file that another program changed.</p>
-        <p>Still to do: Windows; Intel Macs; quick search from a global hotkey; unlock with Touch ID or Windows Hello; sharing as a one-time link; opening a <code>.kdbx</code> by double-click.</p>
+        <p>Still to do for version 1: Windows; Intel Macs; quick search from a global hotkey, together with staying in the menu bar or tray; unlock with Touch ID or Windows Hello; sharing as a one-time link; filling in the browser through the KeePassXC browser extension; opening and restoring earlier versions of an entry (the app shows how many earlier versions an entry has but cannot open or restore them yet); opening a <code>.kdbx</code> by double-click.</p>
+      </li>
+      <li>
+        <div class="h"><strong>After desktop version 1</strong><span class="st">Planned</span></div>
+        <p>A public release of the command-line tool, Auto-Type, passkeys, hardware keys (such as YubiKey), entry templates, and import from 1Password and Bitwarden.</p>
       </li>
       <li>
         <div class="h"><strong>Android</strong><span class="st">Later</span></div>
