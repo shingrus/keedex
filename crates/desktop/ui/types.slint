@@ -183,6 +183,9 @@ export struct GeneratorData {
     // -1: the sidebar's dice (Copy); 0: the entry form's password; 1 + n: its custom field n.
     target: int,
     length: int,
+    // The slider's range.
+    min-length: int,
+    max-length: int,
     lower: bool,
     upper: bool,
     digits: bool,
@@ -190,4 +193,6 @@ export struct GeneratorData {
     avoid: bool,
     preview: string,
     info: string,
+    // The strength bar's level for the preview; 0 without one.
+    strength-level: int,
 }

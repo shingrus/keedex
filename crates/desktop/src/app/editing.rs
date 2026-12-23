@@ -466,15 +466,15 @@ fn generate(settings: &GeneratorSettings) -> Result<vault::Secret, String> {
         .map_err(|e| crate::worker::capitalised(&e.to_string()))
 }
 
-/// What a generator's panel shows for these settings: the preview and the line under it (its
-/// strength), or no preview and why not.
-pub(super) fn preview_of(settings: &GeneratorSettings) -> (SharedString, SharedString) {
+/// What a generator's panel shows for these settings: the preview with the level and the words of
+/// its strength, or no preview, level 0 and why not.
+pub(super) fn preview_of(settings: &GeneratorSettings) -> (SharedString, i32, SharedString) {
     match generate(settings) {
-        Ok(secret) => (
-            secret.expose().into(),
-            strength_of(secret.expose()).1.as_str().into(),
-        ),
-        Err(message) => (SharedString::new(), message.as_str().into()),
+        Ok(secret) => {
+            let (level, words) = strength_of(secret.expose());
+            (secret.expose().into(), level, words.as_str().into())
+        }
+        Err(message) => (SharedString::new(), 0, message.as_str().into()),
     }
 }
 

@@ -345,6 +345,7 @@ export component MainWindow inherits Window {
     /// -1: the sidebar's dice; 0 the form's password, 1 + n its custom field n.
     callback generator-open(target: int);
     callback generator-changed(what: int);
+    callback generator-length(length: int);
     /// Copy (the sidebar's dice) or Accept (the form's).
     callback generator-accept;
     callback generator-close;
@@ -625,6 +626,9 @@ export component MainWindow inherits Window {
             data: root.generator;
             change(what) => {
                 root.generator-changed(what);
+            }
+            set-length(length) => {
+                root.generator-length(length);
             }
             accepted => {
                 root.generator-accept();

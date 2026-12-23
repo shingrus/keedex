@@ -16,11 +16,13 @@ const SIDEBAR: i32 = -1;
 
 /// The window's dialog, open, for these settings.
 fn generator_data(settings: &GeneratorSettings, target: i32) -> GeneratorData {
-    let (preview, info) = preview_of(settings);
+    let (preview, strength_level, info) = preview_of(settings);
     GeneratorData {
         open: true,
         target,
         length: settings.length as i32,
+        min_length: GeneratorSettings::MIN_LENGTH as i32,
+        max_length: GeneratorSettings::MAX_LENGTH as i32,
         lower: settings.lowercase,
         upper: settings.uppercase,
         digits: settings.digits,
@@ -28,6 +30,7 @@ fn generator_data(settings: &GeneratorSettings, target: i32) -> GeneratorData {
         avoid: settings.avoid_look_alikes,
         preview,
         info,
+        strength_level,
     }
 }
 
@@ -58,6 +61,19 @@ impl App {
             return;
         }
         self.generator_settings.borrow_mut().change(what);
+        ui.set_generator(generator_data(
+            &self.generator_settings.borrow(),
+            shown.target,
+        ));
+    }
+
+    /// The dialog's slider: a new preview follows when the length changed.
+    pub(super) fn generator_length(&self, length: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let shown = ui.get_generator();
+        if !shown.open || !self.generator_settings.borrow_mut().set_length(length) {
+            return;
+        }
         ui.set_generator(generator_data(
             &self.generator_settings.borrow(),
             shown.target,

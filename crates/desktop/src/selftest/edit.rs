@@ -312,13 +312,13 @@ impl Runner {
                 && preview.chars().count() == 20
                 && ui.get_generator().info.starts_with("Strong"),
         );
-        ui.invoke_generator_changed(2);
-        ui.invoke_generator_changed(2);
+        ui.invoke_generator_length(22);
         ui.invoke_generator_changed(7);
         self.check(
             "the generator follows its settings",
             ui.get_generator().length == 22
                 && !ui.get_generator().avoid
+                && ui.get_generator().strength_level == 4
                 && ui.get_generator().preview.chars().count() == 22,
         );
         self.snap("33-form-generator-open").await;
@@ -328,13 +328,14 @@ impl Runner {
         }
         self.check(
             "with no kind of character the vault's message is shown and there is no preview",
-            ui.get_generator().preview.is_empty() && !ui.get_generator().info.is_empty(),
+            ui.get_generator().preview.is_empty()
+                && ui.get_generator().strength_level == 0
+                && !ui.get_generator().info.is_empty(),
         );
         for what in [3, 4, 5, 6] {
             ui.invoke_generator_changed(what);
         }
-        ui.invoke_generator_changed(1);
-        ui.invoke_generator_changed(1);
+        ui.invoke_generator_length(20);
         ui.invoke_generator_accept();
         self.settle().await;
         let generated = self.form().password.to_string();

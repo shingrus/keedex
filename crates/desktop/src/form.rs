@@ -290,13 +290,10 @@ impl GeneratorSettings {
         }
     }
 
-    /// What a control of the generator's dialog does: 1 shorter, 2 longer, 3 lower case, 4 upper
-    /// case, 5 digits, 6 symbols, 7 leave out look-alikes. Anything else (0, "another one")
-    /// changes no setting.
+    /// What a control of the generator's dialog does: 3 lower case, 4 upper case, 5 digits,
+    /// 6 symbols, 7 leave out look-alikes. Anything else (0, "another one") changes no setting.
     pub fn change(&mut self, what: i32) {
         match what {
-            1 => self.length = self.stepped(-1),
-            2 => self.length = self.stepped(1),
             3 => self.lowercase = !self.lowercase,
             4 => self.uppercase = !self.uppercase,
             5 => self.digits = !self.digits,
@@ -306,12 +303,14 @@ impl GeneratorSettings {
         }
     }
 
-    /// The length one step up or down, kept within the dialog's range.
-    pub fn stepped(&self, delta: i32) -> usize {
-        let next = i64::try_from(self.length).unwrap_or(0) + i64::from(delta);
-        usize::try_from(next)
+    /// Set the length, kept within the dialog's range; true when it changed.
+    pub fn set_length(&mut self, length: i32) -> bool {
+        let next = usize::try_from(length)
             .unwrap_or(0)
-            .clamp(Self::MIN_LENGTH, Self::MAX_LENGTH)
+            .clamp(Self::MIN_LENGTH, Self::MAX_LENGTH);
+        let changed = next != self.length;
+        self.length = next;
+        changed
     }
 }
 
@@ -571,9 +570,6 @@ mod tests {
     fn the_generator_starts_with_the_vaults_defaults_and_stays_in_range() {
         let settings = GeneratorSettings::default();
         assert_eq!(settings.policy(), PasswordPolicy::default());
-        assert_eq!(settings.stepped(1), 21);
-        assert_eq!(settings.stepped(-100), GeneratorSettings::MIN_LENGTH);
-        assert_eq!(settings.stepped(1000), GeneratorSettings::MAX_LENGTH);
         let none = GeneratorSettings {
             lowercase: false,
             uppercase: false,
@@ -582,6 +578,19 @@ mod tests {
             ..settings
         };
         assert!(vault::generate_password(&none.policy()).is_err());
+    }
+
+    #[test]
+    fn the_generator_s_length_is_set_within_its_range() {
+        let mut settings = GeneratorSettings::default();
+        assert!(!settings.set_length(20));
+        assert!(settings.set_length(21));
+        assert_eq!(settings.length, 21);
+        assert!(settings.set_length(-100));
+        assert_eq!(settings.length, GeneratorSettings::MIN_LENGTH);
+        assert!(!settings.set_length(0));
+        assert!(settings.set_length(1000));
+        assert_eq!(settings.length, GeneratorSettings::MAX_LENGTH);
     }
 
     #[test]
@@ -594,8 +603,8 @@ mod tests {
         };
         assert_eq!(after(0), start);
         assert_eq!(after(8), start);
-        assert_eq!(after(1).length, start.length - 1);
-        assert_eq!(after(2).length, start.length + 1);
+        assert_eq!(after(1), start);
+        assert_eq!(after(2), start);
         assert_eq!(after(3).lowercase, !start.lowercase);
         assert_eq!(after(4).uppercase, !start.uppercase);
         assert_eq!(after(5).digits, !start.digits);

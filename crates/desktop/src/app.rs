@@ -705,6 +705,7 @@ impl App {
         wire!(on_form_otp_action, form_otp_action, 1);
         wire!(on_generator_open, generator_open, 1);
         wire!(on_generator_changed, generator_changed, 1);
+        wire!(on_generator_length, generator_length, 1);
         wire!(on_generator_accept, generator_accept);
         wire!(on_generator_close, generator_close);
         ui.on_form_otp_edited({

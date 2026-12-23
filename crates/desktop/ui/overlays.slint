@@ -514,33 +514,34 @@ export component GeneratorDialog inherits Rectangle {
     in property <GeneratorData> data;
     /// A control of the panel (see `GeneratorPanel.changed`).
     callback change(what: int);
+    /// The slider was moved.
+    callback set-length(length: int);
     /// The primary button: copy the password, or put it in the form's field.
     callback accepted;
     callback close;
 
     background: Theme.scrim-settings;
-    property <length> button-y: frame.card-top + card.preferred-height - 57px;
     accessible-role: groupbox;
     accessible-label: "Password generator";
 
-    /// The focus goes to the first button when the dialog appears.
+    /// The focus goes to the first control when the dialog appears.
     public function focus-first() {
         panel.focus-first();
     }
 
     scope := FocusScope {
-        // Tab stays inside the card: from "Done" on to the first button, and back.
+        // Tab stays inside the card: from the last control on to the first one, and back.
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.close();
                 return accept;
             }
-            if (event.text == Key.Tab && done.has-focus) {
+            if (event.text == Key.Tab && panel.last-has-focus) {
                 panel.focus-first();
                 return accept;
             }
             if (event.text == Key.Backtab && panel.first-has-focus) {
-                done.focus();
+                panel.focus-last();
                 return accept;
             }
             return reject;
@@ -571,7 +572,10 @@ export component GeneratorDialog inherits Rectangle {
             panel := GeneratorPanel {
                 preview: root.data.preview;
                 info: root.data.info;
+                strength-level: root.data.strength-level;
                 length: root.data.length;
+                min-length: root.data.min-length;
+                max-length: root.data.max-length;
                 lower: root.data.lower;
                 upper: root.data.upper;
                 digits: root.data.digits;
@@ -581,28 +585,17 @@ export component GeneratorDialog inherits Rectangle {
                 changed(what) => {
                     root.change(what);
                 }
+                set-length(length) => {
+                    root.set-length(length);
+                }
                 accept => {
                     root.accepted();
                 }
-            }
-
-            HorizontalLayout {
-                alignment: end;
-                height: 36px;
-                Snap {
-                    width: done.min-width;
-                    height: 36px;
-                    done := Btn {
-                        text: "Done";
-                        pad: Theme.button-pad;
-                        ring-outside: true;
-                        text-lift: frame.button-lift(root.button-y);
-                        clicked => {
-                            root.close();
-                        }
-                    }
+                close => {
+                    root.close();
                 }
             }
+
         }
     }
 }
