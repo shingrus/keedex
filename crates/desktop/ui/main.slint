@@ -232,9 +232,9 @@ export component MainWindow inherits Window {
     // the settings
     in property <bool> has-settings;
     in property <[string]> idle-labels;
-    in property <int> idle-selected;
+    in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
-    in property <int> clipboard-selected;
+    in-out property <int> clipboard-selected;
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
@@ -651,12 +651,12 @@ export component MainWindow inherits Window {
                 self.focus-first();
             }
             idle-labels: root.idle-labels;
-            idle-selected: root.idle-selected;
+            idle-selected <=> root.idle-selected;
             choose-idle(index) => {
                 root.choose-idle(index);
             }
             clipboard-labels: root.clipboard-labels;
-            clipboard-selected: root.clipboard-selected;
+            clipboard-selected <=> root.clipboard-selected;
             choose-clipboard(index) => {
                 root.choose-clipboard(index);
             }

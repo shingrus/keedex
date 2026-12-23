@@ -232,7 +232,7 @@ pub fn clipboard_choices() -> [Duration; 4] {
 
 /// The words for one of those.
 pub fn clipboard_label(clipboard: Duration) -> String {
-    format!("{} s", clipboard.as_secs())
+    format!("{} seconds", clipboard.as_secs())
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
