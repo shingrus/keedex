@@ -269,7 +269,7 @@ pub struct Situation {
     pub form: FormStatus,
     /// A question (discard, overwrite) is up.
     pub question: bool,
-    /// The settings sheet is up.
+    /// The settings sheet or the password generator's dialog is up.
     pub sheet: bool,
     /// A form has been asked for and has not come yet.
     pub form_requested: bool,
@@ -303,7 +303,7 @@ pub struct Plan {
     pub step: Step,
     /// Answer the question that is up as "Cancel".
     pub dismiss_question: bool,
-    /// Close the settings sheet.
+    /// Close the settings sheet or the generator.
     pub close_sheet: bool,
     /// Give up the form that has been asked for.
     pub drop_form_request: bool,

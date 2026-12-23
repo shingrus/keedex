@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 mod autolock;
 mod edit;
 mod formview;
+mod generator_lock;
 mod mainview;
 mod menu;
 mod minsize;
@@ -85,6 +86,7 @@ impl Plan {
                     | "kdf"
                     | "edit"
                     | "autolock"
+                    | "generator-lock"
                     | "settings"
                     | "minsize"
                     | "mainview"
@@ -568,6 +570,10 @@ impl Runner {
         }
         if scenario == "autolock" {
             self.autolock_scenario().await;
+            return;
+        }
+        if scenario == "generator-lock" {
+            self.generator_lock_scenario().await;
             return;
         }
         if scenario == "minsize" {

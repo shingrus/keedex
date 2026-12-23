@@ -33,7 +33,7 @@ export component BrowserView inherits Rectangle {
     in property <string> form-code-text;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
-    /// A question is up: the focus is the question's, and is not taken from it.
+    /// A question or a dialog is up: the focus is its own, and is not taken from it.
     in property <bool> has-confirm;
     in property <BannerData> banner;
     /// What the sidebar's footer says about saving.
@@ -58,10 +58,6 @@ export component BrowserView inherits Rectangle {
     callback form-cancel;
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
-    callback form-generate;
-    callback form-toggle-generator;
-    callback form-generator-changed(what: int);
-    callback form-use-generated;
     callback form-otp-action(what: int);
     callback form-otp-edited(text: string);
     callback form-field-edited(index: int, text: string);
@@ -73,6 +69,10 @@ export component BrowserView inherits Rectangle {
     callback form-attach;
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
+
+    /// A dice was clicked: the password generator (a dialog over the window, see `main.slint`).
+    /// -1: the sidebar's; 0 the form's password, 1 + n its custom field n.
+    callback generator-open(target: int);
 
     callback lock;
     callback side-clicked(index: int);
@@ -333,6 +333,7 @@ export component BrowserView inherits Rectangle {
                             x: Theme.side-inset;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/database.svg");
+                            tint: Theme.text;
                         }
 
                         Label {
@@ -352,6 +353,7 @@ export component BrowserView inherits Rectangle {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
                             source: @image-url("icons/lock.svg");
+                            tint: Theme.text;
                             label: "Lock";
                             clicked => {
                                 root.refocus-pending = false;
@@ -411,7 +413,7 @@ export component BrowserView inherits Rectangle {
                                         x: parent.lead;
                                         y: (parent.height - self.height) / 2;
                                         source: Icons.by-id(row.icon);
-                                        tint: parent.active ? Theme.on-selected-active : Theme.text-2;
+                                        tint: parent.active ? Theme.on-selected-active : Theme.text;
                                     }
 
                                     // The count is at the right edge; the name has the room that is left.
@@ -461,7 +463,7 @@ export component BrowserView inherits Rectangle {
                     }
 
                     // Whether the changes are on disk, and whether the file changed (the mockup's
-                    // `.ftr`), and the way to the settings.
+                    // `.ftr`), the password generator's dice and the way to the settings.
                     Rectangle {
                         x: Theme.side-pad-x;
                         y: parent.height - Theme.side-pad-y - Theme.side-footer;
@@ -476,22 +478,37 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            // The room of the gear, and of the dice before it.
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - side-dice.width - 4px;
                             height: parent.height;
                             text: root.save-text != "" ? root.save-text : root.status-text;
                             font-size: Theme.text-small;
                             color: root.save-problem ? Theme.danger : Theme.text-2;
+                            // A text too long for one line takes a second one.
+                            wrap: word-wrap;
                             overflow: elide;
                             vertical-alignment: center;
                             accessible-role: text;
                         }
 
-                        IconBtn {
+                        side-dice := IconBtn {
+                            x: side-gear.x - 4px - self.width;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/dice.svg");
+                            tint: root.save-problem ? Theme.danger : Theme.text;
+                            label: "Password generator";
+                            tab-stop: true;
+                            clicked => {
+                                root.generator-open(-1);
+                            }
+                        }
+
+                        side-gear := IconBtn {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/settings.svg");
                             // The mockup colours every icon of a footer that says "not saved" red.
-                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                            tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
                             tab-stop: true;
                             clicked => {
@@ -533,17 +550,8 @@ export component BrowserView inherits Rectangle {
                 toggle-reveal(w) => {
                     root.form-toggle-reveal(w);
                 }
-                generate => {
-                    root.form-generate();
-                }
-                toggle-generator => {
-                    root.form-toggle-generator();
-                }
-                generator-changed(w) => {
-                    root.form-generator-changed(w);
-                }
-                use-generated => {
-                    root.form-use-generated();
+                open-generator(n) => {
+                    root.generator-open(n);
                 }
                 otp-action(w) => {
                     root.form-otp-action(w);

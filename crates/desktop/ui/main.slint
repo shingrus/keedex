@@ -4,11 +4,11 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ConfirmDialog, SettingsDialog } from "overlays.slint";
+import { ConfirmDialog, GeneratorDialog, SettingsDialog } from "overlays.slint";
 import { AreaProbe, Label, SelectProbe } from "components.slint";
-import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SideRow } from "types.slint";
+import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
-export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, RecentItem, SelectProbe, SideRow, Theme }
+export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SelectProbe, SideRow, Theme }
 
 /// Which screen is shown.
 export enum Screen {
@@ -244,11 +244,11 @@ export component MainWindow inherits Window {
     /// the self-test).
     out property <bool> create-revealed;
     out property <bool> create-revealed-both;
-    /// What the menu bar may do now (see the menu bar above). The main screen, with no question
-    /// or settings over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings;
+    /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
+    /// settings or password generator over it.
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open;
     /// A screen with a field to type in, and nothing in the way.
-    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// For the self-test: the busy spinner stands still.
@@ -329,10 +329,6 @@ export component MainWindow inherits Window {
     callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
-    callback form-generate;
-    callback form-toggle-generator;
-    callback form-generator-changed(what: int);
-    callback form-use-generated;
     callback form-otp-action(what: int);
     callback form-otp-edited(text: string);
     callback form-field-edited(index: int, text: string);
@@ -344,6 +340,15 @@ export component MainWindow inherits Window {
     callback form-attach;
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
+    /// The password generator's dialog, for the sidebar's dice and the entry form's.
+    in property <GeneratorData> generator;
+    /// -1: the sidebar's dice; 0 the form's password, 1 + n its custom field n.
+    callback generator-open(target: int);
+    callback generator-changed(what: int);
+    callback generator-length(length: int);
+    /// Copy (the sidebar's dice) or Accept (the form's).
+    callback generator-accept;
+    callback generator-close;
 
     // The create screen is gone: what it said about showing the passwords goes with it.
     changed screen => {
@@ -480,12 +485,15 @@ export component MainWindow inherits Window {
             form-focus-ticket: root.form-focus-ticket;
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
-            has-confirm: root.has-confirm || root.has-settings;
+            has-confirm: root.has-confirm || root.has-settings || root.generator.open;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
             in-bin-list: root.in-bin-list;
             bin-has-entries: root.bin-has-entries;
+            generator-open(target) => {
+                root.generator-open(target);
+            }
             new-entry => {
                 root.new-entry();
             }
@@ -521,18 +529,6 @@ export component MainWindow inherits Window {
             }
             form-toggle-reveal(w) => {
                 root.form-toggle-reveal(w);
-            }
-            form-generate => {
-                root.form-generate();
-            }
-            form-toggle-generator => {
-                root.form-toggle-generator();
-            }
-            form-generator-changed(w) => {
-                root.form-generator-changed(w);
-            }
-            form-use-generated => {
-                root.form-use-generated();
             }
             form-otp-action(w) => {
                 root.form-otp-action(w);
@@ -619,6 +615,26 @@ export component MainWindow inherits Window {
             }
             init => {
                 self.focus-first();
+            }
+        }
+
+        // The password generator, a dialog like the settings' (never both).
+        if root.generator.open: GeneratorDialog {
+            init => {
+                self.focus-first();
+            }
+            data: root.generator;
+            change(what) => {
+                root.generator-changed(what);
+            }
+            set-length(length) => {
+                root.generator-length(length);
+            }
+            accepted => {
+                root.generator-accept();
+            }
+            close => {
+                root.generator-close();
             }
         }
 

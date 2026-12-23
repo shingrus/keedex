@@ -1,7 +1,8 @@
 import { Theme } from "theme.slint";
-import { Area, Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, Pill, Label, Select, Snap, SquareBtn, ThinScroll } from "components.slint";
+import { Area, Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, Label, Select, Snap, SquareBtn, ThinScroll } from "components.slint";
 import { FormData } from "types.slint";
 import { Banner } from "overlays.slint";
+import { FormBtn } from "generator.slint";
 
 /// A caption above a field (the mockup's `.ef label`).
 component Caption inherits Rectangle {
@@ -73,49 +74,6 @@ component FormSquare inherits Snap {
     }
 }
 
-/// A button of the form (36 px high unless said otherwise), on whole pixels.
-component FormBtn inherits Snap {
-    in property <string> text;
-    in property <bool> primary: false;
-    in property <bool> enabled: true;
-    in property <length> text-size: Theme.text-normal;
-    in property <length> text-lift: 0px;
-    callback clicked;
-    width: btn.min-width;
-    height: Theme.form-control;
-    btn := Btn {
-        height: root.height;
-        text: root.text;
-        primary: root.primary;
-        enabled: root.enabled;
-        text-size: root.text-size;
-        text-lift: root.text-lift;
-        pad: Theme.button-pad;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-/// A pill of the generator, on whole pixels.
-component FormPill inherits Snap {
-    in property <string> text;
-    in property <bool> on: false;
-    in property <bool> enabled: true;
-    callback clicked;
-    width: pill.width;
-    height: 26px;
-    pill := Pill {
-        text: root.text;
-        text-lift: Theme.lift-small;
-        on: root.on;
-        enabled: root.enabled;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
 /// A field of the form, on whole pixels.
 component FormField inherits Snap {
     in-out property <string> text <=> field.text;
@@ -149,15 +107,32 @@ component FormField inherits Snap {
     in property <bool> emphasis <=> field.emphasis;
     callback edited(text: string);
     callback accepted;
+    /// A button inside the box, at its right end (no label: none). The text stops before it.
+    in property <image> button-source;
+    in property <string> button-label;
+    callback button-clicked;
     forward-focus: field;
     height: Theme.form-control;
     field := Field {
         dots: true;
+        right-inset: root.button-label != "" ? 26px : 0px;
         edited(t) => {
             root.edited(t);
         }
         accepted => {
             root.accepted();
+        }
+    }
+    if root.button-label != "": IconBtn {
+        x: parent.width - 6px - self.width;
+        y: (parent.height - self.height) / 2;
+        source: root.button-source;
+        label: root.button-label;
+        enabled: root.enabled;
+        opacity: root.enabled ? 1 : 0.6;
+        tab-stop: true;
+        clicked => {
+            root.button-clicked();
         }
     }
 }
@@ -262,12 +237,9 @@ export component FormView inherits Rectangle {
     callback password-edited(text: string);
     /// Show or hide: 1 the password, 2 the one-time code, 100 + n custom field n.
     callback toggle-reveal(what: int);
-    /// New password with the generator's settings.
-    callback generate;
-    callback toggle-generator;
-    /// A setting of the generator changed; what: 1 length down, 2 length up, 3 lower, 4 upper, 5 digits, 6 symbols, 7 look-alikes.
-    callback generator-changed(what: int);
-    callback use-generated;
+    /// The dice of the password (0) or of custom field n (1 + n): the password generator's dialog
+    /// (over the window, see `main.slint`).
+    callback open-generator(target: int);
     /// 1 set up or replace, 2 remove, 3 undo the removal, 4 stop entering.
     callback otp-action(what: int);
     /// The text of the one-time code field changed.
@@ -483,19 +455,10 @@ export component FormView inherits Rectangle {
 
                     FormSquare {
                         enabled: !root.busy;
-                        source: @image-url("icons/refresh.svg");
-                        label: "Generate a new password";
+                        source: @image-url("icons/dice.svg");
+                        label: "Password generator";
                         clicked => {
-                            root.generate();
-                        }
-                    }
-
-                    FormSquare {
-                        enabled: !root.busy;
-                        source: @image-url("icons/adjustments.svg");
-                        label: "Generator settings";
-                        clicked => {
-                            root.toggle-generator();
+                            root.open-generator(0);
                         }
                     }
                 }
@@ -530,163 +493,13 @@ export component FormView inherits Rectangle {
                     }
                 }
             }
-            if root.data.gen-open: Rectangle {
-                height: 8px;
-            }
-            if root.data.gen-open: Snap {
-                height: gen.preferred-height;
-                Rectangle {
-                    border-width: 1px;
-                    border-color: Theme.line-strong;
-                    border-radius: Theme.radius;
-                    background: Theme.side;
-                    gen := VerticalLayout {
-                        padding: 13px;
-                        spacing: 8px;
-                        FitLabel {
-                            text: root.data.gen-preview == "" ? " " : root.data.gen-preview;
-                            font-family: Theme.mono;
-                            font-size: Theme.text-normal;
-                            line-ratio: Theme.line-ratio;
-                            color: Theme.text;
-                            overflow: elide;
-                            accessible-role: text;
-                            accessible-label: "Preview of the generated password";
-                        }
-
-                        Rectangle {
-                            height: gen-info.exact-height;
-                            gen-info := FitLabel {
-                                y: -Theme.lift-small;
-                                width: parent.width;
-                                text: root.data.gen-info;
-                                font-size: Theme.text-small;
-                                line-ratio: Theme.line-ratio;
-                                color: Theme.text-2;
-                                wrap: word-wrap;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: start;
-                            height: 26px;
-                            Label {
-                                y: -Theme.lift-small;
-                                height: parent.height;
-                                text: "Length " + root.data.gen-length;
-                                font-size: Theme.text-small;
-                                color: Theme.text-2;
-                                vertical-alignment: center;
-                                accessible-role: text;
-                            }
-
-                            FormBtn {
-                                text: "Shorter";
-                                height: 26px;
-                                text-size: Theme.text-small;
-                                text-lift: Theme.lift-small;
-                                clicked => {
-                                    root.generator-changed(1);
-                                }
-                            }
-
-                            FormBtn {
-                                text: "Longer";
-                                height: 26px;
-                                text-size: Theme.text-small;
-                                text-lift: Theme.lift-small;
-                                clicked => {
-                                    root.generator-changed(2);
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            height: 26px;
-                            FormPill {
-                                enabled: !root.busy;
-                                text: "a–z";
-                                on: root.data.gen-lower;
-                                clicked => {
-                                    root.generator-changed(3);
-                                }
-                            }
-
-                            FormPill {
-                                enabled: !root.busy;
-                                text: "A–Z";
-                                on: root.data.gen-upper;
-                                clicked => {
-                                    root.generator-changed(4);
-                                }
-                            }
-
-                            FormPill {
-                                enabled: !root.busy;
-                                text: "0–9";
-                                on: root.data.gen-digits;
-                                clicked => {
-                                    root.generator-changed(5);
-                                }
-                            }
-
-                            FormPill {
-                                enabled: !root.busy;
-                                text: "#$%";
-                                on: root.data.gen-symbols;
-                                clicked => {
-                                    root.generator-changed(6);
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: start;
-                            height: 26px;
-                            FormPill {
-                                enabled: !root.busy;
-                                text: "No look-alikes (0 O 1 l)";
-                                on: root.data.gen-avoid;
-                                clicked => {
-                                    root.generator-changed(7);
-                                }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            alignment: end;
-                            height: Theme.form-control;
-                            FormBtn {
-                                text: "Another";
-                                clicked => {
-                                    root.generator-changed(0);
-                                }
-                            }
-
-                            FormBtn {
-                                text: "Use this";
-                                primary: true;
-                                enabled: root.data.gen-preview != "";
-                                clicked => {
-                                    root.use-generated();
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             Row {
-                caption: "Address";
+                caption: "URL";
                 problem: root.data.url-error;
                 FormField {
                     enabled: !root.busy;
                     text <=> root.data.url;
-                    label: "Address";
+                    label: "URL";
                     mono: true;
                     invalid: root.data.url-error != "";
                     edited(t) => {
@@ -965,8 +778,13 @@ export component FormView inherits Rectangle {
                     mono: field.protected;
                     password: field.protected && !field.shown;
                     invalid: field.error != "";
+                    button-source: @image-url("icons/dice.svg");
+                    button-label: "Password generator";
                     edited(t) => {
                         root.field-edited(i, t);
+                    }
+                    button-clicked => {
+                        root.open-generator(1 + i);
                     }
                 }
 

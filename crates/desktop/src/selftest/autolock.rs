@@ -17,12 +17,12 @@ use crate::clipboard::Cleared;
 use crate::system_events::{self, Names, Posted};
 use crate::worker::LockOutcome;
 
-const TEST_NAMES: Names = Names {
+pub(super) const TEST_NAMES: Names = Names {
     screen_locked: "keedex.selftest.screenIsLocked",
     screensaver_started: "keedex.selftest.screensaver.didstart",
 };
 
-const IDLE: Duration = Duration::from_secs(4);
+pub(super) const IDLE: Duration = Duration::from_secs(4);
 /// The longest to wait for an automatic lock (or the answer that it cannot happen) after the idle
 /// time: the worker saves, and a save derives the key again, twice when a copy is made. The wait
 /// ends when the lock comes; this is only how long the self-test is patient.
@@ -33,7 +33,7 @@ const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
 const USER_NOTE: &str = "Locked when you switched user";
 const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. What you typed was kept as a separate draft entry.";
 const FORM_LOST_LINE: &str = "What you were typing in one entry could not be kept.";
-const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
+pub(super) const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
 
 /// What the answer to a sleep notice said, and whether it came before the window heard of the lock.
 struct SleepAnswer {
@@ -106,14 +106,14 @@ impl Runner {
     }
 
     /// Wait for the screen to lock; the time it took.
-    async fn locks_within(&self, limit: Duration) -> Option<Duration> {
+    pub(super) async fn locks_within(&self, limit: Duration) -> Option<Duration> {
         let started = Instant::now();
         self.observed_must(limit, |o| matches!(o, Observed::Locked).then_some(()))
             .await?;
         Some(started.elapsed())
     }
 
-    async fn cleared_the_clipboard(&self) -> bool {
+    pub(super) async fn cleared_the_clipboard(&self) -> bool {
         let cleared = self
             .observed(Duration::from_secs(3), |o| {
                 matches!(o, Observed::ClipboardCleared(Cleared::Yes)).then_some(())
@@ -278,13 +278,13 @@ impl Runner {
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Applied by the lock");
         ui.invoke_form_toggle_reveal(1);
-        ui.invoke_form_toggle_generator();
+        ui.invoke_generator_open(0);
         self.settle().await;
         self.check(
             "the form shows its password and the generator's preview",
             self.form().password_shown
-                && self.form().gen_open
-                && !self.form().gen_preview.is_empty(),
+                && ui.get_generator().open
+                && !ui.get_generator().preview.is_empty(),
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);
@@ -313,6 +313,10 @@ impl Runner {
                 && ui.get_lock_note() == SLEEP_NOTE
                 && !ui.get_editing()
                 && self.form_is_empty(),
+        );
+        self.check(
+            "the lock closed the generator and left no preview in it",
+            !ui.get_generator().open && ui.get_generator().preview.is_empty(),
         );
         self.check("unlocks", self.open_database().await);
         self.check(

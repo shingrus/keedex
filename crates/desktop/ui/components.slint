@@ -397,6 +397,8 @@ export component IconBtn inherits Rectangle {
     /// The size of the picture in the button (the button itself is 28 px).
     in property <length> icon-size: 16px;
     callback clicked;
+    out property <bool> has-focus: key-focus.has-focus;
+    forward-focus: key-focus;
     width: 28px;
     height: 28px;
     border-radius: Theme.radius-small;
@@ -1113,9 +1115,10 @@ export component Pill inherits Rectangle {
     height: 26px;
     width: label.preferred-width + 24px;
     border-radius: 13px;
-    background: root.on ? Theme.primary : (touch.has-hover ? Theme.hover : Theme.surface);
+    // Soft: a grey fill and the main text when on, a bare frame and dimmer text when off.
+    background: root.on ? Theme.selected : (touch.has-hover ? Theme.hover : Theme.surface);
     border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : (root.on ? Theme.primary : Theme.line-strong);
+    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -1130,7 +1133,7 @@ export component Pill inherits Rectangle {
         y: -root.text-lift;
         height: parent.height;
         text: root.text;
-        color: root.on ? Theme.on-primary : Theme.text;
+        color: root.on ? Theme.text : Theme.text-3;
         font-size: Theme.text-small;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -1153,6 +1156,112 @@ export component Pill inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.clicked();
+        }
+    }
+}
+
+/// A slider over whole numbers, from `minimum` to `maximum`. It holds no value of its own: it says
+/// what was asked for (`moved`), and the owner sets `value`. A click or a drag on the track sets
+/// the value; with the keyboard, the arrows step it and Home and End go to the ends.
+export component Slider inherits Rectangle {
+    in property <int> value;
+    in property <int> minimum;
+    in property <int> maximum;
+    in property <string> label;
+    callback moved(value: int);
+    out property <bool> has-focus: key-focus.has-focus;
+    forward-focus: key-focus;
+    height: 20px;
+
+    property <length> knob: 16px;
+    property <float> fraction: root.maximum > root.minimum ? max(0, min(1, (root.value - root.minimum) / (root.maximum - root.minimum))) : 0;
+    property <length> knob-x: Theme.phx-round(root.fraction * (root.width - root.knob));
+
+    function ask(to: float) {
+        let next = round(max(root.minimum, min(root.maximum, to)));
+        if (next != root.value) {
+            root.moved(next);
+        }
+    }
+    function ask-at(x: length) {
+        root.ask(root.minimum + max(0, min(1, (x - root.knob / 2) / max(1px, root.width - root.knob))) * (root.maximum - root.minimum));
+    }
+
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 1;
+    accessible-action-increment => {
+        root.ask(root.value + 1);
+    }
+    accessible-action-decrement => {
+        root.ask(root.value - 1);
+    }
+    accessible-action-set-value(text) => {
+        if (text.is-float()) {
+            root.ask(text.to-float());
+        }
+    }
+
+    // The track, its filled part and the knob.
+    Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.line;
+        Rectangle {
+            x: 0px;
+            width: root.knob-x + root.knob / 2;
+            border-radius: 2px;
+            background: Theme.text;
+        }
+    }
+
+    Rectangle {
+        x: root.knob-x;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: Theme.surface;
+        border-width: key-focus.has-focus ? 2px : 1px;
+        border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+    }
+
+    key-focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+                return reject;
+            }
+            if (event.text == Key.LeftArrow || event.text == Key.DownArrow) {
+                root.ask(root.value - 1);
+            } else if (event.text == Key.RightArrow || event.text == Key.UpArrow) {
+                root.ask(root.value + 1);
+            } else if (event.text == Key.Home) {
+                root.ask(root.minimum);
+            } else if (event.text == Key.End) {
+                root.ask(root.maximum);
+            } else {
+                return reject;
+            }
+            return accept;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.ask-at(self.mouse-x);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.ask-at(self.mouse-x);
+            }
         }
     }
 }

@@ -237,7 +237,6 @@ pub(super) struct Editing {
     leave_after_save: Option<Intent>,
     /// Copies of this database that an earlier session kept, and that were not dismissed.
     recovered: Vec<Recovered>,
-    generator: GeneratorSettings,
     reveals: Vec<(Reveal, Instant)>,
     /// When the form's request for the code of the entry it edits was sent, while no answer has
     /// come (see `start_form_code`): there is one such request at a time.
@@ -461,6 +460,57 @@ fn strings(items: &[String]) -> ModelRc<SharedString> {
     ))
 }
 
+/// A new password with these settings, or the vault's words on why not.
+fn generate(settings: &GeneratorSettings) -> Result<vault::Secret, String> {
+    vault::generate_password(&settings.policy())
+        .map_err(|e| crate::worker::capitalised(&e.to_string()))
+}
+
+/// The stored password the eye asked for goes into the form, shown. Not when the form has a
+/// password by now (typed or generated while the answer was on its way): that one stays.
+fn put_fetched_password(d: &mut FormData, value: &str) -> bool {
+    if d.password_loaded {
+        return false;
+    }
+    d.password = value.into();
+    d.password_loaded = true;
+    d.password_shown = true;
+    let (level, words) = strength_of(value);
+    d.strength_level = level;
+    d.strength_text = words.as_str().into();
+    true
+}
+
+/// The same for a custom field: a value the form has by now stays, and true says the stored one
+/// was put in. With `unprotect` (the lock button asked for the value) the field turns plain either
+/// way: the button was pressed, whichever value the field holds.
+fn put_fetched_field(item: &mut FormFieldItem, value: &str, unprotect: bool) -> bool {
+    let put = !item.loaded;
+    if put {
+        item.value = value.into();
+        item.loaded = true;
+        item.shown = true;
+    }
+    if unprotect {
+        // Plain now, so the value is shown as it is and is not fetched again.
+        item.protected = false;
+        item.shown = false;
+    }
+    put
+}
+
+/// What a generator's panel shows for these settings: the preview with the level and the words of
+/// its strength, or no preview, level 0 and why not.
+pub(super) fn preview_of(settings: &GeneratorSettings) -> (SharedString, i32, SharedString) {
+    match generate(settings) {
+        Ok(secret) => {
+            let (level, words) = strength_of(secret.expose());
+            (secret.expose().into(), level, words.as_str().into())
+        }
+        Err(message) => (SharedString::new(), 0, message.as_str().into()),
+    }
+}
+
 /// What the strength bar says about a text: its level (0 for none) and its words.
 pub(super) fn strength_of(text: &str) -> (i32, String) {
     strength_words(vault::estimate_strength(text))
@@ -496,7 +546,7 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
 }
 
 /// The window's form for what the worker sent.
-fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
+fn form_data(seed: &FormSeed) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
@@ -574,15 +624,6 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
         )),
         strength_level: stored_strength.0,
         strength_text: stored_strength.1.as_str().into(),
-        gen_open: false,
-        gen_length: settings.length as i32,
-        gen_lower: settings.lowercase,
-        gen_upper: settings.uppercase,
-        gen_digits: settings.digits,
-        gen_symbols: settings.symbols,
-        gen_avoid: settings.avoid_look_alikes,
-        gen_preview: SharedString::new(),
-        gen_info: SharedString::new(),
         ..FormData::default()
     }
 }
@@ -667,12 +708,12 @@ impl App {
             return;
         }
         self.forget_revealed();
-        // A new entry arrives with a password made by the generator (with its default settings:
-        // a form that closes takes its settings with it): masked, and part of what the form
+        // A new entry arrives with a password made by the generator (with its default settings,
+        // whatever the dialog was last set to): masked, and part of what the form
         // starts from, so an untouched form is not a change. The person can clear it or make
         // another.
         let starting_password = if matches!(seed.target, FormTarget::New { .. }) {
-            self.generated().ok()
+            generate(&GeneratorSettings::default()).ok()
         } else {
             None
         };
@@ -680,7 +721,7 @@ impl App {
             let mut e = self.editing.borrow_mut();
             e.opening = None;
             e.serial += 1;
-            let mut data = form_data(&seed, &e.generator);
+            let mut data = form_data(&seed);
             let stored_strength = (data.strength_level, data.strength_text.to_string());
             if let Some(password) = &starting_password {
                 data.password = password.expose().into();
@@ -708,6 +749,8 @@ impl App {
             e.pending_unprotect = None;
             data
         };
+        // The form takes the keyboard: no dialog stays over it.
+        self.shut_generator(ui);
         ui.set_form(data);
         ui.set_form_busy(false);
         ui.set_editing(true);
@@ -890,8 +933,8 @@ impl App {
             e.fetched_password = None;
             e.fetched_fields.clear();
             e.pending_unprotect = None;
-            e.generator = GeneratorSettings::default();
         }
+        self.shut_form_generator(ui);
         self.form_reveal_timer.stop();
         self.stop_form_code(ui);
         ui.set_editing(false);
@@ -1314,6 +1357,12 @@ impl App {
             self.fetch_field(Field::Custom(item.original_name.to_string()));
             return;
         }
+        {
+            let mut e = self.editing.borrow_mut();
+            if e.pending_unprotect.as_deref() == Some(item.original_name.as_str()) {
+                e.pending_unprotect = None;
+            }
+        }
         let mut item = item;
         item.protected = !item.protected;
         item.shown = false;
@@ -1591,12 +1640,9 @@ impl App {
         let mut d = ui.get_form();
         match field {
             Field::Password => {
-                d.password = secret.expose().into();
-                d.password_loaded = true;
-                d.password_shown = true;
-                let (level, words) = strength_of(secret.expose());
-                d.strength_level = level;
-                d.strength_text = words.as_str().into();
+                if !put_fetched_password(&mut d, secret.expose()) {
+                    return;
+                }
                 self.editing.borrow_mut().fetched_password = Some(Wiped::new(secret.expose()));
                 ui.set_form(d);
                 self.note_reveal(Reveal::Password);
@@ -1611,25 +1657,24 @@ impl App {
                 else {
                     return;
                 };
-                item.value = secret.expose().into();
-                item.loaded = true;
                 let unprotect = self.editing.borrow().pending_unprotect.as_deref() == Some(&name);
+                let put = put_fetched_field(&mut item, secret.expose(), unprotect);
                 {
                     let mut e = self.editing.borrow_mut();
-                    e.fetched_fields
-                        .insert(name.clone(), Wiped::new(secret.expose()));
+                    if put {
+                        e.fetched_fields
+                            .insert(name.clone(), Wiped::new(secret.expose()));
+                    }
                     if unprotect {
                         e.pending_unprotect = None;
                     }
                 }
+                if put || unprotect {
+                    d.fields.set_row_data(i, item);
+                }
                 if unprotect {
-                    // Plain now, so the value is shown as it is and is not fetched again.
-                    item.protected = false;
-                    item.shown = false;
-                    d.fields.set_row_data(i, item);
-                } else {
-                    item.shown = true;
-                    d.fields.set_row_data(i, item);
+                    self.forget_field_reveal(i);
+                } else if put {
                     self.note_reveal(Reveal::Field(i));
                 }
             }
@@ -1773,27 +1818,6 @@ impl App {
 
     // ---- the generator -----------------------------------------------------------------------
 
-    /// A new password with the generator's settings: the preview, or the vault's words on why not.
-    fn generated(&self) -> Result<vault::Secret, String> {
-        let policy = self.editing.borrow().generator.policy();
-        vault::generate_password(&policy).map_err(|e| crate::worker::capitalised(&e.to_string()))
-    }
-
-    pub(super) fn form_generate(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if !self.form_is_open() {
-            return;
-        }
-        match self.generated() {
-            Ok(secret) => self.set_new_password(&ui, secret.expose()),
-            Err(message) => {
-                let mut d = ui.get_form();
-                d.password_error = message.as_str().into();
-                ui.set_form(d);
-            }
-        }
-    }
-
     fn set_new_password(&self, ui: &MainWindow, text: &str) {
         let mut d = ui.get_form();
         d.password = text.into();
@@ -1807,74 +1831,33 @@ impl App {
         self.note_reveal(Reveal::Password);
     }
 
-    pub(super) fn form_toggle_generator(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut d = ui.get_form();
-        d.gen_open = !d.gen_open;
-        if d.gen_open {
-            self.fill_preview(&mut d);
-        } else {
-            d.gen_preview = SharedString::new();
-            d.gen_info = SharedString::new();
-        }
-        ui.set_form(d);
-    }
-
-    fn fill_preview(&self, d: &mut FormData) {
-        match self.generated() {
-            Ok(secret) => {
-                d.gen_preview = secret.expose().into();
-                d.gen_info = strength_of(secret.expose()).1.as_str().into();
-            }
-            Err(message) => {
-                d.gen_preview = SharedString::new();
-                d.gen_info = message.as_str().into();
-            }
+    /// "Accept" of the generator's dialog: `text` goes into the password (0) or into custom
+    /// field `target - 1`.
+    pub(super) fn use_generated(&self, ui: &MainWindow, target: i32, text: &str) {
+        match usize::try_from(target - 1).ok() {
+            Some(i) => self.set_new_field_value(ui, i, text),
+            None => self.set_new_password(ui, text),
         }
     }
 
-    /// 0 another one, 1 shorter, 2 longer, 3 lower case, 4 upper case, 5 digits, 6 symbols,
-    /// 7 leave out look-alikes.
-    pub(super) fn form_generator_changed(&self, what: i32) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut d = ui.get_form();
-        {
-            let mut e = self.editing.borrow_mut();
-            let g = &mut e.generator;
-            match what {
-                1 => g.length = g.stepped(-1),
-                2 => g.length = g.stepped(1),
-                3 => g.lowercase = !g.lowercase,
-                4 => g.uppercase = !g.uppercase,
-                5 => g.digits = !g.digits,
-                6 => g.symbols = !g.symbols,
-                7 => g.avoid_look_alikes = !g.avoid_look_alikes,
-                _ => {}
-            }
-            d.gen_length = g.length as i32;
-            d.gen_lower = g.lowercase;
-            d.gen_upper = g.uppercase;
-            d.gen_digits = g.digits;
-            d.gen_symbols = g.symbols;
-            d.gen_avoid = g.avoid_look_alikes;
-        }
-        self.fill_preview(&mut d);
-        ui.set_form(d);
-    }
-
-    pub(super) fn form_use_generated(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
+    /// As typing into the value of custom field `i`; a protected one is shown too, as a generated
+    /// password is.
+    fn set_new_field_value(&self, ui: &MainWindow, i: usize, text: &str) {
         let d = ui.get_form();
-        if d.gen_preview.is_empty() {
+        let Some(mut item) = d.fields.row_data(i) else {
             return;
+        };
+        item.value = text.into();
+        item.loaded = true;
+        item.error = SharedString::new();
+        let protected = item.protected;
+        if protected {
+            item.shown = true;
         }
-        let text = d.gen_preview.to_string();
-        let mut d = d;
-        d.gen_open = false;
-        d.gen_preview = SharedString::new();
-        d.gen_info = SharedString::new();
-        ui.set_form(d);
-        self.set_new_password(&ui, &text);
+        d.fields.set_row_data(i, item);
+        if protected {
+            self.note_reveal(Reveal::Field(i));
+        }
     }
 
     // ---- entry actions -----------------------------------------------------------------------
@@ -2355,8 +2338,9 @@ impl App {
 
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
-        // A question is asked of the person alone: the settings sheet goes.
+        // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
+        self.shut_generator(&ui);
         let leaving = |intent: Intent| match intent {
             Intent::Lock => "lock",
             Intent::Quit => "quit",
@@ -2562,6 +2546,9 @@ impl App {
     /// Lock or quit. An entry form with changes asks first; then the worker saves what is unsaved
     /// and drops the vault (or says why not).
     pub(super) fn leave(&self, intent: Intent) {
+        if let Some(ui) = self.ui.upgrade() {
+            self.shut_generator(&ui);
+        }
         {
             let e = self.editing.borrow();
             if e.confirm.is_some() {
@@ -2869,7 +2856,7 @@ impl App {
         Situation {
             form,
             question,
-            sheet: ui.get_has_settings(),
+            sheet: ui.get_has_settings() || ui.get_generator().open,
             form_requested,
             closing,
         }
@@ -2905,6 +2892,7 @@ impl App {
         }
         if plan.close_sheet {
             self.close_settings_quietly(ui);
+            self.shut_generator(ui);
         }
         if close_form && self.form_is_open() {
             self.close_form(ui);
@@ -2967,9 +2955,10 @@ impl App {
         }))
     }
 
-    /// Mask every secret the open form shows, and close the generator (its preview is a password).
-    /// What was typed stays in the form; it is only not on view.
+    /// Mask every secret the open form shows, and close the generator (its preview is a password),
+    /// form or not. What was typed stays in the form; it is only not on view.
     pub(super) fn mask_form_secrets(&self, ui: &MainWindow) {
+        self.shut_generator(ui);
         if !self.form_is_open() {
             return;
         }
@@ -2978,8 +2967,6 @@ impl App {
         let d = ui.get_form();
         let on_view = d.password_shown
             || d.otp_shown
-            || d.gen_open
-            || !d.gen_preview.is_empty()
             || d.fields.iter().any(|f| f.shown)
             || !self.editing.borrow().reveals.is_empty();
         if !on_view {
@@ -2989,9 +2976,6 @@ impl App {
         let mut d = ui.get_form();
         d.password_shown = false;
         d.otp_shown = false;
-        d.gen_open = false;
-        d.gen_preview = SharedString::new();
-        d.gen_info = SharedString::new();
         ui.set_form(d);
     }
 
@@ -3328,6 +3312,52 @@ mod tests {
             },
             title: "T (unsaved draft)".into(),
         }
+    }
+
+    #[test]
+    fn a_late_stored_password_does_not_replace_one_the_form_has() {
+        let mut d = FormData::default();
+        assert!(put_fetched_password(&mut d, "stored"));
+        assert_eq!(d.password, "stored");
+        assert!(d.password_loaded && d.password_shown);
+
+        let mut d = FormData {
+            password: "typed".into(),
+            password_loaded: true,
+            ..FormData::default()
+        };
+        let before = d.clone();
+        assert!(!put_fetched_password(&mut d, "stored"));
+        assert!(d == before);
+    }
+
+    #[test]
+    fn a_late_stored_value_does_not_replace_a_field_s_new_one() {
+        let waiting = FormFieldItem {
+            protected: true,
+            ..FormFieldItem::default()
+        };
+        let mut item = waiting.clone();
+        assert!(put_fetched_field(&mut item, "stored", false));
+        assert_eq!(item.value, "stored");
+        assert!(item.loaded && item.shown && item.protected);
+        let mut item = waiting.clone();
+        assert!(put_fetched_field(&mut item, "stored", true));
+        assert_eq!(item.value, "stored");
+        assert!(item.loaded && !item.shown && !item.protected);
+
+        let typed = FormFieldItem {
+            value: "typed".into(),
+            loaded: true,
+            ..waiting
+        };
+        let mut item = typed.clone();
+        assert!(!put_fetched_field(&mut item, "stored", false));
+        assert!(item == typed);
+        // "Make plain" is still done, to the new value.
+        assert!(!put_fetched_field(&mut item, "stored", true));
+        assert_eq!(item.value, "typed");
+        assert!(!item.protected);
     }
 
     #[test]
