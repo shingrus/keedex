@@ -10,7 +10,7 @@ impl Runner {
     /// The dice: whether the dialog is open and shows a password.
     fn open_generator(&self) -> bool {
         let ui = self.ui();
-        ui.invoke_generator_open();
+        ui.invoke_generator_open(-1);
         let panel = ui.get_generator();
         panel.open && !panel.preview.is_empty()
     }
@@ -41,7 +41,7 @@ impl Runner {
         self.check("the dice opens the generator again", self.open_generator());
         let shown = ui.get_generator().preview;
         self.forget_seen();
-        ui.invoke_generator_copy();
+        ui.invoke_generator_accept();
         let copied = self.saw(Duration::from_secs(5), |o| matches!(o, Observed::Copied));
         self.check(
             "Copy puts the generated password on the clipboard",

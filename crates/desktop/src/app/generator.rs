@@ -1,20 +1,25 @@
-//! The password generator of the main screen: the dice button and the dialog it opens (the
-//! `GeneratorDialog` of `overlays.slint`), which belong to no entry. The dialog's body is the
-//! entry form's `GeneratorPanel`, but its settings and what it shows are its own. The settings
-//! last while the app runs and are not written anywhere; the preview is a password, so it is
-//! emptied when the dialog closes. It closes when its owner says so, on a lock or quit, when a
-//! question is asked or the settings open, and when the window's secrets are masked.
+//! The password generator: one dialog (the `GeneratorDialog` of `overlays.slint`) for the
+//! sidebar's dice, which belongs to no entry and copies, and for the dice of the entry form's
+//! password and custom fields, which puts the password in that field. One set of settings for all
+//! of them; they last while the app runs and are not written anywhere. The preview is a password,
+//! so it is emptied when the dialog closes. It closes when its owner says so, on a lock or quit,
+//! when a question is asked or the settings open, when the window's secrets are masked, and when
+//! the form it was opened from goes.
 
 use super::editing::{bump_refocus, preview_of};
 use super::*;
 use crate::GeneratorData;
 use crate::form::GeneratorSettings;
 
+/// The dialog's `target` for the sidebar's dice. 0 is the form's password, 1 + n its field n.
+const SIDEBAR: i32 = -1;
+
 /// The window's dialog, open, for these settings.
-fn generator_data(settings: &GeneratorSettings) -> GeneratorData {
+fn generator_data(settings: &GeneratorSettings, target: i32) -> GeneratorData {
     let (preview, info) = preview_of(settings);
     GeneratorData {
         open: true,
+        target,
         length: settings.length as i32,
         lower: settings.lowercase,
         upper: settings.uppercase,
@@ -27,42 +32,55 @@ fn generator_data(settings: &GeneratorSettings) -> GeneratorData {
 }
 
 impl App {
-    /// The dice: the dialog opens with a new preview. Not over the settings or a question.
-    pub(super) fn generator_open(&self) {
+    /// A dice: the dialog opens with a new preview. Not over the settings or a question, and a
+    /// form's dice only while its form takes edits.
+    pub(super) fn generator_open(&self, target: i32) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if matches!(*self.phase.borrow(), Phase::Open)
-            && !ui.get_generator().open
-            && !ui.get_has_settings()
-            && !ui.get_has_confirm()
+        let for_form = target != SIDEBAR;
+        if !matches!(*self.phase.borrow(), Phase::Open)
+            || ui.get_generator().open
+            || ui.get_has_settings()
+            || ui.get_has_confirm()
+            || (for_form && (!self.form_is_open() || ui.get_form_busy()))
         {
-            ui.set_generator(generator_data(&self.main_generator.borrow()));
-            // A copy key of the list that was waiting for a listing is not carried out behind it.
-            self.list_sync.borrow_mut().drop_pending();
+            return;
         }
+        ui.set_generator(generator_data(&self.generator_settings.borrow(), target));
+        // A copy key of the list that was waiting for a listing is not carried out behind it.
+        self.list_sync.borrow_mut().drop_pending();
     }
 
     /// A control of the dialog (see `GeneratorSettings::change`): a new preview follows.
     pub(super) fn generator_changed(&self, what: i32) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if !ui.get_generator().open {
+        let shown = ui.get_generator();
+        if !shown.open {
             return;
         }
-        self.main_generator.borrow_mut().change(what);
-        ui.set_generator(generator_data(&self.main_generator.borrow()));
+        self.generator_settings.borrow_mut().change(what);
+        ui.set_generator(generator_data(
+            &self.generator_settings.borrow(),
+            shown.target,
+        ));
     }
 
-    /// "Copy": the password shown goes to the clipboard as a copied password does, and the dialog
-    /// closes.
-    pub(super) fn generator_copy(&self) {
+    /// The primary button: the password shown goes to the clipboard as a copied password does
+    /// ("Copy"), or into the form's field it was opened from ("Accept"), and the dialog closes.
+    pub(super) fn generator_accept(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let shown = ui.get_generator().preview;
-        if shown.is_empty() {
+        let shown = ui.get_generator();
+        if !shown.open || shown.preview.is_empty() {
             return;
         }
-        // A copy key of the list that was waiting for a listing must not replace this copy.
-        self.list_sync.borrow_mut().drop_pending();
-        self.worker
-            .send(Command::CopyGenerated(vault::Secret::from(shown.as_str())));
+        if shown.target == SIDEBAR {
+            // A copy key of the list that was waiting for a listing must not replace this copy.
+            self.list_sync.borrow_mut().drop_pending();
+            self.worker.send(Command::CopyGenerated(vault::Secret::from(
+                shown.preview.as_str(),
+            )));
+        } else if self.form_is_open() {
+            self.use_generated(&ui, shown.target, &shown.preview);
+        }
         self.generator_close();
     }
 
@@ -70,14 +88,22 @@ impl App {
     pub(super) fn generator_close(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         if ui.get_generator().open {
-            self.shut_main_generator(&ui);
+            self.shut_generator(&ui);
             bump_refocus(&ui);
         }
     }
 
     /// The dialog is gone, and with it the password it was showing. The focus is left alone: a
     /// question or another screen may be on its way.
-    pub(super) fn shut_main_generator(&self, ui: &MainWindow) {
+    pub(super) fn shut_generator(&self, ui: &MainWindow) {
         ui.set_generator(GeneratorData::default());
+    }
+
+    /// The form is going: a generator opened from one of its fields has nowhere to put its
+    /// password.
+    pub(super) fn shut_form_generator(&self, ui: &MainWindow) {
+        if ui.get_generator().target != SIDEBAR {
+            self.shut_generator(ui);
+        }
     }
 }

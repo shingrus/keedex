@@ -2,7 +2,7 @@ import { Theme } from "theme.slint";
 import { Area, Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, Label, Select, Snap, SquareBtn, ThinScroll } from "components.slint";
 import { FormData } from "types.slint";
 import { Banner } from "overlays.slint";
-import { FormBtn, GeneratorPanel } from "generator.slint";
+import { FormBtn } from "generator.slint";
 
 /// A caption above a field (the mockup's `.ef label`).
 component Caption inherits Rectangle {
@@ -237,11 +237,9 @@ export component FormView inherits Rectangle {
     callback password-edited(text: string);
     /// Show or hide: 1 the password, 2 the one-time code, 100 + n custom field n.
     callback toggle-reveal(what: int);
-    /// The dice: open the generator on the password (0) or on custom field n (1 + n), or close it.
-    callback toggle-generator(target: int);
-    /// A setting of the generator changed; what: 1 length down, 2 length up, 3 lower, 4 upper, 5 digits, 6 symbols, 7 look-alikes.
-    callback generator-changed(what: int);
-    callback use-generated;
+    /// The dice of the password (0) or of custom field n (1 + n): the password generator's dialog
+    /// (over the window, see `main.slint`).
+    callback open-generator(target: int);
     /// 1 set up or replace, 2 remove, 3 undo the removal, 4 stop entering.
     callback otp-action(what: int);
     /// The text of the one-time code field changed.
@@ -460,7 +458,7 @@ export component FormView inherits Rectangle {
                         source: @image-url("icons/dice.svg");
                         label: "Password generator";
                         clicked => {
-                            root.toggle-generator(0);
+                            root.open-generator(0);
                         }
                     }
                 }
@@ -493,27 +491,6 @@ export component FormView inherits Rectangle {
                             background: root.strength-fill;
                         }
                     }
-                }
-            }
-            if root.data.gen-open && root.data.gen-target == 0: Rectangle {
-                height: 8px;
-            }
-            if root.data.gen-open && root.data.gen-target == 0: GeneratorPanel {
-                preview: root.data.gen-preview;
-                info: root.data.gen-info;
-                length: root.data.gen-length;
-                lower: root.data.gen-lower;
-                upper: root.data.gen-upper;
-                digits: root.data.gen-digits;
-                symbols: root.data.gen-symbols;
-                avoid: root.data.gen-avoid;
-                enabled: !root.busy;
-                accept-text: "Accept";
-                changed(what) => {
-                    root.generator-changed(what);
-                }
-                accept => {
-                    root.use-generated();
                 }
             }
             Row {
@@ -807,33 +784,12 @@ export component FormView inherits Rectangle {
                         root.field-edited(i, t);
                     }
                     button-clicked => {
-                        root.toggle-generator(1 + i);
+                        root.open-generator(1 + i);
                     }
                 }
 
                 if field.error != "": Problem {
                     message: field.error;
-                }
-                if root.data.gen-open && root.data.gen-target == 1 + i: Rectangle {
-                    height: 8px;
-                }
-                if root.data.gen-open && root.data.gen-target == 1 + i: GeneratorPanel {
-                    preview: root.data.gen-preview;
-                    info: root.data.gen-info;
-                    length: root.data.gen-length;
-                    lower: root.data.gen-lower;
-                    upper: root.data.gen-upper;
-                    digits: root.data.gen-digits;
-                    symbols: root.data.gen-symbols;
-                    avoid: root.data.gen-avoid;
-                    enabled: !root.busy;
-                    accept-text: "Accept";
-                    changed(what) => {
-                        root.generator-changed(what);
-                    }
-                    accept => {
-                        root.use-generated();
-                    }
                 }
             }
             if root.data.fields-error != "": Problem {

@@ -385,10 +385,10 @@ pub struct App {
     deferred_timer: Timer,
     reveal_timer: Timer,
     form_reveal_timer: Timer,
-    /// The entry form, the generator, the save state and the questions (see `editing`).
+    /// The entry form, the save state and the questions (see `editing`).
     editing: RefCell<editing::Editing>,
-    /// The settings of the main screen's password generator (see `generator`).
-    main_generator: RefCell<crate::form::GeneratorSettings>,
+    /// The password generator's settings, for the whole run (see `generator`).
+    generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
@@ -507,7 +507,7 @@ impl App {
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
-            main_generator: RefCell::default(),
+            generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             form_code_timer: Timer::default(),
@@ -707,13 +707,10 @@ impl App {
             move |text| app.form_password_edited(&text)
         });
         wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
-        wire!(on_form_toggle_generator, form_toggle_generator, 1);
-        wire!(on_form_generator_changed, form_generator_changed, 1);
-        wire!(on_form_use_generated, form_use_generated);
         wire!(on_form_otp_action, form_otp_action, 1);
-        wire!(on_generator_open, generator_open);
+        wire!(on_generator_open, generator_open, 1);
         wire!(on_generator_changed, generator_changed, 1);
-        wire!(on_generator_copy, generator_copy);
+        wire!(on_generator_accept, generator_accept);
         wire!(on_generator_close, generator_close);
         ui.on_form_otp_edited({
             let app = app.clone();
@@ -1345,7 +1342,7 @@ impl App {
         self.auto_closed();
         self.close_settings_quietly(ui);
         self.reset_editing(ui);
-        self.shut_main_generator(ui);
+        self.shut_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());

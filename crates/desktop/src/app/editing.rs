@@ -21,7 +21,7 @@ use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
-    dice_opens, with_tag,
+    with_tag,
 };
 use crate::worker::{
     AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
@@ -218,7 +218,6 @@ pub(super) struct Editing {
     leave_after_save: Option<Intent>,
     /// Copies of this database that an earlier session kept, and that were not dismissed.
     recovered: Vec<Recovered>,
-    generator: GeneratorSettings,
     reveals: Vec<(Reveal, Instant)>,
     /// When the form's request for the code of the entry it edits was sent, while no answer has
     /// come (see `start_form_code`): there is one such request at a time.
@@ -494,15 +493,8 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
     }
 }
 
-/// The panel is gone, and with it the password it was showing.
-fn shut_generator(d: &mut FormData) {
-    d.gen_open = false;
-    d.gen_preview = SharedString::new();
-    d.gen_info = SharedString::new();
-}
-
 /// The window's form for what the worker sent.
-fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
+fn form_data(seed: &FormSeed) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
     FormData {
         is_new: matches!(seed.target, FormTarget::New { .. }),
@@ -580,16 +572,6 @@ fn form_data(seed: &FormSeed, settings: &GeneratorSettings) -> FormData {
         )),
         strength_level: stored_strength.0,
         strength_text: stored_strength.1.as_str().into(),
-        gen_open: false,
-        gen_target: 0,
-        gen_length: settings.length as i32,
-        gen_lower: settings.lowercase,
-        gen_upper: settings.uppercase,
-        gen_digits: settings.digits,
-        gen_symbols: settings.symbols,
-        gen_avoid: settings.avoid_look_alikes,
-        gen_preview: SharedString::new(),
-        gen_info: SharedString::new(),
         ..FormData::default()
     }
 }
@@ -674,12 +656,12 @@ impl App {
             return;
         }
         self.forget_revealed();
-        // A new entry arrives with a password made by the generator (with its default settings:
-        // a form that closes takes its settings with it): masked, and part of what the form
+        // A new entry arrives with a password made by the generator (with its default settings,
+        // whatever the dialog was last set to): masked, and part of what the form
         // starts from, so an untouched form is not a change. The person can clear it or make
         // another.
         let starting_password = if matches!(seed.target, FormTarget::New { .. }) {
-            self.generated().ok()
+            generate(&GeneratorSettings::default()).ok()
         } else {
             None
         };
@@ -687,7 +669,7 @@ impl App {
             let mut e = self.editing.borrow_mut();
             e.opening = None;
             e.serial += 1;
-            let mut data = form_data(&seed, &e.generator);
+            let mut data = form_data(&seed);
             let stored_strength = (data.strength_level, data.strength_text.to_string());
             if let Some(password) = &starting_password {
                 data.password = password.expose().into();
@@ -715,6 +697,8 @@ impl App {
             e.pending_unprotect = None;
             data
         };
+        // The form takes the keyboard: no dialog stays over it.
+        self.shut_generator(ui);
         ui.set_form(data);
         ui.set_form_busy(false);
         ui.set_editing(true);
@@ -897,8 +881,8 @@ impl App {
             e.fetched_password = None;
             e.fetched_fields.clear();
             e.pending_unprotect = None;
-            e.generator = GeneratorSettings::default();
         }
+        self.shut_form_generator(ui);
         self.form_reveal_timer.stop();
         self.stop_form_code(ui);
         ui.set_editing(false);
@@ -1358,7 +1342,6 @@ impl App {
         }
         // Later fields moved up: what was revealed is hidden again rather than followed.
         self.hide_all_form_reveals(&ui);
-        self.close_field_generator(&ui);
     }
 
     pub(super) fn form_add_tag(&self, text: &str) {
@@ -1781,11 +1764,6 @@ impl App {
 
     // ---- the generator -----------------------------------------------------------------------
 
-    /// A new password with the form's generator settings.
-    fn generated(&self) -> Result<vault::Secret, String> {
-        generate(&self.editing.borrow().generator)
-    }
-
     fn set_new_password(&self, ui: &MainWindow, text: &str) {
         let mut d = ui.get_form();
         d.password = text.into();
@@ -1799,67 +1777,12 @@ impl App {
         self.note_reveal(Reveal::Password);
     }
 
-    /// The dice of the password (0) or of custom field `target - 1`: the generator opens there
-    /// with a new preview, or closes if it already is there.
-    pub(super) fn form_toggle_generator(&self, target: i32) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut d = ui.get_form();
-        if dice_opens(d.gen_open, d.gen_target, target) {
-            d.gen_open = true;
-            d.gen_target = target;
-            self.fill_preview(&mut d);
-        } else {
-            shut_generator(&mut d);
-        }
-        ui.set_form(d);
-    }
-
-    /// The custom fields moved: a generator that is open on one closes rather than following it.
-    fn close_field_generator(&self, ui: &MainWindow) {
-        let mut d = ui.get_form();
-        if d.gen_open && d.gen_target > 0 {
-            shut_generator(&mut d);
-            ui.set_form(d);
-        }
-    }
-
-    fn fill_preview(&self, d: &mut FormData) {
-        (d.gen_preview, d.gen_info) = preview_of(&self.editing.borrow().generator);
-    }
-
-    /// 0 another one, 1 shorter, 2 longer, 3 lower case, 4 upper case, 5 digits, 6 symbols,
-    /// 7 leave out look-alikes.
-    pub(super) fn form_generator_changed(&self, what: i32) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut d = ui.get_form();
-        {
-            let mut e = self.editing.borrow_mut();
-            let g = &mut e.generator;
-            g.change(what);
-            d.gen_length = g.length as i32;
-            d.gen_lower = g.lowercase;
-            d.gen_upper = g.uppercase;
-            d.gen_digits = g.digits;
-            d.gen_symbols = g.symbols;
-            d.gen_avoid = g.avoid_look_alikes;
-        }
-        self.fill_preview(&mut d);
-        ui.set_form(d);
-    }
-
-    pub(super) fn form_use_generated(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        let mut d = ui.get_form();
-        if d.gen_preview.is_empty() {
-            return;
-        }
-        let text = d.gen_preview.to_string();
-        let field = usize::try_from(d.gen_target - 1).ok();
-        shut_generator(&mut d);
-        ui.set_form(d);
-        match field {
-            Some(i) => self.set_new_field_value(&ui, i, &text),
-            None => self.set_new_password(&ui, &text),
+    /// "Accept" of the generator's dialog: `text` goes into the password (0) or into custom
+    /// field `target - 1`.
+    pub(super) fn use_generated(&self, ui: &MainWindow, target: i32, text: &str) {
+        match usize::try_from(target - 1).ok() {
+            Some(i) => self.set_new_field_value(ui, i, text),
+            None => self.set_new_password(ui, text),
         }
     }
 
@@ -2348,7 +2271,7 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
-        self.shut_main_generator(&ui);
+        self.shut_generator(&ui);
         let leaving = |intent: Intent| match intent {
             Intent::Lock => "lock",
             Intent::Quit => "quit",
@@ -2544,7 +2467,7 @@ impl App {
     /// and drops the vault (or says why not).
     pub(super) fn leave(&self, intent: Intent) {
         if let Some(ui) = self.ui.upgrade() {
-            self.shut_main_generator(&ui);
+            self.shut_generator(&ui);
         }
         {
             let e = self.editing.borrow();
@@ -2853,7 +2776,7 @@ impl App {
         Situation {
             form,
             question,
-            sheet: ui.get_has_settings(),
+            sheet: ui.get_has_settings() || ui.get_generator().open,
             form_requested,
             closing,
         }
@@ -2889,6 +2812,7 @@ impl App {
         }
         if plan.close_sheet {
             self.close_settings_quietly(ui);
+            self.shut_generator(ui);
         }
         if close_form && self.form_is_open() {
             self.close_form(ui);
@@ -2952,10 +2876,9 @@ impl App {
     }
 
     /// Mask every secret the open form shows, and close the generator (its preview is a password),
-    /// and the main screen's one, form or not.
-    /// What was typed stays in the form; it is only not on view.
+    /// form or not. What was typed stays in the form; it is only not on view.
     pub(super) fn mask_form_secrets(&self, ui: &MainWindow) {
-        self.shut_main_generator(ui);
+        self.shut_generator(ui);
         if !self.form_is_open() {
             return;
         }
@@ -2964,8 +2887,6 @@ impl App {
         let d = ui.get_form();
         let on_view = d.password_shown
             || d.otp_shown
-            || d.gen_open
-            || !d.gen_preview.is_empty()
             || d.fields.iter().any(|f| f.shown)
             || !self.editing.borrow().reveals.is_empty();
         if !on_view {
@@ -2975,7 +2896,6 @@ impl App {
         let mut d = ui.get_form();
         d.password_shown = false;
         d.otp_shown = false;
-        shut_generator(&mut d);
         ui.set_form(d);
     }
 

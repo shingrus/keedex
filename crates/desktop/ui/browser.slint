@@ -60,9 +60,6 @@ export component BrowserView inherits Rectangle {
     callback form-cancel;
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
-    callback form-toggle-generator(target: int);
-    callback form-generator-changed(what: int);
-    callback form-use-generated;
     callback form-otp-action(what: int);
     callback form-otp-edited(text: string);
     callback form-field-edited(index: int, text: string);
@@ -75,8 +72,9 @@ export component BrowserView inherits Rectangle {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
-    /// The sidebar's dice: the password generator (a dialog over the window, see `main.slint`).
-    callback generator-open;
+    /// A dice was clicked: the password generator (a dialog over the window, see `main.slint`).
+    /// -1: the sidebar's; 0 the form's password, 1 + n its custom field n.
+    callback generator-open(target: int);
 
     callback lock;
     callback side-clicked(index: int);
@@ -499,7 +497,7 @@ export component BrowserView inherits Rectangle {
                             label: "Password generator";
                             tab-stop: true;
                             clicked => {
-                                root.generator-open();
+                                root.generator-open(-1);
                             }
                         }
 
@@ -550,14 +548,8 @@ export component BrowserView inherits Rectangle {
                 toggle-reveal(w) => {
                     root.form-toggle-reveal(w);
                 }
-                toggle-generator(n) => {
-                    root.form-toggle-generator(n);
-                }
-                generator-changed(w) => {
-                    root.form-generator-changed(w);
-                }
-                use-generated => {
-                    root.form-use-generated();
+                open-generator(n) => {
+                    root.generator-open(n);
                 }
                 otp-action(w) => {
                     root.form-otp-action(w);

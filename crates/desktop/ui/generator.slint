@@ -1,5 +1,5 @@
-// The password generator's panel and the buttons it is made of. A file of its own: both the entry
-// form and the overlays use it, and `form.slint` imports `overlays.slint`.
+// The password generator's panel, the body of `GeneratorDialog`, and its buttons. A file of its
+// own: the entry form uses `FormBtn` too, and it imports `overlays.slint`, which cannot import it.
 
 import { Theme } from "theme.slint";
 import { Btn, FitLabel, Label, Pill, Snap } from "components.slint";
@@ -34,7 +34,6 @@ export component FormBtn inherits Snap {
 component FormPill inherits Snap {
     in property <string> text;
     in property <bool> on: false;
-    in property <bool> enabled: true;
     callback clicked;
     width: pill.width;
     height: 26px;
@@ -42,7 +41,6 @@ component FormPill inherits Snap {
         text: root.text;
         text-lift: Theme.lift-small;
         on: root.on;
-        enabled: root.enabled;
         clicked => {
             root.clicked();
         }
@@ -60,11 +58,7 @@ export component GeneratorPanel inherits Snap {
     in property <bool> digits;
     in property <bool> symbols;
     in property <bool> avoid;
-    /// Off: the kinds of character cannot be changed.
-    in property <bool> enabled: true;
     in property <string> accept-text;
-    /// No frame, background or padding of its own: for a dialog, which has them.
-    in property <bool> frameless: false;
     /// The first control of the panel, for a dialog that keeps Tab inside itself.
     out property <bool> first-has-focus: shorter.has-focus;
     /// 0 another one, 1 length down, 2 length up, 3 lower, 4 upper, 5 digits, 6 symbols,
@@ -77,146 +71,134 @@ export component GeneratorPanel inherits Snap {
     }
 
     height: gen.preferred-height;
-    Rectangle {
-        border-width: root.frameless ? 0px : 1px;
-        border-color: Theme.line-strong;
-        border-radius: Theme.radius;
-        background: root.frameless ? transparent : Theme.side;
-        gen := VerticalLayout {
-            padding: root.frameless ? 0px : 13px;
-            spacing: 8px;
-            FitLabel {
-                text: root.preview == "" ? " " : root.preview;
-                font-family: Theme.mono;
-                font-size: Theme.text-normal;
+    gen := VerticalLayout {
+        spacing: 8px;
+        FitLabel {
+            text: root.preview == "" ? " " : root.preview;
+            font-family: Theme.mono;
+            font-size: Theme.text-normal;
+            line-ratio: Theme.line-ratio;
+            color: Theme.text;
+            overflow: elide;
+            accessible-role: text;
+            accessible-label: "Preview of the generated password";
+        }
+
+        Rectangle {
+            height: gen-info.exact-height;
+            gen-info := FitLabel {
+                y: -Theme.lift-small;
+                width: parent.width;
+                text: root.info;
+                font-size: Theme.text-small;
                 line-ratio: Theme.line-ratio;
-                color: Theme.text;
-                overflow: elide;
+                color: Theme.text-2;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
+            height: 26px;
+            Label {
+                y: -Theme.lift-small;
+                height: parent.height;
+                text: "Length " + root.length;
+                font-size: Theme.text-small;
+                color: Theme.text-2;
+                vertical-alignment: center;
                 accessible-role: text;
-                accessible-label: "Preview of the generated password";
             }
 
-            Rectangle {
-                height: gen-info.exact-height;
-                gen-info := FitLabel {
-                    y: -Theme.lift-small;
-                    width: parent.width;
-                    text: root.info;
-                    font-size: Theme.text-small;
-                    line-ratio: Theme.line-ratio;
-                    color: Theme.text-2;
-                    wrap: word-wrap;
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
+            shorter := FormBtn {
+                text: "Shorter";
                 height: 26px;
-                Label {
-                    y: -Theme.lift-small;
-                    height: parent.height;
-                    text: "Length " + root.length;
-                    font-size: Theme.text-small;
-                    color: Theme.text-2;
-                    vertical-alignment: center;
-                    accessible-role: text;
-                }
-
-                shorter := FormBtn {
-                    text: "Shorter";
-                    height: 26px;
-                    text-size: Theme.text-small;
-                    text-lift: Theme.lift-small;
-                    clicked => {
-                        root.changed(1);
-                    }
-                }
-
-                FormBtn {
-                    text: "Longer";
-                    height: 26px;
-                    text-size: Theme.text-small;
-                    text-lift: Theme.lift-small;
-                    clicked => {
-                        root.changed(2);
-                    }
+                text-size: Theme.text-small;
+                text-lift: Theme.lift-small;
+                clicked => {
+                    root.changed(1);
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
+            FormBtn {
+                text: "Longer";
                 height: 26px;
-                FormPill {
-                    enabled: root.enabled;
-                    text: "a–z";
-                    on: root.lower;
-                    clicked => {
-                        root.changed(3);
-                    }
+                text-size: Theme.text-small;
+                text-lift: Theme.lift-small;
+                clicked => {
+                    root.changed(2);
                 }
+            }
+        }
 
-                FormPill {
-                    enabled: root.enabled;
-                    text: "A–Z";
-                    on: root.upper;
-                    clicked => {
-                        root.changed(4);
-                    }
-                }
-
-                FormPill {
-                    enabled: root.enabled;
-                    text: "0–9";
-                    on: root.digits;
-                    clicked => {
-                        root.changed(5);
-                    }
-                }
-
-                FormPill {
-                    enabled: root.enabled;
-                    text: "#$%";
-                    on: root.symbols;
-                    clicked => {
-                        root.changed(6);
-                    }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 26px;
+            FormPill {
+                text: "a–z";
+                on: root.lower;
+                clicked => {
+                    root.changed(3);
                 }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: start;
-                height: 26px;
-                FormPill {
-                    enabled: root.enabled;
-                    text: "No look-alikes (0 O 1 l)";
-                    on: root.avoid;
-                    clicked => {
-                        root.changed(7);
-                    }
+            FormPill {
+                text: "A–Z";
+                on: root.upper;
+                clicked => {
+                    root.changed(4);
                 }
             }
 
-            HorizontalLayout {
-                spacing: 8px;
-                alignment: end;
-                height: Theme.form-control;
-                FormBtn {
-                    text: "Another";
-                    clicked => {
-                        root.changed(0);
-                    }
+            FormPill {
+                text: "0–9";
+                on: root.digits;
+                clicked => {
+                    root.changed(5);
                 }
+            }
 
-                FormBtn {
-                    text: root.accept-text;
-                    primary: true;
-                    enabled: root.preview != "";
-                    clicked => {
-                        root.accept();
-                    }
+            FormPill {
+                text: "#$%";
+                on: root.symbols;
+                clicked => {
+                    root.changed(6);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 26px;
+            FormPill {
+                text: "No look-alikes (0 O 1 l)";
+                on: root.avoid;
+                clicked => {
+                    root.changed(7);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            height: Theme.form-control;
+            FormBtn {
+                text: "Another";
+                clicked => {
+                    root.changed(0);
+                }
+            }
+
+            FormBtn {
+                text: root.accept-text;
+                primary: true;
+                enabled: root.preview != "";
+                clicked => {
+                    root.accept();
                 }
             }
         }

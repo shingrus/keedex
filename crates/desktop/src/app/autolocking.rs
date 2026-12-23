@@ -495,7 +495,7 @@ impl App {
         // A copy key that was waiting for a listing must not put a password on the clipboard after
         // the lock took everything off the screen.
         self.list_sync.borrow_mut().drop_pending();
-        self.shut_main_generator(ui);
+        self.shut_generator(ui);
         self.set_selected(None);
         self.panel.borrow_mut().nothing_shown();
         self.reveal_timer.stop();

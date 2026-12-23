@@ -278,13 +278,13 @@ impl Runner {
         self.check("Cmd+N opens a form", self.open_new().await);
         self.type_text("Applied by the lock");
         ui.invoke_form_toggle_reveal(1);
-        ui.invoke_form_toggle_generator(0);
+        ui.invoke_generator_open(0);
         self.settle().await;
         self.check(
             "the form shows its password and the generator's preview",
             self.form().password_shown
-                && self.form().gen_open
-                && !self.form().gen_preview.is_empty(),
+                && ui.get_generator().open
+                && !ui.get_generator().preview.is_empty(),
         );
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);

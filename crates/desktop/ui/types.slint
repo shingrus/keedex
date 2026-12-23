@@ -134,18 +134,6 @@ export struct FormData {
     /// 0 nothing to say, 1 weak … 4 strong.
     strength-level: int,
     strength-text: string,
-    // the generator's panel
-    gen-open: bool,
-    /// Where the panel is: 0 the password, 1 + n custom field n.
-    gen-target: int,
-    gen-length: int,
-    gen-lower: bool,
-    gen-upper: bool,
-    gen-digits: bool,
-    gen-symbols: bool,
-    gen-avoid: bool,
-    gen-preview: string,
-    gen-info: string,
     // errors, each shown at its place (the vault's own words)
     title-error: string,
     username-error: string,
@@ -189,10 +177,11 @@ export struct ConfirmData {
     danger: bool,
 }
 
-/// The main screen's password generator (not the entry form's). `preview` is a password, there
-/// while the dialog is open.
+/// The password generator's dialog. `preview` is a password, there while the dialog is open.
 export struct GeneratorData {
     open: bool,
+    // -1: the sidebar's dice (Copy); 0: the entry form's password; 1 + n: its custom field n.
+    target: int,
     length: int,
     lower: bool,
     upper: bool,

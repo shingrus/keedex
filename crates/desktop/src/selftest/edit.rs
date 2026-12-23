@@ -86,7 +86,6 @@ impl Runner {
             d.url.to_string(),
             d.notes.to_string(),
             d.otp_text.to_string(),
-            d.gen_preview.to_string(),
             d.tag_draft.to_string(),
         ];
         all.extend(d.tags.iter().map(|t| t.to_string()));
@@ -302,40 +301,41 @@ impl Runner {
                 .collect::<Vec<_>>()
                 == ["home", "network"],
         );
-        // The generator: open it, change it, accept what it shows.
-        ui.invoke_form_toggle_generator(0);
+        // The generator's dialog, from the password's dice: open it, change it, accept what it
+        // shows.
+        ui.invoke_generator_open(0);
         self.settle().await;
-        let preview = self.form().gen_preview.to_string();
+        let preview = ui.get_generator().preview.to_string();
         self.check(
             "the generator shows a password of the default length, and says how strong it is",
-            self.form().gen_open
+            ui.get_generator().open
                 && preview.chars().count() == 20
-                && self.form().gen_info.starts_with("Strong"),
+                && ui.get_generator().info.starts_with("Strong"),
         );
-        ui.invoke_form_generator_changed(2);
-        ui.invoke_form_generator_changed(2);
-        ui.invoke_form_generator_changed(7);
+        ui.invoke_generator_changed(2);
+        ui.invoke_generator_changed(2);
+        ui.invoke_generator_changed(7);
         self.check(
             "the generator follows its settings",
-            self.form().gen_length == 22
-                && !self.form().gen_avoid
-                && self.form().gen_preview.chars().count() == 22,
+            ui.get_generator().length == 22
+                && !ui.get_generator().avoid
+                && ui.get_generator().preview.chars().count() == 22,
         );
         self.snap("33-form-generator-open").await;
         // All four kinds off: the vault's words, no password.
         for what in [3, 4, 5, 6] {
-            ui.invoke_form_generator_changed(what);
+            ui.invoke_generator_changed(what);
         }
         self.check(
             "with no kind of character the vault's message is shown and there is no preview",
-            self.form().gen_preview.is_empty() && !self.form().gen_info.is_empty(),
+            ui.get_generator().preview.is_empty() && !ui.get_generator().info.is_empty(),
         );
         for what in [3, 4, 5, 6] {
-            ui.invoke_form_generator_changed(what);
+            ui.invoke_generator_changed(what);
         }
-        ui.invoke_form_generator_changed(1);
-        ui.invoke_form_generator_changed(1);
-        ui.invoke_form_use_generated();
+        ui.invoke_generator_changed(1);
+        ui.invoke_generator_changed(1);
+        ui.invoke_generator_accept();
         self.settle().await;
         let generated = self.form().password.to_string();
         self.check(
@@ -343,8 +343,8 @@ impl Runner {
             generated.chars().count() == 20
                 && self.form().password_loaded
                 && self.form().password_shown
-                && !self.form().gen_open
-                && self.form().gen_preview.is_empty()
+                && !ui.get_generator().open
+                && ui.get_generator().preview.is_empty()
                 && self.form().strength_text.starts_with("Strong"),
         );
         // A custom field, protected, and a one-time code.
@@ -366,18 +366,17 @@ impl Runner {
                 d.fields.set_row_data(1, f);
             }
         });
-        // The generator on a custom field: it moves between the dice, and Accept fills the value.
-        ui.invoke_form_toggle_generator(0);
-        ui.invoke_form_toggle_generator(1);
-        let offered = self.form().gen_preview.to_string();
+        // The generator from a custom field's dice: Accept fills that value.
+        ui.invoke_generator_open(1);
+        let offered = ui.get_generator().preview.to_string();
         self.check(
-            "the dice of a protected field moves the generator there",
-            self.form().gen_open && self.form().gen_target == 1 && !offered.is_empty(),
+            "the dice of a protected field opens the generator for it",
+            ui.get_generator().open && ui.get_generator().target == 1 && !offered.is_empty(),
         );
-        ui.invoke_form_use_generated();
+        ui.invoke_generator_accept();
         self.check(
             "Accept puts the preview in that field's value, shown",
-            !self.form().gen_open
+            !ui.get_generator().open
                 && self
                     .form()
                     .fields
@@ -392,29 +391,32 @@ impl Runner {
                 d.fields.set_row_data(0, f);
             }
         });
-        ui.invoke_form_toggle_generator(1);
-        ui.invoke_form_toggle_generator(1);
+        ui.invoke_generator_open(1);
+        ui.invoke_generator_close();
         self.check(
-            "a second click on the same dice closes the generator",
-            !self.form().gen_open && self.form().gen_preview.is_empty(),
+            "closing the generator without Accept changes nothing",
+            !ui.get_generator().open
+                && ui.get_generator().preview.is_empty()
+                && self
+                    .form()
+                    .fields
+                    .row_data(0)
+                    .is_some_and(|f| f.value == "SN-001"),
         );
-        ui.invoke_form_toggle_generator(2);
-        let offered = self.form().gen_preview.to_string();
-        ui.invoke_form_use_generated();
+        ui.invoke_generator_open(2);
+        let offered = ui.get_generator().preview.to_string();
+        ui.invoke_generator_accept();
         self.check(
             "Accept puts the preview in a plain field's value, as typed text",
-            !self.form().gen_open
+            !ui.get_generator().open
                 && self.form().fields.row_data(1).is_some_and(|f| {
                     !f.protected && f.value == offered.as_str() && f.loaded && !f.shown
                 }),
         );
-        ui.invoke_form_toggle_generator(2);
         ui.invoke_form_remove_field(1);
         self.check(
-            "a field that was added and removed is gone, and the generator on a field with it",
-            self.form().fields.row_count() == 1
-                && !self.form().gen_open
-                && self.form().gen_preview.is_empty(),
+            "a field that was added and removed is gone",
+            self.form().fields.row_count() == 1,
         );
         ui.invoke_form_otp_action(1);
         self.set_form(|d| d.otp_text = "JBSWY3DPEHPK3PXP".into());

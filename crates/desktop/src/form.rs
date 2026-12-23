@@ -248,13 +248,7 @@ impl FormState {
 
 // ---- the generator ----------------------------------------------------------------------------
 
-/// Whether a click on the dice of `clicked` opens the generator there (a new panel, or one that
-/// moves from another field) rather than closing the one that is there already.
-pub fn dice_opens(open: bool, target: i32, clicked: i32) -> bool {
-    !open || target != clicked
-}
-
-/// The generator's settings as the form's panel shows them.
+/// The generator's settings as its dialog shows them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratorSettings {
     pub length: usize,
@@ -296,7 +290,7 @@ impl GeneratorSettings {
         }
     }
 
-    /// What a control of the generator's panel does: 1 shorter, 2 longer, 3 lower case, 4 upper
+    /// What a control of the generator's dialog does: 1 shorter, 2 longer, 3 lower case, 4 upper
     /// case, 5 digits, 6 symbols, 7 leave out look-alikes. Anything else (0, "another one")
     /// changes no setting.
     pub fn change(&mut self, what: i32) {
@@ -312,7 +306,7 @@ impl GeneratorSettings {
         }
     }
 
-    /// The length one step up or down, kept within the panel's range.
+    /// The length one step up or down, kept within the dialog's range.
     pub fn stepped(&self, delta: i32) -> usize {
         let next = i64::try_from(self.length).unwrap_or(0) + i64::from(delta);
         usize::try_from(next)
@@ -612,16 +606,6 @@ mod tests {
             twice.change(what);
             assert_eq!(twice, start);
         }
-    }
-
-    #[test]
-    fn a_dice_closes_only_the_generator_that_is_at_its_own_field() {
-        assert!(dice_opens(false, 0, 0));
-        assert!(dice_opens(false, 2, 2));
-        assert!(!dice_opens(true, 0, 0));
-        assert!(!dice_opens(true, 2, 2));
-        assert!(dice_opens(true, 0, 2));
-        assert!(dice_opens(true, 2, 0));
     }
 
     #[test]

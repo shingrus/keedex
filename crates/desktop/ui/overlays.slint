@@ -507,14 +507,15 @@ export component SettingsDialog inherits Rectangle {
     }
 }
 
-/// The main screen's password generator: a dialog like the settings' (the same card, scrim, title
-/// and "Done"; Esc and "Done" close it, a click outside the card does nothing). The entry form's
-/// `GeneratorPanel` is its body.
+/// The password generator: a dialog like the settings' (the same card, scrim, title and "Done";
+/// Esc and "Done" close it, a click outside the card does nothing). Opened by the sidebar's dice
+/// ("Copy") and by the dice of the entry form's password and custom fields ("Accept").
 export component GeneratorDialog inherits Rectangle {
     in property <GeneratorData> data;
     /// A control of the panel (see `GeneratorPanel.changed`).
     callback change(what: int);
-    callback copy;
+    /// The primary button: copy the password, or put it in the form's field.
+    callback accepted;
     callback close;
 
     background: Theme.scrim-settings;
@@ -568,7 +569,6 @@ export component GeneratorDialog inherits Rectangle {
             }
 
             panel := GeneratorPanel {
-                frameless: true;
                 preview: root.data.preview;
                 info: root.data.info;
                 length: root.data.length;
@@ -577,12 +577,12 @@ export component GeneratorDialog inherits Rectangle {
                 digits: root.data.digits;
                 symbols: root.data.symbols;
                 avoid: root.data.avoid;
-                accept-text: "Copy";
+                accept-text: root.data.target < 0 ? "Copy" : "Accept";
                 changed(what) => {
                     root.change(what);
                 }
                 accept => {
-                    root.copy();
+                    root.accepted();
                 }
             }
 
