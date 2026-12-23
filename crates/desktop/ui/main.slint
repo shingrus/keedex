@@ -4,7 +4,7 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ConfirmDialog, SettingsDialog } from "overlays.slint";
+import { ConfirmDialog, GeneratorDialog, SettingsDialog } from "overlays.slint";
 import { AreaProbe, Label, SelectProbe } from "components.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
@@ -245,11 +245,11 @@ export component MainWindow inherits Window {
     /// the self-test).
     out property <bool> create-revealed;
     out property <bool> create-revealed-both;
-    /// What the menu bar may do now (see the menu bar above). The main screen, with no question
-    /// or settings over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings;
+    /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
+    /// settings or password generator over it.
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open;
     /// A screen with a field to type in, and nothing in the way.
-    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// For the self-test, which sets the light or dark look by hand.
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// For the self-test: the busy spinner stands still.
@@ -345,9 +345,9 @@ export component MainWindow inherits Window {
     callback form-attach;
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
-    /// The password generator of the main screen, its dice button and its panel.
+    /// The password generator of the main screen, its dice button and its dialog.
     in property <GeneratorData> generator;
-    callback generator-toggle;
+    callback generator-open;
     callback generator-changed(what: int);
     callback generator-copy;
     callback generator-close;
@@ -488,24 +488,14 @@ export component MainWindow inherits Window {
             form-focus-ticket: root.form-focus-ticket;
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
-            has-confirm: root.has-confirm || root.has-settings;
+            has-confirm: root.has-confirm || root.has-settings || root.generator.open;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
             in-bin-list: root.in-bin-list;
             bin-has-entries: root.bin-has-entries;
-            generator: root.generator;
-            generator-toggle => {
-                root.generator-toggle();
-            }
-            generator-changed(w) => {
-                root.generator-changed(w);
-            }
-            generator-copy => {
-                root.generator-copy();
-            }
-            generator-close => {
-                root.generator-close();
+            generator-open => {
+                root.generator-open();
             }
             new-entry => {
                 root.new-entry();
@@ -640,6 +630,23 @@ export component MainWindow inherits Window {
             }
             init => {
                 self.focus-first();
+            }
+        }
+
+        // The main screen's password generator, a dialog like the settings' (never both).
+        if root.generator.open: GeneratorDialog {
+            init => {
+                self.focus-first();
+            }
+            data: root.generator;
+            change(what) => {
+                root.generator-changed(what);
+            }
+            copy => {
+                root.generator-copy();
+            }
+            close => {
+                root.generator-close();
             }
         }
 

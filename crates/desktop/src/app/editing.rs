@@ -2346,8 +2346,9 @@ impl App {
 
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
-        // A question is asked of the person alone: the settings sheet goes.
+        // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
+        self.shut_main_generator(&ui);
         let leaving = |intent: Intent| match intent {
             Intent::Lock => "lock",
             Intent::Quit => "quit",

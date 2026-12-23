@@ -1,9 +1,9 @@
 import { Theme, Icons } from "theme.slint";
 import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
-import { FormView, GeneratorPanel } from "form.slint";
+import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
-import { BannerData, DetailData, EntryRow, FormData, GeneratorData, SideRow } from "types.slint";
+import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
 
 /// Screen 3: sidebar | search and list | entry. No toolbar.
 export component BrowserView inherits Rectangle {
@@ -35,7 +35,7 @@ export component BrowserView inherits Rectangle {
     in property <string> form-code-text;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
-    /// A question is up: the focus is the question's, and is not taken from it.
+    /// A question or a dialog is up: the focus is its own, and is not taken from it.
     in property <bool> has-confirm;
     in property <BannerData> banner;
     /// What the sidebar's footer says about saving.
@@ -75,12 +75,8 @@ export component BrowserView inherits Rectangle {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
-    /// The password generator: its panel is open above the sidebar's dice.
-    in property <GeneratorData> generator;
-    callback generator-toggle;
-    callback generator-changed(what: int);
-    callback generator-copy;
-    callback generator-close;
+    /// The sidebar's dice: the password generator (a dialog over the window, see `main.slint`).
+    callback generator-open;
 
     callback lock;
     callback side-clicked(index: int);
@@ -146,7 +142,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.generator.open;
+        running: root.refocus-pending && !root.editing && !root.has-confirm;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -170,19 +166,6 @@ export component BrowserView inherits Rectangle {
         capture-key-pressed(event) => {
             // A key got here: something has the focus.
             root.refocus-pending = false;
-            // The generator is up: Esc closes it, Cmd+L still locks, and the screen's other
-            // shortcuts wait.
-            if (root.generator.open) {
-                if (event.text == Key.Escape) {
-                    root.generator-close();
-                    return accept;
-                }
-                if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "l") {
-                    root.lock();
-                    return accept;
-                }
-                return reject;
-            }
             if (root.editing) {
                 // The form has the keys, except these: Cmd+S saves, Esc closes it, Cmd+L locks.
                 if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
@@ -516,7 +499,7 @@ export component BrowserView inherits Rectangle {
                             label: "Password generator";
                             tab-stop: true;
                             clicked => {
-                                root.generator-toggle();
+                                root.generator-open();
                             }
                         }
 
@@ -812,65 +795,6 @@ export component BrowserView inherits Rectangle {
                 }
             }
         }
-        }
-
-        // The generator's panel, over the screen, above the dice. A click anywhere else closes it
-        // (the dice is under this layer, so a second click on it does too). Its left edge is
-        // the dice's.
-        if root.generator.open: Rectangle {
-            TouchArea {
-                clicked => {
-                    root.generator-close();
-                }
-            }
-
-            FocusScope {
-                x: Math.max(8px, Math.min(side-dice.absolute-position.x - root.absolute-position.x, root.width - self.width - 8px));
-                y: Math.max(8px, Math.min(side-dice.absolute-position.y - root.absolute-position.y - 4px - self.height, root.height - self.height - 8px));
-                width: 340px;
-                height: gen-panel.height;
-                accessible-role: groupbox;
-                accessible-label: "Password generator";
-                init => {
-                    self.focus();
-                }
-
-                Rectangle {
-                    background: Theme.surface;
-                    border-radius: Theme.radius;
-                    drop-shadow-blur: 18px;
-                    drop-shadow-offset-y: Theme.popup-shadow-drop;
-                    drop-shadow-color: Theme.popup-shadow;
-                }
-                // A click on the panel is not a click outside it.
-                TouchArea { }
-
-                gen-panel := GeneratorPanel {
-                    width: parent.width;
-                    preview: root.generator.preview;
-                    info: root.generator.info;
-                    length: root.generator.length;
-                    lower: root.generator.lower;
-                    upper: root.generator.upper;
-                    digits: root.generator.digits;
-                    symbols: root.generator.symbols;
-                    avoid: root.generator.avoid;
-                    accept-text: "Copy";
-                    changed(what) => {
-                        root.generator-changed(what);
-                    }
-                    accept => {
-                        root.generator-copy();
-                    }
-                }
-            }
-        }
-    }
-
-    changed editing => {
-        // The panel does not stay over a form that opens, or over what one leaves behind.
-        if (root.generator.open) {
-            root.generator-close();
         }
     }
 }

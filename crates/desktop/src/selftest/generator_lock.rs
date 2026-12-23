@@ -1,5 +1,5 @@
 //! `KEEDEX_DESKTOP_SELFTEST=generator-lock`: the lock fires while the main screen's password
-//! generator is open. The panel and the password it shows are gone after it, and a password that
+//! generator is open. The dialog and the password it shows are gone after it, and a password that
 //! was copied from it is taken off the clipboard.
 
 use super::autolock::{IDLE, IDLE_NOTE, TEST_NAMES};
@@ -7,15 +7,15 @@ use super::*;
 use crate::system_events::{self, Posted};
 
 impl Runner {
-    /// The dice: whether the panel is open and shows a password.
+    /// The dice: whether the dialog is open and shows a password.
     fn open_generator(&self) -> bool {
         let ui = self.ui();
-        ui.invoke_generator_toggle();
+        ui.invoke_generator_open();
         let panel = ui.get_generator();
         panel.open && !panel.preview.is_empty()
     }
 
-    /// Locked, on the unlock screen, with no panel and no password of it left.
+    /// Locked, on the unlock screen, with no dialog and no password of it left.
     fn locked_without_generator(&self) -> bool {
         let ui = self.ui();
         let panel = ui.get_generator();
@@ -47,7 +47,7 @@ impl Runner {
             "Copy puts the generated password on the clipboard",
             copied.await && clipboard_text().as_deref() == Some(shown.as_str()),
         );
-        // (Copy closed the panel: opened again, so that the lock finds it open.)
+        // (Copy closed the dialog: opened again, so that the lock finds it open.)
         self.check("the generator opens after a copy", self.open_generator());
         self.forget_seen();
         system_events::post_for_test(Posted::WillSleep, TEST_NAMES);

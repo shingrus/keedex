@@ -2,7 +2,8 @@
 // question that has to be answered.
 import { Theme } from "theme.slint";
 import { Btn, FitLabel, Icon, Label, Snap } from "components.slint";
-import { BannerData, ConfirmData } from "types.slint";
+import { BannerData, ConfirmData, GeneratorData } from "types.slint";
+import { GeneratorPanel } from "generator.slint";
 
 /// A bar at the top of the main screen: a notice or a problem, and up to two things to do about it.
 export component Banner inherits Rectangle {
@@ -481,6 +482,107 @@ export component SettingsDialog inherits Rectangle {
                     choose(index) => {
                         root.choose-idle(index);
                     }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                height: 36px;
+                Snap {
+                    width: done.min-width;
+                    height: 36px;
+                    done := Btn {
+                        text: "Done";
+                        primary: true;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The main screen's password generator: a dialog like the settings' (the same card, scrim, title
+/// and "Done"; Esc and "Done" close it, a click outside the card does nothing). The entry form's
+/// `GeneratorPanel` is its body.
+export component GeneratorDialog inherits Rectangle {
+    in property <GeneratorData> data;
+    /// A control of the panel (see `GeneratorPanel.changed`).
+    callback change(what: int);
+    callback copy;
+    callback close;
+
+    background: Theme.scrim-settings;
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
+    accessible-role: groupbox;
+    accessible-label: "Password generator";
+
+    /// The focus goes to the first button when the dialog appears.
+    public function focus-first() {
+        panel.focus-first();
+    }
+
+    scope := FocusScope {
+        // Tab stays inside the card: from "Done" on to the first button, and back.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Tab && done.has-focus) {
+                panel.focus-first();
+                return accept;
+            }
+            if (event.text == Key.Backtab && panel.first-has-focus) {
+                done.focus();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { }
+
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
+
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 14px;
+            alignment: start;
+            FitLabel {
+                text: "Password generator";
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
+
+            panel := GeneratorPanel {
+                frameless: true;
+                preview: root.data.preview;
+                info: root.data.info;
+                length: root.data.length;
+                lower: root.data.lower;
+                upper: root.data.upper;
+                digits: root.data.digits;
+                symbols: root.data.symbols;
+                avoid: root.data.avoid;
+                accept-text: "Copy";
+                changed(what) => {
+                    root.change(what);
+                }
+                accept => {
+                    root.copy();
                 }
             }
 
