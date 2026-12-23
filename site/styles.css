@@ -73,12 +73,12 @@ figcaption{color:var(--ts);font-size:14px;margin-top:12px;text-align:center}
 /* the line runs from one dot to the next, so it never passes the first or the last */
 .timeline>li:not(:last-child)::before{content:"";position:absolute;left:6px;top:var(--dot);bottom:calc(-1 * var(--dot));width:2px;background:var(--bs)}
 .timeline>li::after{content:"";position:absolute;left:0;top:calc(var(--dot) - 7px);box-sizing:border-box;width:14px;height:14px;border-radius:50%;border:2px solid var(--ts);background:var(--page)}
-.timeline>li.done::after{border-color:var(--ok);background:var(--ok)}
-.timeline>li.now::after{border:4px solid var(--accent)}
+.timeline>li.done::after{border-color:var(--tp);background:var(--tp)}
+.timeline>li.now::after{border:4px solid var(--tp)}
 .timeline .h{display:flex;align-items:baseline;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;margin-bottom:4px}
 .timeline .h strong{font-weight:600}
 .timeline .st{font-size:12px;padding:2px 10px;border-radius:999px;background:var(--neutral);color:var(--ts);border:1px solid var(--b);white-space:nowrap}
-.timeline .now .st{color:var(--accent);border-color:currentColor;background:transparent}
+.timeline .now .st{color:var(--tp);border-color:currentColor;background:transparent}
 .timeline p{margin:0;color:var(--ts);font-size:15px}
 .timeline p+p{margin-top:6px}
 /* release history */

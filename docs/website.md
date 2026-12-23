@@ -276,7 +276,7 @@ component, add it to `styles.css` once and list it here.
 | `.page-head` | The H1 and the `.lead` paragraph, under the breadcrumbs. Guides add `<p class="note">Updated <time datetime="YYYY-MM-DD">D Month YYYY</time></p>` after the lead, with the same date as `dateModified` |
 | `.prose` | Long-form text, about 68 characters wide: `h2`, `h3`, `p`, `ul`, `ol`, `code`, `kbd`, `pre`, `blockquote`, `figure`. Do not put a `<section>` inside it |
 | `.callout` | A boxed note inside `.prose` |
-| `ol.timeline` | A vertical line with a dot per item, used by the home roadmap and `/releases/`. `li.done` is a filled dot, `li.now` an accent ring, a plain `li` a hollow dot. Always give the state as text too (`.st` in the `.h` row). `.releases` adds the release history styles |
+| `ol.timeline` | A vertical line with a dot per item, used by the home roadmap and `/releases/`. `li.done` is a filled dot, `li.now` a thick ring, a plain `li` a hollow dot. Always give the state as text too (`.st` in the `.h` row). `.releases` adds the release history styles |
 | `ul.relnotes` | The latest releases on the home page |
 | `ol.steps` | A numbered how-to list. Each `li` may start with a `<strong>` title on its own line |
 | `.table-wrap` | Wrapper for a comparison `<table>`; on screens wider than 720px it breaks out to 960px, centered on the page, and it scrolls sideways on narrow screens. Give the table a `<caption>` |
