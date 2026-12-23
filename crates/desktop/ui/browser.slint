@@ -484,6 +484,8 @@ export component BrowserView inherits Rectangle {
                             text: root.save-text != "" ? root.save-text : root.status-text;
                             font-size: Theme.text-small;
                             color: root.save-problem ? Theme.danger : Theme.text-2;
+                            // A text too long for one line takes a second one.
+                            wrap: word-wrap;
                             overflow: elide;
                             vertical-alignment: center;
                             accessible-role: text;
