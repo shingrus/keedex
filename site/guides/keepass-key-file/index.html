@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"KeePass key files","item":"https://keedex.app/guides/keepass-key-file/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KeePass key file: what it is and how to use it","description":"A KeePass key file adds a second secret to your master password. See how it works, how to create one, where to keep it, and what happens if you lose it.","datePublished":"2026-12-21","dateModified":"2026-12-22","mainEntityOfPage":"https://keedex.app/guides/keepass-key-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KeePass key file: what it is and how to use it","description":"A KeePass key file adds a second secret to your master password. See how it works, how to create one, where to keep it, and what happens if you lose it.","datePublished":"2026-12-21","dateModified":"2026-12-23","mainEntityOfPage":"https://keedex.app/guides/keepass-key-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is a KeePass key file?","acceptedAnswer":{"@type":"Answer","text":"A key file is a small file that is mixed with your master password to make the key that unlocks the database. If a database uses one, you need both the password and the file to open it."}},{"@type":"Question","name":"Can I open a KeePass database without the key file?","acceptedAnswer":{"@type":"Answer","text":"No. If the database was created with a key file, the file is required. There is no way to bypass it, so keep backups in more than one safe place."}},{"@type":"Question","name":"Should I store the key file in Dropbox with the database?","acceptedAnswer":{"@type":"Answer","text":"No. Keep them apart. If both are in the same synced folder, anyone who gets into that account gets the database and its key file together, which defeats the purpose."}},{"@type":"Question","name":"Can I use any file as a key file?","acceptedAnswer":{"@type":"Answer","text":"KeePass will hash any file and use the result, but it is risky. If the file is edited or re-saved, the key changes and the database no longer opens. Let the app generate an XML key file instead."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>KeePass key file: what it is and how to use it</h1>
 <p class="lead">A KeePass key file is a small file that acts as a second key to your database. With a key file, the master password alone does not open the database: you need the password and the file. This guide explains how it works, how to make one, and how not to lose it.</p>
-<p class="note">Updated <time datetime="2026-12-22">22 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-23">23 December 2026</time></p>
 </div>
 <div class="prose">
 <p>A key file is optional. Many people use only a master password. A key file helps when you want something an attacker cannot guess or phish, and it gives you "something you have" next to "something you know". The price is that you must look after the file as carefully as the password.</p>
@@ -72,7 +72,7 @@
 <li><strong>Make a backup of the key file now</strong> Before you save anything important. Copy it to two places you control. See below.</li>
 <li><strong>Test it</strong> Close the database and open it again with both. Do this before you delete or change anything else.</li>
 </ol>
-<p>To use a key file you already have, choose <em>Browse</em> in the same dialog. Keedex 0.0.2 opens databases protected by a password, a key file or both: on the unlock screen, choose <em>Add key file</em>, and leave the password empty if the database has only a key file. It cannot create a key file, and it creates new databases with a master password only, so make a database with a key file in KeePass 2 or KeePassXC.</p>
+<p>To use a key file you already have, choose <em>Browse</em> in the same dialog. Keedex 0.0.3 opens databases protected by a password, a key file or both: on the unlock screen, choose <em>Add key file</em>, and leave the password empty if the database has only a key file. It cannot create a key file, and it creates new databases with a master password only, so make a database with a key file in KeePass 2 or KeePassXC.</p>
 
 <h2>Where to keep a KeePass key file</h2>
 <p>The point of a key file is that it is a second thing an attacker must get. Keep that in mind when you choose a place for it.</p>
@@ -121,7 +121,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Open a key-file database in Keedex</h2>
-      <p>Keedex 0.0.2 opens databases that use a password, a key file or both. Free, for Macs with Apple silicon.</p>
+      <p>Keedex 0.0.3 opens databases that use a password, a key file or both. Free, for Macs with Apple silicon.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
