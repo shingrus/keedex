@@ -1838,7 +1838,8 @@ export component ChoiceBox inherits Rectangle {
 
 /// A select: a framed box with the chosen text and a chevron, and a list that opens under it (see
 /// `ChoiceList`). Up and Down change the choice while it has the focus; Space or Return opens the
-/// list, in which Up, Down, Return and Esc work too.
+/// list, in which Up, Down, Return and Esc work too. With `arrows-open`, Up and Down on the closed
+/// select open the list instead of changing the choice.
 export component Select inherits Rectangle {
     in property <[string]> model;
     /// What the closed select says for each choice, when it is not the same as in the list (the list
@@ -1866,6 +1867,10 @@ export component Select inherits Rectangle {
     /// See `ChoiceList.inset` and `ChoiceList.thumb-edge`.
     in property <length> list-inset: 0px;
     in property <length> list-thumb-edge: 7px;
+    in property <bool> arrows-open: false;
+    /// A choice was made in the open list (`current-index` has it already).
+    callback picked(index: int);
+    out property <bool> has-focus: key-focus.has-focus;
 
     property <bool> framed: key-focus.has-focus || (root.frame-while-open && list.is-open);
     forward-focus: key-focus;
@@ -1901,6 +1906,7 @@ export component Select inherits Rectangle {
         thumb-edge: root.list-thumb-edge;
         chosen(index) => {
             root.current-index = index;
+            root.picked(index);
         }
         done => {
             key-focus.focus();
@@ -1946,6 +1952,13 @@ export component Select inherits Rectangle {
             if (!event.repeat && (event.text == " " || event.text == "\n")) {
                 root.open();
                 return accept;
+            }
+            if (root.arrows-open) {
+                if (event.text == Key.DownArrow || event.text == Key.UpArrow) {
+                    root.open();
+                    return accept;
+                }
+                return reject;
             }
             if (event.text == Key.DownArrow && root.current-index < root.model.length - 1) {
                 root.current-index += 1;

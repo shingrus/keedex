@@ -428,10 +428,13 @@ pub struct App {
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
-    /// writes the file, and whether a choice was made before the file was read.
+    /// writes the file, the clipboard time in force, and whether each setting was chosen before
+    /// the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
-    settings_touched: Cell<bool>,
+    idle_touched: Cell<bool>,
+    clipboard_time: Cell<Duration>,
+    clipboard_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -530,7 +533,9 @@ impl App {
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
-            settings_touched: Cell::new(false),
+            idle_touched: Cell::new(false),
+            clipboard_time: Cell::new(Settings::default().clipboard),
+            clipboard_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -605,6 +610,10 @@ impl App {
         ui.on_choose_idle({
             let app = app.clone();
             move |index| app.choose_idle(index)
+        });
+        ui.on_choose_clipboard({
+            let app = app.clone();
+            move |index| app.choose_clipboard(index)
         });
         ui.on_activity({
             let app = app.clone();
