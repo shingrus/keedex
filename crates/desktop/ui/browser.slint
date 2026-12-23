@@ -355,6 +355,7 @@ export component BrowserView inherits Rectangle {
                             x: Theme.side-inset;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/database.svg");
+                            tint: Theme.text;
                         }
 
                         Label {
@@ -374,6 +375,7 @@ export component BrowserView inherits Rectangle {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
                             source: @image-url("icons/lock.svg");
+                            tint: Theme.text;
                             label: "Lock";
                             clicked => {
                                 root.refocus-pending = false;
@@ -430,7 +432,7 @@ export component BrowserView inherits Rectangle {
                                         x: parent.lead;
                                         y: (parent.height - self.height) / 2;
                                         source: Icons.by-id(row.icon);
-                                        tint: Theme.text-2;
+                                        tint: Theme.text;
                                     }
 
                                     // The count is at the right edge; the name has the room that is left.
@@ -510,7 +512,7 @@ export component BrowserView inherits Rectangle {
                             x: side-gear.x - 4px - self.width;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/dice.svg");
-                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                            tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Password generator";
                             tab-stop: true;
                             clicked => {
@@ -523,7 +525,7 @@ export component BrowserView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/settings.svg");
                             // The mockup colours every icon of a footer that says "not saved" red.
-                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                            tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
                             tab-stop: true;
                             clicked => {
