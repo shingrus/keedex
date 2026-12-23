@@ -318,7 +318,7 @@ export component MainWindow inherits Window {
     callback open-url;
     callback new-entry;
     callback edit-entry;
-    callback edit-row(index: int);
+    callback row-clicked(index: int);
     callback delete-entry;
     callback restore-entry;
     callback delete-forever;
@@ -501,8 +501,8 @@ export component MainWindow inherits Window {
             edit-entry => {
                 root.edit-entry();
             }
-            edit-row(index) => {
-                root.edit-row(index);
+            row-clicked(index) => {
+                root.row-clicked(index);
             }
             delete-entry => {
                 root.delete-entry();

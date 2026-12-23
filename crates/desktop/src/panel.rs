@@ -59,6 +59,28 @@ impl ListCopy {
     }
 }
 
+/// How close two clicks on one row are to be a double click.
+pub const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
+/// The last click on a row of the list. Slint's own `double-clicked` starts counting again when
+/// the item under the pointer changes, so the clicks are counted by entry here.
+#[derive(Debug, Default)]
+pub struct RowClicks {
+    last: Option<(EntryId, Instant)>,
+}
+
+impl RowClicks {
+    /// A row of this entry was clicked. Returns whether that completes a double click, which is
+    /// then forgotten: a third click starts again.
+    pub fn click(&mut self, entry: EntryId, at: Instant) -> bool {
+        let double = self.last.is_some_and(|(last, then)| {
+            last == entry && at.saturating_duration_since(then) <= DOUBLE_CLICK
+        });
+        self.last = (!double).then_some((entry, at));
+        double
+    }
+}
+
 /// Whether the list on screen is the answer to the latest thing the person asked for, and the one
 /// copy that is waiting for it.
 ///
@@ -330,6 +352,29 @@ mod tests {
         panel.select(Some(id(entry)));
         assert!(panel.detail_arrived(id(entry)));
         panel
+    }
+
+    #[test]
+    fn two_quick_clicks_on_one_entry_are_a_double_click_and_a_third_is_not() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut clicks = RowClicks::default();
+        assert!(!clicks.click(id(1), start));
+        assert!(clicks.click(id(1), after(500)));
+        assert!(!clicks.click(id(1), after(600)));
+        assert!(clicks.click(id(1), after(700)));
+    }
+
+    #[test]
+    fn slow_clicks_and_clicks_on_two_entries_are_not_a_double_click() {
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        let mut clicks = RowClicks::default();
+        assert!(!clicks.click(id(1), start));
+        assert!(!clicks.click(id(1), after(501)));
+        assert!(!clicks.click(id(2), after(600)));
+        assert!(!clicks.click(id(1), after(700)));
+        assert!(clicks.click(id(1), after(800)));
     }
 
     #[test]
