@@ -45,8 +45,8 @@ use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
 use crate::window_mode::{self, Mode};
 use crate::worker::{
-    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState, Intent,
-    Listing, Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
+    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState,
+    GroupItem, Intent, Listing, Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
 };
 use crate::{
     AttachItem, DetailData, FieldItem, MainWindow, RecentItem, Screen, SideRow,
@@ -2428,6 +2428,32 @@ fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
 
 const GROUPS_CAPTION: &str = "Groups";
 
+/// What is selected once the sidebar is `sidebar`: the same place, by name and not by position
+/// (`old_group`: the id of the group that was selected), else "All entries".
+fn target_after(current: Option<Target>, old_group: Option<GroupId>, sidebar: &Sidebar) -> Target {
+    match current {
+        Some(Target::Group { .. }) => old_group
+            .and_then(|id| sidebar.groups.iter().position(|g| g.id == id))
+            .map_or(Target::All, |index| Target::Group { index }),
+        Some(Target::Tag(tag)) => {
+            if sidebar.tags.iter().any(|t| t.name == tag) {
+                Target::Tag(tag)
+            } else {
+                Target::All
+            }
+        }
+        Some(Target::Bin(_)) => sidebar.bin.map_or(Target::All, |(id, _)| Target::Bin(id)),
+        other => other.unwrap_or(Target::All),
+    }
+}
+
+/// How many groups are below the one at `index`, at any depth.
+fn subgroups_of(groups: &[GroupItem], index: usize) -> u32 {
+    let depth = groups[index].depth;
+    let below = groups[index + 1..].iter().take_while(|g| g.depth > depth);
+    u32::try_from(below.count()).unwrap_or(u32::MAX)
+}
+
 /// Whether a name that is being typed still has its group (or its new group's parent).
 fn edit_survives(edit: GroupEdit, sidebar: &Sidebar) -> bool {
     let there = |id: GroupId| sidebar.groups.iter().any(|g| g.id == id);
@@ -2631,7 +2657,7 @@ fn bump_focus(ui: &MainWindow) {
 mod tests {
     use super::grouping::group_on_line;
     use super::*;
-    use crate::worker::{GroupItem, View};
+    use crate::worker::View;
     use vault::TagCount;
 
     fn recent(path: &str, last_opened: i64) -> Recent {
@@ -3164,6 +3190,31 @@ mod tests {
         assert!(edit_survives(rename(gid(4)), &s));
         assert!(!edit_survives(new(Some(gid(7))), &s));
         assert!(!edit_survives(rename(gid(7)), &s));
+    }
+
+    #[test]
+    fn the_groups_below_a_group_are_counted_at_any_depth() {
+        let s = sidebar();
+        assert_eq!(subgroups_of(&s.groups, 0), 2);
+        assert_eq!(subgroups_of(&s.groups, 1), 1);
+        assert_eq!(subgroups_of(&s.groups, 2), 0);
+        assert_eq!(subgroups_of(&s.groups, 3), 0);
+    }
+
+    #[test]
+    fn a_selected_group_that_is_gone_leaves_all_entries_selected() {
+        let mut s = sidebar();
+        // "Servers" and what is below it are deleted: "Clients" moves up.
+        s.groups.drain(..3);
+        let selected = Some(Target::Group { index: 0 });
+        for gone in [gid(1), gid(3)] {
+            assert_eq!(target_after(selected.clone(), Some(gone), &s), Target::All);
+        }
+        // Another group stays selected, wherever it is now.
+        assert_eq!(
+            target_after(Some(Target::Group { index: 3 }), Some(gid(4)), &s),
+            Target::Group { index: 0 }
+        );
     }
 
     #[test]

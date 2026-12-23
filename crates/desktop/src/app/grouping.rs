@@ -1,13 +1,14 @@
-//! A group's name typed in the sidebar: "New group" (the plus on the "Groups" caption), "New
-//! subgroup" and "Rename" (a row's right-click menu).
+//! What the sidebar does to groups: "New group" (the plus on the "Groups" caption), and "New
+//! subgroup", "Rename" and "Delete" (a row's right-click menu). A new name is typed in place.
 //!
 //! The row with the field is part of the sidebar's lines (see `side_lines`); what is typed stays
 //! in the window until Enter, and is dropped by anything else (Esc, the focus going elsewhere,
 //! another place picked, a form opened, a lock or quit). It is not an unsaved change and nothing
 //! is ever asked about it.
 
+use super::editing::Confirm;
 use super::*;
-use crate::worker::GroupAction;
+use crate::worker::{GroupAction, GroupDeleteWhy};
 
 impl App {
     /// The plus on the caption: a new top group.
@@ -36,7 +37,7 @@ impl App {
         menu
     }
 
-    /// A row of that menu: 0 "New subgroup", 1 "Rename". It goes by the group, not by the row (the
+    /// A row of that menu: 0 "New subgroup", 1 "Rename", 2 "Delete" (which asks first). It goes by the group, not by the row (the
     /// sidebar may have changed meanwhile), and does nothing after a lock.
     pub(super) fn group_menu_chosen(&self, what: i32) {
         let Some(id) = self.browsing.borrow_mut().menu_group.take() else {
@@ -60,8 +61,33 @@ impl App {
                 self.browsing.borrow_mut().group_edit = Some(GroupEdit::Rename { group: id });
                 self.show_group_field(&name);
             }
+            2 if !root => self.ask_delete_group(id),
             _ => {}
         }
+    }
+
+    /// Ask before the group goes, saying what goes with it.
+    fn ask_delete_group(&self, id: GroupId) {
+        let question = {
+            let b = self.browsing.borrow();
+            let groups = &b.sidebar.groups;
+            let Some(index) = groups.iter().position(|g| g.id == id) else {
+                return;
+            };
+            let why = if b.sidebar.bin_enabled {
+                GroupDeleteWhy::ToBin
+            } else {
+                GroupDeleteWhy::NoBin
+            };
+            Confirm::DeleteGroup {
+                group: id,
+                why,
+                name: groups[index].name.clone(),
+                entries: groups[index].count,
+                subgroups: subgroups_of(groups, index),
+            }
+        };
+        self.ask(question);
     }
 
     fn start_new_group(&self, parent: Option<GroupId>) {

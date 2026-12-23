@@ -28,7 +28,7 @@ use crate::worker::{
 };
 use crate::worker::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale,
+    GroupDeleteWhy, Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale,
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
@@ -161,6 +161,14 @@ pub(super) enum Confirm {
     /// "Move to the Recycle Bin" in a database that has none: deleting would be for good.
     DeleteNoBin(EntryId, String),
     EmptyBin,
+    /// "Delete" of a group, with its name and what was in it when asked.
+    DeleteGroup {
+        group: GroupId,
+        why: GroupDeleteWhy,
+        name: String,
+        entries: u32,
+        subgroups: u32,
+    },
     /// A lock or quit could not save first.
     CloseBlocked {
         intent: Intent,
@@ -175,9 +183,14 @@ pub(super) enum Confirm {
 /// How a question names its entry. A long title is cut, so that the dialog's buttons stay in the
 /// window, and a line break in it is a space.
 fn named(title: &str) -> String {
+    named_as(title, "this entry")
+}
+
+/// As [`named`], with what an empty name is called.
+fn named_as(title: &str, unnamed: &str) -> String {
     const MOST: usize = 80;
     if title.is_empty() {
-        return "this entry".to_owned();
+        return unnamed.to_owned();
     }
     let mut chars = title.chars().map(|c| if c.is_control() { ' ' } else { c });
     let mut name: String = chars.by_ref().take(MOST).collect();
@@ -185,6 +198,68 @@ fn named(title: &str) -> String {
         name.push('…');
     }
     format!("“{name}”")
+}
+
+/// The question before a group is deleted.
+fn delete_group_question(
+    name: &str,
+    entries: u32,
+    subgroups: u32,
+    why: GroupDeleteWhy,
+) -> ConfirmData {
+    let counted = |count: u32, one: &str, many: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        n => Some(format!("{} {many}", present::format_count(n as usize))),
+    };
+    let held: Vec<String> = [
+        counted(entries, "entry", "entries"),
+        counted(subgroups, "subgroup", "subgroups"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    // One thing "goes", more than one "go".
+    let one = u64::from(entries) + u64::from(subgroups) == 1;
+    let held = held.join(" and ");
+    let name = named_as(name, "this group");
+    let (title, message, primary, danger) = match why {
+        GroupDeleteWhy::ToBin => (
+            format!("Move {name} to the Recycle Bin?"),
+            if held.is_empty() {
+                "The group is empty. You can restore it from the Recycle Bin.".to_owned()
+            } else {
+                let goes = if one { "goes" } else { "go" };
+                format!("{held} {goes} with it. You can restore them from the Recycle Bin.")
+            },
+            "Move to Recycle Bin",
+            false,
+        ),
+        GroupDeleteWhy::NoBin => (
+            format!("Delete {name} for good?"),
+            if held.is_empty() {
+                "The group is empty. This database has no recycle bin, so it cannot be brought \
+                 back."
+                    .to_owned()
+            } else {
+                let is = if one { "is" } else { "are" };
+                format!(
+                    "{held} {is} deleted with it. This database has no recycle bin, so they \
+                     cannot be brought back."
+                )
+            },
+            "Delete permanently",
+            true,
+        ),
+    };
+    ConfirmData {
+        title: title.as_str().into(),
+        message: message.as_str().into(),
+        primary: primary.into(),
+        secondary: SharedString::new(),
+        cancel: "Cancel".into(),
+        danger,
+    }
 }
 
 /// What a button of the banner does.
@@ -1962,20 +2037,7 @@ impl App {
                 Some(Target::Group { index }) => b.sidebar.groups.get(index).map(|g| g.id),
                 _ => None,
             };
-            let target = match b.scope_target.clone() {
-                Some(Target::Group { .. }) => old_group
-                    .and_then(|id| sidebar.groups.iter().position(|g| g.id == id))
-                    .map_or(Target::All, |index| Target::Group { index }),
-                Some(Target::Tag(tag)) => {
-                    if sidebar.tags.iter().any(|t| t.name == tag) {
-                        Target::Tag(tag)
-                    } else {
-                        Target::All
-                    }
-                }
-                Some(Target::Bin(_)) => sidebar.bin.map_or(Target::All, |(id, _)| Target::Bin(id)),
-                other => other.unwrap_or(Target::All),
-            };
+            let target = target_after(b.scope_target.clone(), old_group, &sidebar);
             b.expanded = sidebar
                 .groups
                 .iter()
@@ -2417,6 +2479,13 @@ impl App {
                 cancel: "Cancel".into(),
                 danger: true,
             },
+            Confirm::DeleteGroup {
+                why,
+                name,
+                entries,
+                subgroups,
+                ..
+            } => delete_group_question(name, *entries, *subgroups, *why),
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
@@ -2531,6 +2600,9 @@ impl App {
                 why: ForeverWhy::NoBin,
             }),
             Confirm::EmptyBin => self.send_action(EntryAction::EmptyBin),
+            Confirm::DeleteGroup { group, why, .. } => {
+                self.send_group_action(GroupAction::Delete { group, why });
+            }
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
@@ -3321,6 +3393,58 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_for_a_group_counts_what_goes_with_it() {
+        let to_bin = |entries, subgroups| {
+            delete_group_question("Banking", entries, subgroups, GroupDeleteWhy::ToBin)
+        };
+        let asked = to_bin(12, 2);
+        assert_eq!(asked.title, "Move “Banking” to the Recycle Bin?");
+        assert_eq!(asked.primary, "Move to Recycle Bin");
+        assert!(!asked.danger);
+        for (entries, subgroups, message) in [
+            (12, 2, "12 entries and 2 subgroups go with it."),
+            (1, 1, "1 entry and 1 subgroup go with it."),
+            (1, 0, "1 entry goes with it."),
+            (3, 0, "3 entries go with it."),
+            (0, 1, "1 subgroup goes with it."),
+            (0, 4, "4 subgroups go with it."),
+        ] {
+            assert_eq!(
+                to_bin(entries, subgroups).message,
+                format!("{message} You can restore them from the Recycle Bin.").as_str()
+            );
+        }
+        assert_eq!(
+            to_bin(0, 0).message,
+            "The group is empty. You can restore it from the Recycle Bin."
+        );
+
+        let for_good = |entries, subgroups| {
+            delete_group_question("Banking", entries, subgroups, GroupDeleteWhy::NoBin)
+        };
+        let asked = for_good(12, 2);
+        assert_eq!(asked.title, "Delete “Banking” for good?");
+        assert_eq!(asked.primary, "Delete permanently");
+        assert!(asked.danger);
+        assert_eq!(
+            asked.message,
+            "12 entries and 2 subgroups are deleted with it. This database has no recycle bin, \
+             so they cannot be brought back."
+        );
+        assert!(
+            for_good(1, 0)
+                .message
+                .starts_with("1 entry is deleted with it.")
+        );
+        assert_eq!(
+            for_good(0, 0).message,
+            "The group is empty. This database has no recycle bin, so it cannot be brought back."
+        );
+        let unnamed = delete_group_question("", 0, 0, GroupDeleteWhy::ToBin);
+        assert_eq!(unnamed.title, "Move this group to the Recycle Bin?");
+    }
 
     fn notice(skipped: usize, left: usize) -> DraftNotice {
         DraftNotice {
