@@ -314,6 +314,10 @@ impl Runner {
                 && !ui.get_editing()
                 && self.form_is_empty(),
         );
+        self.check(
+            "the lock closed the generator and left no preview in it",
+            !ui.get_generator().open && ui.get_generator().preview.is_empty(),
+        );
         self.check("unlocks", self.open_database().await);
         self.check(
             "the entry the form held is there, saved",
