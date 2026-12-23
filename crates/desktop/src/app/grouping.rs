@@ -28,35 +28,47 @@ impl App {
     /// to open (see `SideRow::menu`), 0 for none. A name half typed is given up.
     pub(super) fn group_menu(&self, line: i32) -> i32 {
         if !self.can_change_groups() {
-            return 0;
+            return MENU_NONE;
         }
-        let (group, menu) = {
+        let found = {
             let b = self.browsing.borrow();
-            let Some(index) = group_on_line(&b.lines, line) else {
-                return 0;
-            };
-            let group = &b.sidebar.groups[index];
-            (group.id, if group.direct_only { 1 } else { 2 })
+            menu_on_line(&b.lines, &b.sidebar, line)
+        };
+        let Some((group, menu)) = found else {
+            return MENU_NONE;
         };
         self.drop_group_edit();
-        self.browsing.borrow_mut().menu_group = Some(group);
+        self.browsing.borrow_mut().menu_group = Some((group, menu));
         menu
     }
 
-    /// A row of that menu: 0 "New subgroup", 1 "Rename", 2 "Delete" (which asks first). It goes
-    /// by the group, not by the row (the sidebar may have changed meanwhile), and does nothing
-    /// after a lock.
+    /// A row of that menu, counted from 0: "New subgroup", "Rename", "Delete" (which asks
+    /// first), or "Restore" alone for a group in the recycle bin. It goes by the group, not by
+    /// the row (the sidebar may have changed meanwhile), does nothing if the group has another
+    /// menu by now, and nothing after a lock.
     pub(super) fn group_menu_chosen(&self, what: i32) {
-        let Some(id) = self.browsing.borrow_mut().menu_group.take() else {
+        let Some((id, menu)) = self.browsing.borrow_mut().menu_group.take() else {
             return;
         };
         if !self.can_change_groups() {
             return;
         }
+        if menu == MENU_RESTORE {
+            let binned = {
+                let b = self.browsing.borrow();
+                b.sidebar.bin_groups.iter().any(|g| g.id == id)
+            };
+            if binned && what == 0 {
+                self.send_group_action(GroupAction::Restore { group: id });
+            }
+            return;
+        }
         let found = {
             let b = self.browsing.borrow();
             let group = b.sidebar.groups.iter().find(|g| g.id == id);
-            group.map(|g| (g.direct_only, g.name.clone()))
+            group
+                .filter(|g| group_menu_kind(g) == menu)
+                .map(|g| (g.direct_only, g.name.clone()))
         };
         let Some((root, name)) = found else {
             return;
@@ -64,11 +76,11 @@ impl App {
         match what {
             // The root group's own row stands for the root: its subgroups are the top groups.
             0 => self.start_new_group((!root).then_some(id)),
-            1 if !root => {
+            1 if matches!(menu, MENU_ALL | MENU_NEW_RENAME) => {
                 self.browsing.borrow_mut().group_edit = Some(GroupEdit::Rename { group: id });
                 self.show_group_field(&name);
             }
-            2 if !root => self.ask_delete_group(id),
+            2 if menu == MENU_ALL => self.ask_delete_group(id),
             _ => {}
         }
     }
@@ -195,10 +207,17 @@ impl App {
     }
 }
 
-/// The group item on the sidebar line `line`, if it is one.
-pub(super) fn group_on_line(lines: &[SideLine], line: i32) -> Option<usize> {
-    match lines.get(usize::try_from(line).ok()?)?.target {
-        Some(Target::Group { index }) => Some(index),
-        _ => None,
-    }
+/// The group of the sidebar line `line` and its menu, if it is a row that has one.
+pub(super) fn menu_on_line(
+    lines: &[SideLine],
+    sidebar: &Sidebar,
+    line: i32,
+) -> Option<(GroupId, i32)> {
+    let line = lines.get(usize::try_from(line).ok()?)?;
+    let id = match line.target {
+        Some(Target::Group { index }) => sidebar.groups.get(index)?.id,
+        Some(Target::BinGroup(id)) => id,
+        _ => return None,
+    };
+    (line.menu != MENU_NONE).then_some((id, line.menu))
 }

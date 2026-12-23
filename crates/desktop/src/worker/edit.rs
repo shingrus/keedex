@@ -950,7 +950,10 @@ impl Session {
         let done = open.run_group_action(action);
         if matches!(
             done,
-            Ok(GroupOutcome::Added(_) | GroupOutcome::Renamed | GroupOutcome::Deleted(_))
+            Ok(GroupOutcome::Added(_)
+                | GroupOutcome::Renamed
+                | GroupOutcome::Deleted(_)
+                | GroupOutcome::Restored(_))
         ) {
             open.wants_save = true;
             open.own_edits = true;
@@ -964,10 +967,12 @@ impl Session {
                 sidebar: open.sidebar(),
                 notice: None,
             }),
-            Ok(GroupOutcome::Deleted(notice)) => emit(Event::Mutated {
-                sidebar: open.sidebar(),
-                notice: Some(notice),
-            }),
+            Ok(GroupOutcome::Deleted(notice) | GroupOutcome::Restored(notice)) => {
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: Some(notice),
+                })
+            }
             Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -1047,6 +1052,10 @@ pub enum GroupAction {
         entries: u32,
         subgroups: u32,
     },
+    /// Take a group out of the recycle bin, to where it was.
+    Restore {
+        group: GroupId,
+    },
 }
 
 /// What the person was told a deleted group would become; the worker looks again at command time
@@ -1070,6 +1079,7 @@ impl std::fmt::Debug for GroupAction {
                 .field("group", group)
                 .field("why", why)
                 .finish(),
+            Self::Restore { group } => f.debug_struct("Restore").field("group", group).finish(),
         }
     }
 }
@@ -1080,6 +1090,8 @@ enum GroupOutcome {
     Renamed,
     /// It is gone from where it was; the notice is for the person.
     Deleted(String),
+    /// It is out of the recycle bin; the notice is for the person.
+    Restored(String),
     /// Nothing was changed (a blank name, or the name the group has).
     Nothing,
 }
@@ -1094,6 +1106,15 @@ enum Outcome {
     Moved,
     /// Deleting would have been for good: nothing was deleted, the person is to be asked.
     NoRecycleBin(EntryId),
+}
+
+/// How a notice names a group.
+fn quoted_group(name: &str) -> String {
+    if name.is_empty() {
+        "The group".to_owned()
+    } else {
+        format!("“{name}”")
+    }
 }
 
 fn find_group(node: &vault::GroupNode, id: GroupId) -> Option<&vault::GroupNode> {
@@ -1220,7 +1241,31 @@ impl Open {
                 entries,
                 subgroups,
             } => self.delete_group(group, why, (entries, subgroups)),
+            GroupAction::Restore { group } => self.restore_group(group),
         }
+    }
+
+    fn restore_group(&mut self, group: GroupId) -> Result<GroupOutcome, String> {
+        let not = |why: &str| format!("The group was not restored: {why}.");
+        let gone = || not("it is not in the database any more");
+        let tree = self.vault.groups();
+        let Some(node) = find_group(&tree.root, group) else {
+            return Err(gone());
+        };
+        let name = quoted_group(&node.name);
+        let below = self
+            .vault
+            .restore_group(group)
+            .map_err(|error| match error {
+                Error::NotInRecycleBin => not("it is not in the Recycle Bin"),
+                Error::GroupNotFound(_) => gone(),
+                Error::TooDeeplyNested { .. } => not("it would be too deep in the tree"),
+                error => capitalised(&error.to_string()),
+            })?;
+        let parent = self.vault.group(below).map(|g| g.name).unwrap_or_default();
+        Ok(GroupOutcome::Restored(format!(
+            "{name} restored to {parent}"
+        )))
     }
 
     /// Delete a group, only if that still does what the person was told it would: the vault's
@@ -1270,11 +1315,7 @@ impl Open {
         if let Some(changed) = changed {
             return Err(format!("The group was not deleted: {changed}."));
         }
-        let name = if node.name.is_empty() {
-            "The group".to_owned()
-        } else {
-            format!("“{}”", node.name)
-        };
+        let name = quoted_group(&node.name);
         match self.vault.delete_group(group).map_err(say)? {
             vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(format!(
                 "{name} moved to the Recycle Bin"

@@ -2024,15 +2024,28 @@ impl App {
     /// The sidebar changed under the shell (an entry came, went or moved): take its counts, keep
     /// what was open (by name, not by position), and open "All entries" if what was open is gone.
     fn apply_sidebar(&self, sidebar: Sidebar) {
+        let mut opened = Vec::new();
         {
             let mut b = self.browsing.borrow_mut();
-            let was_open: HashMap<GroupId, bool> = b
+            let mut was_open: HashMap<GroupId, bool> = b
                 .sidebar
                 .groups
                 .iter()
                 .zip(b.expanded.iter())
                 .map(|(g, open)| (g.id, *open))
                 .collect();
+            was_open.extend(b.sidebar.bin_groups.iter().map(|g| (g.id, g.expanded)));
+            if let Some((bin, _)) = b.sidebar.bin {
+                was_open.insert(bin, b.sidebar.bin_expanded);
+            }
+            let mut sidebar = sidebar;
+            for group in &mut sidebar.bin_groups {
+                group.expanded = was_open.get(&group.id).copied().unwrap_or(group.expanded);
+            }
+            if let Some((bin, _)) = sidebar.bin {
+                sidebar.bin_expanded = was_open.get(&bin).copied().unwrap_or(sidebar.bin_expanded);
+            }
+            let was_in_bin = matches!(b.scope_target, Some(Target::BinGroup(_)));
             let old_group = match b.scope_target {
                 Some(Target::Group { index }) => b.sidebar.groups.get(index).map(|g| g.id),
                 _ => None,
@@ -2045,6 +2058,20 @@ impl App {
                 .collect();
             b.sidebar = sidebar;
             b.scope_target = Some(target);
+            // A restored group that was selected is followed: what holds it opens.
+            if was_in_bin && let Some(Target::Group { index }) = b.scope_target {
+                for at in ancestors(&b.sidebar.groups, index) {
+                    if !std::mem::replace(&mut b.expanded[at], true) {
+                        opened.push(b.sidebar.groups[at].id);
+                    }
+                }
+            }
+        }
+        for group in opened {
+            self.worker.send(Command::SetExpanded {
+                group,
+                expanded: true,
+            });
         }
         // A name typed for a group that is gone (or for a new one in it) is given up.
         let gone = {

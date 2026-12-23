@@ -109,6 +109,8 @@ pub enum Scope {
     Tag(String),
     /// The recycle bin and what is in it.
     Bin(GroupId),
+    /// A group in the recycle bin, and what is in it: a list of deleted entries too.
+    BinGroup(GroupId),
 }
 
 impl Scope {
@@ -119,7 +121,7 @@ impl Scope {
             Scope::Group { id, deep: true } => Filter::InGroupDeep(*id),
             Scope::Group { id, deep: false } => Filter::InGroup(*id),
             Scope::Tag(tag) => Filter::Tag(tag.clone()),
-            Scope::Bin(id) => Filter::InGroupDeep(*id),
+            Scope::Bin(id) | Scope::BinGroup(id) => Filter::InGroupDeep(*id),
         }
     }
 }
@@ -225,7 +227,7 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
-    /// Add, rename or delete a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
+    /// Add, rename, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
     /// [`Event::ActionDone`] or [`Event::EditFailed`].
     Group(GroupAction),
     /// Is the entry that a form is open for still what the form started from? Asked after a merge
@@ -427,6 +429,10 @@ pub struct Sidebar {
     /// The groups, depth-first; the recycle bin is not among them.
     pub groups: Vec<GroupItem>,
     pub bin: Option<(GroupId, u32)>,
+    /// The bin's row is shown open.
+    pub bin_expanded: bool,
+    /// The groups in the bin, depth-first, from depth 1 (below the bin's row).
+    pub bin_groups: Vec<GroupItem>,
     /// Deleting moves to the recycle bin (also while no bin group has been made yet).
     pub bin_enabled: bool,
 }
@@ -1070,9 +1076,15 @@ impl Open {
             });
         }
         let mut bin = None;
+        let mut bin_expanded = false;
+        let mut bin_groups = Vec::new();
         for child in &root.children {
             if child.is_recycle_bin {
                 bin = Some((child.id, child.total_count));
+                bin_expanded = child.is_expanded;
+                for below in &child.children {
+                    walk_groups(below, 1, true, &mut bin_groups);
+                }
             } else {
                 walk_groups(child, 0, false, &mut groups);
             }
@@ -1083,6 +1095,8 @@ impl Open {
             tags: self.vault.tags(),
             groups,
             bin,
+            bin_expanded,
+            bin_groups,
             bin_enabled: self.vault.recycle_bin_enabled(),
         }
     }
@@ -1095,7 +1109,7 @@ impl Open {
         // setting or an inherited one): a query typed there looks in that place.
         let in_place = !query.is_empty()
             && match &view.scope {
-                Scope::Bin(_) => true,
+                Scope::Bin(_) | Scope::BinGroup(_) => true,
                 Scope::Group { id, .. } => self.vault.group(*id).is_ok_and(|g| !g.searchable),
                 _ => false,
             };
@@ -3608,6 +3622,85 @@ mod tests {
         assert_eq!(flags(f.work), (true, false));
         assert_eq!(flags(f.deep), (true, false));
         assert_eq!(flags(f.bin), (false, true));
+    }
+
+    fn restore(group: GroupId) -> Command {
+        Command::Group(GroupAction::Restore { group })
+    }
+
+    #[test]
+    fn a_deleted_group_goes_back_where_it_was() {
+        let dir = temp_dir("groups-restore");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        flushed(&mut session);
+        let sidebar = session.open.as_ref().unwrap().sidebar();
+        assert!(
+            sidebar
+                .bin_groups
+                .iter()
+                .any(|g| g.id == f.deep && g.depth == 1 && g.count == 2 && g.in_bin)
+        );
+        // Its entries are the list of a group in the bin, and searched there.
+        let open = session.open.as_ref().unwrap();
+        for query in ["", "mail"] {
+            let listing = open.browse(View {
+                scope: Scope::BinGroup(f.deep),
+                query: query.into(),
+                seq: 1,
+            });
+            assert_eq!(listing.scope_count, 2);
+            assert!(listing.entries.iter().any(|e| e.id == f.mail), "{query}");
+        }
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if n == "“Deep” restored to Work" && sidebar.bin_groups.is_empty()),
+            "{events:?}"
+        );
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert!(!vault.is_in_recycle_bin(f.mail).unwrap());
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.work));
+    }
+
+    #[test]
+    fn a_group_whose_old_place_is_gone_goes_below_the_top_group() {
+        let dir = temp_dir("groups-restore-root");
+        let (mut session, _, f) = unlocked(&dir);
+        for group in [f.deep, f.work] {
+            let command = delete_in(&session, group, GroupDeleteWhy::ToBin);
+            run(&mut session, command);
+        }
+        // "Work", where "Deep" was, is itself in the bin.
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n.starts_with("“Deep” restored to ")),
+            "{events:?}"
+        );
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.root));
+    }
+
+    #[test]
+    fn only_a_group_in_the_bin_is_restored() {
+        let dir = temp_dir("groups-restore-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([0xee; 16]));
+        for group in [f.work, f.bin, f.root, gone] {
+            let events = run(&mut session, restore(group));
+            assert!(
+                matches!(&events[..], [Event::EditFailed(m)]
+                    if m.starts_with("The group was not restored: ") && m.ends_with('.')),
+                "{events:?}"
+            );
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        }
     }
 
     #[test]

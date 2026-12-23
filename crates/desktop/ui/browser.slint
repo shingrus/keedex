@@ -88,7 +88,7 @@ export component BrowserView inherits Rectangle {
     /// The secondary button on the sidebar row `index`: says which menu to open (see
     /// `SideRow.menu`), 0 for none.
     callback group-menu(index: int) -> int;
-    /// A row of that menu: 0 "New subgroup", 1 "Rename", 2 "Delete".
+    /// A row of that menu, counted from 0.
     callback group-menu-chosen(what: int);
     callback group-name-accepted(name: string);
     callback group-name-cancelled;
@@ -197,6 +197,10 @@ export component BrowserView inherits Rectangle {
         let kind = root.group-menu(index);
         if (kind == 2) {
             group-menu-popup.open(x, y, ["New subgroup", "Rename", "Delete"]);
+        } else if (kind == 3) {
+            group-menu-popup.open(x, y, ["New subgroup", "Rename"]);
+        } else if (kind == 4) {
+            group-menu-popup.open(x, y, ["Restore"]);
         } else if (kind == 1) {
             group-menu-popup.open(x, y, ["New subgroup"]);
         }
