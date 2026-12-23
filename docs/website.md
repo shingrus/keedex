@@ -76,8 +76,8 @@ release must exist before the site change is pushed. Order:
 2. The feature lists: "What the Mac app does today" on `/mac/`, "What Keedex does" and "Not yet" on
    `/features/`, the "Not yet" and "Features" answers on `/faq/` (and the same questions in its
    JSON-LD), the comparison tables under `/compare/`, the roadmap and the mockup figcaption on the
-   home page, and `/features/sync/` and `/security/` when the merge, locking or clipboard behavior
-   changes. A feature that ships moves from "Not yet" to the list, and may get its own page then.
+   home page, and `/features/sync/` and `/security/` when the merge, locking, clipboard or master password
+   field behavior changes. A feature that ships moves from "Not yet" to the list, and may get its own page then.
 3. Every page that names the previous version in prose (`grep -rln '<old version>' site/`) and the
    "Updated" line of any guide whose text changed.
 4. Page titles that carry a year (`/compare/best-keepass-client-mac/`: title, `og:title` and H1) are
@@ -85,9 +85,11 @@ release must exist before the site change is pushed. Order:
 5. `README.md`: the version, the DMG URL, the release tag link, the size, and the "What works in"
    list.
 6. Add the new entry at the top of `/releases/` (move the "Latest" badge to it) and to "Release
-   notes" on the home page, which shows the latest 3. Update the version numbers in the `/releases/`
+   notes" on the home page. The home page shows the latest 3, so drop its oldest entry when you add one
+   (`/releases/` keeps them all). Update the version numbers in the `/releases/`
    meta description, `og:description` and `site/llms.txt` line.
-7. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
+7. Fill in the size and the SHA-256 everywhere from the output of the build.
+8. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
 
 The site gives the size in decimal megabytes (bytes / 1,000,000, one decimal). GitHub's release page
 shows MiB with an "MB" label, so its figure is a little smaller.

@@ -26,7 +26,7 @@ The command-line tool works but is not released yet. Build it from source.
 - Create a database with a password. Open one with a password, a key file or both.
 - Open KDBX 3.0, 3.1 and 4.x. Saving always writes KDBX 4.1, which needs KeePass 2.48 or later, or another app that reads KDBX 4.1.
 - Groups and tags.
-- Search across the whole database. Return copies the password of the top match.
+- Search across the whole database (except the Recycle Bin). Return copies the password of the top match.
 - A Mac menu bar, and the arrow keys move through the sidebar and the list.
 - Add, edit and delete entries. Deleted entries go to the Recycle Bin, if the database has it turned on; the app asks before it moves one there.
 - File attachments.
