@@ -1791,7 +1791,6 @@ impl App {
         generate(&self.editing.borrow().generator)
     }
 
-    /// A new password with the generator's settings: the preview, or the vault's words on why not.
     fn set_new_password(&self, ui: &MainWindow, text: &str) {
         let mut d = ui.get_form();
         d.password = text.into();
