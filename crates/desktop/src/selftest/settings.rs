@@ -1,5 +1,5 @@
 //! The settings sheet in the real window (`KEEDEX_DESKTOP_SELFTEST=settings`): opened with the
-//! keyboard, a choice made with the arrow keys and with a click's callback, the file that the
+//! keyboard, a choice made in a select's list with the keys and with a click's callback, the file that the
 //! choice is written to, Tab staying inside the sheet, Esc and "Done", the moments when it does
 //! not open, the automatic lock closing it, and a file that cannot be written.
 //!
@@ -82,11 +82,24 @@ impl Runner {
         self.snap("43-settings").await;
 
         // ---- a choice applies at once and is written ----------------------------------------------
+        self.press(Key::Return);
+        self.settle().await;
+        let opened = ui.global::<SelectProbe>().get_open();
+        self.press(Key::Escape);
+        self.settle().await;
+        self.check(
+            "Return opens the list and Esc closes the list only",
+            opened && !ui.global::<SelectProbe>().get_open() && ui.get_has_settings(),
+        );
         self.forget_seen();
+        // Up opens the list on the chosen row, Up again moves to the one above, Return takes it.
         self.press(Key::UpArrow);
+        self.settle().await;
+        self.press(Key::UpArrow);
+        self.press(Key::Return);
         let saved = self.written().await;
         self.check(
-            "Up chooses 15 minutes: it applies at once and is written to the file",
+            "the keys choose 15 minutes in the list: it applies at once and is written to the file",
             ui.get_idle_selected() == 2
                 && self.app.test_idle() == minutes(15)
                 && saved
@@ -126,9 +139,10 @@ impl Runner {
         );
 
         // ---- Tab stays inside the sheet --------------------------------------------------------
-        self.press(Key::Tab);
-        self.press(Key::Tab);
-        self.press(Key::Tab);
+        // Clipboard select, Done, the idle select, the clipboard select, Done.
+        for _ in 0..5 {
+            self.press(Key::Tab);
+        }
         self.press(Key::Return);
         self.settle().await;
         self.check(

@@ -1,5 +1,5 @@
 //! The settings screen's controller: a sheet over the window (the `SettingsDialog` of
-//! `overlays.slint`) with one setting so far, "Lock after inactivity".
+//! `overlays.slint`) with "Lock after inactivity" and "Clear the clipboard after".
 //!
 //! - It opens with Cmd+, (Ctrl+, off macOS), from the app menu on macOS, and from the gear at the
 //!   bottom of the sidebar, while a database is open or the unlock screen is up. It does not open
@@ -7,6 +7,8 @@
 //! - A choice applies at once (the idle clock takes the new time, counted from the last activity)
 //!   and is written to the settings file right away, on a thread of its own, one write after the
 //!   other. If the write fails a notice says so and the choice stays for this run.
+//! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
+//!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
 //!   as the sheet is open, and stays in the file until another one is chosen.
 //! - The automatic lock, a question, a lock or a quit close the sheet first (it counts like an
@@ -25,18 +27,29 @@ use crate::settings::{self, Settings};
 
 /// Where the settings are written, and the thread that writes them.
 pub(super) struct SettingsWriter {
-    send: mpsc::Sender<Option<Duration>>,
+    send: mpsc::Sender<Change>,
+}
+
+/// One setting to write.
+#[derive(Clone, Copy)]
+enum Change {
+    Idle(Option<Duration>),
+    Clipboard(Duration),
 }
 
 impl SettingsWriter {
     fn start() -> Option<Self> {
-        let (send, receive) = mpsc::channel::<Option<Duration>>();
+        let (send, receive) = mpsc::channel::<Change>();
         std::thread::Builder::new()
             .name("settings-write".into())
             .spawn(move || {
-                for idle in receive {
+                for change in receive {
                     let result = match recent::config_dir() {
-                        Some(dir) => settings::save_idle(&dir, idle).map_err(|e| e.to_string()),
+                        Some(dir) => match change {
+                            Change::Idle(idle) => settings::save_idle(&dir, idle),
+                            Change::Clipboard(time) => settings::save_clipboard(&dir, time),
+                        }
+                        .map_err(|e| e.to_string()),
                         None => Err("there is no folder for the settings".to_owned()),
                     };
                     let _ = slint::invoke_from_event_loop(move || {
@@ -76,6 +89,7 @@ impl App {
         let current = self.auto.borrow().idle();
         let choices = settings::idle_choices(current);
         self.show_idle_choices(&ui, choices, current);
+        self.show_clipboard_choices(&ui);
         self.shut_generator(&ui);
         ui.set_has_settings(true);
         // A copy key of the list that was waiting for a listing is not carried out behind it.
@@ -101,6 +115,18 @@ impl App {
         *self.settings_choices.borrow_mut() = choices;
         ui.set_idle_labels(ModelRc::new(VecModel::from(labels)));
         ui.set_idle_selected(selected as i32);
+    }
+
+    fn show_clipboard_choices(&self, ui: &MainWindow) {
+        let choices = settings::clipboard_choices();
+        let labels: Vec<SharedString> = choices
+            .iter()
+            .map(|choice| settings::clipboard_label(*choice).as_str().into())
+            .collect();
+        let current = self.clipboard_time.get();
+        let selected = choices.iter().position(|c| *c == current).unwrap_or(0);
+        ui.set_clipboard_labels(ModelRc::new(VecModel::from(labels)));
+        ui.set_clipboard_selected(selected as i32);
     }
 
     /// Close the sheet and give the focus back.
@@ -135,13 +161,40 @@ impl App {
             return;
         }
         ui.set_idle_selected(index);
-        self.settings_touched.set(true);
+        self.idle_touched.set(true);
         self.set_idle(choice);
+        self.write_setting(Change::Idle(choice));
+    }
+
+    /// The same for the clipboard time.
+    pub(super) fn choose_clipboard(&self, index: i32) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let Some(choice) = usize::try_from(index)
+            .ok()
+            .and_then(|i| settings::clipboard_choices().get(i).copied())
+        else {
+            return;
+        };
+        if self.clipboard_time.get() == choice {
+            return;
+        }
+        ui.set_clipboard_selected(index);
+        self.clipboard_touched.set(true);
+        self.set_clipboard_time(choice);
+        self.write_setting(Change::Clipboard(choice));
+    }
+
+    fn set_clipboard_time(&self, time: Duration) {
+        self.clipboard_time.set(time);
+        self.worker.send(Command::SetClipboardTime(time));
+    }
+
+    fn write_setting(&self, change: Change) {
         let mut writer = self.settings_writer.borrow_mut();
         if writer.is_none() {
             *writer = SettingsWriter::start();
         }
-        let sent = writer.as_ref().is_some_and(|w| w.send.send(choice).is_ok());
+        let sent = writer.as_ref().is_some_and(|w| w.send.send(change).is_ok());
         drop(writer);
         if !sent {
             self.settings_written(Err("the writer could not be started".to_owned()));
@@ -163,8 +216,11 @@ impl App {
 
     /// What the file said at the start, unless a choice was made since.
     pub(super) fn settings_read(&self, settings: Settings) {
-        if !self.settings_touched.get() {
+        if !self.idle_touched.get() {
             self.set_idle(settings.idle);
+        }
+        if !self.clipboard_touched.get() {
+            self.set_clipboard_time(settings.clipboard);
         }
     }
 }

@@ -1,7 +1,7 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Btn, FitLabel, Icon, Label, Snap } from "components.slint";
+import { Select, Btn, FitLabel, Icon, Label, Snap } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
 
@@ -277,104 +277,50 @@ export component SettingsSection inherits Rectangle {
     }
 }
 
-/// One setting in a section: its name, the choices (one is chosen), and optionally a quiet line
-/// below. The group is one stop of the Tab order; Up and Down (or Left and Right) choose the
-/// neighbour, Home and End the first and the last, a click chooses the one it is on.
+/// One setting in a section: its name at the left, a select with the choices at the right, and
+/// optionally a quiet line below. The select is one stop of the Tab order; Space, Return, Up or
+/// Down open its list.
 export component SettingsChoice inherits Rectangle {
     in property <string> title;
     in property <[string]> labels;
-    in property <int> selected;
+    in-out property <int> selected;
     in property <string> hint;
     /// A choice was made (its position in `labels`).
     callback choose(index: int);
-    out property <bool> has-focus: scope.has-focus;
+    out property <bool> has-focus: select.has-focus;
     min-height: group.min-height;
     preferred-height: group.preferred-height;
     vertical-stretch: 0;
-    accessible-role: groupbox;
-    accessible-label: root.title;
 
-    forward-focus: scope;
-
-    function step(by: int) {
-        if (root.labels.length > 0) {
-            root.choose(Math.max(0, Math.min(root.labels.length - 1, root.selected + by)));
-        }
-    }
+    forward-focus: select;
 
     group := VerticalLayout {
         spacing: 2px;
-        // (And this one half a point lower.)
-        Rectangle {
-            height: name.exact-height;
-            name := FitLabel {
-                y: Theme.lift-small;
-                width: parent.width;
+        HorizontalLayout {
+            spacing: 12px;
+            height: 36px;
+            Label {
                 text: root.title;
                 color: Theme.text;
                 font-size: Theme.text-normal;
                 font-weight: 500;
-                line-ratio: Theme.line-ratio;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
             }
-        }
 
-        // The rows follow one another (the 2 pt are only above the first and under the last).
-        VerticalLayout {
-            spacing: 0px;
-            for label[i] in root.labels: Snap {
-              height: 32px;
-              Rectangle {
-                width: parent.width;
-                height: parent.height;
-                border-radius: Theme.radius-small;
-                border-width: scope.has-focus && i == root.selected ? 2px : 0px;
-                border-color: Theme.accent;
-                background: touch.has-hover ? Theme.hover : transparent;
-                accessible-role: radio-button;
-                accessible-label: label;
-                accessible-checked: i == root.selected;
-                accessible-action-default => {
-                    root.choose(i);
-                }
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 10px;
-                    Rectangle {
-                        width: 16px;
-                        height: 16px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 8px;
-                        border-width: 1.5px;
-                        border-color: i == root.selected ? Theme.accent : Theme.line-strong;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 4px;
-                            background: Theme.accent;
-                            visible: i == root.selected;
-                        }
-                    }
-
-                    Label {
-                        text: label;
-                        color: Theme.text;
-                        font-size: Theme.text-normal;
-                        vertical-alignment: center;
-                        overflow: elide;
+            Snap {
+                width: 180px;
+                select := Select {
+                    model: root.labels;
+                    current-index <=> root.selected;
+                    label: root.title;
+                    arrows-open: true;
+                    frame-while-open: true;
+                    picked(index) => {
+                        root.choose(index);
                     }
                 }
-
-                touch := TouchArea {
-                    mouse-cursor: MouseCursor.pointer;
-                    clicked => {
-                        scope.focus();
-                        root.choose(i);
-                    }
-                }
-              }
             }
         }
         if root.hint != "": FitLabel {
@@ -385,29 +331,6 @@ export component SettingsChoice inherits Rectangle {
             wrap: word-wrap;
         }
     }
-
-    scope := FocusScope {
-        focus-on-click: false;
-        key-pressed(event) => {
-            if (event.text == Key.UpArrow || event.text == Key.LeftArrow) {
-                root.step(-1);
-                return accept;
-            }
-            if (event.text == Key.DownArrow || event.text == Key.RightArrow) {
-                root.step(1);
-                return accept;
-            }
-            if (event.text == Key.Home) {
-                root.step(-1000);
-                return accept;
-            }
-            if (event.text == Key.End) {
-                root.step(1000);
-                return accept;
-            }
-            return reject;
-        }
-    }
 }
 
 /// The settings, over everything else: a card with sections, and "Done". Esc closes it. The
@@ -416,8 +339,12 @@ export component SettingsChoice inherits Rectangle {
 export component SettingsDialog inherits Rectangle {
     /// The labels of the "lock after inactivity" choices, and the one that is chosen now.
     in property <[string]> idle-labels;
-    in property <int> idle-selected;
+    in-out property <int> idle-selected;
     callback choose-idle(index: int);
+    /// The same for "clear the clipboard after".
+    in property <[string]> clipboard-labels;
+    in-out property <int> clipboard-selected;
+    callback choose-clipboard(index: int);
     callback close;
 
     background: Theme.scrim-settings;
@@ -477,10 +404,18 @@ export component SettingsDialog inherits Rectangle {
                 idle := SettingsChoice {
                     title: "Lock after inactivity";
                     labels: root.idle-labels;
-                    selected: root.idle-selected;
+                    selected <=> root.idle-selected;
                     hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
                     choose(index) => {
                         root.choose-idle(index);
+                    }
+                }
+                SettingsChoice {
+                    title: "Clear the clipboard after";
+                    labels: root.clipboard-labels;
+                    selected <=> root.clipboard-selected;
+                    choose(index) => {
+                        root.choose-clipboard(index);
                     }
                 }
             }
