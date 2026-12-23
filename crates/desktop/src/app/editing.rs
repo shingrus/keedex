@@ -1324,12 +1324,8 @@ impl App {
         let mut item = item;
         item.protected = !item.protected;
         item.shown = false;
-        let unprotected = !item.protected;
         d.fields.set_row_data(i, item);
         self.forget_field_reveal(i);
-        if unprotected {
-            self.close_field_generator(&ui);
-        }
     }
 
     pub(super) fn form_add_field(&self) {
@@ -1639,7 +1635,6 @@ impl App {
                     item.protected = false;
                     item.shown = false;
                     d.fields.set_row_data(i, item);
-                    self.close_field_generator(ui);
                 } else {
                     item.shown = true;
                     d.fields.set_row_data(i, item);
@@ -1819,8 +1814,7 @@ impl App {
         ui.set_form(d);
     }
 
-    /// A custom field moved or stopped being protected: a generator that is open on one closes
-    /// rather than following it.
+    /// The custom fields moved: a generator that is open on one closes rather than following it.
     fn close_field_generator(&self, ui: &MainWindow) {
         let mut d = ui.get_form();
         if d.gen_open && d.gen_target > 0 {
@@ -1869,7 +1863,8 @@ impl App {
         }
     }
 
-    /// As typing into the value of custom field `i`, and shown, as a generated password is.
+    /// As typing into the value of custom field `i`; a protected one is shown too, as a generated
+    /// password is.
     fn set_new_field_value(&self, ui: &MainWindow, i: usize, text: &str) {
         let d = ui.get_form();
         let Some(mut item) = d.fields.row_data(i) else {
@@ -1877,10 +1872,15 @@ impl App {
         };
         item.value = text.into();
         item.loaded = true;
-        item.shown = true;
         item.error = SharedString::new();
+        let protected = item.protected;
+        if protected {
+            item.shown = true;
+        }
         d.fields.set_row_data(i, item);
-        self.note_reveal(Reveal::Field(i));
+        if protected {
+            self.note_reveal(Reveal::Field(i));
+        }
     }
 
     // ---- entry actions -----------------------------------------------------------------------

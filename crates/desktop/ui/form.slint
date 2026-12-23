@@ -149,15 +149,32 @@ component FormField inherits Snap {
     in property <bool> emphasis <=> field.emphasis;
     callback edited(text: string);
     callback accepted;
+    /// A button inside the box, at its right end (no label: none). The text stops before it.
+    in property <image> button-source;
+    in property <string> button-label;
+    callback button-clicked;
     forward-focus: field;
     height: Theme.form-control;
     field := Field {
         dots: true;
+        right-inset: root.button-label != "" ? 26px : 0px;
         edited(t) => {
             root.edited(t);
         }
         accepted => {
             root.accepted();
+        }
+    }
+    if root.button-label != "": IconBtn {
+        x: parent.width - 6px - self.width;
+        y: (parent.height - self.height) / 2;
+        source: root.button-source;
+        label: root.button-label;
+        enabled: root.enabled;
+        opacity: root.enabled ? 1 : 0.6;
+        tab-stop: true;
+        clicked => {
+            root.button-clicked();
         }
     }
 }
@@ -984,28 +1001,21 @@ export component FormView inherits Rectangle {
                     height: Theme.form-note-gap;
                 }
 
-                HorizontalLayout {
-                    spacing: 8px;
-                    FormField {
-                        enabled: !root.busy;
-                        text <=> field.value;
-                        placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
-                        label: "Value of custom field " + (i + 1);
-                        mono: field.protected;
-                        password: field.protected && !field.shown;
-                        invalid: field.error != "";
-                        edited(t) => {
-                            root.field-edited(i, t);
-                        }
+                FormField {
+                    enabled: !root.busy;
+                    text <=> field.value;
+                    placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
+                    label: "Value of custom field " + (i + 1);
+                    mono: field.protected;
+                    password: field.protected && !field.shown;
+                    invalid: field.error != "";
+                    button-source: @image-url("icons/dice.svg");
+                    button-label: "Password generator";
+                    edited(t) => {
+                        root.field-edited(i, t);
                     }
-
-                    if field.protected: FormSquare {
-                        enabled: !root.busy;
-                        source: @image-url("icons/dice.svg");
-                        label: "Password generator";
-                        clicked => {
-                            root.toggle-generator(1 + i);
-                        }
+                    button-clicked => {
+                        root.toggle-generator(1 + i);
                     }
                 }
 

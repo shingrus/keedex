@@ -398,7 +398,17 @@ impl Runner {
             "a second click on the same dice closes the generator",
             !self.form().gen_open && self.form().gen_preview.is_empty(),
         );
-        ui.invoke_form_toggle_generator(1);
+        ui.invoke_form_toggle_generator(2);
+        let offered = self.form().gen_preview.to_string();
+        ui.invoke_form_use_generated();
+        self.check(
+            "Accept puts the preview in a plain field's value, as typed text",
+            !self.form().gen_open
+                && self.form().fields.row_data(1).is_some_and(|f| {
+                    !f.protected && f.value == offered.as_str() && f.loaded && !f.shown
+                }),
+        );
+        ui.invoke_form_toggle_generator(2);
         ui.invoke_form_remove_field(1);
         self.check(
             "a field that was added and removed is gone, and the generator on a field with it",

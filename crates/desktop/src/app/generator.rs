@@ -1,4 +1,4 @@
-//! The password generator of the main screen: the dice button and the panel under it, which
+//! The password generator of the main screen: the dice button and the panel above it, which
 //! belong to no entry. The panel is the entry form's (`GeneratorPanel`), but its settings and
 //! what it shows are its own. The settings last while the app runs and are not written anywhere;
 //! the preview is a password, so it is emptied when the panel closes. It closes when its owner

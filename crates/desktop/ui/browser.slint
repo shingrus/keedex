@@ -75,7 +75,7 @@ export component BrowserView inherits Rectangle {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
-    /// The password generator: its panel is open under the dice that is on view.
+    /// The password generator: its panel is open above the sidebar's dice.
     in property <GeneratorData> generator;
     callback generator-toggle;
     callback generator-changed(what: int);
@@ -359,7 +359,7 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - (root.editing ? 28px : 0px);
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
                             height: parent.height;
                             text: root.file-name;
                             font-weight: 500;
@@ -367,20 +367,6 @@ export component BrowserView inherits Rectangle {
                             color: Theme.text;
                             vertical-alignment: center;
                             overflow: elide;
-                        }
-
-                        // The form hides the search row, and the dice that is there with it.
-                        if root.editing: IconBtn {
-                            x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2 - self.width;
-                            y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
-                            source: @image-url("icons/dice.svg");
-                            label: "Password generator";
-                            tab-stop: true;
-                            clicked => {
-                                gen-spot.x = self.absolute-position.x + self.width - root.absolute-position.x;
-                                gen-spot.y = self.absolute-position.y + self.height - root.absolute-position.y;
-                                root.generator-toggle();
-                            }
                         }
 
                         IconBtn {
@@ -494,7 +480,7 @@ export component BrowserView inherits Rectangle {
                     }
 
                     // Whether the changes are on disk, and whether the file changed (the mockup's
-                    // `.ftr`), and the way to the settings.
+                    // `.ftr`), the password generator's dice and the way to the settings.
                     Rectangle {
                         x: Theme.side-pad-x;
                         y: parent.height - Theme.side-pad-y - Theme.side-footer;
@@ -509,7 +495,8 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            // The room of the gear, and of the dice before it.
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - side-dice.width - 4px;
                             height: parent.height;
                             text: root.save-text != "" ? root.save-text : root.status-text;
                             font-size: Theme.text-small;
@@ -519,7 +506,19 @@ export component BrowserView inherits Rectangle {
                             accessible-role: text;
                         }
 
-                        IconBtn {
+                        side-dice := IconBtn {
+                            x: side-gear.x - 4px - self.width;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/dice.svg");
+                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                            label: "Password generator";
+                            tab-stop: true;
+                            clicked => {
+                                root.generator-toggle();
+                            }
+                        }
+
+                        side-gear := IconBtn {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/settings.svg");
@@ -620,27 +619,13 @@ export component BrowserView inherits Rectangle {
                 search := Field {
                     x: Theme.list-pad;
                     y: Theme.list-pad;
-                    width: parent.width - 2 * Theme.list-pad - 2 * (Theme.search-gap + Theme.search-height);
+                    width: parent.width - 2 * Theme.list-pad - Theme.search-gap - Theme.search-height;
                     height: Theme.search-height;
                     enabled: !root.editing;
                     placeholder: "Search";
                     label: "Search entries";
                     edited(text) => {
                         root.query-edited(text);
-                    }
-                }
-
-                if !root.editing: SquareBtn {
-                    x: parent.width - Theme.list-pad - 2 * self.width - Theme.search-gap;
-                    y: Theme.list-pad;
-                    source: @image-url("icons/dice.svg");
-                    icon-size: Theme.button-icon;
-                    tint: Theme.text;
-                    label: "Password generator";
-                    clicked => {
-                        gen-spot.x = self.absolute-position.x + self.width - root.absolute-position.x;
-                        gen-spot.y = self.absolute-position.y + self.height - root.absolute-position.y;
-                        root.generator-toggle();
                     }
                 }
 
@@ -827,8 +812,9 @@ export component BrowserView inherits Rectangle {
         }
         }
 
-        // The generator's panel, over the screen, under the dice. A click anywhere else closes it
-        // (the dice is under this layer, so a second click on it does too).
+        // The generator's panel, over the screen, above the dice. A click anywhere else closes it
+        // (the dice is under this layer, so a second click on it does too). Its left edge is
+        // the dice's.
         if root.generator.open: Rectangle {
             TouchArea {
                 clicked => {
@@ -837,8 +823,8 @@ export component BrowserView inherits Rectangle {
             }
 
             FocusScope {
-                x: Math.max(8px, Math.min(gen-spot.x - self.width, root.width - self.width - 8px));
-                y: gen-spot.y + 4px;
+                x: Math.max(8px, Math.min(side-dice.absolute-position.x - root.absolute-position.x, root.width - self.width - 8px));
+                y: Math.max(8px, Math.min(side-dice.absolute-position.y - root.absolute-position.y - 4px - self.height, root.height - self.height - 8px));
                 width: 340px;
                 height: gen-panel.height;
                 accessible-role: groupbox;
@@ -880,16 +866,9 @@ export component BrowserView inherits Rectangle {
     }
 
     changed editing => {
-        // The dice that opened the panel goes with the search row or comes back with it.
+        // The panel does not stay over a form that opens, or over what one leaves behind.
         if (root.generator.open) {
             root.generator-close();
         }
-    }
-
-    // Where the dice that was clicked ends: its right edge and its bottom.
-    gen-spot := Rectangle {
-        width: 0px;
-        height: 0px;
-        visible: false;
     }
 }
