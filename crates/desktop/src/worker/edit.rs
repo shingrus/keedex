@@ -948,7 +948,13 @@ impl Session {
             return;
         };
         let done = open.run_group_action(action);
-        if matches!(done, Ok(GroupOutcome::Added(_) | GroupOutcome::Renamed)) {
+        if matches!(
+            done,
+            Ok(GroupOutcome::Added(_)
+                | GroupOutcome::Renamed
+                | GroupOutcome::Deleted(_)
+                | GroupOutcome::Restored(_))
+        ) {
             open.wants_save = true;
             open.own_edits = true;
         }
@@ -961,6 +967,12 @@ impl Session {
                 sidebar: open.sidebar(),
                 notice: None,
             }),
+            Ok(GroupOutcome::Deleted(notice) | GroupOutcome::Restored(notice)) => {
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: Some(notice),
+                })
+            }
             Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -1031,6 +1043,29 @@ pub enum GroupAction {
         group: GroupId,
         name: String,
     },
+    /// Delete the group with everything in it, after the person said yes to a question that was
+    /// asked for `why`.
+    Delete {
+        group: GroupId,
+        why: GroupDeleteWhy,
+        /// What the question said was in it: entries, and groups below it, at any depth.
+        entries: u32,
+        subgroups: u32,
+    },
+    /// Take a group out of the recycle bin, to where it was.
+    Restore {
+        group: GroupId,
+    },
+}
+
+/// What the person was told a deleted group would become; the worker looks again at command time
+/// that this is still so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupDeleteWhy {
+    /// It moves to the Recycle Bin.
+    ToBin,
+    /// The database has no recycle bin: it is deleted for good.
+    NoBin,
 }
 
 // A name is the person's data: not in debug output.
@@ -1039,6 +1074,12 @@ impl std::fmt::Debug for GroupAction {
         match self {
             Self::Add { parent, .. } => f.debug_struct("Add").field("parent", parent).finish(),
             Self::Rename { group, .. } => f.debug_struct("Rename").field("group", group).finish(),
+            Self::Delete { group, why, .. } => f
+                .debug_struct("Delete")
+                .field("group", group)
+                .field("why", why)
+                .finish(),
+            Self::Restore { group } => f.debug_struct("Restore").field("group", group).finish(),
         }
     }
 }
@@ -1047,6 +1088,10 @@ impl std::fmt::Debug for GroupAction {
 enum GroupOutcome {
     Added(GroupId),
     Renamed,
+    /// It is gone from where it was; the notice is for the person.
+    Deleted(String),
+    /// It is out of the recycle bin; the notice is for the person.
+    Restored(String),
     /// Nothing was changed (a blank name, or the name the group has).
     Nothing,
 }
@@ -1061,6 +1106,15 @@ enum Outcome {
     Moved,
     /// Deleting would have been for good: nothing was deleted, the person is to be asked.
     NoRecycleBin(EntryId),
+}
+
+/// How a notice names a group.
+fn quoted_group(name: &str) -> String {
+    if name.is_empty() {
+        "The group".to_owned()
+    } else {
+        format!("“{name}”")
+    }
 }
 
 fn find_group(node: &vault::GroupNode, id: GroupId) -> Option<&vault::GroupNode> {
@@ -1139,12 +1193,17 @@ impl Open {
                 }
                 let parent = parent.unwrap_or_else(|| self.vault.groups().root.id);
                 if self.in_bin_tree(parent) {
-                    return Err("A group cannot be made in the Recycle Bin".into());
+                    return Err("A group cannot be made in the Recycle Bin.".into());
                 }
                 let id = self
                     .vault
                     .add_group(parent, NewGroup::new(name))
-                    .map_err(say)?;
+                    .map_err(|error| match error {
+                        Error::GroupNotFound(_) => "The group was not added: the group it was \
+                                                    to be in is not in the database any more."
+                            .to_owned(),
+                        error => say(error),
+                    })?;
                 Ok(GroupOutcome::Added(id))
             }
             GroupAction::Rename { group, name } => {
@@ -1154,12 +1213,17 @@ impl Open {
                 }
                 let tree = self.vault.groups();
                 if group == tree.root.id {
-                    return Err("The top group cannot be renamed".into());
+                    return Err("The top group cannot be renamed.".into());
                 }
                 if self.vault.recycle_bin() == Some(group)
                     || find_group(&tree.root, group).is_some_and(|node| node.is_recycle_bin)
                 {
-                    return Err("The Recycle Bin cannot be renamed".into());
+                    return Err("The Recycle Bin cannot be renamed.".into());
+                }
+                if find_group(&tree.root, group).is_none() {
+                    return Err(
+                        "The group was not renamed: it is not in the database any more.".into(),
+                    );
                 }
                 // Enter on the name as it is changes nothing, even one with spaces round it.
                 if find_group(&tree.root, group).is_some_and(|node| node.name == name) {
@@ -1171,11 +1235,97 @@ impl Open {
                     false => Ok(GroupOutcome::Nothing),
                 }
             }
+            GroupAction::Delete {
+                group,
+                why,
+                entries,
+                subgroups,
+            } => self.delete_group(group, why, (entries, subgroups)),
+            GroupAction::Restore { group } => self.restore_group(group),
+        }
+    }
+
+    fn restore_group(&mut self, group: GroupId) -> Result<GroupOutcome, String> {
+        let not = |why: &str| format!("The group was not restored: {why}.");
+        let gone = || not("it is not in the database any more");
+        let tree = self.vault.groups();
+        let Some(node) = find_group(&tree.root, group) else {
+            return Err(gone());
+        };
+        let name = quoted_group(&node.name);
+        let below = self
+            .vault
+            .restore_group(group)
+            .map_err(|error| match error {
+                Error::NotInRecycleBin => not("it is not in the Recycle Bin"),
+                Error::GroupNotFound(_) => gone(),
+                Error::TooDeeplyNested { .. } => not("it would be too deep in the tree"),
+                error => capitalised(&error.to_string()),
+            })?;
+        let parent = self.vault.group(below).map(|g| g.name).unwrap_or_default();
+        Ok(GroupOutcome::Restored(format!(
+            "{name} restored to {parent}"
+        )))
+    }
+
+    /// Delete a group, only if that still does what the person was told it would: the vault's
+    /// own delete is for good when the bin is off, or the group is in the bin or holds it.
+    fn delete_group(
+        &mut self,
+        group: GroupId,
+        why: GroupDeleteWhy,
+        asked: (u32, u32),
+    ) -> Result<GroupOutcome, String> {
+        fn groups_below(node: &vault::GroupNode) -> u32 {
+            node.children.iter().fold(0, |n, c| n + 1 + groups_below(c))
+        }
+        fn holds_bin(node: &vault::GroupNode, bin: Option<GroupId>) -> bool {
+            node.is_recycle_bin
+                || Some(node.id) == bin
+                || node.children.iter().any(|c| holds_bin(c, bin))
+        }
+        let say = |error: Error| capitalised(&error.to_string());
+        let tree = self.vault.groups();
+        let bin = self.vault.recycle_bin();
+        if group == tree.root.id {
+            return Err("The top group cannot be deleted.".into());
+        }
+        let Some(node) = find_group(&tree.root, group) else {
+            return Err("The group was not deleted: it is not in the database any more.".into());
+        };
+        if node.is_recycle_bin || bin == Some(group) {
+            return Err("The Recycle Bin cannot be deleted.".into());
+        }
+        let enabled = self.vault.recycle_bin_enabled();
+        let changed = match why {
+            GroupDeleteWhy::ToBin if !enabled => {
+                Some("the database has no recycle bin now, so it would be gone for good")
+            }
+            GroupDeleteWhy::ToBin if self.in_bin_tree(group) => {
+                Some("it is in the Recycle Bin now")
+            }
+            GroupDeleteWhy::ToBin if holds_bin(node, bin) => Some("the Recycle Bin is inside it"),
+            GroupDeleteWhy::NoBin if enabled => Some("the database has a recycle bin now"),
+            // A merge can bring things into the group while the question is up.
+            _ if asked != (node.total_count, groups_below(node)) => {
+                Some("what is in it has changed since you were asked")
+            }
+            _ => None,
+        };
+        if let Some(changed) = changed {
+            return Err(format!("The group was not deleted: {changed}."));
+        }
+        let name = quoted_group(&node.name);
+        match self.vault.delete_group(group).map_err(say)? {
+            vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(format!(
+                "{name} moved to the Recycle Bin"
+            ))),
+            _ => Ok(GroupOutcome::Deleted(format!("{name} deleted for good"))),
         }
     }
 
     /// Whether `group` is the recycle bin or inside it.
-    fn in_bin_tree(&self, group: GroupId) -> bool {
+    pub(super) fn in_bin_tree(&self, group: GroupId) -> bool {
         fn walk(node: &vault::GroupNode, bin: Option<GroupId>, group: GroupId) -> bool {
             if node.is_recycle_bin || Some(node.id) == bin {
                 find_group(node, group).is_some()

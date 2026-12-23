@@ -41,8 +41,8 @@ pub use draft::{
 };
 pub use edit::{
     EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    GroupChoice, Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure, Stale, Submit,
-    SubmitField, TotpEdit, capitalised,
+    GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure,
+    Stale, Submit, SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -109,6 +109,8 @@ pub enum Scope {
     Tag(String),
     /// The recycle bin and what is in it.
     Bin(GroupId),
+    /// A group in the recycle bin, and what is in it: a list of deleted entries too.
+    BinGroup(GroupId),
 }
 
 impl Scope {
@@ -119,7 +121,7 @@ impl Scope {
             Scope::Group { id, deep: true } => Filter::InGroupDeep(*id),
             Scope::Group { id, deep: false } => Filter::InGroup(*id),
             Scope::Tag(tag) => Filter::Tag(tag.clone()),
-            Scope::Bin(id) => Filter::InGroupDeep(*id),
+            Scope::Bin(id) | Scope::BinGroup(id) => Filter::InGroupDeep(*id),
         }
     }
 }
@@ -225,7 +227,7 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
-    /// Add or rename a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
+    /// Add, rename, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
     /// [`Event::ActionDone`] or [`Event::EditFailed`].
     Group(GroupAction),
     /// Is the entry that a form is open for still what the form started from? Asked after a merge
@@ -427,6 +429,10 @@ pub struct Sidebar {
     /// The groups, depth-first; the recycle bin is not among them.
     pub groups: Vec<GroupItem>,
     pub bin: Option<(GroupId, u32)>,
+    /// The bin's row is shown open.
+    pub bin_expanded: bool,
+    /// The groups in the bin, depth-first, from depth 1 (below the bin's row).
+    pub bin_groups: Vec<GroupItem>,
     /// Deleting moves to the recycle bin (also while no bin group has been made yet).
     pub bin_enabled: bool,
 }
@@ -443,6 +449,10 @@ pub struct GroupItem {
     pub has_children: bool,
     /// The root group's own entries, which no other row lists.
     pub direct_only: bool,
+    /// The recycle bin is somewhere below it (another program put it inside a group).
+    pub holds_bin: bool,
+    /// It is the recycle bin or inside it.
+    pub in_bin: bool,
 }
 
 #[derive(Debug)]
@@ -1061,14 +1071,22 @@ impl Open {
                 expanded: false,
                 has_children: false,
                 direct_only: true,
+                holds_bin: false,
+                in_bin: false,
             });
         }
         let mut bin = None;
+        let mut bin_expanded = false;
+        let mut bin_groups = Vec::new();
         for child in &root.children {
             if child.is_recycle_bin {
                 bin = Some((child.id, child.total_count));
+                bin_expanded = child.is_expanded;
+                for below in &child.children {
+                    walk_groups(below, 1, true, &mut bin_groups);
+                }
             } else {
-                walk_groups(child, 0, &mut groups);
+                walk_groups(child, 0, false, &mut groups);
             }
         }
         Sidebar {
@@ -1077,6 +1095,8 @@ impl Open {
             tags: self.vault.tags(),
             groups,
             bin,
+            bin_expanded,
+            bin_groups,
             bin_enabled: self.vault.recycle_bin_enabled(),
         }
     }
@@ -1089,7 +1109,7 @@ impl Open {
         // setting or an inherited one): a query typed there looks in that place.
         let in_place = !query.is_empty()
             && match &view.scope {
-                Scope::Bin(_) => true,
+                Scope::Bin(_) | Scope::BinGroup(_) => true,
                 Scope::Group { id, .. } => self.vault.group(*id).is_ok_and(|g| !g.searchable),
                 _ => false,
             };
@@ -1220,7 +1240,13 @@ impl Open {
     }
 }
 
-fn walk_groups(node: &GroupNode, depth: u32, out: &mut Vec<GroupItem>) {
+fn walk_groups(node: &GroupNode, depth: u32, in_bin: bool, out: &mut Vec<GroupItem>) {
+    fn holds_bin(node: &GroupNode) -> bool {
+        node.children
+            .iter()
+            .any(|c| c.is_recycle_bin || holds_bin(c))
+    }
+    let in_bin = in_bin || node.is_recycle_bin;
     out.push(GroupItem {
         id: node.id,
         name: node.name.clone(),
@@ -1229,9 +1255,11 @@ fn walk_groups(node: &GroupNode, depth: u32, out: &mut Vec<GroupItem>) {
         expanded: node.is_expanded,
         has_children: !node.children.is_empty(),
         direct_only: false,
+        holds_bin: !in_bin && holds_bin(node),
+        in_bin,
     });
     for child in &node.children {
-        walk_groups(child, depth + 1, out);
+        walk_groups(child, depth + 1, in_bin, out);
     }
 }
 
@@ -1589,6 +1617,7 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
 
 #[cfg(test)]
 mod tests {
+    use super::edit::save_current;
     use super::*;
     use crate::clipboard::fake::FakeBoard;
     use std::sync::mpsc::channel;
@@ -3374,6 +3403,384 @@ mod tests {
             assert!(!session.open.as_ref().unwrap().vault.is_dirty());
             assert!(saves(&flushed(&mut session)).is_empty());
         }
+    }
+
+    /// A delete as the window asks it, with what is in the group now.
+    fn delete_in(session: &Session, group: GroupId, why: GroupDeleteWhy) -> Command {
+        let sidebar = session.open.as_ref().unwrap().sidebar();
+        let at = sidebar.groups.iter().position(|g| g.id == group);
+        let (entries, subgroups) = at.map_or((0, 0), |at| {
+            let depth = sidebar.groups[at].depth;
+            let below = sidebar.groups[at + 1..]
+                .iter()
+                .take_while(|g| g.depth > depth)
+                .count();
+            (sidebar.groups[at].count, below as u32)
+        });
+        Command::Group(GroupAction::Delete {
+            group,
+            why,
+            entries,
+            subgroups,
+        })
+    }
+
+    #[test]
+    fn a_group_goes_to_the_bin_with_what_is_in_it() {
+        let dir = temp_dir("groups-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = {
+            let command = delete_in(&session, f.work, GroupDeleteWhy::ToBin);
+            run(&mut session, command)
+        };
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if n == "“Work” moved to the Recycle Bin"
+                    && sidebar.groups.iter().all(|g| g.id != f.work && g.id != f.deep)),
+            "{events:?}"
+        );
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty());
+        assert!(open.in_bin_tree(f.work) && open.in_bin_tree(f.deep));
+        for entry in [f.wiki, f.mail] {
+            assert!(open.vault.is_in_recycle_bin(entry).unwrap());
+        }
+    }
+
+    #[test]
+    fn without_a_bin_a_group_is_deleted_for_good() {
+        let dir = temp_dir("groups-for-good");
+        let (mut session, _, f) = unlocked(&dir);
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_recycle_bin_enabled(false);
+        let events = {
+            let command = delete_in(&session, f.work, GroupDeleteWhy::NoBin);
+            run(&mut session, command)
+        };
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Work” deleted for good"),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        let open = session.open.as_ref().unwrap();
+        assert!(open.vault.entry(f.wiki).is_err() && open.vault.entry(f.mail).is_err());
+        assert!(open.vault.group(f.deep).is_err());
+    }
+
+    #[test]
+    fn a_delete_that_would_not_do_what_was_asked_does_nothing() {
+        let dir = temp_dir("groups-why");
+        let (mut session, _, f) = unlocked(&dir);
+        let refused = |session: &mut Session, command| {
+            let events = run(session, command);
+            assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+            assert!(saves(&flushed(session)).is_empty());
+        };
+        // The top group, the bin, a group that is not there.
+        let command = delete_in(&session, f.root, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        let command = delete_in(&session, f.bin, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([0xee; 16]));
+        let command = delete_in(&session, gone, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        let command = delete_in(&session, f.root, GroupDeleteWhy::NoBin);
+        refused(&mut session, command);
+        // Asked "for good" where there is a bin.
+        let command = delete_in(&session, f.work, GroupDeleteWhy::NoBin);
+        refused(&mut session, command);
+        // A group that is in the bin by now.
+        let inner = {
+            let open = session.open.as_mut().unwrap();
+            let inner = open
+                .vault
+                .add_group(f.bin, vault::NewGroup::new("Old"))
+                .unwrap();
+            assert!(save_current(&mut open.vault).outcome.is_ok());
+            inner
+        };
+        let command = delete_in(&session, inner, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        // A group that holds the bin.
+        {
+            let open = session.open.as_mut().unwrap();
+            assert!(open.vault.move_group(f.bin, f.work).unwrap());
+            assert!(save_current(&mut open.vault).outcome.is_ok());
+        }
+        let command = delete_in(&session, f.work, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        // Asked "to the bin" where there is none by now.
+        {
+            let open = session.open.as_mut().unwrap();
+            open.vault.set_recycle_bin_enabled(false);
+            assert!(save_current(&mut open.vault).outcome.is_ok());
+        }
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        refused(&mut session, command);
+        let open = session.open.as_ref().unwrap();
+        for entry in [f.wiki, f.mail] {
+            assert!(open.vault.entry(entry).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_group_that_changed_since_the_question_is_not_deleted() {
+        for why in [GroupDeleteWhy::ToBin, GroupDeleteWhy::NoBin] {
+            for subgroup in [false, true] {
+                let dir = temp_dir("groups-changed");
+                let (mut session, _, f) = unlocked(&dir);
+                let vault = &mut session.open.as_mut().unwrap().vault;
+                if why == GroupDeleteWhy::NoBin {
+                    vault.set_recycle_bin_enabled(false);
+                }
+                let command = delete_in(&session, f.work, why);
+                let vault = &mut session.open.as_mut().unwrap().vault;
+                if subgroup {
+                    vault
+                        .add_group(f.deep, vault::NewGroup::new("Came in"))
+                        .unwrap();
+                } else {
+                    vault.add_entry(f.deep, NewEntry::new("Came in")).unwrap();
+                }
+                let events = run(&mut session, command);
+                assert!(
+                    matches!(&events[..], [Event::EditFailed(m)] if m.contains("has changed")),
+                    "{events:?}"
+                );
+                assert!(session.open.as_ref().unwrap().vault.group(f.work).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn a_group_deleted_for_good_is_not_in_the_file() {
+        let dir = temp_dir("groups-reopen");
+        let (mut session, _, f) = unlocked(&dir);
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_recycle_bin_enabled(false);
+        let command = delete_in(&session, f.work, GroupDeleteWhy::NoBin);
+        run(&mut session, command);
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+        let (mut again, _) = self::session();
+        run(&mut again, Command::Unlock(request(&f.path, PASSWORD)));
+        let vault = &again.open.as_ref().unwrap().vault;
+        assert!(vault.group(f.work).is_err() && vault.group(f.deep).is_err());
+        assert!(vault.entry(f.wiki).is_err() && vault.entry(f.mail).is_err());
+    }
+
+    #[test]
+    fn a_group_too_deep_for_the_bin_stays() {
+        let dir = temp_dir("groups-deep");
+        let (mut session, _, f) = unlocked(&dir);
+        let top = {
+            let vault = &mut session.open.as_mut().unwrap().vault;
+            let top = vault
+                .add_group(f.root, vault::NewGroup::new("Chain"))
+                .unwrap();
+            let mut last = top;
+            while let Ok(next) = vault.add_group(last, vault::NewGroup::new("Link")) {
+                last = next;
+            }
+            assert!(save_current(vault).outcome.is_ok());
+            top
+        };
+        let command = delete_in(&session, top, GroupDeleteWhy::ToBin);
+        let events = run(&mut session, command);
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty() && !open.in_bin_tree(top));
+    }
+
+    #[test]
+    fn a_bin_inside_a_group_takes_no_delete() {
+        let dir = temp_dir("groups-nested-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        assert!(vault.move_group(f.bin, f.deep).unwrap());
+        let sidebar = session.open.as_ref().unwrap().sidebar();
+        assert_eq!(sidebar.bin, None);
+        let flags = |id| {
+            let g = sidebar.groups.iter().find(|g| g.id == id).unwrap();
+            (g.holds_bin, g.in_bin)
+        };
+        assert_eq!(flags(f.work), (true, false));
+        assert_eq!(flags(f.deep), (true, false));
+        assert_eq!(flags(f.bin), (false, true));
+    }
+
+    fn restore(group: GroupId) -> Command {
+        Command::Group(GroupAction::Restore { group })
+    }
+
+    #[test]
+    fn a_deleted_group_goes_back_where_it_was() {
+        let dir = temp_dir("groups-restore");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        flushed(&mut session);
+        let sidebar = session.open.as_ref().unwrap().sidebar();
+        assert!(
+            sidebar
+                .bin_groups
+                .iter()
+                .any(|g| g.id == f.deep && g.depth == 1 && g.count == 2 && g.in_bin)
+        );
+        // Its entries are the list of a group in the bin, and searched there.
+        let open = session.open.as_ref().unwrap();
+        for query in ["", "mail"] {
+            let listing = open.browse(View {
+                scope: Scope::BinGroup(f.deep),
+                query: query.into(),
+                seq: 1,
+            });
+            assert_eq!(listing.scope_count, 2);
+            assert!(listing.entries.iter().any(|e| e.id == f.mail), "{query}");
+        }
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if n == "“Deep” restored to Work" && sidebar.bin_groups.is_empty()),
+            "{events:?}"
+        );
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert!(!vault.is_in_recycle_bin(f.mail).unwrap());
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.work));
+    }
+
+    #[test]
+    fn a_group_whose_old_place_is_gone_goes_below_the_top_group() {
+        let dir = temp_dir("groups-restore-root");
+        let (mut session, _, f) = unlocked(&dir);
+        for group in [f.deep, f.work] {
+            let command = delete_in(&session, group, GroupDeleteWhy::ToBin);
+            run(&mut session, command);
+        }
+        // "Work", where "Deep" was, is itself in the bin.
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n.starts_with("“Deep” restored to ")),
+            "{events:?}"
+        );
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.root));
+    }
+
+    #[test]
+    fn only_a_group_in_the_bin_is_restored() {
+        let dir = temp_dir("groups-restore-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([0xee; 16]));
+        for group in [f.work, f.bin, f.root, gone] {
+            let events = run(&mut session, restore(group));
+            assert!(
+                matches!(&events[..], [Event::EditFailed(m)]
+                    if m.starts_with("The group was not restored: ") && m.ends_with('.')),
+                "{events:?}"
+            );
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        }
+    }
+
+    #[test]
+    fn a_group_is_restored_after_a_lock() {
+        let dir = temp_dir("groups-restore-reopen");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        assert!(session.open.is_none());
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        run(&mut session, restore(f.deep));
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.work));
+        assert!(!vault.is_in_recycle_bin(f.mail).unwrap());
+    }
+
+    #[test]
+    fn a_restore_that_would_be_too_deep_changes_nothing() {
+        let dir = temp_dir("groups-restore-deep");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        // "Work", where it was, goes to the deepest level there is.
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        let mut chain = vec![f.root];
+        while let Ok(next) = vault.add_group(chain[chain.len() - 1], vault::NewGroup::new("Link")) {
+            chain.push(next);
+        }
+        assert!(vault.move_group(f.work, chain[chain.len() - 2]).unwrap());
+        assert!(save_current(vault).outcome.is_ok());
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)]
+                if m == "The group was not restored: it would be too deep in the tree."),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty() && open.in_bin_tree(f.deep));
+    }
+
+    #[test]
+    fn a_bin_with_only_a_group_is_emptied() {
+        let dir = temp_dir("groups-empty-only");
+        let (mut session, _, f) = unlocked(&dir);
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        vault.empty_recycle_bin();
+        let bare = vault
+            .add_group(f.root, vault::NewGroup::new("Bare"))
+            .unwrap();
+        let command = delete_in(&session, bare, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if n == "The Recycle Bin was emptied" && sidebar.bin_groups.is_empty()),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        assert!(session.open.as_ref().unwrap().vault.group(bare).is_err());
+    }
+
+    #[test]
+    fn a_new_entry_form_with_no_group_asked_for_starts_in_the_top_group() {
+        let dir = temp_dir("groups-new-entry");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 1,
+                target: FormTarget::New { group: None },
+            },
+        );
+        assert_eq!(seed_of(events).group, f.root);
     }
 
     #[test]
