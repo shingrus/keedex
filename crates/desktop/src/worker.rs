@@ -40,9 +40,9 @@ pub use draft::{
     refusals_left_for_selftest, refuse_next_drafts_for_selftest, refuse_save_copy_for_selftest,
 };
 pub use edit::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupChoice,
-    Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField,
-    TotpEdit, capitalised,
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
+    GroupChoice, Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure, Stale, Submit,
+    SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -223,6 +223,9 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
+    /// Add or rename a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
+    /// [`Event::ActionDone`] or [`Event::EditFailed`].
+    Group(GroupAction),
     /// Is the entry that a form is open for still what the form started from? Asked after a merge
     /// brought something in; answered by [`Event::FormChecked`].
     CheckForm {
@@ -299,6 +302,11 @@ pub enum Event {
     Mutated {
         sidebar: Sidebar,
         notice: Option<String>,
+    },
+    /// A group was added: as [`Event::Mutated`], and the new one is to be selected.
+    GroupAdded {
+        group: GroupId,
+        sidebar: Sidebar,
     },
     /// The file that another program changed was merged into the vault (by a save, or by a look
     /// at the file with nothing unsaved): what is on screen may be out of date, and the person is
@@ -856,6 +864,7 @@ impl Session {
                 field,
             } => self.read_form_field(serial, entry, field, emit),
             Command::Action(action) => self.entry_action(action, emit),
+            Command::Group(action) => self.group_action(action, emit),
             Command::CheckForm {
                 serial,
                 entry,
@@ -1515,7 +1524,10 @@ fn changes_vault(command: &Command) -> bool {
     // A look at the file that found it changed merges it, and saves what that owes.
     matches!(
         command,
-        Command::SaveEntry { .. } | Command::Action(_) | Command::FileChecked { .. }
+        Command::SaveEntry { .. }
+            | Command::Action(_)
+            | Command::Group(_)
+            | Command::FileChecked { .. }
     )
 }
 
@@ -3262,6 +3274,100 @@ mod tests {
         let open = session.open.as_ref().unwrap();
         assert_eq!(open.vault.entry(f.wiki).unwrap().summary.title, "Wiki");
         assert!(!open.vault.is_dirty());
+    }
+
+    fn add(parent: Option<GroupId>, name: &str) -> Command {
+        Command::Group(GroupAction::Add {
+            parent,
+            name: name.into(),
+        })
+    }
+
+    fn rename(group: GroupId, name: &str) -> Command {
+        Command::Group(GroupAction::Rename {
+            group,
+            name: name.into(),
+        })
+    }
+
+    #[test]
+    fn groups_are_added_and_renamed_and_saved() {
+        let dir = temp_dir("groups");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, add(Some(f.work), "Servers"));
+        let [Event::GroupAdded { group, sidebar }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        let added = *group;
+        assert!(sidebar.groups.iter().any(|g| g.id == added && g.depth == 1));
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+
+        let events = run(&mut session, add(None, "Top"));
+        let [Event::GroupAdded { group, sidebar }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(
+            sidebar
+                .groups
+                .iter()
+                .any(|g| g.id == *group && g.depth == 0)
+        );
+        flushed(&mut session);
+
+        let events = run(&mut session, rename(added, "Hosts"));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: None, sidebar }]
+                if sidebar.groups.iter().any(|g| g.id == added && g.name == "Hosts")),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+    }
+
+    #[test]
+    fn the_same_name_and_a_blank_one_change_nothing() {
+        let dir = temp_dir("groups-same");
+        let (mut session, _, f) = unlocked(&dir);
+        for command in [
+            rename(f.work, "Work"),
+            rename(f.work, "  "),
+            add(Some(f.work), " \t "),
+        ] {
+            let events = run(&mut session, command);
+            assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+            assert!(saves(&flushed(&mut session)).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_top_group_and_the_recycle_bin_are_left_alone() {
+        let dir = temp_dir("groups-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        for command in [
+            rename(f.root, "Other"),
+            rename(f.bin, "Trash"),
+            add(Some(f.bin), "Inside"),
+        ] {
+            let events = run(&mut session, command);
+            assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        }
+        // A group inside the bin takes no new group either.
+        let inner = {
+            let open = session.open.as_mut().unwrap();
+            open.vault
+                .add_group(f.bin, vault::NewGroup::new("Old"))
+                .unwrap()
+        };
+        let events = run(&mut session, add(Some(inner), "Deeper"));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+        // What the vault refuses is said as for an entry.
+        let events = run(&mut session, add(None, "a\u{0}b"));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
     }
 
     #[test]

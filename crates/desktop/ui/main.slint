@@ -305,6 +305,14 @@ export component MainWindow inherits Window {
     callback create(password: string, again: string);
     callback back;
     callback lock;
+    /// A group's name is being typed in the sidebar (see `BrowserView`).
+    in property <bool> group-editing;
+    in-out property <string> group-name;
+    in-out property <bool> group-name-typed;
+    callback group-new(index: int);
+    callback group-rename(index: int);
+    callback group-name-accepted(name: string);
+    callback group-name-cancelled;
     callback side-clicked(index: int);
     callback side-toggled(index: int);
     callback side-move(delta: int);
@@ -491,6 +499,21 @@ export component MainWindow inherits Window {
             save-problem: root.save-problem;
             in-bin-list: root.in-bin-list;
             bin-has-entries: root.bin-has-entries;
+            group-editing: root.group-editing;
+            group-name <=> root.group-name;
+            group-name-typed <=> root.group-name-typed;
+            group-new(index) => {
+                root.group-new(index);
+            }
+            group-rename(index) => {
+                root.group-rename(index);
+            }
+            group-name-accepted(name) => {
+                root.group-name-accepted(name);
+            }
+            group-name-cancelled => {
+                root.group-name-cancelled();
+            }
             generator-open(target) => {
                 root.generator-open(target);
             }

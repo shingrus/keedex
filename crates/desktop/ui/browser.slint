@@ -5,6 +5,31 @@ import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
 import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
 
+/// The field a group's name is typed in, in its sidebar row. It takes the keyboard by itself (from
+/// a timer: a focus set while the row is being made does not stay, and a menu that closes gives the
+/// focus back to what had it), and says when it has lost it afterwards.
+component GroupNameField inherits Field {
+    callback ready();
+    callback left();
+    property <bool> focused-once;
+    Timer {
+        interval: 30ms;
+        running: !root.focused-once;
+        triggered => {
+            root.focus();
+            if (root.has-focus) {
+                root.focused-once = true;
+                root.ready();
+            }
+        }
+    }
+    changed has-focus => {
+        if (!self.has-focus && self.focused-once) {
+            root.left();
+        }
+    }
+}
+
 /// Screen 3: sidebar | search and list | entry. No toolbar.
 export component BrowserView inherits Rectangle {
     in property <string> file-name;
@@ -43,6 +68,20 @@ export component BrowserView inherits Rectangle {
     in property <bool> in-bin-list;
     /// There is something in the list that "empty" would delete.
     in property <bool> bin-has-entries;
+
+    /// A group's name is being typed in the sidebar.
+    in property <bool> group-editing;
+    /// What is in that field. It is kept here, so that a sidebar that is rebuilt meanwhile (a
+    /// merge) makes the field again with it.
+    in-out property <string> group-name;
+    /// Something was typed since the field came up (a field made again does not select all).
+    in-out property <bool> group-name-typed;
+
+    /// "New group" (-1: the caption's plus) or "New subgroup" of the sidebar row `index`.
+    callback group-new(index: int);
+    callback group-rename(index: int);
+    callback group-name-accepted(name: string);
+    callback group-name-cancelled;
 
     /// The gear at the bottom of the sidebar.
     callback open-settings;
@@ -116,6 +155,12 @@ export component BrowserView inherits Rectangle {
         root.refocus-pending = true;
     }
 
+    // While a name is typed the focus is the field's; when it is gone, give the focus back.
+    changed group-editing => {
+        root.refocus-tries = 0;
+        root.refocus-pending = !root.group-editing;
+    }
+
     function select-row(index: int) {
         root.refocus-pending = false;
         if (index >= 0 && index < root.entries.length) {
@@ -137,7 +182,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm;
+        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -177,6 +222,18 @@ export component BrowserView inherits Rectangle {
                 }
                 if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                     root.form-cancel();
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.group-editing) {
+                // The name field has the keys, except these: Esc drops it, Cmd+L locks.
+                if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "l") {
+                    root.lock();
+                    return accept;
+                }
+                if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                    root.group-name-cancelled();
                     return accept;
                 }
                 return reject;
@@ -288,6 +345,9 @@ export component BrowserView inherits Rectangle {
             sidebar := FocusScope {
                 width: Theme.side-width;
                 key-pressed(event) => {
+                    if (root.group-editing) {
+                        return reject;
+                    }
                     if (event.text == Key.UpArrow) {
                         root.side-move(-1);
                         return accept;
@@ -372,7 +432,7 @@ export component BrowserView inherits Rectangle {
                             width: side-list.width;
                             alignment: start;
                             spacing: 0px;
-                            for row[i] in root.side: Rectangle {
+                            for row[i] in root.side: line := Rectangle {
                                 height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
                                 if row.kind == 0 && row.label != "": Label {
                                     x: Theme.side-pad-x + Theme.side-inset;
@@ -384,6 +444,18 @@ export component BrowserView inherits Rectangle {
                                     color: Theme.text-3;
                                     vertical-alignment: center;
                                 }
+                                if row.add: IconBtn {
+                                    // Level with the caption's words, and in line with the lock.
+                                    x: parent.width - Theme.side-pad-x - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
+                                    y: 20.4px - Theme.lift-small - self.height / 2;
+                                    source: @image-url("icons/plus.svg");
+                                    label: "New group";
+                                    enabled: !root.editing;
+                                    clicked => {
+                                        root.refocus-pending = false;
+                                        root.group-new(-1);
+                                    }
+                                }
                                 if row.kind == 1: Rectangle {
                                     x: Theme.side-pad-x;
                                     width: parent.width - 2 * Theme.side-pad-x;
@@ -392,7 +464,7 @@ export component BrowserView inherits Rectangle {
                                     property <bool> active: row.selected && sidebar.has-focus;
                                     background: self.active ? Theme.selected-active : row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
                                     accessible-role: button;
-                                    accessible-label: row.label;
+                                    accessible-label: row.editing ? "Group name" : row.label;
                                     // Where the icon starts: the inset, a step for each level of
                                     // the tree, and the room of the chevron (or where it would be).
                                     property <length> count-width: count-label.preferred-width;
@@ -418,6 +490,7 @@ export component BrowserView inherits Rectangle {
 
                                     // The count is at the right edge; the name has the room that is left.
                                     count-label := Label {
+                                        visible: !row.editing;
                                         x: parent.width - Theme.side-inset - self.width;
                                         y: -Theme.lift-small;
                                         width: self.preferred-width;
@@ -428,7 +501,7 @@ export component BrowserView inherits Rectangle {
                                         vertical-alignment: center;
                                     }
 
-                                    Label {
+                                    if !row.editing: Label {
                                         x: parent.lead + Theme.icon-size + Theme.side-gap;
                                         width: parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap);
                                         height: parent.height;
@@ -441,11 +514,64 @@ export component BrowserView inherits Rectangle {
 
                                     side-touch := TouchArea {
                                         z: -1;
+                                        enabled: !row.editing;
                                         mouse-cursor: MouseCursor.pointer;
                                         clicked => {
                                             root.refocus-pending = false;
                                             sidebar.focus();
                                             root.side-clicked(i);
+                                        }
+                                    }
+
+                                    if row.editing: GroupNameField {
+                                        x: parent.lead + Theme.icon-size + 2px;
+                                        width: parent.width - self.x;
+                                        height: parent.height;
+                                        label: "Group name";
+                                        init => {
+                                            self.text = root.group-name;
+                                        }
+                                        ready => {
+                                            if (root.group-name-typed) {
+                                                self.cursor-to-end();
+                                            } else {
+                                                self.select-all();
+                                            }
+                                            // Into view (the content's y is zero or less).
+                                            if (line.y + side-list.content-y < 0px) {
+                                                side-list.content-y = -line.y;
+                                            } else if (line.y + line.height + side-list.content-y > side-list.height) {
+                                                side-list.content-y = side-list.height - line.y - line.height;
+                                            }
+                                        }
+                                        edited(t) => {
+                                            root.group-name = t;
+                                            root.group-name-typed = true;
+                                        }
+                                        accepted => {
+                                            root.group-name-accepted(self.text);
+                                        }
+                                        left => {
+                                            root.group-name-cancelled();
+                                        }
+                                    }
+
+                                    // Over the row: it takes the right button only.
+                                    if row.menu != 0 && !row.editing: ContextMenuArea {
+                                        enabled: !root.editing;
+                                        Menu {
+                                            MenuItem {
+                                                title: "New subgroup";
+                                                activated => {
+                                                    root.group-new(i);
+                                                }
+                                            }
+                                            if row.menu == 2: MenuItem {
+                                                title: "Rename";
+                                                activated => {
+                                                    root.group-rename(i);
+                                                }
+                                            }
                                         }
                                     }
                                 }

@@ -505,6 +505,10 @@ export component Field inherits Rectangle {
     public function select-all() {
         input.select-all();
     }
+    public function cursor-to-end() {
+        // (The offsets are clamped to the text.)
+        input.set-selection-offsets(1000000, 1000000);
+    }
 
     height: root.large ? Theme.control-large : 36px;
     background: Theme.surface;

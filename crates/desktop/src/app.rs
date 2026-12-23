@@ -28,6 +28,7 @@ mod autolocking;
 mod closes;
 mod editing;
 mod generator;
+mod grouping;
 mod keyboarding;
 mod menubar;
 pub use keyboarding::keyboard_notice;
@@ -227,6 +228,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::EntrySaved { .. }
         | Event::EntryRejected { .. }
         | Event::Mutated { .. }
+        | Event::GroupAdded { .. }
         | Event::Merged { .. }
         | Event::FormChecked { .. }
         | Event::DraftFound { .. }
@@ -335,6 +337,22 @@ struct SideLine {
     /// None: no chevron.
     chevron: Option<bool>,
     quiet: bool,
+    /// The row's right-click menu (see `SideRow::menu`).
+    menu: i32,
+    /// The row holds the field a group's name is typed in.
+    edit: bool,
+}
+
+/// The group name that is being typed in the sidebar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GroupEdit {
+    /// A new group in `parent` (`None`: the root group).
+    New {
+        parent: Option<GroupId>,
+    },
+    Rename {
+        group: GroupId,
+    },
 }
 
 /// Everything about the open database that the shell remembers.
@@ -344,6 +362,7 @@ struct Browsing {
     /// Open or closed, per group item (parallel to `sidebar.groups`).
     expanded: Vec<bool>,
     scope_target: Option<Target>,
+    group_edit: Option<GroupEdit>,
     query: String,
     lines: Vec<SideLine>,
     detail_fields: Vec<DetailField>,
@@ -625,6 +644,22 @@ impl App {
         ui.on_side_key({
             let app = app.clone();
             move |right| app.side_key(right)
+        });
+        ui.on_group_new({
+            let app = app.clone();
+            move |index| app.new_group(index)
+        });
+        ui.on_group_rename({
+            let app = app.clone();
+            move |index| app.rename_group(index)
+        });
+        ui.on_group_name_accepted({
+            let app = app.clone();
+            move |name| app.group_name_accepted(&name)
+        });
+        ui.on_group_name_cancelled({
+            let app = app.clone();
+            move || app.drop_group_edit()
         });
         ui.on_query_edited({
             let app = app.clone();
@@ -1338,6 +1373,8 @@ impl App {
         self.auto_closed();
         self.close_settings_quietly(ui);
         self.reset_editing(ui);
+        self.clear_group_name(ui);
+        ui.set_group_editing(false);
         self.shut_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
@@ -1362,6 +1399,7 @@ impl App {
     }
 
     fn select_target(&self, target: Target) {
+        self.drop_group_edit();
         {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(target);
@@ -1388,7 +1426,9 @@ impl App {
             return;
         };
         let (id, expanded) = {
+            // A name half typed is given up (the rows are about to move).
             let mut b = self.browsing.borrow_mut();
+            b.group_edit = None;
             let expanded = !b.expanded[group_index];
             b.expanded[group_index] = expanded;
             (b.sidebar.groups[group_index].id, expanded)
@@ -1473,6 +1513,7 @@ impl App {
         // A row chosen by hand (a click, Up, Down, Esc) is the person's answer to what is on the
         // screen: a copy key that was waiting for a list is not carried out after it.
         self.list_sync.borrow_mut().drop_pending();
+        self.drop_group_edit();
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
         self.set_selected(id);
     }
@@ -1939,11 +1980,14 @@ impl App {
     fn rebuild_side(&self) {
         let (lines, rows) = {
             let b = self.browsing.borrow();
-            let lines = side_lines(&b.sidebar, &b.expanded);
+            let lines = side_lines(&b.sidebar, &b.expanded, b.group_edit.as_ref());
             let rows: Vec<SideRow> = lines
                 .iter()
                 .map(|line| SideRow {
-                    kind: i32::from(line.target.is_some()),
+                    kind: i32::from(line.target.is_some() || line.edit),
+                    add: line.target.is_none() && line.label == GROUPS_CAPTION,
+                    menu: line.menu,
+                    editing: line.edit,
                     icon: line.icon,
                     label: line.label.as_str().into(),
                     count: line.count.map_or_else(SharedString::new, |n| {
@@ -1961,8 +2005,12 @@ impl App {
                 .collect();
             (lines, rows)
         };
+        let editing = lines.iter().any(|l| l.edit);
         self.browsing.borrow_mut().lines = lines;
         self.side.set_vec(rows);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_group_editing(editing);
+        }
     }
 
     fn apply_list(&self, ui: &MainWindow, listing: Listing) {
@@ -2311,12 +2359,14 @@ fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
     Ok(path)
 }
 
+const GROUPS_CAPTION: &str = "Groups";
+
 /// The sidebar as lines: the library, the groups that are visible (a collapsed group hides what is
 /// below it), the tags, and the recycle bin apart and quiet.
 ///
 /// Left out on purpose: "Favourites" and "Weak or reused" of the mockup, because the vault has no
 /// such list yet and the shell must not compute them.
-fn side_lines(sidebar: &Sidebar, expanded: &[bool]) -> Vec<SideLine> {
+fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) -> Vec<SideLine> {
     let item = |target, label: &str, icon, count| SideLine {
         target: Some(target),
         label: label.to_owned(),
@@ -2325,6 +2375,8 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool]) -> Vec<SideLine> {
         depth: 0,
         chevron: None,
         quiet: false,
+        menu: 0,
+        edit: false,
     };
     let caption = |label: &str| SideLine {
         target: None,
@@ -2334,36 +2386,75 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool]) -> Vec<SideLine> {
         depth: 0,
         chevron: None,
         quiet: false,
+        menu: 0,
+        edit: false,
     };
     let mut lines = vec![
         caption("Library"),
         item(Target::All, "All entries", 1, Some(sidebar.all)),
         item(Target::Codes, "Codes", 2, Some(sidebar.codes)),
     ];
-    if !sidebar.groups.is_empty() {
-        lines.push(caption("Groups"));
-        let mut hidden_below: Option<u32> = None;
-        for (index, group) in sidebar.groups.iter().enumerate() {
-            if let Some(depth) = hidden_below {
-                if group.depth > depth && !group.direct_only {
-                    continue;
-                }
-                hidden_below = None;
+    // The caption is always there: it carries the "New group" button.
+    lines.push(caption(GROUPS_CAPTION));
+    // The field of a new group: the last child of its parent, after everything below it.
+    let new_row = |depth: u32| SideLine {
+        icon: 3,
+        depth: depth as i32,
+        edit: true,
+        ..caption("")
+    };
+    // Where the new row goes (before the group at this index), and how deep it is.
+    let new_at = match edit {
+        Some(GroupEdit::New { parent }) => {
+            let groups = &sidebar.groups;
+            match parent {
+                None => Some((groups.len(), 0)),
+                Some(id) => groups.iter().position(|g| g.id == *id).map(|at| {
+                    let depth = groups[at].depth;
+                    let below = groups[at + 1..]
+                        .iter()
+                        .take_while(|g| g.depth > depth)
+                        .count();
+                    (at + 1 + below, depth + 1)
+                }),
             }
-            let open = expanded.get(index).copied().unwrap_or(false);
-            if group.has_children && !open {
-                hidden_below = Some(group.depth);
-            }
-            lines.push(SideLine {
-                target: Some(Target::Group { index }),
-                label: group.name.clone(),
-                icon: 3,
-                count: Some(group.count),
-                depth: group.depth as i32,
-                chevron: group.has_children.then_some(open),
-                quiet: false,
-            });
         }
+        _ => None,
+    };
+    let mut hidden_below: Option<u32> = None;
+    for (index, group) in sidebar.groups.iter().enumerate() {
+        if let Some((at, depth)) = new_at
+            && at == index
+        {
+            lines.push(new_row(depth));
+        }
+        if let Some(depth) = hidden_below {
+            if group.depth > depth && !group.direct_only {
+                continue;
+            }
+            hidden_below = None;
+        }
+        let open = expanded.get(index).copied().unwrap_or(false);
+        if group.has_children && !open {
+            hidden_below = Some(group.depth);
+        }
+        lines.push(SideLine {
+            target: Some(Target::Group { index }),
+            label: group.name.clone(),
+            icon: 3,
+            count: Some(group.count),
+            depth: group.depth as i32,
+            chevron: group.has_children.then_some(open),
+            quiet: false,
+            // The root group's own row is never renamed.
+            menu: if group.direct_only { 1 } else { 2 },
+            edit: matches!(edit, Some(GroupEdit::Rename { group: id }) if *id == group.id),
+        });
+    }
+    if let Some((at, depth)) = new_at
+        && at == sidebar.groups.len()
+    {
+        lines.push(new_row(depth));
     }
     if !sidebar.tags.is_empty() {
         lines.push(caption("Tags"));
@@ -2542,7 +2633,7 @@ mod tests {
     #[test]
     fn collapsed_groups_hide_what_is_below_them() {
         let s = sidebar();
-        let closed = side_lines(&s, &[false, false, false, false]);
+        let closed = side_lines(&s, &[false, false, false, false], None);
         assert_eq!(
             labels(&closed),
             [
@@ -2558,9 +2649,9 @@ mod tests {
                 "Recycle Bin"
             ]
         );
-        let one = side_lines(&s, &[true, false, false, false]);
+        let one = side_lines(&s, &[true, false, false, false], None);
         assert!(labels(&one).contains(&"Db") && !labels(&one).contains(&"Replicas"));
-        let all = side_lines(&s, &[true, true, false, false]);
+        let all = side_lines(&s, &[true, true, false, false], None);
         assert!(labels(&all).contains(&"Replicas"));
         // A chevron shows only on groups with children, and says which way they are.
         let servers = all.iter().find(|l| l.label == "Servers").unwrap();
@@ -2581,7 +2672,7 @@ mod tests {
 
     #[test]
     fn the_recycle_bin_is_last_and_quiet_and_favourites_are_not_invented() {
-        let lines = side_lines(&sidebar(), &[false; 4]);
+        let lines = side_lines(&sidebar(), &[false; 4], None);
         let last = lines.last().unwrap();
         assert_eq!(
             (last.label.as_str(), last.quiet, last.count),
@@ -2599,8 +2690,9 @@ mod tests {
                 ..Sidebar::default()
             },
             &[],
+            None,
         );
-        assert_eq!(labels(&bare), ["Library", "All entries", "Codes"]);
+        assert_eq!(labels(&bare), ["Library", "All entries", "Codes", "Groups"]);
     }
 
     fn listing(shown: usize, scope: Scope, query: &str) -> Listing {
@@ -2748,6 +2840,8 @@ mod tests {
             depth: 0,
             chevron: None,
             quiet: false,
+            menu: 0,
+            edit: false,
         };
         let caption = SideLine {
             target: None,
@@ -2799,14 +2893,14 @@ mod tests {
     fn right_in_the_sidebar_opens_a_group_and_then_goes_to_the_list() {
         let s = sidebar();
         let servers = Target::Group { index: 0 };
-        let closed = side_lines(&s, &[false; 4]);
+        let closed = side_lines(&s, &[false; 4], None);
         assert_eq!(
             side_right(&closed, Some(&servers)),
             SideKey::Toggle(line_of(&closed, &servers))
         );
-        let open = side_lines(&s, &[true, false, false, false]);
+        let open = side_lines(&s, &[true, false, false, false], None);
         assert_eq!(side_right(&open, Some(&servers)), SideKey::ToList);
-        let all = side_lines(&s, &[true, true, false, false]);
+        let all = side_lines(&s, &[true, true, false, false], None);
         for still in [
             Target::Group { index: 2 },
             Target::Group { index: 3 },
@@ -2821,14 +2915,14 @@ mod tests {
 
     #[test]
     fn right_in_the_sidebar_with_nothing_selected_goes_to_the_list() {
-        let lines = side_lines(&sidebar(), &[false; 4]);
+        let lines = side_lines(&sidebar(), &[false; 4], None);
         assert_eq!(side_right(&lines, None), SideKey::ToList);
     }
 
     #[test]
     fn left_in_the_sidebar_closes_a_group_and_then_steps_out_of_it() {
         let s = sidebar();
-        let lines = side_lines(&s, &[true, true, false, false]);
+        let lines = side_lines(&s, &[true, true, false, false], None);
         let db = Target::Group { index: 1 };
         assert_eq!(
             side_left(&lines, Some(&db)),
@@ -2839,12 +2933,12 @@ mod tests {
             SideKey::Select(db.clone())
         );
         // A closed group with groups in it goes out too.
-        let closed_db = side_lines(&s, &[true, false, false, false]);
+        let closed_db = side_lines(&s, &[true, false, false, false], None);
         assert_eq!(
             side_left(&closed_db, Some(&db)),
             SideKey::Select(Target::Group { index: 0 })
         );
-        let shut = side_lines(&s, &[false; 4]);
+        let shut = side_lines(&s, &[false; 4], None);
         for still in [
             Target::Group { index: 0 },
             Target::Group { index: 3 },
@@ -2871,7 +2965,7 @@ mod tests {
                 ..group(8, "Root", 0, false)
             },
         );
-        let lines = side_lines(&s, &[false, true, false, false, false]);
+        let lines = side_lines(&s, &[false, true, false, false, false], None);
         let root = Target::Group { index: 0 };
         assert_eq!(side_right(&lines, Some(&root)), SideKey::ToList);
         assert_eq!(side_left(&lines, Some(&root)), SideKey::Nothing);
@@ -2887,6 +2981,79 @@ mod tests {
         for current in [None, Some(&Target::All), Some(&Target::Group { index: 0 })] {
             assert_eq!(side_right(&[], current), SideKey::ToList);
             assert_eq!(side_left(&[], current), SideKey::Nothing);
+        }
+    }
+
+    #[test]
+    fn the_field_of_a_new_group_is_the_last_child_of_its_parent() {
+        let s = sidebar();
+        let open = [true, true, false, false];
+        let edit = |parent| Some(GroupEdit::New { parent });
+
+        let lines = side_lines(&s, &open, edit(Some(gid(1))).as_ref());
+        assert_eq!(
+            labels(&lines)[3..9],
+            ["Groups", "Servers", "Db", "Replicas", "", "Clients"]
+        );
+        assert!(lines[7].edit && lines[7].target.is_none() && lines[7].depth == 1);
+
+        // Under a leaf, and at the top (after everything).
+        let lines = side_lines(&s, &open, edit(Some(gid(3))).as_ref());
+        assert!(lines[7].edit && lines[7].depth == 3);
+        let lines = side_lines(&s, &open, edit(None).as_ref());
+        assert!(lines[8].edit && lines[8].depth == 0);
+        assert_eq!(lines.iter().filter(|l| l.edit).count(), 1);
+
+        // Up and Down step over it.
+        assert_eq!(
+            next_side_target(&lines, Some(&Target::Group { index: 3 }), 1),
+            Some(Target::Tag("prod".into()))
+        );
+
+        // A parent that is gone: no field.
+        let lines = side_lines(&s, &open, edit(Some(gid(7))).as_ref());
+        assert!(lines.iter().all(|l| !l.edit));
+    }
+
+    #[test]
+    fn a_rename_is_typed_in_the_groups_own_row() {
+        let s = sidebar();
+        let edit = GroupEdit::Rename { group: gid(4) };
+        let lines = side_lines(&s, &[false; 4], Some(&edit));
+        let rows: Vec<&str> = lines
+            .iter()
+            .filter(|l| l.edit)
+            .map(|l| l.label.as_str())
+            .collect();
+        assert_eq!(rows, ["Clients"]);
+    }
+
+    #[test]
+    fn the_groups_caption_is_there_without_groups_and_menus_are_on_group_rows() {
+        let mut s = sidebar();
+        s.groups.clear();
+        let lines = side_lines(&s, &[], None);
+        assert_eq!(labels(&lines)[3], GROUPS_CAPTION);
+        let new = GroupEdit::New { parent: None };
+        let lines = side_lines(&s, &[], Some(&new));
+        assert!(lines[4].edit);
+
+        let mut s = sidebar();
+        s.groups.insert(
+            0,
+            GroupItem {
+                direct_only: true,
+                ..group(8, "Root", 0, false)
+            },
+        );
+        let lines = side_lines(&s, &[false; 5], None);
+        for line in &lines {
+            let wanted = match line.target {
+                Some(Target::Group { index: 0 }) => 1,
+                Some(Target::Group { .. }) => 2,
+                _ => 0,
+            };
+            assert_eq!(line.menu, wanted, "{}", line.label);
         }
     }
 
