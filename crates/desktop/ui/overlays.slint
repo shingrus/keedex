@@ -418,6 +418,10 @@ export component SettingsDialog inherits Rectangle {
     in property <[string]> idle-labels;
     in property <int> idle-selected;
     callback choose-idle(index: int);
+    /// The same for "clear the clipboard after".
+    in property <[string]> clipboard-labels;
+    in property <int> clipboard-selected;
+    callback choose-clipboard(index: int);
     callback close;
 
     background: Theme.scrim-settings;
@@ -481,6 +485,14 @@ export component SettingsDialog inherits Rectangle {
                     hint: Platform.os == OperatingSystemType.macos ? "Keedex also locks when the computer sleeps or the screen is locked." : "";
                     choose(index) => {
                         root.choose-idle(index);
+                    }
+                }
+                SettingsChoice {
+                    title: "Clear the clipboard after";
+                    labels: root.clipboard-labels;
+                    selected: root.clipboard-selected;
+                    choose(index) => {
+                        root.choose-clipboard(index);
                     }
                 }
             }
