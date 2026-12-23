@@ -11,9 +11,15 @@ use super::*;
 use crate::worker::{GroupAction, GroupDeleteWhy};
 
 impl App {
+    /// Whether a group may be changed now: as for an entry action, and not while a copy of the
+    /// database is being saved.
+    fn can_change_groups(&self) -> bool {
+        self.can_start_editing() && !self.is_busy()
+    }
+
     /// The plus on the caption: a new top group.
     pub(super) fn new_top_group(&self) {
-        if self.can_start_editing() {
+        if self.can_change_groups() {
             self.start_new_group(None);
         }
     }
@@ -21,7 +27,7 @@ impl App {
     /// The secondary button on the sidebar row `line`: note whose menu it is, and say which menu
     /// to open (see `SideRow::menu`), 0 for none. A name half typed is given up.
     pub(super) fn group_menu(&self, line: i32) -> i32 {
-        if !self.can_start_editing() {
+        if !self.can_change_groups() {
             return 0;
         }
         let (group, menu) = {
@@ -37,13 +43,14 @@ impl App {
         menu
     }
 
-    /// A row of that menu: 0 "New subgroup", 1 "Rename", 2 "Delete" (which asks first). It goes by the group, not by the row (the
-    /// sidebar may have changed meanwhile), and does nothing after a lock.
+    /// A row of that menu: 0 "New subgroup", 1 "Rename", 2 "Delete" (which asks first). It goes
+    /// by the group, not by the row (the sidebar may have changed meanwhile), and does nothing
+    /// after a lock.
     pub(super) fn group_menu_chosen(&self, what: i32) {
         let Some(id) = self.browsing.borrow_mut().menu_group.take() else {
             return;
         };
-        if !self.can_start_editing() {
+        if !self.can_change_groups() {
             return;
         }
         let found = {

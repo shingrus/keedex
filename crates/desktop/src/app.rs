@@ -2428,6 +2428,12 @@ fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
 
 const GROUPS_CAPTION: &str = "Groups";
 
+// The menus of a sidebar row (`SideRow::menu`; the window has the words).
+const MENU_NONE: i32 = 0;
+const MENU_NEW: i32 = 1;
+const MENU_ALL: i32 = 2;
+const MENU_NEW_RENAME: i32 = 3;
+
 /// What is selected once the sidebar is `sidebar`: the same place, by name and not by position
 /// (`old_group`: the id of the group that was selected), else "All entries".
 fn target_after(current: Option<Target>, old_group: Option<GroupId>, sidebar: &Sidebar) -> Target {
@@ -2444,6 +2450,21 @@ fn target_after(current: Option<Target>, old_group: Option<GroupId>, sidebar: &S
         }
         Some(Target::Bin(_)) => sidebar.bin.map_or(Target::All, |(id, _)| Target::Bin(id)),
         other => other.unwrap_or(Target::All),
+    }
+}
+
+/// The right-click menu of a row of the "Groups" tree (see `SideRow::menu`). The root group's own
+/// row is never renamed or deleted, a group that holds the recycle bin is not deleted, and the
+/// bin (where it is not a row of its own) and what is in it take none of these.
+fn group_menu_kind(group: &GroupItem) -> i32 {
+    if group.in_bin {
+        MENU_NONE
+    } else if group.direct_only {
+        MENU_NEW
+    } else if group.holds_bin {
+        MENU_NEW_RENAME
+    } else {
+        MENU_ALL
     }
 }
 
@@ -2562,8 +2583,7 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
             depth: group.depth as i32,
             chevron: group.has_children.then_some(open),
             quiet: false,
-            // The root group's own row is never renamed.
-            menu: if group.direct_only { 1 } else { 2 },
+            menu: group_menu_kind(group),
             edit: matches!(edit, Some(GroupEdit::Rename { group: id }) if *id == group.id),
         });
     }
@@ -2718,6 +2738,8 @@ mod tests {
             expanded: false,
             has_children,
             direct_only: false,
+            holds_bin: false,
+            in_bin: false,
         }
     }
 

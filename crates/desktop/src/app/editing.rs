@@ -718,7 +718,7 @@ impl App {
 
     /// A question is up, or a form or a lock/quit is on its way: what the entry actions and
     /// shortcuts do is held back until that is settled.
-    fn is_busy(&self) -> bool {
+    pub(super) fn is_busy(&self) -> bool {
         let e = self.editing.borrow();
         e.confirm.is_some() || e.opening.is_some() || self.closing() || e.actions > 0 || e.copying
     }
@@ -2600,9 +2600,18 @@ impl App {
                 why: ForeverWhy::NoBin,
             }),
             Confirm::EmptyBin => self.send_action(EntryAction::EmptyBin),
-            Confirm::DeleteGroup { group, why, .. } => {
-                self.send_group_action(GroupAction::Delete { group, why });
-            }
+            Confirm::DeleteGroup {
+                group,
+                why,
+                entries,
+                subgroups,
+                ..
+            } => self.send_group_action(GroupAction::Delete {
+                group,
+                why,
+                entries,
+                subgroups,
+            }),
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
