@@ -363,6 +363,12 @@ struct Browsing {
     expanded: Vec<bool>,
     scope_target: Option<Target>,
     group_edit: Option<GroupEdit>,
+    /// The group whose right-click menu was opened last.
+    menu_group: Option<GroupId>,
+    /// Counts what the person picked or typed to choose what is listed.
+    picks: u64,
+    /// `picks` as it was when the last new group was sent to the worker.
+    add_sent: Option<u64>,
     query: String,
     lines: Vec<SideLine>,
     detail_fields: Vec<DetailField>,
@@ -647,11 +653,15 @@ impl App {
         });
         ui.on_group_new({
             let app = app.clone();
-            move |index| app.new_group(index)
+            move || app.new_top_group()
         });
-        ui.on_group_rename({
+        ui.on_group_menu({
             let app = app.clone();
-            move |index| app.rename_group(index)
+            move |index| app.group_menu(index)
+        });
+        ui.on_group_menu_chosen({
+            let app = app.clone();
+            move |what| app.group_menu_chosen(what)
         });
         ui.on_group_name_accepted({
             let app = app.clone();
@@ -881,6 +891,14 @@ impl App {
     #[cfg(feature = "selftest")]
     pub fn test_announce_drafts(&self) {
         self.announce_pending_draft();
+    }
+
+    /// The window got or lost the keyboard: a group name half typed stays through that.
+    #[cfg_attr(not(feature = "winit-hooks"), allow(dead_code))]
+    pub fn set_window_active(&self, active: bool) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_window_active(active);
+        }
     }
 
     /// Wait for the worker to finish what it does at the end: clear the clipboard if it is still
@@ -1402,6 +1420,7 @@ impl App {
         self.drop_group_edit();
         {
             let mut b = self.browsing.borrow_mut();
+            b.picks += 1;
             b.scope_target = Some(target);
             // A place picked by hand is listed: what was typed goes.
             b.query.clear();
@@ -1425,10 +1444,10 @@ impl App {
         }) else {
             return;
         };
+        // A name half typed is given up (the rows are about to move).
+        self.drop_group_edit();
         let (id, expanded) = {
-            // A name half typed is given up (the rows are about to move).
             let mut b = self.browsing.borrow_mut();
-            b.group_edit = None;
             let expanded = !b.expanded[group_index];
             b.expanded[group_index] = expanded;
             (b.sidebar.groups[group_index].id, expanded)
@@ -1474,7 +1493,11 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
-        self.browsing.borrow_mut().query = query.to_owned();
+        {
+            let mut b = self.browsing.borrow_mut();
+            b.picks += 1;
+            b.query = query.to_owned();
+        }
         // Any edit of the search text takes back a copy key that was waiting for a list: the person
         // typed on, so they moved on, and a copy they did not press Enter for is worse than none.
         self.list_sync.borrow_mut().drop_pending();
@@ -1514,6 +1537,7 @@ impl App {
         // screen: a copy key that was waiting for a list is not carried out after it.
         self.list_sync.borrow_mut().drop_pending();
         self.drop_group_edit();
+        self.browsing.borrow_mut().picks += 1;
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
         self.set_selected(id);
     }
@@ -2006,9 +2030,17 @@ impl App {
             (lines, rows)
         };
         let editing = lines.iter().any(|l| l.edit);
-        self.browsing.borrow_mut().lines = lines;
+        let lost = {
+            let mut b = self.browsing.borrow_mut();
+            b.lines = lines;
+            // No row to type it in (it is under a group that is closed now): it is over.
+            !editing && b.group_edit.take().is_some()
+        };
         self.side.set_vec(rows);
         if let Some(ui) = self.ui.upgrade() {
+            if lost {
+                self.clear_group_name(&ui);
+            }
             ui.set_group_editing(editing);
         }
     }
@@ -2361,6 +2393,21 @@ fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
 
 const GROUPS_CAPTION: &str = "Groups";
 
+/// Whether a name that is being typed still has its group (or its new group's parent).
+fn edit_survives(edit: GroupEdit, sidebar: &Sidebar) -> bool {
+    let there = |id: GroupId| sidebar.groups.iter().any(|g| g.id == id);
+    match edit {
+        GroupEdit::New { parent } => parent.is_none_or(there),
+        GroupEdit::Rename { group } => there(group),
+    }
+}
+
+/// Whether a new group that has arrived is gone to: only if the person has picked and typed
+/// nothing since it was sent.
+fn follows_new_group(sent_at: Option<u64>, picks: u64) -> bool {
+    sent_at == Some(picks)
+}
+
 /// The sidebar as lines: the library, the groups that are visible (a collapsed group hides what is
 /// below it), the tags, and the recycle bin apart and quiet.
 ///
@@ -2422,9 +2469,16 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
         _ => None,
     };
     let mut hidden_below: Option<u32> = None;
+    // The new row is drawn only where its parent's row is.
+    let new_parent = match edit {
+        Some(GroupEdit::New { parent }) => *parent,
+        _ => None,
+    };
+    let mut parent_shown = new_parent.is_none();
     for (index, group) in sidebar.groups.iter().enumerate() {
         if let Some((at, depth)) = new_at
             && at == index
+            && parent_shown
         {
             lines.push(new_row(depth));
         }
@@ -2435,6 +2489,7 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
             hidden_below = None;
         }
         let open = expanded.get(index).copied().unwrap_or(false);
+        parent_shown |= new_parent == Some(group.id);
         if group.has_children && !open {
             hidden_below = Some(group.depth);
         }
@@ -2453,6 +2508,7 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
     }
     if let Some((at, depth)) = new_at
         && at == sidebar.groups.len()
+        && parent_shown
     {
         lines.push(new_row(depth));
     }
@@ -2538,6 +2594,7 @@ fn bump_focus(ui: &MainWindow) {
 
 #[cfg(test)]
 mod tests {
+    use super::grouping::group_on_line;
     use super::*;
     use crate::worker::{GroupItem, View};
     use vault::TagCount;
@@ -3026,6 +3083,59 @@ mod tests {
             .map(|l| l.label.as_str())
             .collect();
         assert_eq!(rows, ["Clients"]);
+    }
+
+    #[test]
+    fn no_field_is_drawn_under_a_closed_group() {
+        let s = sidebar();
+        // "Servers" is closed, "Db" and what is in it are out of view.
+        let closed = [false, true, false, false];
+        for edit in [
+            GroupEdit::New {
+                parent: Some(gid(2)),
+            },
+            GroupEdit::Rename { group: gid(2) },
+        ] {
+            let lines = side_lines(&s, &closed, Some(&edit));
+            assert!(lines.iter().all(|l| !l.edit), "{edit:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_group_row_answers_to_its_line() {
+        let s = sidebar();
+        let new = GroupEdit::New { parent: None };
+        let lines = side_lines(&s, &[false; 4], Some(&new));
+        let at = |label: &str| {
+            let i = lines.iter().position(|l| l.label == label).unwrap();
+            group_on_line(&lines, i as i32)
+        };
+        let field = lines.iter().position(|l| l.edit).unwrap() as i32;
+        assert_eq!(group_on_line(&lines, field), None);
+        assert_eq!(group_on_line(&lines, -1), None);
+        assert_eq!(group_on_line(&lines, lines.len() as i32), None);
+        assert_eq!(at(GROUPS_CAPTION), None);
+        assert_eq!(at("All entries"), None);
+        assert_eq!(at("Clients"), Some(3));
+    }
+
+    #[test]
+    fn a_typed_name_goes_when_its_group_does() {
+        let s = sidebar();
+        let new = |parent| GroupEdit::New { parent };
+        let rename = |group| GroupEdit::Rename { group };
+        assert!(edit_survives(new(None), &s));
+        assert!(edit_survives(new(Some(gid(2))), &s));
+        assert!(edit_survives(rename(gid(4)), &s));
+        assert!(!edit_survives(new(Some(gid(7))), &s));
+        assert!(!edit_survives(rename(gid(7)), &s));
+    }
+
+    #[test]
+    fn a_new_group_is_gone_to_only_if_nothing_was_picked_since() {
+        assert!(follows_new_group(Some(3), 3));
+        assert!(!follows_new_group(Some(3), 4));
+        assert!(!follows_new_group(None, 0));
     }
 
     #[test]

@@ -397,6 +397,8 @@ export component IconBtn inherits Rectangle {
     /// The size of the picture in the button (the button itself is 28 px).
     in property <length> icon-size: 16px;
     callback clicked;
+    /// The right button went down on it, at this place in the button.
+    callback right-pressed(x: length, y: length);
     out property <bool> has-focus: key-focus.has-focus;
     forward-focus: key-focus;
     width: 28px;
@@ -436,6 +438,11 @@ export component IconBtn inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.clicked();
+        }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-pressed(self.mouse-x, self.mouse-y);
+            }
         }
     }
 }
@@ -1578,6 +1585,92 @@ export component ChoiceList inherits Rectangle {
                     y: 4px + max(0, min(1, (-root.scroll-y) / (root.content-height - root.view-height))) * (parent.height - 8px - self.height);
                     border-radius: 2px;
                     background: Theme.text-3;
+                }
+            }
+        }
+    }
+}
+
+/// A small menu at a point of its owner, with the looks of a `ChoiceList`'s open list. It is a
+/// `PopupWindow`, which is drawn inside the window: unlike a menu of the system it does not hold
+/// up the event loop, so the timers (the automatic lock) go on while it is up. Put it at the
+/// owner's top left corner. Up, Down, Return and Space work; Esc and a click outside close it.
+export component PointMenu inherits Rectangle {
+    width: 0px;
+    height: 0px;
+    out property <bool> is-open: popup.is-open;
+    /// A row was chosen; the menu is closed.
+    callback chosen(index: int);
+    property <[string]> items;
+    property <length> at-x;
+    property <length> at-y;
+    /// The row the keyboard is on; -1 until a key moves it.
+    property <int> highlight: -1;
+
+    /// Opens with these rows, its top left corner at this point of the owner.
+    public function open(x: length, y: length, rows: [string]) {
+        root.at-x = x;
+        root.at-y = y;
+        root.items = rows;
+        root.highlight = -1;
+        popup.show();
+    }
+    public function close() {
+        popup.close();
+    }
+    function choose(index: int) {
+        popup.close();
+        root.chosen(index);
+    }
+
+    popup := PopupWindow {
+        x: root.at-x;
+        y: root.at-y;
+        width: 180px;
+        height: root.items.length * Theme.choice-row + 2 * Theme.choice-padding;
+        close-policy: close-on-click-outside;
+        forward-focus: keys;
+
+        keys := FocusScope {
+            key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    root.highlight = min(root.highlight + 1, root.items.length - 1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    root.highlight = max(root.highlight - 1, 0);
+                    return accept;
+                }
+                if (event.text == "\n" || event.text == " ") {
+                    if (!event.repeat && root.highlight >= 0) {
+                        root.choose(root.highlight);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Escape) {
+                    popup.close();
+                    return accept;
+                }
+                return reject;
+            }
+
+            Rectangle {
+                background: Theme.surface;
+                border-radius: Theme.radius;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+                VerticalLayout {
+                    padding: Theme.choice-padding;
+                    for item[index] in root.items: ChoiceItem {
+                        text: item;
+                        label: item;
+                        highlighted: index == root.highlight;
+                        position: index;
+                        count: root.items.length;
+                        clicked => {
+                            root.choose(index);
+                        }
+                    }
                 }
             }
         }

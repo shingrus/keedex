@@ -1,5 +1,5 @@
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, SquareBtn, ThinScroll, Label } from "components.slint";
+import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
@@ -7,8 +7,11 @@ import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint
 
 /// The field a group's name is typed in, in its sidebar row. It takes the keyboard by itself (from
 /// a timer: a focus set while the row is being made does not stay, and a menu that closes gives the
-/// focus back to what had it), and says when it has lost it afterwards.
+/// focus back to what had it), and says when it has lost it afterwards. A window that is switched
+/// away from takes the focus for the time being: that is not losing it, and it comes back with the
+/// window.
 component GroupNameField inherits Field {
+    in property <bool> window-active;
     callback ready();
     callback left();
     property <bool> focused-once;
@@ -24,7 +27,7 @@ component GroupNameField inherits Field {
         }
     }
     changed has-focus => {
-        if (!self.has-focus && self.focused-once) {
+        if (!self.has-focus && self.focused-once && self.window-active) {
             root.left();
         }
     }
@@ -77,9 +80,16 @@ export component BrowserView inherits Rectangle {
     /// Something was typed since the field came up (a field made again does not select all).
     in-out property <bool> group-name-typed;
 
-    /// "New group" (-1: the caption's plus) or "New subgroup" of the sidebar row `index`.
-    callback group-new(index: int);
-    callback group-rename(index: int);
+    /// The window is the one the keyboard is in.
+    in property <bool> window-active: true;
+
+    /// The caption's plus: a new top group.
+    callback group-new;
+    /// The secondary button on the sidebar row `index`: says which menu to open (see
+    /// `SideRow.menu`), 0 for none.
+    callback group-menu(index: int) -> int;
+    /// A row of that menu: 0 "New subgroup", 1 "Rename".
+    callback group-menu-chosen(what: int);
     callback group-name-accepted(name: string);
     callback group-name-cancelled;
 
@@ -161,6 +171,34 @@ export component BrowserView inherits Rectangle {
         root.refocus-pending = !root.group-editing;
     }
 
+    // A menu does not stay over a lock, a quit, a question, a dialog or the form.
+    changed form-busy => {
+        if (root.form-busy) {
+            group-menu-popup.close();
+        }
+    }
+    changed has-confirm => {
+        if (root.has-confirm) {
+            group-menu-popup.close();
+        }
+    }
+    changed editing => {
+        group-menu-popup.close();
+    }
+
+    function open-group-menu(index: int, x: length, y: length) {
+        if (root.editing || root.form-busy || root.has-confirm) {
+            return;
+        }
+        root.refocus-pending = false;
+        let kind = root.group-menu(index);
+        if (kind == 2) {
+            group-menu-popup.open(x, y, ["New subgroup", "Rename"]);
+        } else if (kind == 1) {
+            group-menu-popup.open(x, y, ["New subgroup"]);
+        }
+    }
+
     function select-row(index: int) {
         root.refocus-pending = false;
         if (index >= 0 && index < root.entries.length) {
@@ -182,7 +220,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing;
+        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing && !group-menu-popup.is-open;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -195,6 +233,14 @@ export component BrowserView inherits Rectangle {
                 root.refocus-pending = false;
                 root.refocus-tries = 0;
             }
+        }
+    }
+
+    group-menu-popup := PointMenu {
+        x: 0px;
+        y: 0px;
+        chosen(what) => {
+            root.group-menu-chosen(what);
         }
     }
 
@@ -453,7 +499,7 @@ export component BrowserView inherits Rectangle {
                                     enabled: !root.editing;
                                     clicked => {
                                         root.refocus-pending = false;
-                                        root.group-new(-1);
+                                        root.group-new();
                                     }
                                 }
                                 if row.kind == 1: Rectangle {
@@ -479,6 +525,11 @@ export component BrowserView inherits Rectangle {
                                         tint: parent.active ? Theme.on-selected-active : Theme.text-2;
                                         clicked => {
                                             root.side-toggled(i);
+                                        }
+                                        right-pressed(x, y) => {
+                                            if (row.menu != 0) {
+                                                root.open-group-menu(i, self.absolute-position.x + x - root.absolute-position.x, self.absolute-position.y + y - root.absolute-position.y);
+                                            }
                                         }
                                     }
                                     Icon {
@@ -516,7 +567,23 @@ export component BrowserView inherits Rectangle {
                                         z: -1;
                                         enabled: !row.editing;
                                         mouse-cursor: MouseCursor.pointer;
+                                        /// This press opened the menu: it selects nothing.
+                                        property <bool> secondary;
+                                        pointer-event(event) => {
+                                            if (event.kind != PointerEventKind.down) {
+                                                return;
+                                            }
+                                            // The right button, or Control and the left one (on
+                                            // macOS Control is `meta`).
+                                            self.secondary = row.menu != 0 && (event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.meta));
+                                            if (self.secondary) {
+                                                root.open-group-menu(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
+                                            }
+                                        }
                                         clicked => {
+                                            if (self.secondary) {
+                                                return;
+                                            }
                                             root.refocus-pending = false;
                                             sidebar.focus();
                                             root.side-clicked(i);
@@ -528,6 +595,7 @@ export component BrowserView inherits Rectangle {
                                         width: parent.width - self.x;
                                         height: parent.height;
                                         label: "Group name";
+                                        window-active: root.window-active;
                                         init => {
                                             self.text = root.group-name;
                                         }
@@ -556,24 +624,6 @@ export component BrowserView inherits Rectangle {
                                         }
                                     }
 
-                                    // Over the row: it takes the right button only.
-                                    if row.menu != 0 && !row.editing: ContextMenuArea {
-                                        enabled: !root.editing;
-                                        Menu {
-                                            MenuItem {
-                                                title: "New subgroup";
-                                                activated => {
-                                                    root.group-new(i);
-                                                }
-                                            }
-                                            if row.menu == 2: MenuItem {
-                                                title: "Rename";
-                                                activated => {
-                                                    root.group-rename(i);
-                                                }
-                                            }
-                                        }
-                                    }
                                 }
                             }
                         }

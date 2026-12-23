@@ -77,6 +77,7 @@ impl App {
         let choices = settings::idle_choices(current);
         self.show_idle_choices(&ui, choices, current);
         self.shut_generator(&ui);
+        self.drop_group_edit();
         ui.set_has_settings(true);
         // A copy key of the list that was waiting for a listing is not carried out behind it.
         self.list_sync.borrow_mut().drop_pending();

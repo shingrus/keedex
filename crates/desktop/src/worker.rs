@@ -3344,6 +3344,54 @@ mod tests {
     }
 
     #[test]
+    fn group_names_are_trimmed() {
+        let dir = temp_dir("groups-trim");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(&mut session, add(None, "  Servers \t"));
+        let [Event::GroupAdded { group, sidebar }] = &events[..] else {
+            panic!("{events:?}");
+        };
+        let added = *group;
+        assert!(sidebar.groups.iter().any(|g| g.name == "Servers"));
+        flushed(&mut session);
+        // The same name once trimmed is no change.
+        let events = run(&mut session, rename(added, " Servers "));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        let events = run(&mut session, rename(f.work, " Jobs "));
+        assert!(
+            matches!(&events[..], [Event::Mutated { sidebar, .. }]
+                if sidebar.groups.iter().any(|g| g.name == "Jobs")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_group_that_does_not_exist_is_one_failure() {
+        let dir = temp_dir("groups-gone");
+        let (mut session, _, _) = unlocked(&dir);
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([0xee; 16]));
+        for command in [rename(gone, "Other"), add(Some(gone), "Inside")] {
+            let events = run(&mut session, command);
+            assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        }
+    }
+
+    #[test]
+    fn a_group_command_does_not_print_the_name() {
+        let id = GroupId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        for command in [add(Some(id), "Hush-hush"), rename(id, "Hush-hush")] {
+            // (`Command` has no `Debug` as a whole: what it carries is what could be printed.)
+            let Command::Group(action) = command else {
+                panic!("not a group command");
+            };
+            let printed = format!("{action:?}");
+            assert!(!printed.contains("Hush"), "{printed}");
+        }
+    }
+
+    #[test]
     fn the_top_group_and_the_recycle_bin_are_left_alone() {
         let dir = temp_dir("groups-refused");
         let (mut session, _, f) = unlocked(&dir);

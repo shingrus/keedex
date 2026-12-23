@@ -1133,7 +1133,8 @@ impl Open {
         let say = |error: Error| capitalised(&error.to_string());
         match action {
             GroupAction::Add { parent, name } => {
-                if name.trim().is_empty() {
+                let name = name.trim();
+                if name.is_empty() {
                     return Ok(GroupOutcome::Nothing);
                 }
                 let parent = parent.unwrap_or_else(|| self.vault.groups().root.id);
@@ -1147,7 +1148,8 @@ impl Open {
                 Ok(GroupOutcome::Added(id))
             }
             GroupAction::Rename { group, name } => {
-                if name.trim().is_empty() {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
                     return Ok(GroupOutcome::Nothing);
                 }
                 let tree = self.vault.groups();
@@ -1159,7 +1161,11 @@ impl Open {
                 {
                     return Err("The Recycle Bin cannot be renamed".into());
                 }
-                let changes = GroupChanges::new().with_name(name);
+                // Enter on the name as it is changes nothing, even one with spaces round it.
+                if find_group(&tree.root, group).is_some_and(|node| node.name == name) {
+                    return Ok(GroupOutcome::Nothing);
+                }
+                let changes = GroupChanges::new().with_name(trimmed);
                 match self.vault.update_group(group, changes).map_err(say)? {
                     true => Ok(GroupOutcome::Renamed),
                     false => Ok(GroupOutcome::Nothing),

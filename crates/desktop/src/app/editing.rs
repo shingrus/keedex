@@ -1983,16 +1983,15 @@ impl App {
                 .collect();
             b.sidebar = sidebar;
             b.scope_target = Some(target);
-            // A name typed for a group that is gone (or for a new one in it) is given up.
-            let there = |id: GroupId| b.sidebar.groups.iter().any(|g| g.id == id);
-            let kept = match b.group_edit {
-                Some(GroupEdit::New { parent }) => parent.is_none_or(there),
-                Some(GroupEdit::Rename { group }) => there(group),
-                None => true,
-            };
-            if !kept {
-                b.group_edit = None;
-            }
+        }
+        // A name typed for a group that is gone (or for a new one in it) is given up.
+        let gone = {
+            let b = self.browsing.borrow();
+            b.group_edit
+                .is_some_and(|edit| !edit_survives(edit, &b.sidebar))
+        };
+        if gone {
+            self.drop_group_edit();
         }
         self.rebuild_side();
     }

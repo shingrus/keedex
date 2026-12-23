@@ -10,25 +10,65 @@ use super::*;
 use crate::worker::GroupAction;
 
 impl App {
-    /// "New group" (`line` is -1) or "New subgroup" of the sidebar row `line`.
-    pub(super) fn new_group(&self, line: i32) {
+    /// The plus on the caption: a new top group.
+    pub(super) fn new_top_group(&self) {
+        if self.can_start_editing() {
+            self.start_new_group(None);
+        }
+    }
+
+    /// The secondary button on the sidebar row `line`: note whose menu it is, and say which menu
+    /// to open (see `SideRow::menu`), 0 for none. A name half typed is given up.
+    pub(super) fn group_menu(&self, line: i32) -> i32 {
+        if !self.can_start_editing() {
+            return 0;
+        }
+        let (group, menu) = {
+            let b = self.browsing.borrow();
+            let Some(index) = group_on_line(&b.lines, line) else {
+                return 0;
+            };
+            let group = &b.sidebar.groups[index];
+            (group.id, if group.direct_only { 1 } else { 2 })
+        };
+        self.drop_group_edit();
+        self.browsing.borrow_mut().menu_group = Some(group);
+        menu
+    }
+
+    /// A row of that menu: 0 "New subgroup", 1 "Rename". It goes by the group, not by the row (the
+    /// sidebar may have changed meanwhile), and does nothing after a lock.
+    pub(super) fn group_menu_chosen(&self, what: i32) {
+        let Some(id) = self.browsing.borrow_mut().menu_group.take() else {
+            return;
+        };
         if !self.can_start_editing() {
             return;
         }
+        let found = {
+            let b = self.browsing.borrow();
+            let group = b.sidebar.groups.iter().find(|g| g.id == id);
+            group.map(|g| (g.direct_only, g.name.clone()))
+        };
+        let Some((root, name)) = found else {
+            return;
+        };
+        match what {
+            // The root group's own row stands for the root: its subgroups are the top groups.
+            0 => self.start_new_group((!root).then_some(id)),
+            1 if !root => {
+                self.browsing.borrow_mut().group_edit = Some(GroupEdit::Rename { group: id });
+                self.show_group_field(&name);
+            }
+            _ => {}
+        }
+    }
+
+    fn start_new_group(&self, parent: Option<GroupId>) {
         let opened = {
             let mut b = self.browsing.borrow_mut();
-            let index = if line < 0 {
-                None
-            } else {
-                match group_on_line(&b.lines, line) {
-                    Some(index) => Some(index),
-                    None => return,
-                }
-            };
-            // The root group's own row stands for the root: its subgroups are the top groups.
-            let index = index.filter(|&i| !b.sidebar.groups[i].direct_only);
-            let parent = index.map(|i| b.sidebar.groups[i].id);
             // The parent is open, so that the new row is in view.
+            let index = parent.and_then(|id| b.sidebar.groups.iter().position(|g| g.id == id));
             let mut opened = None;
             if let Some(i) = index
                 && !b.expanded[i]
@@ -46,27 +86,6 @@ impl App {
             });
         }
         self.show_group_field("");
-    }
-
-    /// "Rename" of the sidebar row `line`.
-    pub(super) fn rename_group(&self, line: i32) {
-        if !self.can_start_editing() {
-            return;
-        }
-        let name = {
-            let mut b = self.browsing.borrow_mut();
-            let Some(index) = group_on_line(&b.lines, line) else {
-                return;
-            };
-            let group = &b.sidebar.groups[index];
-            if group.direct_only {
-                return;
-            }
-            let (id, name) = (group.id, group.name.clone());
-            b.group_edit = Some(GroupEdit::Rename { group: id });
-            name
-        };
-        self.show_group_field(&name);
     }
 
     /// Put up the field of the edit that has just been noted, with `name` in it.
@@ -92,6 +111,10 @@ impl App {
             return;
         }
         let name = name.to_owned();
+        if matches!(edit, GroupEdit::New { .. }) {
+            let mut b = self.browsing.borrow_mut();
+            b.add_sent = Some(b.picks);
+        }
         self.send_group_action(match edit {
             GroupEdit::New { parent } => GroupAction::Add { parent, name },
             GroupEdit::Rename { group } => GroupAction::Rename { group, name },
@@ -114,10 +137,16 @@ impl App {
         ui.set_group_name_typed(false);
     }
 
-    /// A group was added: take the new sidebar, and go to the new group.
+    /// A group was added: take the new sidebar, and go to the new group, unless the person has
+    /// gone on to something else meanwhile.
     pub(super) fn apply_group_added(&self, group: GroupId, sidebar: Sidebar) {
         self.apply_mutated(sidebar, None);
-        if self.closing() {
+        let follow = {
+            let mut b = self.browsing.borrow_mut();
+            let sent_at = b.add_sent.take();
+            follows_new_group(sent_at, b.picks)
+        };
+        if self.closing() || !follow {
             return;
         }
         let index = self
@@ -134,7 +163,7 @@ impl App {
 }
 
 /// The group item on the sidebar line `line`, if it is one.
-fn group_on_line(lines: &[SideLine], line: i32) -> Option<usize> {
+pub(super) fn group_on_line(lines: &[SideLine], line: i32) -> Option<usize> {
     match lines.get(usize::try_from(line).ok()?)?.target {
         Some(Target::Group { index }) => Some(index),
         _ => None,

@@ -309,8 +309,11 @@ export component MainWindow inherits Window {
     in property <bool> group-editing;
     in-out property <string> group-name;
     in-out property <bool> group-name-typed;
-    callback group-new(index: int);
-    callback group-rename(index: int);
+    /// The window has the keyboard, as far as its events have said.
+    in property <bool> window-active: true;
+    callback group-new;
+    callback group-menu(index: int) -> int;
+    callback group-menu-chosen(what: int);
     callback group-name-accepted(name: string);
     callback group-name-cancelled;
     callback side-clicked(index: int);
@@ -502,11 +505,15 @@ export component MainWindow inherits Window {
             group-editing: root.group-editing;
             group-name <=> root.group-name;
             group-name-typed <=> root.group-name-typed;
-            group-new(index) => {
-                root.group-new(index);
+            window-active: root.window-active;
+            group-new => {
+                root.group-new();
             }
-            group-rename(index) => {
-                root.group-rename(index);
+            group-menu(index) => {
+                return root.group-menu(index);
+            }
+            group-menu-chosen(what) => {
+                root.group-menu-chosen(what);
             }
             group-name-accepted(name) => {
                 root.group-name-accepted(name);

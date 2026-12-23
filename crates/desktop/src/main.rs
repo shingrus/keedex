@@ -193,7 +193,11 @@ mod window_events {
                     app.activity();
                 }
                 match event {
-                    WindowEvent::Focused(focused) => FOCUSED.store(*focused, Ordering::Relaxed),
+                    WindowEvent::Focused(focused) => {
+                        FOCUSED.store(*focused, Ordering::Relaxed);
+                        // (Before Slint sees the event and takes the focus off its field.)
+                        app.set_window_active(*focused);
+                    }
                     // The window is hidden (minimised, or covered by the system): what is shown
                     // of the master password goes.
                     WindowEvent::Occluded(true) => app.hide_unlock_reveal(),
