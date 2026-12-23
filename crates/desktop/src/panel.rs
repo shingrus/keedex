@@ -74,20 +74,19 @@ impl ListCopy {
 ///
 /// A kept copy never outlives anything the person does after the key: it is dropped
 /// ([`ListSync::drop_pending`]) by any edit of the search text (a letter typed, the search
-/// emptied, Esc), Cmd+F, choosing another scope, widening the search, choosing a row by hand (a
-/// click, Up, Down), a click on a button of the entry view, opening the form, the settings or a
-/// question, a banner action that shows an entry, an automatic lock, and locking (the whole state
-/// is reset); a newer copy key replaces it. Typing on is "moving on": nothing copied is better
+/// emptied, Esc), Cmd+F, choosing another scope, choosing a row by hand (a click, Up, Down), a
+/// click on a button of the entry view, opening the form, the settings or a question, a banner
+/// action that shows an entry, an automatic lock, and locking (the whole state is reset); a newer
+/// copy key replaces it. Typing on is "moving on": nothing copied is better
 /// than a copy the person did not press Enter for. So a copy runs only on the listing of the very
 /// text that was in the box when the key was pressed, and on the entry that is highlighted at
 /// that moment. If a row was highlighted when the key was pressed and none is when it runs, it
 /// copies nothing ([`ListCopy::target`]).
 ///
-/// The same numbers say which listings answer a change of what is searched (the person typed,
-/// chose another scope or widened the search: [`ListSync::ask_search`]); only those put the top
-/// match on the selection (see [`after_list`]). A listing that only refreshes the list (after a
-/// save, a deletion, a merge) does not: it keeps the selection if it is still listed, and
-/// otherwise there is none.
+/// The same numbers say which listings answer a change of what is searched (the person typed or
+/// chose another scope: [`ListSync::ask_search`]); only those put the top match on the selection
+/// (see [`after_list`]). A listing that only refreshes the list (after a save, a deletion, a
+/// merge) does not: it keeps the selection if it is still listed, and otherwise there is none.
 #[derive(Debug, Default)]
 pub struct ListSync {
     asked: u64,
@@ -104,8 +103,8 @@ impl ListSync {
         self.asked
     }
 
-    /// A new list is asked for because what is searched changed (a letter typed, another scope,
-    /// the search widened): the number to put on the request.
+    /// A new list is asked for because what is searched changed (a letter typed, another scope):
+    /// the number to put on the request.
     pub fn ask_search(&mut self) -> u64 {
         let seq = self.ask();
         self.searches.push(seq);

@@ -124,13 +124,12 @@ impl Scope {
     }
 }
 
-/// What the list shows: a scope, and what is typed in the search box.
+/// What the list shows: a scope, and what is typed in the search box. A query searches the whole
+/// database, or only the scope when that is the recycle bin or a group with searching off.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     pub scope: Scope,
     pub query: String,
-    /// Search everything, not only the scope.
-    pub everywhere: bool,
     /// Which request this is: the shell numbers its requests and the listing carries the number
     /// back, so the shell can tell whether the list on screen answers the latest one (see
     /// `panel::ListSync`). The worker only copies it; the list that opens a database is number 0.
@@ -418,6 +417,8 @@ pub struct Sidebar {
     /// The groups, depth-first; the recycle bin is not among them.
     pub groups: Vec<GroupItem>,
     pub bin: Option<(GroupId, u32)>,
+    /// Deleting moves to the recycle bin (also while no bin group has been made yet).
+    pub bin_enabled: bool,
 }
 
 /// One group of the tree.
@@ -440,6 +441,8 @@ pub struct Listing {
     pub view: View,
     /// How many entries the scope has, whatever is typed.
     pub scope_count: u32,
+    /// A query was looked for only in the scope, not in the whole database.
+    pub in_place: bool,
     /// How long the vault call took.
     pub took: Duration,
 }
@@ -1016,7 +1019,6 @@ impl Session {
         let listing = open.browse(View {
             scope: Scope::All,
             query: String::new(),
-            everywhere: false,
             seq: 0,
         });
         let recovered = recovery::find(&path, self.recovery_folder.as_deref());
@@ -1063,6 +1065,7 @@ impl Open {
             tags: self.vault.tags(),
             groups,
             bin,
+            bin_enabled: self.vault.recycle_bin_enabled(),
         }
     }
 
@@ -1070,16 +1073,26 @@ impl Open {
         let started = Instant::now();
         let filter = view.scope.filter();
         let query = view.query.trim();
+        // A plain search leaves out the recycle bin and a group with searching off (its own
+        // setting or an inherited one): a query typed there looks in that place.
+        let in_place = !query.is_empty()
+            && match &view.scope {
+                Scope::Bin(_) => true,
+                Scope::Group { id, .. } => self.vault.group(*id).is_ok_and(|g| !g.searchable),
+                _ => false,
+            };
         let entries = if query.is_empty() {
             self.vault.entries(filter.clone())
-        } else if view.everywhere || view.scope == Scope::All {
-            self.vault.search(query)
-        } else {
+        } else if in_place {
             self.vault.search_in(query, &filter)
+        } else {
+            // A typed name is looked for in the whole database, wherever the person stands.
+            self.vault.search(query)
         };
         Listing {
             entries,
             scope_count: self.vault.count(&filter),
+            in_place,
             took: started.elapsed(),
             view,
         }
@@ -1721,11 +1734,10 @@ mod tests {
         (session, board, fixture)
     }
 
-    fn view(scope: Scope, query: &str, everywhere: bool) -> Command {
+    fn view(scope: Scope, query: &str) -> Command {
         Command::Browse(View {
             scope,
             query: query.into(),
-            everywhere,
             seq: 0,
         })
     }
@@ -1741,6 +1753,32 @@ mod tests {
         let mut titles: Vec<_> = listing.entries.iter().map(|e| e.title.as_str()).collect();
         titles.sort_unstable();
         titles
+    }
+
+    #[test]
+    fn a_query_in_a_group_with_searching_off_looks_in_that_group() {
+        let dir = temp_dir("search-off");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mut off = vault::GroupChanges::default();
+        off.searching = Some(vault::GroupSetting::Disabled);
+        let open = session.open.as_mut().unwrap();
+        open.vault.update_group(f.work, off).unwrap();
+        let group = |id| Scope::Group { id, deep: true };
+
+        // Work has it off, and Deep inherits that.
+        for id in [f.work, f.deep] {
+            let found = list(run(&mut session, view(group(id), "mail")));
+            assert_eq!(titles(&found), ["Mail"]);
+            assert!(found.in_place);
+        }
+        // From anywhere else the plain search leaves it out.
+        for scope in [Scope::All, group(f.root)] {
+            let found = list(run(&mut session, view(scope, "mail")));
+            assert!(found.entries.is_empty());
+            assert!(!found.in_place);
+        }
+        let empty = list(run(&mut session, view(group(f.work), "  ")));
+        assert!(!empty.in_place, "nothing typed, nothing searched");
     }
 
     #[test]
@@ -1933,7 +1971,7 @@ mod tests {
     }
 
     #[test]
-    fn scopes_filter_and_a_query_searches_within_the_scope_unless_widened() {
+    fn scopes_filter_and_a_query_searches_everything_but_from_the_bin() {
         let dir = temp_dir("lists");
         let (mut session, _, f) = unlocked(&dir);
 
@@ -1945,7 +1983,6 @@ mod tests {
                     deep: true,
                 },
                 "",
-                false,
             ),
         ));
         assert_eq!(work.entries.len(), 4);
@@ -1958,7 +1995,6 @@ mod tests {
                     deep: true,
                 },
                 "",
-                false,
             ),
         ));
         assert_eq!(deep.entries.len(), 2);
@@ -1970,34 +2006,19 @@ mod tests {
                     deep: false,
                 },
                 "",
-                false,
             ),
         ));
         assert_eq!(titles(&direct), ["Bank"]);
-        let codes = list(run(&mut session, view(Scope::Codes, "", false)));
+        let codes = list(run(&mut session, view(Scope::Codes, "")));
         assert_eq!(titles(&codes), ["Mail"]);
-        let tagged = list(run(
-            &mut session,
-            view(Scope::Tag("TAGGED".into()), "", false),
-        ));
+        let tagged = list(run(&mut session, view(Scope::Tag("TAGGED".into()), "")));
         assert_eq!(tagged.entries.len(), 5);
-        let bin = list(run(&mut session, view(Scope::Bin(f.bin), "", false)));
+        let bin = list(run(&mut session, view(Scope::Bin(f.bin), "")));
         assert_eq!(titles(&bin), ["Old"]);
         assert_eq!(bin.scope_count, 1);
 
-        // "ann@work" is in Git server and Mail, both in Work; Bank's "ann" is not a match.
-        let within = list(run(
-            &mut session,
-            view(
-                Scope::Group {
-                    id: f.deep,
-                    deep: true,
-                },
-                "ann@work",
-                false,
-            ),
-        ));
-        assert_eq!(titles(&within), ["Mail"]);
+        // "ann@work" is in Git server, directly in Work, and in Mail, in Deep: with Deep selected
+        // the query still finds both.
         let wider = list(run(
             &mut session,
             view(
@@ -2006,7 +2027,6 @@ mod tests {
                     deep: true,
                 },
                 "ann@work",
-                true,
             ),
         ));
         assert_eq!(titles(&wider), ["Git server", "Mail"]);
@@ -2014,6 +2034,29 @@ mod tests {
             wider.scope_count, 2,
             "the count is the scope's, not the search's"
         );
+        // The recycle bin is searched only from the bin, and then nothing else is.
+        let in_bin = list(run(&mut session, view(Scope::Bin(f.bin), "old")));
+        assert_eq!(titles(&in_bin), ["Old"]);
+        let not_in_bin = list(run(&mut session, view(Scope::Bin(f.bin), "bank")));
+        assert!(not_in_bin.entries.is_empty());
+        for scope in [Scope::All, Scope::Codes, Scope::Tag("tagged".into())] {
+            assert!(
+                list(run(&mut session, view(scope, "old")))
+                    .entries
+                    .is_empty()
+            );
+        }
+        let from_group = list(run(
+            &mut session,
+            view(
+                Scope::Group {
+                    id: f.work,
+                    deep: true,
+                },
+                "old",
+            ),
+        ));
+        assert!(from_group.entries.is_empty());
         // A blank query is no query.
         let blank = list(run(
             &mut session,
@@ -2023,12 +2066,11 @@ mod tests {
                     deep: true,
                 },
                 "   ",
-                false,
             ),
         ));
         assert_eq!(blank.entries.len(), 2);
-        // Showing all entries searches everything.
-        let all = list(run(&mut session, view(Scope::All, "bank", false)));
+        // "All entries" searches everything too.
+        let all = list(run(&mut session, view(Scope::All, "bank")));
         assert_eq!(titles(&all), ["Bank"]);
     }
 
@@ -2272,7 +2314,7 @@ mod tests {
         assert_eq!(board.0.borrow().text, None);
         assert!(!session.is_open());
         // Later commands do nothing.
-        assert!(run(&mut session, view(Scope::All, "bank", false)).is_empty());
+        assert!(run(&mut session, view(Scope::All, "bank")).is_empty());
         assert!(run(&mut session, Command::Select(Some(f.wiki))).len() == 1); // only "no detail"
         assert!(
             run(
@@ -2329,7 +2371,7 @@ mod tests {
         std::fs::remove_file(&f.path).unwrap();
         assert_eq!(state(&session), FileState::Missing);
         // The vault is still open and usable: nothing crashes.
-        assert!(!run(&mut session, view(Scope::All, "", false)).is_empty());
+        assert!(!run(&mut session, view(Scope::All, "")).is_empty());
     }
 
     #[test]
@@ -2666,7 +2708,7 @@ mod tests {
 
     #[test]
     fn queued_commands_collapse_to_the_last_of_their_kind_but_a_lock_in_between_is_kept() {
-        let browse = |q: &str| view(Scope::All, q, false);
+        let browse = |q: &str| view(Scope::All, q);
         let batch = vec![
             browse("g"),
             browse("gi"),
@@ -2698,7 +2740,6 @@ mod tests {
             Command::Browse(View {
                 scope: Scope::All,
                 query: query.into(),
-                everywhere: false,
                 seq,
             })
         };
@@ -6006,7 +6047,7 @@ mod tests {
 
     #[test]
     fn edits_are_never_dropped_or_reordered_by_the_batching() {
-        let browse = |q: &str| view(Scope::All, q, false);
+        let browse = |q: &str| view(Scope::All, q);
         let id = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
         let batch = vec![
             browse("a"),
@@ -6161,6 +6202,10 @@ mod tests {
         session.open.as_mut().unwrap().wants_save = true;
         flushed(&mut session);
         assert!(!session.has_unsaved());
+        assert!(
+            !session.open.as_ref().unwrap().sidebar().bin_enabled,
+            "the window is told, and asks the question for good at once"
+        );
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         assert!(
             matches!(&events[..], [Event::NoRecycleBin { entry }] if *entry == f.wiki),

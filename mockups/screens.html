@@ -649,7 +649,7 @@ button.sq.off{color:var(--tm)}
 </div>
 
 <h2 id="main-states">9. Main window states</h2>
-<p class="note">The states of the three panes. Wording is the app's: the count line under the search box, the empty-list texts, the extra rows of an entry, and the Recycle Bin.</p>
+<p class="note">The states of the three panes. Wording is the app's: the count line under the search box, the empty-list texts, the extra rows of an entry, and the Recycle Bin. A search looks in the whole database, except from the Recycle Bin, where it looks in the bin.</p>
 <h3 class="st"><b>9a</b>Empty database</h3>
 <div class="win "><div class="kw" style="height:330px;overflow:hidden">
 <div class="sb">
@@ -685,8 +685,8 @@ button.sq.off{color:var(--tm)}
 <div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>File unchanged<span class="dice"><svg class="i"><use href="#i-dice"/></svg></span><span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div>
 </div>
 <div class="ls"><div class="sr"><input type="text" value="redis" class="foc" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
-<div class="cnt"><span>0 found in Servers</span><span class="lnk a">Search all entries</span></div><div class="hr"></div>
-<div class="em">Nothing matches “redis” in Servers.</div>
+<div class="cnt"><span>0 found</span></div><div class="hr"></div>
+<div class="em">Nothing matches “redis”.</div>
 </div>
 <div class="pane"><div class="nosel">Select an entry</div></div>
 </div></div>

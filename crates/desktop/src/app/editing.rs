@@ -153,9 +153,13 @@ pub(super) enum SaveStatus {
 pub(super) enum Confirm {
     /// The form has changes; then do `After`.
     DiscardForm(After),
-    DeleteForever(EntryId),
+    /// "Move to the Recycle Bin": asked, so that one slip does not move an entry.
+    /// The three questions about one entry carry its title as it was when asked (empty: not
+    /// known).
+    DeleteToBin(EntryId, String),
+    DeleteForever(EntryId, String),
     /// "Move to the Recycle Bin" in a database that has none: deleting would be for good.
-    DeleteNoBin(EntryId),
+    DeleteNoBin(EntryId, String),
     EmptyBin,
     /// A lock or quit could not save first.
     CloseBlocked {
@@ -166,6 +170,21 @@ pub(super) enum Confirm {
         /// nothing, and is not told that their changes are not saved.
         owed_only: bool,
     },
+}
+
+/// How a question names its entry. A long title is cut, so that the dialog's buttons stay in the
+/// window, and a line break in it is a space.
+fn named(title: &str) -> String {
+    const MOST: usize = 80;
+    if title.is_empty() {
+        return "this entry".to_owned();
+    }
+    let mut chars = title.chars().map(|c| if c.is_control() { ' ' } else { c });
+    let mut name: String = chars.by_ref().take(MOST).collect();
+    if chars.next().is_some() {
+        name.push('…');
+    }
+    format!("“{name}”")
 }
 
 /// What a button of the banner does.
@@ -1814,7 +1833,14 @@ impl App {
             return;
         }
         if let Some(id) = self.shown_entry() {
-            self.send_action(EntryAction::Delete(id));
+            // Without a Recycle Bin the one question is the one that says it is for good.
+            let recycles = self.browsing.borrow().sidebar.bin_enabled;
+            let title = ui.get_detail().title.into();
+            self.ask(if recycles {
+                Confirm::DeleteToBin(id, title)
+            } else {
+                Confirm::DeleteNoBin(id, title)
+            });
         }
     }
 
@@ -1834,8 +1860,21 @@ impl App {
             return;
         }
         if let Some(id) = self.shown_entry() {
-            self.ask(Confirm::DeleteForever(id));
+            self.ask(Confirm::DeleteForever(id, ui.get_detail().title.into()));
         }
+    }
+
+    /// The title of `entry` as the window has it: in the entry view, else in the list; empty if
+    /// it is in neither.
+    fn title_of(&self, ui: &MainWindow, entry: EntryId) -> String {
+        if self.shown_entry() == Some(entry) {
+            return ui.get_detail().title.into();
+        }
+        self.rows
+            .position_of(entry)
+            .and_then(|row| self.rows.row_data(row))
+            .map(|row| row.title.into())
+            .unwrap_or_default()
     }
 
     pub(super) fn empty_bin(&self) {
@@ -1901,9 +1940,6 @@ impl App {
                 .map(|g| was_open.get(&g.id).copied().unwrap_or(g.expanded))
                 .collect();
             b.sidebar = sidebar;
-            if b.scope_target.as_ref() != Some(&target) {
-                b.everywhere = false;
-            }
             b.scope_target = Some(target);
         }
         self.rebuild_side();
@@ -2127,7 +2163,6 @@ impl App {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(Target::All);
             b.query.clear();
-            b.everywhere = false;
         }
         // A copy key of the list that was waiting for a listing is not carried out after this.
         self.list_sync.borrow_mut().drop_pending();
@@ -2229,7 +2264,6 @@ impl App {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(Target::All);
             b.query.clear();
-            b.everywhere = false;
         }
         self.list_sync.borrow_mut().drop_pending();
         ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
@@ -2295,16 +2329,26 @@ impl App {
                 cancel: "Keep editing".into(),
                 danger: true,
             },
-            Confirm::DeleteForever(_) => ConfirmData {
-                title: "Delete this entry for good?".into(),
+            Confirm::DeleteToBin(_, title) => ConfirmData {
+                title: format!("Move {} to the Recycle Bin?", named(title))
+                    .as_str()
+                    .into(),
+                message: "You can restore it from the Recycle Bin.".into(),
+                primary: "Move to Recycle Bin".into(),
+                secondary: SharedString::new(),
+                cancel: "Cancel".into(),
+                danger: false,
+            },
+            Confirm::DeleteForever(_, title) => ConfirmData {
+                title: format!("Delete {} for good?", named(title)).as_str().into(),
                 message: "It is removed from the Recycle Bin and cannot be brought back.".into(),
                 primary: "Delete permanently".into(),
                 secondary: SharedString::new(),
                 cancel: "Cancel".into(),
                 danger: true,
             },
-            Confirm::DeleteNoBin(_) => ConfirmData {
-                title: "Delete this entry for good?".into(),
+            Confirm::DeleteNoBin(_, title) => ConfirmData {
+                title: format!("Delete {} for good?", named(title)).as_str().into(),
                 message:
                     "This database has no recycle bin, so the entry would be deleted for good \
                           and cannot be brought back."
@@ -2426,11 +2470,12 @@ impl App {
                 self.close_form(&ui);
                 self.begin_close(intent);
             }
-            Confirm::DeleteForever(entry) => self.send_action(EntryAction::DeleteForever {
+            Confirm::DeleteToBin(entry, _) => self.send_action(EntryAction::Delete(entry)),
+            Confirm::DeleteForever(entry, _) => self.send_action(EntryAction::DeleteForever {
                 entry,
                 why: ForeverWhy::InBin,
             }),
-            Confirm::DeleteNoBin(entry) => self.send_action(EntryAction::DeleteForever {
+            Confirm::DeleteNoBin(entry, _) => self.send_action(EntryAction::DeleteForever {
                 entry,
                 why: ForeverWhy::NoBin,
             }),
@@ -2654,7 +2699,7 @@ impl App {
             Event::NoRecycleBin { entry } => {
                 self.action_answered();
                 if self.can_ask() {
-                    self.ask(Confirm::DeleteNoBin(entry));
+                    self.ask(Confirm::DeleteNoBin(entry, self.title_of(ui, entry)));
                 }
             }
             Event::ActionDone => self.action_answered(),
@@ -3129,10 +3174,13 @@ impl App {
         let saved = SaveStatus::Saved {
             without_backup: false,
         };
+        let Some(ui) = self.ui.upgrade() else { return };
+        let title = self.title_of(&ui, id);
         match which {
             "saved" => self.editing.borrow_mut().save = saved,
-            "confirm-bin" => self.ask(Confirm::DeleteForever(id)),
-            "confirm-no-bin" => self.ask(Confirm::DeleteNoBin(id)),
+            "confirm-to-bin" => self.ask(Confirm::DeleteToBin(id, title)),
+            "confirm-bin" => self.ask(Confirm::DeleteForever(id, title)),
+            "confirm-no-bin" => self.ask(Confirm::DeleteNoBin(id, title)),
             "confirm-empty-bin" => self.ask(Confirm::EmptyBin),
             "confirm-discard" => self.ask(Confirm::DiscardForm(After::CloseForm)),
             "confirm-discard-lock" => self.ask(Confirm::DiscardForm(After::Leave(Intent::Lock))),
