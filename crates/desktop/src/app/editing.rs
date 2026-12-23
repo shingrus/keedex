@@ -27,8 +27,8 @@ use crate::worker::{
     AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
 };
 use crate::worker::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, Intent, Kept,
-    Rejection, SaveEvent, SaveFailure, Stale,
+    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
+    Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale,
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
@@ -631,7 +631,7 @@ fn form_data(seed: &FormSeed) -> FormData {
 impl App {
     // ---- opening the form ------------------------------------------------------------------
 
-    fn can_start_editing(&self) -> bool {
+    pub(super) fn can_start_editing(&self) -> bool {
         let e = self.editing.borrow();
         matches!(*self.phase.borrow(), Phase::Open)
             && e.form.is_none()
@@ -660,6 +660,12 @@ impl App {
     fn send_action(&self, action: EntryAction) {
         self.editing.borrow_mut().actions += 1;
         self.worker.send(Command::Action(action));
+    }
+
+    /// Send a group action: counted like an entry action, and answered like one.
+    pub(super) fn send_group_action(&self, action: GroupAction) {
+        self.editing.borrow_mut().actions += 1;
+        self.worker.send(Command::Group(action));
     }
 
     fn action_answered(&self) {
@@ -698,6 +704,7 @@ impl App {
     }
 
     fn open_form(&self, target: FormTarget) {
+        self.drop_group_edit();
         let request = self.request_id();
         self.editing.borrow_mut().opening = Some(request);
         self.worker.send(Command::OpenForm { request, target });
@@ -1931,7 +1938,7 @@ impl App {
         }
     }
 
-    fn apply_mutated(&self, sidebar: Sidebar, notice: Option<String>) {
+    pub(super) fn apply_mutated(&self, sidebar: Sidebar, notice: Option<String>) {
         self.refresh_lists(sidebar);
         if let Some(notice) = notice {
             self.toast(&notice);
@@ -1976,6 +1983,15 @@ impl App {
                 .collect();
             b.sidebar = sidebar;
             b.scope_target = Some(target);
+        }
+        // A name typed for a group that is gone (or for a new one in it) is given up.
+        let gone = {
+            let b = self.browsing.borrow();
+            b.group_edit
+                .is_some_and(|edit| !edit_survives(edit, &b.sidebar))
+        };
+        if gone {
+            self.drop_group_edit();
         }
         self.rebuild_side();
     }
@@ -2546,6 +2562,8 @@ impl App {
     /// Lock or quit. An entry form with changes asks first; then the worker saves what is unsaved
     /// and drops the vault (or says why not).
     pub(super) fn leave(&self, intent: Intent) {
+        // A half-typed group name is not a change to ask about: it is dropped.
+        self.drop_group_edit();
         if let Some(ui) = self.ui.upgrade() {
             self.shut_generator(&ui);
         }
@@ -2594,6 +2612,8 @@ impl App {
 
     /// A close is on its way: a form that is still there (it had no changes) takes no more edits.
     pub(super) fn close_sent(&self) {
+        // Every lock and quit comes through here (or through `leave`).
+        self.drop_group_edit();
         if let Some(ui) = self.ui.upgrade() {
             ui.set_form_busy(true);
         }
@@ -2749,6 +2769,10 @@ impl App {
             Event::Mutated { sidebar, notice } => {
                 self.action_answered();
                 self.apply_mutated(sidebar, notice);
+            }
+            Event::GroupAdded { group, sidebar } => {
+                self.action_answered();
+                self.apply_group_added(group, sidebar);
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),

@@ -22,6 +22,12 @@ export struct SideRow {
     chevron: int,
     selected: bool,
     quiet: bool,
+    /// The caption that carries the "New group" button.
+    add: bool,
+    /// The right-click menu: 0 = none, 1 = "New subgroup", 2 = that and "Rename".
+    menu: int,
+    /// The row holds the field a group's name is typed in.
+    editing: bool,
 }
 
 export struct FieldItem {

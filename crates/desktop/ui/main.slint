@@ -308,6 +308,17 @@ export component MainWindow inherits Window {
     callback create(password: string, again: string);
     callback back;
     callback lock;
+    /// A group's name is being typed in the sidebar (see `BrowserView`).
+    in property <bool> group-editing;
+    in-out property <string> group-name;
+    in-out property <bool> group-name-typed;
+    /// The window has the keyboard, as far as its events have said.
+    in property <bool> window-active: true;
+    callback group-new;
+    callback group-menu(index: int) -> int;
+    callback group-menu-chosen(what: int);
+    callback group-name-accepted(name: string);
+    callback group-name-cancelled;
     callback side-clicked(index: int);
     callback side-toggled(index: int);
     callback side-move(delta: int);
@@ -495,6 +506,25 @@ export component MainWindow inherits Window {
             save-problem: root.save-problem;
             in-bin-list: root.in-bin-list;
             bin-has-entries: root.bin-has-entries;
+            group-editing: root.group-editing;
+            group-name <=> root.group-name;
+            group-name-typed <=> root.group-name-typed;
+            window-active: root.window-active;
+            group-new => {
+                root.group-new();
+            }
+            group-menu(index) => {
+                return root.group-menu(index);
+            }
+            group-menu-chosen(what) => {
+                root.group-menu-chosen(what);
+            }
+            group-name-accepted(name) => {
+                root.group-name-accepted(name);
+            }
+            group-name-cancelled => {
+                root.group-name-cancelled();
+            }
             generator-open(target) => {
                 root.generator-open(target);
             }

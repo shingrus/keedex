@@ -33,8 +33,8 @@ use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use vault::{
-    EntryChanges, EntryId, Error, FieldRef, GroupId, NewEntry, NewField, Secret, TextInput,
-    TotpChange, Vault,
+    EntryChanges, EntryId, Error, FieldRef, GroupChanges, GroupId, NewEntry, NewField, NewGroup,
+    Secret, TextInput, TotpChange, Vault,
 };
 
 use super::draft::AutoForm;
@@ -939,6 +939,33 @@ impl Session {
         }
     }
 
+    // ---- group actions ------------------------------------------------------------------
+
+    /// Answered like an entry action, and saved by the same path.
+    pub(super) fn group_action(&mut self, action: GroupAction, emit: &mut dyn FnMut(Event)) {
+        let Some(open) = self.open.as_mut() else {
+            emit(Event::EditFailed("The database is not open.".into()));
+            return;
+        };
+        let done = open.run_group_action(action);
+        if matches!(done, Ok(GroupOutcome::Added(_) | GroupOutcome::Renamed)) {
+            open.wants_save = true;
+            open.own_edits = true;
+        }
+        match done {
+            Ok(GroupOutcome::Added(group)) => emit(Event::GroupAdded {
+                group,
+                sidebar: open.sidebar(),
+            }),
+            Ok(GroupOutcome::Renamed) => emit(Event::Mutated {
+                sidebar: open.sidebar(),
+                notice: None,
+            }),
+            Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
+            Err(message) => emit(Event::EditFailed(message)),
+        }
+    }
+
     /// Whether the open vault holds changes that are not saved.
     pub fn has_unsaved(&self) -> bool {
         self.open.as_ref().is_some_and(|o| o.vault.is_dirty())
@@ -992,6 +1019,38 @@ pub enum ForeverWhy {
     NoBin,
 }
 
+/// What the sidebar asks to do with a group.
+#[derive(Clone, PartialEq, Eq)]
+pub enum GroupAction {
+    /// A new group, last in `parent` (`None`: the root group).
+    Add {
+        parent: Option<GroupId>,
+        name: String,
+    },
+    Rename {
+        group: GroupId,
+        name: String,
+    },
+}
+
+// A name is the person's data: not in debug output.
+impl std::fmt::Debug for GroupAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Add { parent, .. } => f.debug_struct("Add").field("parent", parent).finish(),
+            Self::Rename { group, .. } => f.debug_struct("Rename").field("group", group).finish(),
+        }
+    }
+}
+
+/// What a group action did.
+enum GroupOutcome {
+    Added(GroupId),
+    Renamed,
+    /// Nothing was changed (a blank name, or the name the group has).
+    Nothing,
+}
+
 /// What an entry action did.
 enum Outcome {
     /// It was done; the notice is for the person.
@@ -1002,6 +1061,13 @@ enum Outcome {
     Moved,
     /// Deleting would have been for good: nothing was deleted, the person is to be asked.
     NoRecycleBin(EntryId),
+}
+
+fn find_group(node: &vault::GroupNode, id: GroupId) -> Option<&vault::GroupNode> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|c| find_group(c, id))
 }
 
 impl Open {
@@ -1049,16 +1115,8 @@ impl Open {
             EntryAction::EmptyBin => {
                 // Groups in the bin are emptied too, and not counted: say so.
                 let had_groups = self.vault.recycle_bin().is_some_and(|bin| {
-                    fn find(
-                        node: &vault::GroupNode,
-                        id: vault::GroupId,
-                    ) -> Option<&vault::GroupNode> {
-                        if node.id == id {
-                            return Some(node);
-                        }
-                        node.children.iter().find_map(|c| find(c, id))
-                    }
-                    find(&self.vault.groups().root, bin).is_some_and(|b| !b.children.is_empty())
+                    find_group(&self.vault.groups().root, bin)
+                        .is_some_and(|b| !b.children.is_empty())
                 });
                 let count = self.vault.empty_recycle_bin();
                 Ok(Outcome::Done(Some(match count {
@@ -1069,6 +1127,63 @@ impl Open {
                 })))
             }
         }
+    }
+
+    fn run_group_action(&mut self, action: GroupAction) -> Result<GroupOutcome, String> {
+        let say = |error: Error| capitalised(&error.to_string());
+        match action {
+            GroupAction::Add { parent, name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Ok(GroupOutcome::Nothing);
+                }
+                let parent = parent.unwrap_or_else(|| self.vault.groups().root.id);
+                if self.in_bin_tree(parent) {
+                    return Err("A group cannot be made in the Recycle Bin".into());
+                }
+                let id = self
+                    .vault
+                    .add_group(parent, NewGroup::new(name))
+                    .map_err(say)?;
+                Ok(GroupOutcome::Added(id))
+            }
+            GroupAction::Rename { group, name } => {
+                let trimmed = name.trim();
+                if trimmed.is_empty() {
+                    return Ok(GroupOutcome::Nothing);
+                }
+                let tree = self.vault.groups();
+                if group == tree.root.id {
+                    return Err("The top group cannot be renamed".into());
+                }
+                if self.vault.recycle_bin() == Some(group)
+                    || find_group(&tree.root, group).is_some_and(|node| node.is_recycle_bin)
+                {
+                    return Err("The Recycle Bin cannot be renamed".into());
+                }
+                // Enter on the name as it is changes nothing, even one with spaces round it.
+                if find_group(&tree.root, group).is_some_and(|node| node.name == name) {
+                    return Ok(GroupOutcome::Nothing);
+                }
+                let changes = GroupChanges::new().with_name(trimmed);
+                match self.vault.update_group(group, changes).map_err(say)? {
+                    true => Ok(GroupOutcome::Renamed),
+                    false => Ok(GroupOutcome::Nothing),
+                }
+            }
+        }
+    }
+
+    /// Whether `group` is the recycle bin or inside it.
+    fn in_bin_tree(&self, group: GroupId) -> bool {
+        fn walk(node: &vault::GroupNode, bin: Option<GroupId>, group: GroupId) -> bool {
+            if node.is_recycle_bin || Some(node.id) == bin {
+                find_group(node, group).is_some()
+            } else {
+                node.children.iter().any(|c| walk(c, bin, group))
+            }
+        }
+        walk(&self.vault.groups().root, self.vault.recycle_bin(), group)
     }
 
     fn title_of(&self, id: EntryId) -> String {
