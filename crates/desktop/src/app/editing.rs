@@ -466,6 +466,39 @@ fn generate(settings: &GeneratorSettings) -> Result<vault::Secret, String> {
         .map_err(|e| crate::worker::capitalised(&e.to_string()))
 }
 
+/// The stored password the eye asked for goes into the form, shown. Not when the form has a
+/// password by now (typed or generated while the answer was on its way): that one stays.
+fn put_fetched_password(d: &mut FormData, value: &str) -> bool {
+    if d.password_loaded {
+        return false;
+    }
+    d.password = value.into();
+    d.password_loaded = true;
+    d.password_shown = true;
+    let (level, words) = strength_of(value);
+    d.strength_level = level;
+    d.strength_text = words.as_str().into();
+    true
+}
+
+/// The same for a custom field: a value the form has by now stays, and true says the stored one
+/// was put in. With `unprotect` (the lock button asked for the value) the field turns plain either
+/// way: the button was pressed, whichever value the field holds.
+fn put_fetched_field(item: &mut FormFieldItem, value: &str, unprotect: bool) -> bool {
+    let put = !item.loaded;
+    if put {
+        item.value = value.into();
+        item.loaded = true;
+        item.shown = true;
+    }
+    if unprotect {
+        // Plain now, so the value is shown as it is and is not fetched again.
+        item.protected = false;
+        item.shown = false;
+    }
+    put
+}
+
 /// What a generator's panel shows for these settings: the preview with the level and the words of
 /// its strength, or no preview, level 0 and why not.
 pub(super) fn preview_of(settings: &GeneratorSettings) -> (SharedString, i32, SharedString) {
@@ -1324,6 +1357,12 @@ impl App {
             self.fetch_field(Field::Custom(item.original_name.to_string()));
             return;
         }
+        {
+            let mut e = self.editing.borrow_mut();
+            if e.pending_unprotect.as_deref() == Some(item.original_name.as_str()) {
+                e.pending_unprotect = None;
+            }
+        }
         let mut item = item;
         item.protected = !item.protected;
         item.shown = false;
@@ -1601,12 +1640,9 @@ impl App {
         let mut d = ui.get_form();
         match field {
             Field::Password => {
-                d.password = secret.expose().into();
-                d.password_loaded = true;
-                d.password_shown = true;
-                let (level, words) = strength_of(secret.expose());
-                d.strength_level = level;
-                d.strength_text = words.as_str().into();
+                if !put_fetched_password(&mut d, secret.expose()) {
+                    return;
+                }
                 self.editing.borrow_mut().fetched_password = Some(Wiped::new(secret.expose()));
                 ui.set_form(d);
                 self.note_reveal(Reveal::Password);
@@ -1621,25 +1657,24 @@ impl App {
                 else {
                     return;
                 };
-                item.value = secret.expose().into();
-                item.loaded = true;
                 let unprotect = self.editing.borrow().pending_unprotect.as_deref() == Some(&name);
+                let put = put_fetched_field(&mut item, secret.expose(), unprotect);
                 {
                     let mut e = self.editing.borrow_mut();
-                    e.fetched_fields
-                        .insert(name.clone(), Wiped::new(secret.expose()));
+                    if put {
+                        e.fetched_fields
+                            .insert(name.clone(), Wiped::new(secret.expose()));
+                    }
                     if unprotect {
                         e.pending_unprotect = None;
                     }
                 }
+                if put || unprotect {
+                    d.fields.set_row_data(i, item);
+                }
                 if unprotect {
-                    // Plain now, so the value is shown as it is and is not fetched again.
-                    item.protected = false;
-                    item.shown = false;
-                    d.fields.set_row_data(i, item);
-                } else {
-                    item.shown = true;
-                    d.fields.set_row_data(i, item);
+                    self.forget_field_reveal(i);
+                } else if put {
                     self.note_reveal(Reveal::Field(i));
                 }
             }
@@ -3277,6 +3312,52 @@ mod tests {
             },
             title: "T (unsaved draft)".into(),
         }
+    }
+
+    #[test]
+    fn a_late_stored_password_does_not_replace_one_the_form_has() {
+        let mut d = FormData::default();
+        assert!(put_fetched_password(&mut d, "stored"));
+        assert_eq!(d.password, "stored");
+        assert!(d.password_loaded && d.password_shown);
+
+        let mut d = FormData {
+            password: "typed".into(),
+            password_loaded: true,
+            ..FormData::default()
+        };
+        let before = d.clone();
+        assert!(!put_fetched_password(&mut d, "stored"));
+        assert!(d == before);
+    }
+
+    #[test]
+    fn a_late_stored_value_does_not_replace_a_field_s_new_one() {
+        let waiting = FormFieldItem {
+            protected: true,
+            ..FormFieldItem::default()
+        };
+        let mut item = waiting.clone();
+        assert!(put_fetched_field(&mut item, "stored", false));
+        assert_eq!(item.value, "stored");
+        assert!(item.loaded && item.shown && item.protected);
+        let mut item = waiting.clone();
+        assert!(put_fetched_field(&mut item, "stored", true));
+        assert_eq!(item.value, "stored");
+        assert!(item.loaded && !item.shown && !item.protected);
+
+        let typed = FormFieldItem {
+            value: "typed".into(),
+            loaded: true,
+            ..waiting
+        };
+        let mut item = typed.clone();
+        assert!(!put_fetched_field(&mut item, "stored", false));
+        assert!(item == typed);
+        // "Make plain" is still done, to the new value.
+        assert!(!put_fetched_field(&mut item, "stored", true));
+        assert_eq!(item.value, "typed");
+        assert!(!item.protected);
     }
 
     #[test]
