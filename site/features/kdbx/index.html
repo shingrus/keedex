@@ -41,7 +41,7 @@
 </div>
 
 <div class="prose">
-<p>Keedex is a KDBX-compatible KeePass client: it opens the <code>.kdbx</code> file you already have and saves it back in a form other KeePass apps still read. KDBX is the database format of KeePass 2 and KeePassXC, and Keedex does not use a format of its own. This page says which versions Keedex 0.0.3 handles and how it avoids losing data.</p>
+<p>Keedex is a KDBX-compatible KeePass client: it opens the <code>.kdbx</code> file you already have and saves it back in a form other KeePass apps still read. KDBX is the database format of KeePass 2 and KeePassXC, and Keedex does not use a format of its own. This page says which versions Keedex 0.0.4 handles and how it avoids losing data.</p>
 
 <h2>Which KDBX versions Keedex opens and saves</h2>
 <ul>
@@ -54,7 +54,7 @@
 
 <h2>Passwords and key files</h2>
 <p>A KDBX file is locked with a master password, a key file or both. Keedex opens all three kinds. A key file is a small file that you keep apart from the database, so that stealing the database alone is not enough. You choose it on the unlock screen with <em>Add key file</em>; leave the password empty if the database has only a key file. Keedex reads XML key files (versions 1 and 2), files of exactly 32 bytes, files of 64 hexadecimal characters, and any other file, whose content it hashes, as KeePass does. For how key files work and how to keep one safe, see <a href="/guides/keepass-key-file/">KeePass key files</a>.</p>
-<p>Keedex 0.0.3 creates new databases with a master password only. To make a database with a key file, create it in KeePass 2 or KeePassXC and open it in Keedex.</p>
+<p>Keedex 0.0.4 creates new databases with a master password only. To make a database with a key file, create it in KeePass 2 or KeePassXC and open it in Keedex.</p>
 
 <h2>What is kept when Keedex saves</h2>
 <p>Every KeePass client adds its own extras to the format: custom data, custom icons, tags, history, deleted-item records and settings. A client that does not read one of them can drop it when it saves, and you lose it without any warning. Keedex keeps custom data, custom fields, attachments, history, tags, custom icons, deleted-item records and the order of fields and attachments. It does not keep XML elements that the KDBX library it uses does not know: if another app writes its own element into the file, that element is dropped on every save. Round-trip tests check all of this on sample files from KeePass 2, KeePassXC, Strongbox and KeeWeb.</p>
@@ -109,7 +109,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Open and save KDBX in Keedex</h2>
-      <p>Keedex 0.0.3 opens KDBX 3.0, 3.1 and 4.x and saves KDBX 4.1. Free, for Macs with Apple silicon, no account.</p>
+      <p>Keedex 0.0.4 opens KDBX 3.0, 3.1 and 4.x and saves KDBX 4.1. Free, for Macs with Apple silicon, no account.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>

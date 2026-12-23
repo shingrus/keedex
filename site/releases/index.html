@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.4, 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.4, 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,23 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-4" aria-labelledby="v0-0-4-title">
+<h2 id="v0-0-4-title">Keedex 0.0.4 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-23">23 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>A dice button next to the Settings gear opens the password generator without opening an entry. Copy puts the password on the clipboard, which is cleared after 30 seconds like any copied password.</li>
+<li>In the entry form, a dice button opens the same generator for the password and for each custom field. Accept puts the password in that field.</li>
+<li>The generator is now a dialog with a length slider and a strength bar. The password stays hidden until you click the eye, and locking closes the dialog.</li>
+<li>The entry field &#8220;Address&#8221; is now called &#8220;URL&#8221;.</li>
+<li>Sidebar icons are drawn in the text color, and a long status message at the bottom of the sidebar can take two lines.</li>
+<li>Fixed: a stored password or custom field value that loaded late could replace what you had just typed or generated.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.4/Keedex-0.0.4-arm64.dmg">Download the 0.0.4 DMG (@@SIZE@@ MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.4">0.0.4 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-3" aria-labelledby="v0-0-3-title">
-<h2 id="v0-0-3-title">Keedex 0.0.3 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-3-title">Keedex 0.0.3</h2>
 <p><time datetime="2026-12-23">23 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>File, Edit and Window menus in the menu bar: File (Lock, Close Window), Edit (Cut, Copy, Paste, Select All, Find) and Window (Minimize, Zoom).</li>
@@ -98,7 +113,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.3 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.4 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
