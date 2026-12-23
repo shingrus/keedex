@@ -183,6 +183,7 @@ impl Runner {
         );
         self.press(Key::Shift);
         let last_key = Instant::now();
+        let activity_at_last_key = self.app.test_activity_count();
         sleep(Duration::from_millis(2500)).await;
         self.check(
             "a key press postponed the lock: still open 5 s after the first key",
@@ -190,8 +191,12 @@ impl Runner {
         );
         let locked = self.locks_within(Duration::from_secs(8)).await;
         let after_key = last_key.elapsed().as_secs_f64();
+        let activity_since = self.app.test_activity_count() - activity_at_last_key;
         self.settle().await;
-        eprintln!("selftest: locked {after_key:.1} s after the last key");
+        eprintln!(
+            "selftest: locked {after_key:.1} s after the last key (activity counted since: \
+             {activity_since})"
+        );
         self.check(
             "the window locks by itself, about the idle time after the last key",
             locked.is_some()
@@ -2114,11 +2119,15 @@ impl Runner {
         // Two ticks of the form's timer, with the lock given up and no one there.
         self.forget_seen();
         sleep(Duration::from_millis(2500)).await;
-        let no_code_back = !self
-            .saw(Duration::from_millis(1), |o| {
-                matches!(o, Observed::FormCode)
+        // A look without the slack that `saw` adds on a busy machine: this is something that must
+        // not have come, so there is nothing to wait for, and the wait itself would let the
+        // blocked automatic lock try again and close the form.
+        let no_code_back = self
+            .observed(Duration::from_millis(1), |o| {
+                matches!(o, Observed::FormCode).then_some(())
             })
-            .await;
+            .await
+            .is_none();
         self.check(
             "the lock ended blocked with the form of an entry with a code open: the form is still there, and no code is on view, at once and 2.5 s later, with no one there",
             lost && blocked
