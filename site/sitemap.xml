@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://keedex.app/</loc>
-    <lastmod>2026-12-22</lastmod>
+    <lastmod>2026-12-23</lastmod>
   </url>
   <url>
     <loc>https://keedex.app/compare/</loc>
@@ -79,6 +79,10 @@
   <url>
     <loc>https://keedex.app/offline-password-manager/</loc>
     <lastmod>2026-12-22</lastmod>
+  </url>
+  <url>
+    <loc>https://keedex.app/releases/</loc>
+    <lastmod>2026-12-23</lastmod>
   </url>
   <url>
     <loc>https://keedex.app/security/</loc>

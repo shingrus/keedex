@@ -29,9 +29,10 @@ text on the home page, and the pages listed under "What to update for a release"
 
 | Path | What it is |
 |---|---|
-| `/` | Home page: goals, mockup of the window (a design mockup, not a screenshot), principles, roadmap. Has the `SoftwareApplication` JSON-LD |
+| `/` | Home page: goals, mockup of the window (a design mockup, not a screenshot), principles, the latest 3 releases, roadmap (a timeline). Has the `SoftwareApplication` JSON-LD |
 | `/download/` | The DMG button, requirements, size, SHA-256 and how to check it, install steps, how to open a database, other platforms |
 | `/mac/` | "KeePass for Mac": what the Mac app does, what is not there yet, FAQ |
+| `/releases/` | Release notes: the full history, newest first, one anchor per version (`#v0-0-2`) |
 | `/features/` | Hub: the feature list of the released version and a "Not yet" list (no links) |
 | `/features/sync/` | How Keedex merges a changed file on save, and what it does not do yet (conflicted copies of sync services) |
 | `/features/kdbx/` | KDBX versions and ciphers, key files, round-trip tests |
@@ -70,7 +71,8 @@ release must exist before the site change is pushed. Order:
    in the version). That includes the DMG URL and the SHA-256 on `/download/`, the DMG
    URL in `site/index.html` (button, roadmap link and `SoftwareApplication` JSON-LD:
    `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`. Run the same grep on
-   `README.md` too.
+   `README.md` too. Leave the older entries on
+   `/releases/` and in the home page's "Release notes" as they are.
 2. The feature lists: "What the Mac app does today" on `/mac/`, "What Keedex does" and "Not yet" on
    `/features/`, the "Not yet" and "Features" answers on `/faq/` (and the same questions in its
    JSON-LD), the comparison tables under `/compare/`, the roadmap and the mockup figcaption on the
@@ -82,7 +84,10 @@ release must exist before the site change is pushed. Order:
    updated each January, together with the "Last checked" notes on the pages under `/compare/`.
 5. `README.md`: the version, the DMG URL, the release tag link, the size, and the "What works in"
    list.
-6. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
+6. Add the new entry at the top of `/releases/` (move the "Latest" badge to it) and to "Release
+   notes" on the home page, which shows the latest 3. Update the version numbers in the `/releases/`
+   meta description, `og:description` and `site/llms.txt` line.
+7. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
 
 The site gives the size in decimal megabytes (bytes / 1,000,000, one decimal). GitHub's release page
 shows MiB with an "MB" label, so its figure is a little smaller.
@@ -271,6 +276,8 @@ component, add it to `styles.css` once and list it here.
 | `.page-head` | The H1 and the `.lead` paragraph, under the breadcrumbs. Guides add `<p class="note">Updated <time datetime="YYYY-MM-DD">D Month YYYY</time></p>` after the lead, with the same date as `dateModified` |
 | `.prose` | Long-form text, about 68 characters wide: `h2`, `h3`, `p`, `ul`, `ol`, `code`, `kbd`, `pre`, `blockquote`, `figure`. Do not put a `<section>` inside it |
 | `.callout` | A boxed note inside `.prose` |
+| `ol.timeline` | A vertical line with a dot per item, used by the home roadmap and `/releases/`. `li.done` is a filled dot, `li.now` an accent ring, a plain `li` a hollow dot. Always give the state as text too (`.st` in the `.h` row). `.releases` adds the release history styles |
+| `ul.relnotes` | The latest releases on the home page |
 | `ol.steps` | A numbered how-to list. Each `li` may start with a `<strong>` title on its own line |
 | `.table-wrap` | Wrapper for a comparison `<table>`; on screens wider than 720px it breaks out to 960px, centered on the page, and it scrolls sideways on narrow screens. Give the table a `<caption>` |
 | `ul.hub` with `a.card` | A grid of cards that are links: `<li><a class="card" href="..."><strong>Title</strong> <span>One line.</span></a></li>`. The hub pages use it |
@@ -299,7 +306,7 @@ Compare. The link whose URL is the current page carries `aria-current="page"` (`
 `/mac/`, `/features/`, `/guides/`, `/compare/`). On a page inside a section it is
 `aria-current="true"` on the section link: Features for `/features/…`, Guides for `/guides/…`,
 Compare for `/compare/…`. Every other page (the home page, `/security/`, `/faq/`,
-`/offline-password-manager/`, the 404 page) marks nothing. The breadcrumb's last item keeps
+`/offline-password-manager/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
 `aria-current="page"`. On a narrow screen the nav wraps onto a second row; there is no menu and no
 script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
 page, the home page and the 404 page included.

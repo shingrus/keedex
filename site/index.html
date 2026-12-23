@@ -150,18 +150,39 @@
   </div>
 </section>
 
+<section aria-labelledby="releases-title">
+  <div class="wrap">
+    <h2 id="releases-title">Release notes</h2>
+    <p class="sub">The latest releases.</p>
+    <ul class="relnotes" role="list">
+      <li>
+        <a href="/releases/#v0-0-2">Keedex 0.0.2</a> <time datetime="2026-12-22">22 December 2026</time>
+        <p>One-time codes live in the entry form, password strength ratings, and keyboard layout and Caps Lock hints on master password fields.</p>
+      </li>
+      <li>
+        <a href="/releases/#v0-0-1">Keedex 0.0.1</a> <time datetime="2026-12-22">22 December 2026</time>
+        <p>The first release of the Mac app: create, open, edit and search KeePass databases.</p>
+      </li>
+    </ul>
+    <p><a href="/releases/">Full release history</a></p>
+  </div>
+</section>
+
 <section id="roadmap" aria-labelledby="roadmap-title">
   <div class="wrap">
     <h2 id="roadmap-title">Roadmap</h2>
     <p class="sub">In build order. No dates.</p>
-    <ul class="road" role="list">
-      <li>
+    <ol class="timeline" role="list">
+      <li class="done">
         <div class="h"><strong>Core and command line</strong><span class="st">Working · CLI not released</span></div>
         <p>Reading and writing KDBX files, search, one-time codes (TOTP), a password generator, attachments, safe saving with a backup, entry-by-entry merging, and sharing through 1time.io. The command-line tool already lists, shows, adds, edits and moves entries, and shares a single field as a one-time link, but for now you have to build it from source. A proper release comes after desktop version 1.</p>
       </li>
-      <li>
-        <div class="h"><strong>Desktop app for Windows and macOS</strong><span class="st now">Mac available</span></div>
+      <li class="done">
+        <div class="h"><strong>Desktop app for Mac</strong><span class="st">Available · 0.0.2</span></div>
         <p>Version 0.0.2 for Mac is out (Apple silicon, macOS 11 or later; <a href="/mac/">more about the Mac app</a>): <a href="https://github.com/shingrus/keedex/releases/download/v0.0.2/Keedex-0.0.2-arm64.dmg">download it (13.2 MB)</a>. It creates databases with a password, opens them with a password, a key file or both, browses by group and tag, searches, adds, edits and deletes entries, generates passwords, attaches files, sets up and shows one-time codes (also live in the entry form), shows the keyboard layout and a Caps Lock warning on master password fields, rates the master password when you create a database, clears copied passwords from the clipboard, locks itself when idle, on sleep or on screen lock, and merges changes made elsewhere.</p>
+      </li>
+      <li class="now">
+        <div class="h"><strong>Desktop version 1</strong><span class="st">Next</span></div>
         <p>Still to do for version 1: Windows and Intel Macs; quick search from a global hotkey, with the app staying in the menu bar or tray; unlock with Touch ID or Windows Hello; one-time-link sharing; browser fill through the KeePassXC extension; opening and restoring old versions of an entry; opening a <code>.kdbx</code> by double-click.</p>
       </li>
       <li>
@@ -176,7 +197,7 @@
         <div class="h"><strong>iOS</strong><span class="st">Later</span></div>
         <p>An iPhone and iPad app on the same core, after Android.</p>
       </li>
-    </ul>
+    </ol>
   </div>
 </section>
 
@@ -188,7 +209,7 @@
     <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
     <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
     <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
-    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="https://github.com/shingrus/keedex/releases">Release notes</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="/releases/">Release notes</a></li></ul></div>
   </div>
   <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
   <p>Keedex is a working name and may change.</p>

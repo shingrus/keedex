@@ -20,6 +20,7 @@ Key facts:
 
 - [Download](https://keedex.app/download/): requirements, install steps and the SHA-256 checksum of the 0.0.2 disk image
 - [KeePass for Mac](https://keedex.app/mac/): what the Mac app does today and what it does not do yet
+- [Release notes](https://keedex.app/releases/): what changed in 0.0.2 and 0.0.1, with dates and downloads
 - [Features](https://keedex.app/features/): the feature list of 0.0.2 and a "not yet" list
 - [How Keedex merges a changed file](https://keedex.app/features/sync/): the entry-by-entry merge on save; conflicted copies made by sync services are not merged yet
 - [KDBX compatibility](https://keedex.app/features/kdbx/): opens KDBX 3.0, 3.1 and 4.x, saves KDBX 4.1
