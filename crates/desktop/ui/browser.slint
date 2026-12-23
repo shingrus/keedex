@@ -79,8 +79,8 @@ export component BrowserView inherits Rectangle {
     callback side-toggled(index: int);
     /// Up or down in the sidebar: -1 or 1.
     callback side-move(delta: int);
-    /// Right (true) or left in the sidebar: open or close a group, or step into or out of it.
-    /// Says whether the focus is to go to the list: Right on a row with nothing to step into.
+    /// Right (true) or left in the sidebar: open or close a group, or step out of it.
+    /// Says whether the focus is to go to the list: Right on anything but a closed group that opens.
     callback side-key(right: bool) -> bool;
     callback query-edited(query: string);
     callback row-selected(index: int);
@@ -297,7 +297,7 @@ export component BrowserView inherits Rectangle {
                         return accept;
                     }
                     if (event.text == Key.RightArrow) {
-                        // On a row with nothing to open or step into, Right goes on to the list,
+                        // On a row with nothing to open, an open group included, Right goes on to the list,
                         // as Return does.
                         if (root.side-key(true)) {
                             root.find-key();

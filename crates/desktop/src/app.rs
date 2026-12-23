@@ -2249,9 +2249,8 @@ enum SideKey {
     Nothing,
 }
 
-/// Right, as in a file manager: a closed group with groups in it opens; an open one hands the
-/// selection to its first child, the line below it. On anything else, and when no row is selected,
-/// there is nothing to step into here, so the focus goes on to the list.
+/// Right: a closed group with groups in it opens. On anything else, an open group included, and
+/// when no row is selected, the focus goes on to the list; Down is the way into the groups below.
 fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
     let Some(at) = lines
         .iter()
@@ -2261,15 +2260,7 @@ fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
     };
     match lines[at].chevron {
         Some(false) => SideKey::Toggle(at),
-        Some(true) => match lines.get(at + 1) {
-            Some(SideLine {
-                target: Some(child @ Target::Group { .. }),
-                depth,
-                ..
-            }) if *depth > lines[at].depth => SideKey::Select(child.clone()),
-            _ => SideKey::ToList,
-        },
-        None => SideKey::ToList,
+        Some(true) | None => SideKey::ToList,
     }
 }
 
@@ -2795,7 +2786,7 @@ mod tests {
     }
 
     #[test]
-    fn right_in_the_sidebar_opens_a_group_and_then_steps_into_it() {
+    fn right_in_the_sidebar_opens_a_group_and_then_goes_to_the_list() {
         let s = sidebar();
         let servers = Target::Group { index: 0 };
         let closed = side_lines(&s, &[false; 4]);
@@ -2804,10 +2795,7 @@ mod tests {
             SideKey::Toggle(line_of(&closed, &servers))
         );
         let open = side_lines(&s, &[true, false, false, false]);
-        assert_eq!(
-            side_right(&open, Some(&servers)),
-            SideKey::Select(Target::Group { index: 1 })
-        );
+        assert_eq!(side_right(&open, Some(&servers)), SideKey::ToList);
         let all = side_lines(&s, &[true, true, false, false]);
         for still in [
             Target::Group { index: 2 },
