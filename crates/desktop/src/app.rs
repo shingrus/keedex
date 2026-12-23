@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 mod autolocking;
 mod closes;
 mod editing;
+mod generator;
 mod keyboarding;
 mod menubar;
 pub use keyboarding::keyboard_notice;
@@ -386,6 +387,8 @@ pub struct App {
     form_reveal_timer: Timer,
     /// The entry form, the generator, the save state and the questions (see `editing`).
     editing: RefCell<editing::Editing>,
+    /// The settings of the main screen's password generator (see `generator`).
+    main_generator: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
@@ -504,6 +507,7 @@ impl App {
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
+            main_generator: RefCell::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             form_code_timer: Timer::default(),
@@ -707,6 +711,10 @@ impl App {
         wire!(on_form_generator_changed, form_generator_changed, 1);
         wire!(on_form_use_generated, form_use_generated);
         wire!(on_form_otp_action, form_otp_action, 1);
+        wire!(on_generator_toggle, generator_toggle);
+        wire!(on_generator_changed, generator_changed, 1);
+        wire!(on_generator_copy, generator_copy);
+        wire!(on_generator_close, generator_close);
         ui.on_form_otp_edited({
             let app = app.clone();
             move |text| app.form_otp_edited(&text)
@@ -1337,6 +1345,7 @@ impl App {
         self.auto_closed();
         self.close_settings_quietly(ui);
         self.reset_editing(ui);
+        self.shut_main_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());

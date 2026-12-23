@@ -163,6 +163,9 @@ pub enum Command {
     },
     /// The current one-time code of an entry.
     RefreshCode(EntryId),
+    /// Put a password that the main screen's generator made on the clipboard, as a copied
+    /// password is (concealed, cleared later). Nothing is done once the vault is gone.
+    CopyGenerated(Secret),
     /// Remember in the vault that a group is shown open or closed. Not a change: nothing to save.
     SetExpanded {
         group: GroupId,
@@ -787,6 +790,11 @@ impl Session {
                 }
             }
             Command::Copy { entry, field } => self.copy(entry, field, emit),
+            Command::CopyGenerated(secret) => {
+                if self.open.is_some() {
+                    self.put_on_clipboard(&secret, Field::Password, emit);
+                }
+            }
             Command::RefreshCode(entry) => {
                 if let Some(code) = self.open.as_ref().and_then(|o| o.code(entry)) {
                     emit(Event::Code(code));
@@ -887,6 +895,10 @@ impl Session {
             emit(Event::CopyFailed("This field is empty.".into()));
             return;
         }
+        self.put_on_clipboard(&secret, field, emit);
+    }
+
+    fn put_on_clipboard(&mut self, secret: &Secret, field: Field, emit: &mut dyn FnMut(Event)) {
         match self.clip.put(secret.expose(), Instant::now()) {
             Ok(()) => emit(Event::Copied {
                 field,
@@ -2213,6 +2225,32 @@ mod tests {
             [Event::ClipboardCleared(Cleared::NotOurs)]
         ));
         assert_eq!(board.0.borrow().text.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_generated_password_is_copied_like_a_password_and_not_once_locked() {
+        let dir = temp_dir("generated");
+        let (mut session, board, _f) = unlocked(&dir);
+        let copy = || Command::CopyGenerated(Secret::from("made-up-4-this-test"));
+        let events = run(&mut session, copy());
+        assert!(matches!(
+            &events[..],
+            [Event::Copied {
+                field: Field::Password,
+                ..
+            }]
+        ));
+        assert_eq!(
+            board.0.borrow().text.as_deref(),
+            Some("made-up-4-this-test")
+        );
+        assert!(board.0.borrow().concealed);
+        assert!(session.deadline().is_some());
+
+        run(&mut session, Command::Lock);
+        assert_eq!(board.0.borrow().text, None);
+        assert!(run(&mut session, copy()).is_empty());
+        assert_eq!(board.0.borrow().text, None);
     }
 
     #[test]

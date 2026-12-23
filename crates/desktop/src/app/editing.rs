@@ -442,6 +442,24 @@ fn strings(items: &[String]) -> ModelRc<SharedString> {
     ))
 }
 
+/// A new password with these settings, or the vault's words on why not.
+fn generate(settings: &GeneratorSettings) -> Result<vault::Secret, String> {
+    vault::generate_password(&settings.policy())
+        .map_err(|e| crate::worker::capitalised(&e.to_string()))
+}
+
+/// What a generator's panel shows for these settings: the preview and the line under it (its
+/// strength), or no preview and why not.
+pub(super) fn preview_of(settings: &GeneratorSettings) -> (SharedString, SharedString) {
+    match generate(settings) {
+        Ok(secret) => (
+            secret.expose().into(),
+            strength_of(secret.expose()).1.as_str().into(),
+        ),
+        Err(message) => (SharedString::new(), message.as_str().into()),
+    }
+}
+
 /// What the strength bar says about a text: its level (0 for none) and its words.
 pub(super) fn strength_of(text: &str) -> (i32, String) {
     strength_words(vault::estimate_strength(text))
@@ -1768,12 +1786,12 @@ impl App {
 
     // ---- the generator -----------------------------------------------------------------------
 
-    /// A new password with the generator's settings: the preview, or the vault's words on why not.
+    /// A new password with the form's generator settings.
     fn generated(&self) -> Result<vault::Secret, String> {
-        let policy = self.editing.borrow().generator.policy();
-        vault::generate_password(&policy).map_err(|e| crate::worker::capitalised(&e.to_string()))
+        generate(&self.editing.borrow().generator)
     }
 
+    /// A new password with the generator's settings: the preview, or the vault's words on why not.
     fn set_new_password(&self, ui: &MainWindow, text: &str) {
         let mut d = ui.get_form();
         d.password = text.into();
@@ -1813,16 +1831,7 @@ impl App {
     }
 
     fn fill_preview(&self, d: &mut FormData) {
-        match self.generated() {
-            Ok(secret) => {
-                d.gen_preview = secret.expose().into();
-                d.gen_info = strength_of(secret.expose()).1.as_str().into();
-            }
-            Err(message) => {
-                d.gen_preview = SharedString::new();
-                d.gen_info = message.as_str().into();
-            }
-        }
+        (d.gen_preview, d.gen_info) = preview_of(&self.editing.borrow().generator);
     }
 
     /// 0 another one, 1 shorter, 2 longer, 3 lower case, 4 upper case, 5 digits, 6 symbols,
@@ -1833,16 +1842,7 @@ impl App {
         {
             let mut e = self.editing.borrow_mut();
             let g = &mut e.generator;
-            match what {
-                1 => g.length = g.stepped(-1),
-                2 => g.length = g.stepped(1),
-                3 => g.lowercase = !g.lowercase,
-                4 => g.uppercase = !g.uppercase,
-                5 => g.digits = !g.digits,
-                6 => g.symbols = !g.symbols,
-                7 => g.avoid_look_alikes = !g.avoid_look_alikes,
-                _ => {}
-            }
+            g.change(what);
             d.gen_length = g.length as i32;
             d.gen_lower = g.lowercase;
             d.gen_upper = g.uppercase;
@@ -2543,6 +2543,9 @@ impl App {
     /// Lock or quit. An entry form with changes asks first; then the worker saves what is unsaved
     /// and drops the vault (or says why not).
     pub(super) fn leave(&self, intent: Intent) {
+        if let Some(ui) = self.ui.upgrade() {
+            self.shut_main_generator(&ui);
+        }
         {
             let e = self.editing.borrow();
             if e.confirm.is_some() {
@@ -2948,9 +2951,11 @@ impl App {
         }))
     }
 
-    /// Mask every secret the open form shows, and close the generator (its preview is a password).
+    /// Mask every secret the open form shows, and close the generator (its preview is a password),
+    /// and the main screen's one, form or not.
     /// What was typed stays in the form; it is only not on view.
     pub(super) fn mask_form_secrets(&self, ui: &MainWindow) {
+        self.shut_main_generator(ui);
         if !self.form_is_open() {
             return;
         }

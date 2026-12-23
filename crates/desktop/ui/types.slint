@@ -188,3 +188,17 @@ export struct ConfirmData {
     /// The primary button is for something that cannot be undone.
     danger: bool,
 }
+
+/// The main screen's password generator (not the entry form's). `preview` is a password, there
+/// while the panel is open.
+export struct GeneratorData {
+    open: bool,
+    length: int,
+    lower: bool,
+    upper: bool,
+    digits: bool,
+    symbols: bool,
+    avoid: bool,
+    preview: string,
+    info: string,
+}

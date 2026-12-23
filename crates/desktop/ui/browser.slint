@@ -1,9 +1,9 @@
 import { Theme, Icons } from "theme.slint";
 import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
-import { FormView } from "form.slint";
+import { FormView, GeneratorPanel } from "form.slint";
 import { Banner } from "overlays.slint";
-import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
+import { BannerData, DetailData, EntryRow, FormData, GeneratorData, SideRow } from "types.slint";
 
 /// Screen 3: sidebar | search and list | entry. No toolbar.
 export component BrowserView inherits Rectangle {
@@ -75,6 +75,13 @@ export component BrowserView inherits Rectangle {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
+    /// The password generator: its panel is open under the dice that is on view.
+    in property <GeneratorData> generator;
+    callback generator-toggle;
+    callback generator-changed(what: int);
+    callback generator-copy;
+    callback generator-close;
+
     callback lock;
     callback side-clicked(index: int);
     callback side-toggled(index: int);
@@ -139,7 +146,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm;
+        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.generator.open;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -163,6 +170,19 @@ export component BrowserView inherits Rectangle {
         capture-key-pressed(event) => {
             // A key got here: something has the focus.
             root.refocus-pending = false;
+            // The generator is up: Esc closes it, Cmd+L still locks, and the screen's other
+            // shortcuts wait.
+            if (root.generator.open) {
+                if (event.text == Key.Escape) {
+                    root.generator-close();
+                    return accept;
+                }
+                if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "l") {
+                    root.lock();
+                    return accept;
+                }
+                return reject;
+            }
             if (root.editing) {
                 // The form has the keys, except these: Cmd+S saves, Esc closes it, Cmd+L locks.
                 if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
@@ -339,7 +359,7 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - (root.editing ? 28px : 0px);
                             height: parent.height;
                             text: root.file-name;
                             font-weight: 500;
@@ -347,6 +367,20 @@ export component BrowserView inherits Rectangle {
                             color: Theme.text;
                             vertical-alignment: center;
                             overflow: elide;
+                        }
+
+                        // The form hides the search row, and the dice that is there with it.
+                        if root.editing: IconBtn {
+                            x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2 - self.width;
+                            y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
+                            source: @image-url("icons/dice.svg");
+                            label: "Password generator";
+                            tab-stop: true;
+                            clicked => {
+                                gen-spot.x = self.absolute-position.x + self.width - root.absolute-position.x;
+                                gen-spot.y = self.absolute-position.y + self.height - root.absolute-position.y;
+                                root.generator-toggle();
+                            }
                         }
 
                         IconBtn {
@@ -586,13 +620,27 @@ export component BrowserView inherits Rectangle {
                 search := Field {
                     x: Theme.list-pad;
                     y: Theme.list-pad;
-                    width: parent.width - 2 * Theme.list-pad - Theme.search-gap - Theme.search-height;
+                    width: parent.width - 2 * Theme.list-pad - 2 * (Theme.search-gap + Theme.search-height);
                     height: Theme.search-height;
                     enabled: !root.editing;
                     placeholder: "Search";
                     label: "Search entries";
                     edited(text) => {
                         root.query-edited(text);
+                    }
+                }
+
+                if !root.editing: SquareBtn {
+                    x: parent.width - Theme.list-pad - 2 * self.width - Theme.search-gap;
+                    y: Theme.list-pad;
+                    source: @image-url("icons/dice.svg");
+                    icon-size: Theme.button-icon;
+                    tint: Theme.text;
+                    label: "Password generator";
+                    clicked => {
+                        gen-spot.x = self.absolute-position.x + self.width - root.absolute-position.x;
+                        gen-spot.y = self.absolute-position.y + self.height - root.absolute-position.y;
+                        root.generator-toggle();
                     }
                 }
 
@@ -778,5 +826,70 @@ export component BrowserView inherits Rectangle {
             }
         }
         }
+
+        // The generator's panel, over the screen, under the dice. A click anywhere else closes it
+        // (the dice is under this layer, so a second click on it does too).
+        if root.generator.open: Rectangle {
+            TouchArea {
+                clicked => {
+                    root.generator-close();
+                }
+            }
+
+            FocusScope {
+                x: Math.max(8px, Math.min(gen-spot.x - self.width, root.width - self.width - 8px));
+                y: gen-spot.y + 4px;
+                width: 340px;
+                height: gen-panel.height;
+                accessible-role: groupbox;
+                accessible-label: "Password generator";
+                init => {
+                    self.focus();
+                }
+
+                Rectangle {
+                    background: Theme.surface;
+                    border-radius: Theme.radius;
+                    drop-shadow-blur: 18px;
+                    drop-shadow-offset-y: Theme.popup-shadow-drop;
+                    drop-shadow-color: Theme.popup-shadow;
+                }
+                // A click on the panel is not a click outside it.
+                TouchArea { }
+
+                gen-panel := GeneratorPanel {
+                    width: parent.width;
+                    preview: root.generator.preview;
+                    info: root.generator.info;
+                    length: root.generator.length;
+                    lower: root.generator.lower;
+                    upper: root.generator.upper;
+                    digits: root.generator.digits;
+                    symbols: root.generator.symbols;
+                    avoid: root.generator.avoid;
+                    accept-text: "Copy";
+                    changed(what) => {
+                        root.generator-changed(what);
+                    }
+                    accept => {
+                        root.generator-copy();
+                    }
+                }
+            }
+        }
+    }
+
+    changed editing => {
+        // The dice that opened the panel goes with the search row or comes back with it.
+        if (root.generator.open) {
+            root.generator-close();
+        }
+    }
+
+    // Where the dice that was clicked ends: its right edge and its bottom.
+    gen-spot := Rectangle {
+        width: 0px;
+        height: 0px;
+        visible: false;
     }
 }
