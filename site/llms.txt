@@ -1,10 +1,10 @@
 # Keedex
 
-> Keedex is a free, open source, KeePass-compatible password manager, licensed GPL-3.0-only, written in Rust and built to be fast and light: the Mac app download is 13.2 MB, it does not use a web view or Electron, and search runs in memory. Version 0.0.2 of the desktop app for macOS is released (Apple silicon, macOS 11 or later); it is early software.
+> Keedex is a free, open source, KeePass-compatible password manager, licensed GPL-3.0-only, written in Rust and built to be fast and light: the Mac app download is @@SIZE@@, it does not use a web view or Electron, and search runs in memory. Version 0.0.3 of the desktop app for macOS is released (Apple silicon, macOS 11 or later); it is early software.
 
 Keedex reads and writes ordinary .kdbx files. Your database is a single file that you keep, with no account and no server of its own holding it.
 
-Status today: the macOS desktop app, version 0.0.2, is out as a signed and notarized disk image (about 13.2 MB, Apple silicon only, macOS 11 or later; Intel Macs are not supported yet). It opens and creates databases, searches, edits entries, shows one-time codes (also live in the entry form), shows the keyboard layout and a Caps Lock warning on master password fields, rates the master password when you create a database, copies with clipboard auto-clear, locks itself after idle time, on sleep and on a locked screen, and merges a file that another program changed. Open a database from inside the app: double-clicking a .kdbx in Finder does not work yet. There is also a Rust core and a command-line tool in the repository; the command-line tool is not released, so build it from source. Android and iOS come later. Planned for desktop version 1: Windows, quick search from a global hotkey with the app staying in the menu bar or tray, Touch ID unlock, sharing from the desktop app, browser fill through the KeePassXC browser extension, and opening and restoring earlier versions of an entry. After that: a public release of the command-line tool, Auto-Type, passkeys, hardware keys, entry templates, and import from 1Password and Bitwarden. No dates are promised.
+Status today: the macOS desktop app, version 0.0.3, is out as a signed and notarized disk image (about @@SIZE@@, Apple silicon only, macOS 11 or later; Intel Macs are not supported yet). It opens and creates databases, searches the whole database (Return copies the password of the top match), has a Mac menu bar, edits entries, shows one-time codes (also live in the entry form), shows the keyboard layout and a Caps Lock warning on master password fields, rates the master password when you create a database, copies with clipboard auto-clear, locks itself after idle time, on sleep and on a locked screen, and merges a file that another program changed. Open a database from inside the app: double-clicking a .kdbx in Finder does not work yet. There is also a Rust core and a command-line tool in the repository; the command-line tool is not released, so build it from source. Android and iOS come later. Planned for desktop version 1: Windows, quick search from a global hotkey with the app staying in the menu bar or tray, Touch ID unlock, sharing from the desktop app, browser fill through the KeePassXC browser extension, and opening and restoring earlier versions of an entry. After that: a public release of the command-line tool, Auto-Type, passkeys, hardware keys, entry templates, and import from 1Password and Bitwarden. No dates are promised.
 
 Key facts:
 
@@ -14,14 +14,14 @@ Key facts:
 
 ## Download
 
-- [Keedex 0.0.2 for macOS (Apple silicon)](https://github.com/shingrus/keedex/releases/download/v0.0.2/Keedex-0.0.2-arm64.dmg): disk image signed with a Developer ID and notarized by Apple, about 13.2 MB
+- [Keedex 0.0.3 for macOS (Apple silicon)](https://github.com/shingrus/keedex/releases/download/v0.0.3/Keedex-0.0.3-arm64.dmg): disk image signed with a Developer ID and notarized by Apple, about @@SIZE@@
 
 ## Pages on keedex.app
 
-- [Download](https://keedex.app/download/): requirements, install steps and the SHA-256 checksum of the 0.0.2 disk image
+- [Download](https://keedex.app/download/): requirements, install steps and the SHA-256 checksum of the 0.0.3 disk image
 - [KeePass for Mac](https://keedex.app/mac/): what the Mac app does today and what it does not do yet
-- [Release notes](https://keedex.app/releases/): what changed in 0.0.2 and 0.0.1, with dates and downloads
-- [Features](https://keedex.app/features/): the feature list of 0.0.2 and a "not yet" list
+- [Release notes](https://keedex.app/releases/): what changed in 0.0.3, 0.0.2 and 0.0.1, with dates and downloads
+- [Features](https://keedex.app/features/): the feature list of 0.0.3 and a "not yet" list
 - [How Keedex merges a changed file](https://keedex.app/features/sync/): the entry-by-entry merge on save; conflicted copies made by sync services are not merged yet
 - [KDBX compatibility](https://keedex.app/features/kdbx/): opens KDBX 3.0, 3.1 and 4.x, saves KDBX 4.1
 - [Security](https://keedex.app/security/): what Keedex does with your data, and its limits
@@ -34,7 +34,7 @@ Key facts:
 
 - [Keedex website](https://keedex.app/): overview, design principles and roadmap
 - [Source code on GitHub](https://github.com/shingrus/keedex): the Rust core, the macOS desktop app, the command-line tool and the tests
-- [Release page for 0.0.2](https://github.com/shingrus/keedex/releases/tag/v0.0.2): release notes and the disk image
+- [Release page for 0.0.3](https://github.com/shingrus/keedex/releases/tag/v0.0.3): release notes and the disk image
 - [TASK.md](https://github.com/shingrus/keedex/blob/master/TASK.md): the original design brief; the current plan is the roadmap on keedex.app
 - [LICENSE](https://github.com/shingrus/keedex/blob/master/LICENSE): GNU GPL version 3 (GPL-3.0-only)
 

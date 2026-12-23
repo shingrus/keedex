@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager written in Rust: what changed in versions 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,26 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-3" aria-labelledby="v0-0-3-title">
+<h2 id="v0-0-3-title">Keedex 0.0.3 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-23">23 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>A Mac menu bar: File (Lock, Close Window), Edit (Cut, Copy, Paste, Select All, Find) and Window (Minimize, Zoom).</li>
+<li>Typing a search highlights the top match, so Return copies its password with no arrow key first.</li>
+<li>A search looks in the whole database, whatever is selected in the sidebar. In the Recycle Bin, or in a group with searching turned off, it looks only there.</li>
+<li>Keedex asks before it moves an entry to the Recycle Bin.</li>
+<li>Arrow keys work in the sidebar as in Finder: Right opens a group or goes to the list, and Left closes a group or steps out to its parent. Return goes to the search box, and Left in an empty search box goes back to the sidebar.</li>
+<li>The highlighted row is solid blue in the part of the window that has the keyboard.</li>
+<li>The databases you opened before are listed on the unlock screen, always open. One click switches to another one.</li>
+<li>On the create screen, one eye button shows and hides both master password fields, and the second field blocks copy and cut like the first.</li>
+<li>The first-run screen appears only when Keedex remembers no database. Back on the create screen returns to the unlock screen you came from.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.3/Keedex-0.0.3-arm64.dmg">Download the 0.0.3 DMG (@@SIZE@@)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.3">0.0.3 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-2" aria-labelledby="v0-0-2-title">
-<h2 id="v0-0-2-title">Keedex 0.0.2 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-2-title">Keedex 0.0.2</h2>
 <p><time datetime="2026-12-22">22 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>The one-time code (TOTP) shows live in the form where you edit an entry, with its own timer.</li>
@@ -80,7 +98,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.2 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.3 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
