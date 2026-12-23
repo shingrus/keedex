@@ -14,6 +14,7 @@
 //! are asked on helper threads that post their answer back.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1464,13 +1465,22 @@ impl App {
         };
         // A name half typed is given up (the rows are about to move).
         self.drop_group_edit();
+        // (The rows as they are before this one opens or closes.)
+        let over = {
+            let b = self.browsing.borrow();
+            let at = usize::try_from(index).unwrap_or_default();
+            selection_after_close(&b.lines, at, b.scope_target.as_ref())
+        };
         let toggled = toggle_open(&mut self.browsing.borrow_mut(), &target);
         let Some((group, expanded)) = toggled else {
             return;
         };
         // The vault remembers it (quietly: it is not a change to save).
         self.worker.send(Command::SetExpanded { group, expanded });
-        self.rebuild_side();
+        match over {
+            Some(closed) if !expanded => self.select_target(closed),
+            _ => self.rebuild_side(),
+        }
     }
 
     /// Up or down in the sidebar: the next item row becomes the selection.
@@ -2081,7 +2091,8 @@ impl App {
         let started = Instant::now();
         let (count, empty) = {
             let b = self.browsing.borrow();
-            list_texts(&listing, &b.scope_label())
+            let bin_holds_groups = !b.sidebar.bin_groups.is_empty();
+            list_texts(&listing, &b.scope_label(), bin_holds_groups)
         };
         // A lock that is on its way (or blocked) must not get a row chosen, nor a password put
         // on the clipboard, by a listing that was in flight: the entry view was emptied for it.
@@ -2129,11 +2140,13 @@ impl App {
         }
         {
             let b = self.browsing.borrow();
-            // The bin's whole list, not the matches of a query (spaces alone are none).
+            // The bin's whole list: not one group of it (emptying takes the whole bin), and not
+            // the matches of a query (spaces alone are none).
             ui.set_in_bin_list(
-                is_bin_list(b.scope_target.as_ref()) && listing.view.query.trim().is_empty(),
+                matches!(b.scope_target, Some(Target::Bin(_)))
+                    && listing.view.query.trim().is_empty(),
             );
-            ui.set_bin_has_entries(b.sidebar.bin.is_some_and(|(_, count)| count > 0));
+            ui.set_bin_has_entries(has_something_to_empty(&b.sidebar));
         }
         ui.set_count_text(count.as_str().into());
         ui.set_empty_text(empty.as_str().into());
@@ -2376,9 +2389,33 @@ fn toggle_open(b: &mut Browsing, target: &Target) -> Option<(GroupId, bool)> {
     }
 }
 
-/// Whether the place that is selected lists deleted entries: the recycle bin or a group in it.
-fn is_bin_list(target: Option<&Target>) -> bool {
-    matches!(target, Some(Target::Bin(_) | Target::BinGroup(_)))
+/// Whether "Empty the bin" would delete anything: entries, or groups that hold none.
+fn has_something_to_empty(sidebar: &Sidebar) -> bool {
+    sidebar.bin.is_some_and(|(_, count)| count > 0) || !sidebar.bin_groups.is_empty()
+}
+
+/// The row at `at` of `lines`, when the row `selected` is somewhere below it: what is selected
+/// once that row is closed, as the selected row is then hidden.
+fn selection_after_close(
+    lines: &[SideLine],
+    at: usize,
+    selected: Option<&Target>,
+) -> Option<Target> {
+    let closed = lines.get(at)?;
+    let hidden = lines[at + 1..]
+        .iter()
+        .take_while(|line| line.depth > closed.depth)
+        .any(|line| line.target.is_some() && line.target.as_ref() == selected);
+    hidden.then(|| closed.target.clone()).flatten()
+}
+
+/// The group a new entry is asked for in: the one that is selected in "Groups". `None` (the
+/// root group) anywhere else, a group of the recycle bin included.
+fn new_entry_group(target: Option<&Target>, sidebar: &Sidebar) -> Option<GroupId> {
+    match target {
+        Some(Target::Group { index }) => sidebar.groups.get(*index).map(|g| g.id),
+        _ => None,
+    }
 }
 
 /// The row Up or Down in the sidebar goes to: `delta` item rows from the current one, stopping at
@@ -2494,6 +2531,68 @@ fn target_after(current: Option<Target>, old_group: Option<GroupId>, sidebar: &S
             None => bin(),
         },
         other => other.unwrap_or(Target::All),
+    }
+}
+
+/// A new sidebar in place of the old one: see [`carry_over`].
+struct Carried {
+    sidebar: Sidebar,
+    expanded: Vec<bool>,
+    target: Target,
+    /// Groups opened here, for the vault to remember.
+    opened: Vec<GroupId>,
+}
+
+/// What stays as it was when the sidebar changes: what is open, by group and not by place (in
+/// either tree, as a group may have gone from one to the other), and what is selected (see
+/// [`target_after`]). A selected group that was restored is brought into view.
+fn carry_over(
+    old: &Sidebar,
+    old_expanded: &[bool],
+    selected: Option<Target>,
+    mut sidebar: Sidebar,
+) -> Carried {
+    let mut was_open: HashMap<GroupId, bool> = old
+        .groups
+        .iter()
+        .zip(old_expanded)
+        .map(|(g, open)| (g.id, *open))
+        .collect();
+    was_open.extend(old.bin_groups.iter().map(|g| (g.id, g.expanded)));
+    if let Some((bin, _)) = old.bin {
+        was_open.insert(bin, old.bin_expanded);
+    }
+    let open = |id: GroupId, stored: bool| was_open.get(&id).copied().unwrap_or(stored);
+    for group in &mut sidebar.bin_groups {
+        group.expanded = open(group.id, group.expanded);
+    }
+    if let Some((bin, _)) = sidebar.bin {
+        sidebar.bin_expanded = open(bin, sidebar.bin_expanded);
+    }
+    let mut expanded: Vec<bool> = sidebar
+        .groups
+        .iter()
+        .map(|g| open(g.id, g.expanded))
+        .collect();
+    let was_in_bin = matches!(selected, Some(Target::BinGroup(_)));
+    let old_group = match selected {
+        Some(Target::Group { index }) => old.groups.get(index).map(|g| g.id),
+        _ => None,
+    };
+    let target = target_after(selected, old_group, &sidebar);
+    let mut opened = Vec::new();
+    if was_in_bin && let Target::Group { index } = target {
+        for at in ancestors(&sidebar.groups, index) {
+            if !std::mem::replace(&mut expanded[at], true) {
+                opened.push(sidebar.groups[at].id);
+            }
+        }
+    }
+    Carried {
+        sidebar,
+        expanded,
+        target,
+        opened,
     }
 }
 
@@ -2699,12 +2798,14 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
 }
 
 /// The count line and the empty-state text for a list.
-fn list_texts(listing: &Listing, scope_label: &str) -> (String, String) {
+fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (String, String) {
     let shown = listing.entries.len();
     let query = listing.view.query.trim();
     if query.is_empty() {
         let empty = match &listing.view.scope {
             Scope::All => "No entries yet.".to_owned(),
+            // Only groups are in it: they are under its row, so it is not empty.
+            Scope::Bin(_) if bin_holds_groups => "No entries in the Recycle Bin.".to_owned(),
             Scope::Bin(_) => "The recycle bin is empty.".to_owned(),
             _ => format!("No entries in {scope_label}."),
         };
@@ -2942,19 +3043,19 @@ mod tests {
             id: gid(1),
             deep: true,
         };
-        let (count, empty) = list_texts(&listing(0, Scope::All, ""), "All entries");
+        let (count, empty) = list_texts(&listing(0, Scope::All, ""), "All entries", false);
         assert_eq!(
             (count.as_str(), empty.as_str()),
             ("0 entries", "No entries yet.")
         );
-        let (_, empty) = list_texts(&listing(0, work.clone(), ""), "Work");
+        let (_, empty) = list_texts(&listing(0, work.clone(), ""), "Work", false);
         assert_eq!(empty, "No entries in Work.");
-        let (_, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), ""), "Recycle Bin");
+        let (_, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), ""), "Recycle Bin", false);
         assert_eq!(empty, "The recycle bin is empty.");
 
         // A query searches everything, so a selected group is not named.
         for (scope, label) in [(Scope::All, "All entries"), (work.clone(), "Work")] {
-            let (count, empty) = list_texts(&listing(0, scope, "zzz"), label);
+            let (count, empty) = list_texts(&listing(0, scope, "zzz"), label, false);
             assert_eq!(
                 (count.as_str(), empty.as_str()),
                 ("0 found", "Nothing matches “zzz”.")
@@ -2966,7 +3067,7 @@ mod tests {
                 in_place: true,
                 ..listing(0, scope, "zzz")
             };
-            let (count, empty) = list_texts(&limited, label);
+            let (count, empty) = list_texts(&limited, label, false);
             assert_eq!(count, format!("0 found in {label}"));
             assert_eq!(empty, format!("Nothing matches “zzz” in {label}."));
         }
@@ -3371,9 +3472,7 @@ mod tests {
         };
         assert_eq!(b.scope(), Scope::BinGroup(gid(20)));
         assert_eq!(b.scope_label(), "Old");
-        assert!(is_bin_list(b.scope_target.as_ref()));
-        assert!(!is_bin_list(Some(&Target::All)));
-        let (_, empty) = list_texts(&listing(0, b.scope(), ""), "Old");
+        let (_, empty) = list_texts(&listing(0, b.scope(), ""), "Old", false);
         assert_eq!(empty, "No entries in Old.");
     }
 
@@ -3403,6 +3502,98 @@ mod tests {
             ..sidebar()
         };
         assert_eq!(target_after(selected, None, &none), Target::All);
+    }
+
+    #[test]
+    fn the_bin_is_emptied_when_it_holds_entries_or_only_groups() {
+        let with = |entries, groups: bool| {
+            let mut s = binned(false, false);
+            s.bin = Some((gid(9), entries));
+            if !groups {
+                s.bin_groups.clear();
+            }
+            s
+        };
+        assert!(has_something_to_empty(&with(1, false)));
+        assert!(has_something_to_empty(&with(0, true)));
+        assert!(!has_something_to_empty(&with(0, false)));
+
+        let empty = |holds| {
+            let view = listing(0, Scope::Bin(gid(9)), "");
+            list_texts(&view, "Recycle Bin", holds).1
+        };
+        assert_eq!(empty(true), "No entries in the Recycle Bin.");
+        assert_eq!(empty(false), "The recycle bin is empty.");
+    }
+
+    #[test]
+    fn a_row_closed_over_the_selection_takes_it() {
+        let mut s = binned(true, true);
+        s.groups[0].expanded = true;
+        let lines = side_lines(&s, &[true; 4], None);
+        let at = |label: &str| lines.iter().position(|l| l.label == label).unwrap();
+        let replicas = Target::Group { index: 2 };
+        let db = Target::Group { index: 1 };
+        let servers = Target::Group { index: 0 };
+        let closed = |label: &str, selected: &Target| {
+            selection_after_close(&lines, at(label), Some(selected))
+        };
+        assert_eq!(closed("Db", &replicas), Some(db.clone()));
+        assert_eq!(closed("Servers", &replicas), Some(servers));
+        // Itself, above it, or beside it: the selection stays.
+        assert_eq!(closed("Db", &db), None);
+        assert_eq!(closed("Clients", &replicas), None);
+        let older = Target::BinGroup(gid(21));
+        assert_eq!(closed("Old", &older), Some(Target::BinGroup(gid(20))));
+        assert_eq!(closed("Recycle Bin", &older), Some(Target::Bin(gid(9))));
+        assert_eq!(closed("Recycle Bin", &replicas), None);
+        assert_eq!(closed("Servers", &older), None);
+    }
+
+    #[test]
+    fn what_is_open_goes_with_its_group_when_the_sidebar_changes() {
+        let old = binned(true, true);
+        // Nothing moved: what is stored does not undo what is open here.
+        let kept = carry_over(
+            &old,
+            &[true, false, true, false],
+            None,
+            binned(false, false),
+        );
+        assert_eq!(kept.expanded, [true, false, true, false]);
+        assert!(kept.sidebar.bin_expanded && kept.sidebar.bin_groups[0].expanded);
+        assert!(kept.opened.is_empty());
+
+        // "Old" is restored below "Db", which is closed; it was selected.
+        let mut restored = sidebar();
+        restored.groups.insert(3, group(20, "Old", 2, false));
+        let selected = Some(Target::BinGroup(gid(20)));
+        let after = carry_over(&old, &[false; 4], selected, restored);
+        assert_eq!(after.target, Target::Group { index: 3 });
+        assert_eq!(after.expanded, [true, true, false, true, false]);
+        assert_eq!(after.opened, [gid(2), gid(1)]);
+
+        // "Db" (open, selected) is deleted: it is closed in neither place, and its row is gone.
+        let mut deleted = binned(false, false);
+        deleted.groups.drain(1..3);
+        deleted.bin_groups.push(GroupItem {
+            in_bin: true,
+            ..group(2, "Db", 1, true)
+        });
+        let selected = Some(Target::Group { index: 1 });
+        let after = carry_over(&old, &[true, true, false, false], selected, deleted);
+        assert!(after.sidebar.bin_groups.last().unwrap().expanded);
+        assert_eq!(after.expanded, [true, false]);
+        assert_eq!(after.target, Target::All);
+    }
+
+    #[test]
+    fn a_new_entry_from_a_group_in_the_bin_is_not_asked_for_in_it() {
+        let s = binned(true, true);
+        let of = |target| new_entry_group(Some(&target), &s);
+        assert_eq!(of(Target::Group { index: 1 }), Some(gid(2)));
+        assert_eq!(of(Target::BinGroup(gid(20))), None);
+        assert_eq!(of(Target::Bin(gid(9))), None);
     }
 
     #[test]

@@ -3704,6 +3704,86 @@ mod tests {
     }
 
     #[test]
+    fn a_group_is_restored_after_a_lock() {
+        let dir = temp_dir("groups-restore-reopen");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        assert!(session.open.is_none());
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        run(&mut session, restore(f.deep));
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.work));
+        assert!(!vault.is_in_recycle_bin(f.mail).unwrap());
+    }
+
+    #[test]
+    fn a_restore_that_would_be_too_deep_changes_nothing() {
+        let dir = temp_dir("groups-restore-deep");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.deep, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        // "Work", where it was, goes to the deepest level there is.
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        let mut chain = vec![f.root];
+        while let Ok(next) = vault.add_group(chain[chain.len() - 1], vault::NewGroup::new("Link")) {
+            chain.push(next);
+        }
+        assert!(vault.move_group(f.work, chain[chain.len() - 2]).unwrap());
+        assert!(save_current(vault).outcome.is_ok());
+        let events = run(&mut session, restore(f.deep));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)]
+                if m == "The group was not restored: it would be too deep in the tree."),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert!(!open.vault.is_dirty() && open.in_bin_tree(f.deep));
+    }
+
+    #[test]
+    fn a_bin_with_only_a_group_is_emptied() {
+        let dir = temp_dir("groups-empty-only");
+        let (mut session, _, f) = unlocked(&dir);
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        vault.empty_recycle_bin();
+        let bare = vault
+            .add_group(f.root, vault::NewGroup::new("Bare"))
+            .unwrap();
+        let command = delete_in(&session, bare, GroupDeleteWhy::ToBin);
+        run(&mut session, command);
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if n == "The Recycle Bin was emptied" && sidebar.bin_groups.is_empty()),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        run(&mut session, Command::Lock);
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        assert!(session.open.as_ref().unwrap().vault.group(bare).is_err());
+    }
+
+    #[test]
+    fn a_new_entry_form_with_no_group_asked_for_starts_in_the_top_group() {
+        let dir = temp_dir("groups-new-entry");
+        let (mut session, _, f) = unlocked(&dir);
+        let events = run(
+            &mut session,
+            Command::OpenForm {
+                request: 1,
+                target: FormTarget::New { group: None },
+            },
+        );
+        assert_eq!(seed_of(events).group, f.root);
+    }
+
+    #[test]
     fn group_names_are_trimmed() {
         let dir = temp_dir("groups-trim");
         let (mut session, _, f) = unlocked(&dir);

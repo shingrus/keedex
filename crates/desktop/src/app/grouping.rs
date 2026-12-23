@@ -151,7 +151,11 @@ impl App {
             self.clear_group_name(&ui);
         }
         self.rebuild_side();
-        if name.trim().is_empty() || !matches!(*self.phase.borrow(), Phase::Open) || self.closing()
+        // Nothing is changed while a copy is being saved, as by the other group actions.
+        if name.trim().is_empty()
+            || !matches!(*self.phase.borrow(), Phase::Open)
+            || self.closing()
+            || self.is_busy()
         {
             return;
         }
