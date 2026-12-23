@@ -37,7 +37,8 @@ mod preferences;
 use crate::autolock::{AutoLock, Reason};
 use crate::clipboard;
 use crate::panel::{
-    AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, after_list, picks_top_match,
+    AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
+    picks_top_match,
 };
 use crate::present;
 use crate::recent::{self, Recent, Recents};
@@ -403,6 +404,7 @@ pub struct App {
     /// Which list request the list on screen answers, and the copy key that waits for the newest
     /// one (see `panel::ListSync`).
     list_sync: RefCell<ListSync>,
+    row_clicks: RefCell<RowClicks>,
     #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     observer: RefCell<Option<Observer>>,
     switch_timer: Timer,
@@ -453,10 +455,13 @@ pub struct App {
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
-    /// writes the file, and whether a choice was made before the file was read.
+    /// writes the file, the clipboard time in force, and whether each setting was chosen before
+    /// the file was read.
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
-    settings_touched: Cell<bool>,
+    idle_touched: Cell<bool>,
+    clipboard_time: Cell<Duration>,
+    clipboard_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -525,6 +530,7 @@ impl App {
             browsing: RefCell::default(),
             panel: RefCell::default(),
             list_sync: RefCell::default(),
+            row_clicks: RefCell::default(),
             observer: RefCell::default(),
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
@@ -555,7 +561,9 @@ impl App {
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
-            settings_touched: Cell::new(false),
+            idle_touched: Cell::new(false),
+            clipboard_time: Cell::new(Settings::default().clipboard),
+            clipboard_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -631,6 +639,10 @@ impl App {
             let app = app.clone();
             move |index| app.choose_idle(index)
         });
+        ui.on_choose_clipboard({
+            let app = app.clone();
+            move |index| app.choose_clipboard(index)
+        });
         ui.on_activity({
             let app = app.clone();
             move || app.activity()
@@ -687,6 +699,10 @@ impl App {
             let app = app.clone();
             move |what| app.copy(what)
         });
+        ui.on_row_clicked({
+            let app = app.clone();
+            move |index| app.row_clicked(index)
+        });
         ui.on_list_copy({
             let app = app.clone();
             move |what, first_if_none| app.list_copy(what, first_if_none)
@@ -733,7 +749,6 @@ impl App {
         }
         wire!(on_new_entry, new_entry);
         wire!(on_edit_entry, edit_entry);
-        wire!(on_edit_row, edit_row, 1);
         wire!(on_delete_entry, delete_entry);
         wire!(on_restore_entry, restore_entry);
         wire!(on_delete_forever, delete_forever);
@@ -1541,6 +1556,25 @@ impl App {
         self.browsing.borrow_mut().picks += 1;
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
         self.set_selected(id);
+    }
+
+    /// A click on a row, after `select_row` has chosen it. The second click of a double click
+    /// copies the password as Enter does, but never waits for a list on its way: the row that
+    /// was clicked is known, and the next list may put another entry on the selection.
+    fn row_clicked(&self, index: i32) {
+        let Some(id) = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i)) else {
+            return;
+        };
+        if !self.row_clicks.borrow_mut().click(id, Instant::now()) {
+            return;
+        }
+        if let Some(field) = self.field_for(1) {
+            self.run_list_copy(ListCopy {
+                field,
+                first_if_none: false,
+                had_row: true,
+            });
+        }
     }
 
     /// The shell chooses a row itself, as if the person had pressed Down onto it: the row is

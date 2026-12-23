@@ -141,6 +141,8 @@ pub enum Command {
     Create(CreateRequest),
     /// Drop the vault, whatever it is; the clipboard is cleared if it holds our text.
     Lock,
+    /// How long what is copied from now on stays on the clipboard (the setting).
+    SetClipboardTime(Duration),
     /// Take our text off the clipboard now, if it is still there (a lock by itself that could not
     /// drop the vault: the secrets are not to wait on the clipboard timer).
     ClearClipboard,
@@ -774,6 +776,7 @@ impl Session {
                 emit(Event::Locked);
             }
             Command::ClearClipboard => self.clear_clipboard_now(emit),
+            Command::SetClipboardTime(time) => self.clip.set_clear_after(time),
             Command::FindDraft { draft } => self.find_draft(draft, emit),
             Command::Discard(id) => {
                 if self.open.as_ref().is_some_and(|open| open.id == id)
@@ -914,7 +917,7 @@ impl Session {
         match self.clip.put(secret.expose(), Instant::now()) {
             Ok(()) => emit(Event::Copied {
                 field,
-                clears_in: clipboard::CLEAR_AFTER,
+                clears_in: self.clip.clear_after(),
             }),
             Err(message) => emit(Event::CopyFailed(format!("Cannot copy: {message}"))),
         }
@@ -2279,6 +2282,36 @@ mod tests {
             [Event::ClipboardCleared(Cleared::NotOurs)]
         ));
         assert_eq!(board.0.borrow().text.as_deref(), Some("mine"));
+    }
+
+    #[test]
+    fn a_copy_is_cleared_after_the_time_that_was_set() {
+        let dir = temp_dir("clear-time");
+        let (mut session, board, f) = unlocked(&dir);
+        let time = Duration::from_secs(90);
+        run(&mut session, Command::SetClipboardTime(time));
+        let events = run(
+            &mut session,
+            Command::Copy {
+                entry: f.wiki,
+                field: Field::Password,
+            },
+        );
+        assert!(matches!(
+            &events[..],
+            [Event::Copied { clears_in, .. }] if *clears_in == time
+        ));
+        let mut events = Vec::new();
+        session.tick(Instant::now() + clipboard::CLEAR_AFTER, &mut |e| {
+            events.push(e)
+        });
+        assert!(events.is_empty(), "not after the default time");
+        session.tick(Instant::now() + time, &mut |e| events.push(e));
+        assert!(matches!(
+            &events[..],
+            [Event::ClipboardCleared(Cleared::Yes)]
+        ));
+        assert_eq!(board.0.borrow().text, None);
     }
 
     #[test]

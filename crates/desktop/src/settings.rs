@@ -3,23 +3,28 @@
 //!
 //! The settings screen writes this file (a temporary file, then a rename, so that a failure
 //! leaves the old file as it was); a person or a script may edit it too, and what the screen does
-//! not know about (other lines, comments) stays as it was. One setting so far:
+//! not know about (other lines, comments) stays as it was. The settings:
 //!
 //! ```text
 //! idle_minutes = 5
+//! clipboard_seconds = 30
 //! ```
 //!
-//! How many minutes without a key, a mouse press or move, or a scroll lock the open database.
-//! `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
+//! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
+//! the open database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
 //! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
 //! default of five; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
 //! keys that are not known are skipped, and when a key is given twice the last one counts.
+//!
+//! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
+//! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
 use crate::autolock::DEFAULT_IDLE;
+use crate::clipboard::CLEAR_AFTER;
 
 const FILE_NAME: &str = "settings.txt";
 
@@ -29,16 +34,22 @@ const MAX_FILE: u64 = 64 * 1024;
 /// The most minutes an idle time can be.
 pub const MAX_IDLE_MINUTES: u64 = 24 * 60;
 
+/// The times, in seconds, after which the clipboard can be set to be cleared.
+const CLIPBOARD_SECONDS: [u64; 4] = [10, 30, 60, 90];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// How long without activity locks the database; `None` never.
     pub idle: Option<Duration>,
+    /// How long a copied secret stays on the clipboard.
+    pub clipboard: Duration,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             idle: Some(DEFAULT_IDLE),
+            clipboard: CLEAR_AFTER,
         }
     }
 }
@@ -72,8 +83,10 @@ impl Settings {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if key.trim() == "idle_minutes" {
-                settings.idle = idle_from(value.trim());
+            match key.trim() {
+                "idle_minutes" => settings.idle = idle_from(value.trim()),
+                "clipboard_seconds" => settings.clipboard = clipboard_from(value.trim()),
+                _ => {}
             }
         }
         settings
@@ -91,12 +104,21 @@ fn without_bom(bytes: &[u8]) -> &[u8] {
 /// when there was none, one is added at the end.
 pub fn with_idle(old: &[u8], idle: Option<Duration>) -> Vec<u8> {
     let minutes = idle.map_or(0, |idle| idle.as_secs().div_ceil(60));
-    let ours = format!("idle_minutes = {minutes}");
+    with_line(old, "idle_minutes", minutes)
+}
+
+/// The same for the clipboard setting.
+pub fn with_clipboard(old: &[u8], clipboard: Duration) -> Vec<u8> {
+    with_line(old, "clipboard_seconds", clipboard.as_secs())
+}
+
+fn with_line(old: &[u8], name: &str, value: u64) -> Vec<u8> {
+    let ours = format!("{name} = {value}");
     let is_ours = |line: &[u8]| {
         std::str::from_utf8(line)
             .ok()
             .and_then(|line| line.trim().split_once('='))
-            .is_some_and(|(key, _)| key.trim() == "idle_minutes")
+            .is_some_and(|(key, _)| key.trim() == name)
             && !line.trim_ascii_start().starts_with(b"#")
     };
     let mut lines: Vec<&[u8]> = without_bom(old).split(|b| *b == b'\n').collect();
@@ -126,20 +148,34 @@ pub fn with_idle(old: &[u8], idle: Option<Duration>) -> Vec<u8> {
 /// Write the idle setting into the settings file of the folder, safely: the new file is written
 /// and synced beside the old one and then renamed over it, so a failure leaves the old file whole.
 pub fn save_idle(dir: &Path, idle: Option<Duration>) -> std::io::Result<()> {
+    save(dir, |old| with_idle(old, idle))
+}
+
+/// The same for the clipboard setting.
+pub fn save_clipboard(dir: &Path, clipboard: Duration) -> std::io::Result<()> {
+    save(dir, |old| with_clipboard(old, clipboard))
+}
+
+fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
     crate::recent::create_private_dir(dir)?;
     let target = dir.join(FILE_NAME);
     let mut old = Vec::new();
-    if let Ok(file) = std::fs::File::open(&target) {
-        // A file too big to be ours is not carried over (and no cut-off line of it either): it
-        // is replaced.
-        if file.take(MAX_FILE + 1).read_to_end(&mut old).is_err() || old.len() as u64 > MAX_FILE {
-            old.clear();
+    // Only a file that is not there is an empty one. One that cannot be read is left alone, or
+    // the other settings in it would be lost.
+    match std::fs::File::open(&target) {
+        Ok(file) => {
+            file.take(MAX_FILE + 1).read_to_end(&mut old)?;
+            // A file too big to be ours is not carried over (and no cut-off line of it either):
+            // it is replaced.
+            if old.len() as u64 > MAX_FILE {
+                old.clear();
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
     let (temp, mut file) = crate::recent::create_temp(dir, FILE_NAME)?;
-    let written = file
-        .write_all(&with_idle(&old, idle))
-        .and_then(|()| file.sync_all());
+    let written = file.write_all(&change(&old)).and_then(|()| file.sync_all());
     drop(file);
     written
         .and_then(|()| std::fs::rename(&temp, &target))
@@ -187,6 +223,25 @@ pub fn idle_label(idle: Option<Duration>, custom: bool) -> String {
         60 => "1 hour".into(),
         minutes => format!("{minutes} minutes"),
     }
+}
+
+/// What the settings screen offers for "clear the clipboard after", in the order shown.
+pub fn clipboard_choices() -> [Duration; 4] {
+    CLIPBOARD_SECONDS.map(Duration::from_secs)
+}
+
+/// The words for one of those.
+pub fn clipboard_label(clipboard: Duration) -> String {
+    format!("{} seconds", clipboard.as_secs())
+}
+
+/// The clipboard time a value stands for: one of the choices, written in digits; anything else
+/// is the default.
+fn clipboard_from(value: &str) -> Duration {
+    clipboard_choices()
+        .into_iter()
+        .find(|choice| choice.as_secs().to_string() == value)
+        .unwrap_or(CLEAR_AFTER)
 }
 
 /// The idle time a value stands for: whole minutes only (digits, nothing else), `0` for never,
@@ -379,6 +434,73 @@ mod tests {
         }
         // A later bad value does not keep an earlier good one: it is the file that is unclear.
         assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), five());
+    }
+
+    fn clipboard(text: &str) -> u64 {
+        Settings::parse(text.as_bytes()).clipboard.as_secs()
+    }
+
+    #[test]
+    fn the_clipboard_time_is_one_of_the_four_or_thirty_seconds() {
+        assert_eq!(Settings::default().clipboard, CLEAR_AFTER);
+        // A file from before the setting.
+        let old = Settings::parse(b"idle_minutes = 15\n");
+        assert_eq!((old.idle, old.clipboard), (minutes(15), CLEAR_AFTER));
+        for seconds in [10, 30, 60, 90] {
+            assert_eq!(
+                clipboard(&format!("clipboard_seconds = {seconds}")),
+                seconds
+            );
+        }
+        for bad in [
+            "", "0", "11", "120", "-10", "+10", "010", "10s", "ten", "never",
+        ] {
+            assert_eq!(
+                clipboard(&format!("clipboard_seconds = {bad}")),
+                30,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(
+            clipboard("clipboard_seconds = 60\nclipboard_seconds = x"),
+            30
+        );
+        assert_eq!(clipboard("# clipboard_seconds = 60\n"), 30);
+    }
+
+    #[test]
+    fn the_clipboard_time_is_saved_beside_the_idle_time() {
+        let dir = scratch("clipboard");
+        save_idle(&dir, minutes(15)).unwrap();
+        for choice in clipboard_choices() {
+            save_clipboard(&dir, choice).unwrap();
+            let read = Settings::load(&dir);
+            assert_eq!((read.idle, read.clipboard), (minutes(15), choice));
+        }
+        save_idle(&dir, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 0\nclipboard_seconds = 90\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unreadable");
+        save_idle(&dir, minutes(15)).unwrap();
+        let file = dir.join(FILE_NAME);
+        let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        assert!(save_clipboard(&dir, Duration::from_secs(60)).is_err());
+        mode(0o600).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "idle_minutes = 15\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

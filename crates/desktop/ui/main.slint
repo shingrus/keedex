@@ -232,7 +232,9 @@ export component MainWindow inherits Window {
     // the settings
     in property <bool> has-settings;
     in property <[string]> idle-labels;
-    in property <int> idle-selected;
+    in-out property <int> idle-selected;
+    in property <[string]> clipboard-labels;
+    in-out property <int> clipboard-selected;
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
@@ -293,6 +295,7 @@ export component MainWindow inherits Window {
     callback menu-window(which: int);
     callback close-settings;
     callback choose-idle(index: int);
+    callback choose-clipboard(index: int);
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -329,7 +332,7 @@ export component MainWindow inherits Window {
     callback open-url;
     callback new-entry;
     callback edit-entry;
-    callback edit-row(index: int);
+    callback row-clicked(index: int);
     callback delete-entry;
     callback restore-entry;
     callback delete-forever;
@@ -531,8 +534,8 @@ export component MainWindow inherits Window {
             edit-entry => {
                 root.edit-entry();
             }
-            edit-row(index) => {
-                root.edit-row(index);
+            row-clicked(index) => {
+                root.row-clicked(index);
             }
             delete-entry => {
                 root.delete-entry();
@@ -678,9 +681,14 @@ export component MainWindow inherits Window {
                 self.focus-first();
             }
             idle-labels: root.idle-labels;
-            idle-selected: root.idle-selected;
+            idle-selected <=> root.idle-selected;
             choose-idle(index) => {
                 root.choose-idle(index);
+            }
+            clipboard-labels: root.clipboard-labels;
+            clipboard-selected <=> root.clipboard-selected;
+            choose-clipboard(index) => {
+                root.choose-clipboard(index);
             }
             close => {
                 root.close-settings();
