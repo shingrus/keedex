@@ -157,6 +157,8 @@ export component EntryView inherits Rectangle {
 
     /// The width of the buttons of the header: the 16 px icon and half of the gap at each side.
     property <length> hit: Theme.icon-size + Theme.action-gap;
+    /// Extra room between Edit and the Recycle Bin button, so that one is not taken for the other.
+    property <length> apart: Theme.icon-size;
 
     background: Theme.surface;
 
@@ -187,7 +189,7 @@ export component EntryView inherits Rectangle {
                 FitLabel {
                     x: Theme.pane-tile + Theme.pane-gap;
                     y: 0px;
-                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + Theme.pane-gap);
+                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + root.apart + Theme.pane-gap);
                     text: root.data.title;
                     font-size: Theme.text-title;
                     font-weight: 500;
@@ -199,7 +201,7 @@ export component EntryView inherits Rectangle {
                 FitLabel {
                     x: Theme.pane-tile + Theme.pane-gap;
                     y: 22.4px - Theme.lift-small;
-                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + Theme.pane-gap);
+                    width: parent.width - self.x - (root.data.in-bin ? 0px : 2 * root.hit + root.apart + Theme.pane-gap);
                     text: root.data.group-path;
                     font-size: Theme.text-small;
                     line-ratio: Theme.line-ratio;
@@ -210,7 +212,7 @@ export component EntryView inherits Rectangle {
                 // An entry in the recycle bin is restored or deleted for good; any other is
                 // edited or moved to the bin.
                 if !root.data.in-bin: IconBtn {
-                    x: parent.width - Theme.icon-size - root.hit - Theme.action-gap / 2;
+                    x: parent.width - Theme.icon-size - root.hit - root.apart - Theme.action-gap / 2;
                     y: (parent.height - self.height) / 2;
                     width: root.hit;
                     tab-stop: true;
@@ -295,7 +297,7 @@ export component EntryView inherits Rectangle {
                 }
             }
             if root.data.url != "": FieldRow {
-                label: "Address";
+                label: "URL";
                 value: root.data.url;
                 mono: true;
                 link: root.data.can-open-url;

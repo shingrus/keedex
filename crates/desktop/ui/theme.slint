@@ -30,6 +30,11 @@ export global Theme {
     out property <color> line: dark ? #ffffff1a : #0000001a;
     out property <color> line-strong: dark ? #fff3 : #0003;
     out property <color> selected: dark ? #ffffff1f : #00000014;
+    /// The highlighted row of the pane that has the keyboard (the sidebar or the list; the other
+    /// pane keeps `selected`), and what is written on it: the main text and the secondary one.
+    out property <color> selected-active: dark ? #2160a8 : #185fa5;
+    out property <color> on-selected-active: #ffffff;
+    out property <color> on-selected-active-2: #ffffffd9;
     out property <color> hover: dark ? #ffffff0f : #0000000a;
     // colours with a meaning
     out property <color> accent: dark ? #85b7eb : #185fa5;

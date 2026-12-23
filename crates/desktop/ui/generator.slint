@@ -1,0 +1,286 @@
+// The password generator's panel, the body of `GeneratorDialog`, and its buttons. A file of its
+// own: the entry form uses `FormBtn` too, and it imports `overlays.slint`, which cannot import it.
+
+import { Theme } from "theme.slint";
+import { Btn, FitLabel, IconBtn, Label, Pill, Slider, Snap, StrengthLine } from "components.slint";
+
+/// A button of the form (36 px high unless said otherwise), on whole pixels.
+export component FormBtn inherits Snap {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <length> text-size: Theme.text-normal;
+    in property <length> text-lift: 0px;
+    callback clicked;
+    out property <bool> has-focus: btn.has-focus;
+    forward-focus: btn;
+    width: btn.min-width;
+    height: Theme.form-control;
+    btn := Btn {
+        height: root.height;
+        text: root.text;
+        primary: root.primary;
+        enabled: root.enabled;
+        text-size: root.text-size;
+        text-lift: root.text-lift;
+        pad: Theme.button-pad;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// A pill of the generator, on whole pixels.
+component FormPill inherits Snap {
+    in property <string> text;
+    in property <bool> on: false;
+    callback clicked;
+    width: pill.width;
+    height: 26px;
+    pill := Pill {
+        text: root.text;
+        text-lift: Theme.lift-small;
+        on: root.on;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The password generator's panel: the preview, its settings, the strength, and the two ways on.
+/// It holds nothing of its own: the owner gives it what to show and answers `changed` and
+/// `set-length` with a new preview.
+export component GeneratorPanel inherits Snap {
+    in property <string> preview;
+    /// The preview's strength in words, or why there is no preview.
+    in property <string> info;
+    /// The level of the strength bar (see `StrengthLine`).
+    in property <int> strength-level;
+    in property <int> length;
+    in property <int> min-length;
+    in property <int> max-length;
+    in property <bool> lower;
+    in property <bool> upper;
+    in property <bool> digits;
+    in property <bool> symbols;
+    in property <bool> avoid;
+    in property <string> accept-text;
+    /// The first and the last control of the panel, for a dialog that keeps Tab inside itself
+    /// (without a preview the eye and the primary button are off: the first is "Another password" and
+    /// the last "Done").
+    out property <bool> first-has-focus: root.preview != "" ? eye.has-focus : another.has-focus;
+    out property <bool> last-has-focus: root.preview != "" ? primary-button.has-focus : done.has-focus;
+    /// 0 another one, 3 lower, 4 upper, 5 digits, 6 symbols, 7 look-alikes.
+    callback changed(what: int);
+    callback set-length(length: int);
+    callback accept();
+    callback close();
+
+    public function focus-first() {
+        if (root.preview != "") {
+            eye.focus();
+        } else {
+            another.focus();
+        }
+    }
+    public function focus-last() {
+        if (root.preview != "") {
+            primary-button.focus();
+        } else {
+            done.focus();
+        }
+    }
+
+    /// The preview is shown as text, not as dots. Hidden again in every new dialog.
+    property <bool> shown: false;
+    property <string> dots-4: "••••";
+    property <string> dots-16: root.dots-4 + root.dots-4 + root.dots-4 + root.dots-4;
+    property <string> dots-64: root.dots-16 + root.dots-16 + root.dots-16 + root.dots-16;
+
+    /// `count` bullets, up to 255 (the longest password of the generator is 128): Slint cannot
+    /// repeat a string, so they are put together by the bits of the number.
+    pure function dots(count: int) -> string {
+        return (mod(floor(count / 128), 2) == 1 ? root.dots-64 + root.dots-64 : "")
+            + (mod(floor(count / 64), 2) == 1 ? root.dots-64 : "")
+            + (mod(floor(count / 32), 2) == 1 ? root.dots-16 + root.dots-16 : "")
+            + (mod(floor(count / 16), 2) == 1 ? root.dots-16 : "")
+            + (mod(floor(count / 8), 2) == 1 ? root.dots-4 + root.dots-4 : "")
+            + (mod(floor(count / 4), 2) == 1 ? root.dots-4 : "")
+            + (mod(floor(count / 2), 2) == 1 ? "••" : "")
+            + (mod(count, 2) == 1 ? "•" : "");
+    }
+
+    height: gen.preferred-height;
+    gen := VerticalLayout {
+        spacing: 8px;
+        Rectangle {
+            height: 36px;
+            border-radius: Theme.radius-small;
+            background: Theme.side;
+            border-width: 1px;
+            border-color: Theme.line;
+            Label {
+                x: 12px;
+                width: eye.x - self.x - 4px;
+                height: parent.height;
+                text: root.shown ? root.preview : root.dots(root.preview.character-count);
+                font-family: Theme.mono;
+                font-size: Theme.text-normal;
+                color: Theme.text;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: text;
+                accessible-label: "Preview of the generated password";
+                accessible-description: root.shown || root.preview == "" ? "" : "hidden";
+            }
+
+            eye := IconBtn {
+                x: another.x - self.width - 2px;
+                y: (parent.height - self.height) / 2;
+                source: root.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                label: root.shown ? "Hide the password" : "Show the password";
+                enabled: root.preview != "";
+                tab-stop: true;
+                clicked => {
+                    root.shown = !root.shown;
+                }
+            }
+
+            another := IconBtn {
+                x: parent.width - self.width - 4px;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/refresh.svg");
+                label: "Another password";
+                tab-stop: true;
+                clicked => {
+                    root.changed(0);
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 10px;
+                height: 20px;
+                Label {
+                    y: -Theme.lift-small;
+                    height: parent.height;
+                    text: "Length";
+                    font-size: Theme.text-small;
+                    color: Theme.text-2;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                }
+
+                Slider {
+                    horizontal-stretch: 1;
+                    value: root.length;
+                    minimum: root.min-length;
+                    maximum: root.max-length;
+                    label: "Length";
+                    moved(value) => {
+                        root.set-length(value);
+                    }
+                }
+
+                // As wide as three digits, so that the slider does not move as the number grows.
+                Label {
+                    y: -Theme.lift-small;
+                    height: parent.height;
+                    width: 28px;
+                    text: root.length;
+                    font-size: Theme.text-normal;
+                    font-weight: 500;
+                    color: Theme.text;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    accessible-role: text;
+                }
+            }
+
+            if root.preview != "": StrengthLine {
+                level: root.strength-level;
+                text: root.info;
+            }
+            if root.preview == "": FitLabel {
+                text: root.info;
+                font-size: Theme.text-small;
+                line-ratio: Theme.line-ratio;
+                color: Theme.text-2;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 26px;
+            FormPill {
+                text: "a–z";
+                on: root.lower;
+                clicked => {
+                    root.changed(3);
+                }
+            }
+
+            FormPill {
+                text: "A–Z";
+                on: root.upper;
+                clicked => {
+                    root.changed(4);
+                }
+            }
+
+            FormPill {
+                text: "0–9";
+                on: root.digits;
+                clicked => {
+                    root.changed(5);
+                }
+            }
+
+            FormPill {
+                text: "#$%";
+                on: root.symbols;
+                clicked => {
+                    root.changed(6);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 26px;
+            FormPill {
+                text: "No look-alikes (0 O 1 l)";
+                on: root.avoid;
+                clicked => {
+                    root.changed(7);
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-top: 6px;
+            alignment: space-between;
+            height: Theme.form-control + 6px;
+            done := FormBtn {
+                text: "Done";
+                clicked => {
+                    root.close();
+                }
+            }
+
+            primary-button := FormBtn {
+                text: root.accept-text;
+                primary: true;
+                enabled: root.preview != "";
+                clicked => {
+                    root.accept();
+                }
+            }
+        }
+    }
+}

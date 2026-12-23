@@ -37,6 +37,7 @@ use zeroize::Zeroizing;
 mod autolock;
 mod edit;
 mod formview;
+mod generator_lock;
 mod mainview;
 mod menu;
 mod minsize;
@@ -85,6 +86,7 @@ impl Plan {
                     | "kdf"
                     | "edit"
                     | "autolock"
+                    | "generator-lock"
                     | "settings"
                     | "minsize"
                     | "mainview"
@@ -568,6 +570,10 @@ impl Runner {
         }
         if scenario == "autolock" {
             self.autolock_scenario().await;
+            return;
+        }
+        if scenario == "generator-lock" {
+            self.generator_lock_scenario().await;
             return;
         }
         if scenario == "minsize" {
@@ -1297,7 +1303,7 @@ impl Runner {
             self.side_index("Favourites").is_none() && self.side_index("Weak or reused").is_none(),
         );
 
-        // Scoping: a group, then search within it, then widen.
+        // Scoping: a group lists its own entries, and a query searches the whole database.
         self.check(
             "the group tree starts as the file left it (open)",
             self.side_index("Databases").is_some(),
@@ -1331,7 +1337,7 @@ impl Runner {
         self.lists().await;
         self.settle().await;
         self.check(
-            "typing searches within the group",
+            "typing in a group finds the entry",
             self.app.rows().len() == 1,
         );
         self.snap("08-main-search-in-group").await;
@@ -1344,25 +1350,13 @@ impl Runner {
         self.lists().await;
         self.settle().await;
         self.check(
-            "nothing matches in this group: empty state names the group",
-            ui.get_empty_text().contains("in Servers") && self.app.rows().is_empty(),
-        );
-        self.check(
-            "a link offers to search everything",
-            ui.get_widen_text() == "Search all entries",
-        );
-        self.snap("09-main-nothing-matches").await;
-        ui.invoke_widen();
-        self.lists().await;
-        self.settle().await;
-        self.check(
             &format!(
-                "widening searches everything, tags included ({} found)",
+                "a query in a group finds entries outside it, tags included ({} found)",
                 self.app.rows().len()
             ),
             self.app.rows().len() == 3,
         );
-        self.snap("10-main-search-widened").await;
+        self.snap("09-main-search-beyond-group").await;
         // The control for the copy checks of the master password field (see `unlock_scenario`): in
         // an ordinary field Cmd+A, Cmd+C do put the text on the clipboard.
         if let Ok(mut board) = arboard::Clipboard::new() {

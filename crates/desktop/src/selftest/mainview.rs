@@ -143,7 +143,7 @@ impl Runner {
         );
         self.snap("31-main-min-bin-entry").await;
 
-        // A search that finds nothing inside a group.
+        // A search that finds nothing, with a group selected.
         self.click_side("Servers").await;
         self.type_text("redis");
         self.lists().await;

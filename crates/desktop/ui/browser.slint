@@ -15,8 +15,6 @@ export component BrowserView inherits Rectangle {
     in property <string> count-text;
     /// Said in the middle of an empty list.
     in property <string> empty-text;
-    /// Searching inside a group, tag or list: offer to search everything.
-    in property <string> widen-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
     /// Changed by the owner to empty the search field.
@@ -35,13 +33,13 @@ export component BrowserView inherits Rectangle {
     in property <string> form-code-text;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
-    /// A question is up: the focus is the question's, and is not taken from it.
+    /// A question or a dialog is up: the focus is its own, and is not taken from it.
     in property <bool> has-confirm;
     in property <BannerData> banner;
     /// What the sidebar's footer says about saving.
     in property <string> save-text;
     in property <bool> save-problem;
-    /// The recycle bin is shown: offer to empty it.
+    /// The recycle bin is shown, not the matches of a query: offer to empty it.
     in property <bool> in-bin-list;
     /// There is something in the list that "empty" would delete.
     in property <bool> bin-has-entries;
@@ -60,10 +58,6 @@ export component BrowserView inherits Rectangle {
     callback form-cancel;
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
-    callback form-generate;
-    callback form-toggle-generator;
-    callback form-generator-changed(what: int);
-    callback form-use-generated;
     callback form-otp-action(what: int);
     callback form-otp-edited(text: string);
     callback form-field-edited(index: int, text: string);
@@ -76,13 +70,19 @@ export component BrowserView inherits Rectangle {
     callback form-attachment-action(index: int);
     callback form-typed(what: int);
 
+    /// A dice was clicked: the password generator (a dialog over the window, see `main.slint`).
+    /// -1: the sidebar's; 0 the form's password, 1 + n its custom field n.
+    callback generator-open(target: int);
+
     callback lock;
     callback side-clicked(index: int);
     callback side-toggled(index: int);
     /// Up or down in the sidebar: -1 or 1.
     callback side-move(delta: int);
+    /// Right (true) or left in the sidebar: open or close a group, or step out of it.
+    /// Says whether the focus is to go to the list: Right on anything but a closed group that opens.
+    callback side-key(right: bool) -> bool;
     callback query-edited(query: string);
-    callback widen;
     callback row-selected(index: int);
     /// A row was double-clicked: edit the entry of that row, whatever the entry view shows.
     callback edit-row(index: int);
@@ -249,6 +249,12 @@ export component BrowserView inherits Rectangle {
             if (sidebar.has-focus) {
                 return reject;
             }
+            // Left in an empty search box goes back to the sidebar, the other half of Right there.
+            // With text in the box the key is the field's: it moves the text cursor.
+            if (event.text == Key.LeftArrow && !event.modifiers.shift && search.has-focus && search.text == "") {
+                sidebar.focus();
+                return accept;
+            }
             if (event.text == Key.DownArrow) {
                 root.select-row(root.current-row + 1);
                 return accept;
@@ -258,6 +264,8 @@ export component BrowserView inherits Rectangle {
                 return accept;
             }
             if (event.text == Key.Return) {
+                // One press copies once, and a Return held in the sidebar (which moves the focus here) copies nothing.
+                if (event.repeat) { return accept; }
                 // Enter copies the password, Shift+Enter the user name (as in quick search), of
                 // the highlighted row, or of the first one when none is. The shell does it: it
                 // knows whether the list on screen is the answer to what was typed last.
@@ -290,6 +298,28 @@ export component BrowserView inherits Rectangle {
                         root.side-move(1);
                         return accept;
                     }
+                    if (event.text == Key.RightArrow) {
+                        // On a row with nothing to open, an open group included, Right goes on to the list,
+                        // as Return does.
+                        if (root.side-key(true)) {
+                            root.find-key();
+                            search.focus();
+                            search.select-all();
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.LeftArrow) {
+                        root.side-key(false);
+                        return accept;
+                    }
+                    // Return goes to the search box, as Cmd+F does, and copies nothing: the next
+                    // thing is to type, walk the list and press Return there.
+                    if (event.text == Key.Return) {
+                        root.find-key();
+                        search.focus();
+                        search.select-all();
+                        return accept;
+                    }
                     reject
                 }
 
@@ -305,6 +335,7 @@ export component BrowserView inherits Rectangle {
                             x: Theme.side-inset;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/database.svg");
+                            tint: Theme.text;
                         }
 
                         Label {
@@ -324,6 +355,7 @@ export component BrowserView inherits Rectangle {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
                             source: @image-url("icons/lock.svg");
+                            tint: Theme.text;
                             label: "Lock";
                             clicked => {
                                 root.refocus-pending = false;
@@ -358,7 +390,9 @@ export component BrowserView inherits Rectangle {
                                     x: Theme.side-pad-x;
                                     width: parent.width - 2 * Theme.side-pad-x;
                                     border-radius: Theme.radius-small;
-                                    background: row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
+                                    // Solid while the sidebar has the keyboard, faint otherwise.
+                                    property <bool> active: row.selected && sidebar.has-focus;
+                                    background: self.active ? Theme.selected-active : row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
                                     accessible-role: button;
                                     accessible-label: row.label;
                                     // Where the icon starts: the inset, a step for each level of
@@ -372,6 +406,7 @@ export component BrowserView inherits Rectangle {
                                         height: 16px;
                                         source: row.chevron == 2 ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
                                         label: row.chevron == 2 ? "Collapse" : "Expand";
+                                        tint: parent.active ? Theme.on-selected-active : Theme.text-2;
                                         clicked => {
                                             root.side-toggled(i);
                                         }
@@ -380,7 +415,7 @@ export component BrowserView inherits Rectangle {
                                         x: parent.lead;
                                         y: (parent.height - self.height) / 2;
                                         source: Icons.by-id(row.icon);
-                                        tint: Theme.text-2;
+                                        tint: parent.active ? Theme.on-selected-active : Theme.text;
                                     }
 
                                     // The count is at the right edge; the name has the room that is left.
@@ -391,7 +426,7 @@ export component BrowserView inherits Rectangle {
                                         height: parent.height;
                                         text: row.count;
                                         font-size: Theme.text-small;
-                                        color: Theme.text-3;
+                                        color: parent.active ? Theme.on-selected-active-2 : Theme.text-3;
                                         vertical-alignment: center;
                                     }
 
@@ -401,7 +436,7 @@ export component BrowserView inherits Rectangle {
                                         height: parent.height;
                                         text: row.label;
                                         font-size: Theme.text-normal;
-                                        color: row.quiet ? Theme.text-2 : Theme.text;
+                                        color: parent.active ? (row.quiet ? Theme.on-selected-active-2 : Theme.on-selected-active) : row.quiet ? Theme.text-2 : Theme.text;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
@@ -430,7 +465,7 @@ export component BrowserView inherits Rectangle {
                     }
 
                     // Whether the changes are on disk, and whether the file changed (the mockup's
-                    // `.ftr`), and the way to the settings.
+                    // `.ftr`), the password generator's dice and the way to the settings.
                     Rectangle {
                         x: Theme.side-pad-x;
                         y: parent.height - Theme.side-pad-y - Theme.side-footer;
@@ -445,22 +480,37 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            // The room of the gear, and of the dice before it.
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - side-dice.width - 4px;
                             height: parent.height;
                             text: root.save-text != "" ? root.save-text : root.status-text;
                             font-size: Theme.text-small;
                             color: root.save-problem ? Theme.danger : Theme.text-2;
+                            // A text too long for one line takes a second one.
+                            wrap: word-wrap;
                             overflow: elide;
                             vertical-alignment: center;
                             accessible-role: text;
                         }
 
-                        IconBtn {
+                        side-dice := IconBtn {
+                            x: side-gear.x - 4px - self.width;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/dice.svg");
+                            tint: root.save-problem ? Theme.danger : Theme.text;
+                            label: "Password generator";
+                            tab-stop: true;
+                            clicked => {
+                                root.generator-open(-1);
+                            }
+                        }
+
+                        side-gear := IconBtn {
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/settings.svg");
                             // The mockup colours every icon of a footer that says "not saved" red.
-                            tint: root.save-problem ? Theme.danger : Theme.text-2;
+                            tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
                             tab-stop: true;
                             clicked => {
@@ -502,17 +552,8 @@ export component BrowserView inherits Rectangle {
                 toggle-reveal(w) => {
                     root.form-toggle-reveal(w);
                 }
-                generate => {
-                    root.form-generate();
-                }
-                toggle-generator => {
-                    root.form-toggle-generator();
-                }
-                generator-changed(w) => {
-                    root.form-generator-changed(w);
-                }
-                use-generated => {
-                    root.form-use-generated();
+                open-generator(n) => {
+                    root.generator-open(n);
                 }
                 otp-action(w) => {
                     root.form-otp-action(w);
@@ -602,20 +643,8 @@ export component BrowserView inherits Rectangle {
                         }
                     }
 
-                    // The links sit on the count's line (a lift of their own, as the count's).
-                    if root.widen-text != "": Rectangle {
-                        width: widen-link.width - Theme.tracking(Theme.text-small);
-                        widen-link := LinkText {
-                            y: -Theme.lift-small;
-                            height: parent.height;
-                            text: root.widen-text;
-                            tint: Theme.accent;
-                            clicked => {
-                                root.widen();
-                            }
-                        }
-                    }
-                    if root.in-bin-list && root.bin-has-entries && root.widen-text == "": Rectangle {
+                    // The link sits on the count's line (a lift of its own, as the count's).
+                    if root.in-bin-list && root.bin-has-entries: Rectangle {
                         width: bin-link.width - Theme.tracking(Theme.text-small);
                         bin-link := LinkText {
                             y: -Theme.lift-small;
@@ -645,7 +674,10 @@ export component BrowserView inherits Rectangle {
                     list := ListView {
                         for row[i] in root.entries: Rectangle {
                             height: Theme.row-height;
-                            background: root.current-row == i ? Theme.selected : (row-touch.has-hover ? Theme.hover : transparent);
+                            // Solid while the search box has the keyboard (the list's keys go
+                            // through it), faint otherwise.
+                            property <bool> active: root.current-row == i && search.has-focus;
+                            background: self.active ? Theme.selected-active : root.current-row == i ? Theme.selected : (row-touch.has-hover ? Theme.hover : transparent);
                             accessible-role: button;
                             accessible-label: row.title;
                             accessible-description: row.user;
@@ -666,7 +698,7 @@ export component BrowserView inherits Rectangle {
                                 font-weight: 500;
                                 font-size: Theme.text-normal;
                                 line-ratio: Theme.line-ratio;
-                                color: Theme.text;
+                                color: parent.active ? Theme.on-selected-active : Theme.text;
                                 overflow: elide;
                             }
 
@@ -677,7 +709,7 @@ export component BrowserView inherits Rectangle {
                                 text: row.user;
                                 font-size: Theme.text-small;
                                 line-ratio: Theme.line-ratio;
-                                color: Theme.text-2;
+                                color: parent.active ? Theme.on-selected-active-2 : Theme.text-2;
                                 overflow: elide;
                             }
 

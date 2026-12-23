@@ -74,7 +74,20 @@ GitHub release must exist before the site change is pushed, because the site lin
 8. **Update the site and the README.** Follow "What to update for a release" in
    [website.md](website.md#what-to-update-for-a-release): the DMG URL, version, size and SHA-256 on
    the home page, `/download/`, `site/llms.txt` and `README.md`, the feature lists, and `lastmod` in
-   `site/sitemap.xml`. Commit and push `master`. Workers Builds deploys keedex.app in about a minute.
+   `site/sitemap.xml`.
+
+   Every release also adds its release notes to the site:
+
+   - A new entry at the top of `/releases/` (`site/releases/index.html`), with an anchor like
+     `#vX-Y-Z` and the "Latest" badge moved to it. It has plain bullets of what is new since the
+     previous release, each checked against the code.
+   - The same release on the home page's "Release notes", which shows the latest 3: drop the
+     oldest.
+   - The list of versions in the `/releases/` meta description and `og:description`, and in the
+     release notes line of `site/llms.txt`.
+
+   The details are in [website.md](website.md#what-to-update-for-a-release). Then commit and push
+   `master`. Workers Builds deploys keedex.app in about a minute.
 
 9. **Check the deploy.** Run the checks in [website.md](website.md#after-a-deploy), including the
    DMG URL answering 200. Also open `/`, `/download/` and `/llms.txt` and confirm each shows the new
@@ -82,7 +95,9 @@ GitHub release must exist before the site change is pushed, because the site lin
 
 ## Release notes
 
-Follow the shape of the previous release (`gh release view vX.Y.Z --json body -q .body`):
+Follow the shape of the previous release (`gh release view vX.Y.Z --json body -q .body`). The
+GitHub release notes and the release's entry on the site's `/releases/` page say the same things
+about what is new:
 
 - One line saying what Keedex is, with the version.
 - **Download:** the dmg name, and how to install it (open it, drag Keedex to Applications).

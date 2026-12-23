@@ -27,6 +27,7 @@ use zeroize::Zeroizing;
 mod autolocking;
 mod closes;
 mod editing;
+mod generator;
 mod keyboarding;
 mod menubar;
 pub use keyboarding::keyboard_notice;
@@ -344,7 +345,6 @@ struct Browsing {
     expanded: Vec<bool>,
     scope_target: Option<Target>,
     query: String,
-    everywhere: bool,
     lines: Vec<SideLine>,
     detail_fields: Vec<DetailField>,
     file_name: String,
@@ -384,8 +384,10 @@ pub struct App {
     deferred_timer: Timer,
     reveal_timer: Timer,
     form_reveal_timer: Timer,
-    /// The entry form, the generator, the save state and the questions (see `editing`).
+    /// The entry form, the save state and the questions (see `editing`).
     editing: RefCell<editing::Editing>,
+    /// The password generator's settings, for the whole run (see `generator`).
+    generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
@@ -504,6 +506,7 @@ impl App {
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
+            generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
             code_timer: Timer::default(),
             form_code_timer: Timer::default(),
@@ -619,13 +622,13 @@ impl App {
             let app = app.clone();
             move |delta| app.side_move(delta)
         });
+        ui.on_side_key({
+            let app = app.clone();
+            move |right| app.side_key(right)
+        });
         ui.on_query_edited({
             let app = app.clone();
             move |query| app.query_edited(&query)
-        });
-        ui.on_widen({
-            let app = app.clone();
-            move || app.toggle_widen()
         });
         ui.on_find_key({
             let app = app.clone();
@@ -700,11 +703,12 @@ impl App {
             move |text| app.form_password_edited(&text)
         });
         wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
-        wire!(on_form_generate, form_generate);
-        wire!(on_form_toggle_generator, form_toggle_generator);
-        wire!(on_form_generator_changed, form_generator_changed, 1);
-        wire!(on_form_use_generated, form_use_generated);
         wire!(on_form_otp_action, form_otp_action, 1);
+        wire!(on_generator_open, generator_open, 1);
+        wire!(on_generator_changed, generator_changed, 1);
+        wire!(on_generator_length, generator_length, 1);
+        wire!(on_generator_accept, generator_accept);
+        wire!(on_generator_close, generator_close);
         ui.on_form_otp_edited({
             let app = app.clone();
             move |text| app.form_otp_edited(&text)
@@ -1335,12 +1339,12 @@ impl App {
         self.auto_closed();
         self.close_settings_quietly(ui);
         self.reset_editing(ui);
+        self.shut_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());
         ui.set_current_row(-1);
         ui.set_count_text(SharedString::new());
-        ui.set_widen_text(SharedString::new());
         ui.set_empty_text(SharedString::new());
         ui.set_status_text(SharedString::new());
     }
@@ -1362,10 +1366,15 @@ impl App {
         {
             let mut b = self.browsing.borrow_mut();
             b.scope_target = Some(target);
-            b.everywhere = false;
+            // A place picked by hand is listed: what was typed goes.
+            b.query.clear();
         }
         // A copy key that was waiting for the list of the old scope is not for the new one.
         self.list_sync.borrow_mut().drop_pending();
+        // The search box is emptied too (it keeps its own text).
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_clear_search_ticket(ui.get_clear_search_ticket().wrapping_add(1));
+        }
         self.rebuild_side();
         self.browse_search();
     }
@@ -1404,25 +1413,31 @@ impl App {
         }
     }
 
-    fn query_edited(&self, query: &str) {
-        {
-            let mut b = self.browsing.borrow_mut();
-            b.query = query.to_owned();
-            if query.trim().is_empty() {
-                b.everywhere = false;
+    /// Right or left in the sidebar, on the selected row: see [`side_right`] and [`side_left`].
+    /// True when the focus is to go to the list; the window moves it, as only it can.
+    fn side_key(&self, right: bool) -> bool {
+        let key = {
+            let b = self.browsing.borrow();
+            let decide = if right { side_right } else { side_left };
+            decide(&b.lines, b.scope_target.as_ref())
+        };
+        match key {
+            SideKey::Toggle(line) => {
+                if let Ok(line) = i32::try_from(line) {
+                    self.side_toggled(line);
+                }
             }
+            SideKey::Select(target) => self.select_target(target),
+            SideKey::ToList => return true,
+            SideKey::Nothing => {}
         }
-        // Any edit of the search text takes back a copy key that was waiting for a list: the person
-        // typed on, so they moved on, and a copy they did not press Enter for is worse than none.
-        self.list_sync.borrow_mut().drop_pending();
-        self.browse_search();
+        false
     }
 
-    fn toggle_widen(&self) {
-        {
-            let mut b = self.browsing.borrow_mut();
-            b.everywhere = !b.everywhere;
-        }
+    fn query_edited(&self, query: &str) {
+        self.browsing.borrow_mut().query = query.to_owned();
+        // Any edit of the search text takes back a copy key that was waiting for a list: the person
+        // typed on, so they moved on, and a copy they did not press Enter for is worse than none.
         self.list_sync.borrow_mut().drop_pending();
         self.browse_search();
     }
@@ -1433,8 +1448,8 @@ impl App {
         self.request_list(false);
     }
 
-    /// Ask for a list because what is searched changed (a letter typed, another scope, the search
-    /// widened): its answer may highlight the top match (see `panel::after_list`).
+    /// Ask for a list because what is searched changed (a letter typed, another scope): its answer
+    /// may highlight the top match (see `panel::after_list`).
     fn browse_search(&self) {
         self.request_list(true);
     }
@@ -1445,7 +1460,6 @@ impl App {
             View {
                 scope: b.scope(),
                 query: b.query.clone(),
-                everywhere: b.everywhere,
                 seq: if search_change {
                     self.list_sync.borrow_mut().ask_search()
                 } else {
@@ -1602,9 +1616,13 @@ impl App {
     /// Carry out a copy key of the list on the row that is highlighted now.
     fn run_list_copy(&self, copy: ListCopy) {
         let Some(ui) = self.ui.upgrade() else { return };
-        // The form, the settings and a question have the keys while they are up, and the list is
+        // The form, a dialog and a question have the keys while they are up, and the list is
         // not what the person is using.
-        if ui.get_editing() || ui.get_has_settings() || ui.get_has_confirm() {
+        if ui.get_editing()
+            || ui.get_has_settings()
+            || ui.get_has_confirm()
+            || ui.get_generator().open
+        {
             return;
         }
         // Read the selection first: a borrow held in the `match` head would still be held in the
@@ -1950,7 +1968,7 @@ impl App {
 
     fn apply_list(&self, ui: &MainWindow, listing: Listing) {
         let started = Instant::now();
-        let (count, empty, widen) = {
+        let (count, empty) = {
             let b = self.browsing.borrow();
             list_texts(&listing, &b.scope_label())
         };
@@ -2000,12 +2018,15 @@ impl App {
         }
         {
             let b = self.browsing.borrow();
-            ui.set_in_bin_list(matches!(b.scope_target, Some(Target::Bin(_))));
+            // The bin's whole list, not the matches of a query (spaces alone are none).
+            ui.set_in_bin_list(
+                matches!(b.scope_target, Some(Target::Bin(_)))
+                    && listing.view.query.trim().is_empty(),
+            );
             ui.set_bin_has_entries(b.sidebar.bin.is_some_and(|(_, count)| count > 0));
         }
         ui.set_count_text(count.as_str().into());
         ui.set_empty_text(empty.as_str().into());
-        ui.set_widen_text(widen.as_str().into());
         self.observe(Observed::Listed {
             vault_time: listing.took,
             apply_time: started.elapsed(),
@@ -2228,6 +2249,56 @@ fn next_side_target(lines: &[SideLine], current: Option<&Target>, delta: i32) ->
     items.get(usize::try_from(next).ok()?).map(|t| (*t).clone())
 }
 
+/// What Right or Left in the sidebar does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SideKey {
+    /// Open or close the group on this line, as its chevron does.
+    Toggle(usize),
+    Select(Target),
+    /// Move the keyboard focus to the list, as Return does (only Right asks for it).
+    ToList,
+    Nothing,
+}
+
+/// Right: a closed group with groups in it opens. On anything else, an open group included, and
+/// when no row is selected, the focus goes on to the list; Down is the way into the groups below.
+fn side_right(lines: &[SideLine], current: Option<&Target>) -> SideKey {
+    let Some(at) = lines
+        .iter()
+        .position(|l| current.is_some() && l.target.as_ref() == current)
+    else {
+        return SideKey::ToList;
+    };
+    match lines[at].chevron {
+        Some(false) => SideKey::Toggle(at),
+        Some(true) | None => SideKey::ToList,
+    }
+}
+
+/// Left, the way back: an open group closes (and stays selected); on any other row the selection
+/// goes to the group that holds it, the nearest group above that is less deep. Rows that are in no
+/// group (the library, the top groups, the tags, the recycle bin) stay as they are.
+fn side_left(lines: &[SideLine], current: Option<&Target>) -> SideKey {
+    let Some(at) = lines
+        .iter()
+        .position(|l| current.is_some() && l.target.as_ref() == current)
+    else {
+        return SideKey::Nothing;
+    };
+    if lines[at].chevron == Some(true) {
+        return SideKey::Toggle(at);
+    }
+    lines[..at]
+        .iter()
+        .rev()
+        .filter(|l| l.depth < lines[at].depth)
+        .find_map(|l| match &l.target {
+            Some(parent @ Target::Group { .. }) => Some(SideKey::Select(parent.clone())),
+            _ => None,
+        })
+        .unwrap_or(SideKey::Nothing)
+}
+
 /// The path typed for a new database, made into one: it has to be absolute (a bare name would be
 /// made in whatever folder the app happens to run in), and gets `.kdbx` when it has no extension.
 fn new_database_path(typed: &str) -> Result<PathBuf, &'static str> {
@@ -2316,11 +2387,10 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool]) -> Vec<SideLine> {
     lines
 }
 
-/// The count line, the empty-state text and the widen/narrow link for a list.
-fn list_texts(listing: &Listing, scope_label: &str) -> (String, String, String) {
+/// The count line and the empty-state text for a list.
+fn list_texts(listing: &Listing, scope_label: &str) -> (String, String) {
     let shown = listing.entries.len();
     let query = listing.view.query.trim();
-    let scoped = !matches!(listing.view.scope, Scope::All);
     if query.is_empty() {
         let empty = match &listing.view.scope {
             Scope::All => "No entries yet.".to_owned(),
@@ -2328,30 +2398,18 @@ fn list_texts(listing: &Listing, scope_label: &str) -> (String, String, String) 
             _ => format!("No entries in {scope_label}."),
         };
         // With nothing typed the list is the scope, so the vault's count of the scope is the count.
-        return (
-            present::entries_text(listing.scope_count as usize),
-            empty,
-            String::new(),
-        );
+        return (present::entries_text(listing.scope_count as usize), empty);
     }
-    let count = if !scoped {
-        format!("{} found", present::format_count(shown))
-    } else if listing.view.everywhere {
-        format!("{} found in all entries", present::format_count(shown))
+    let found = format!("{} found", present::format_count(shown));
+    // A query that was limited to where the person stands names the place.
+    if listing.in_place {
+        (
+            format!("{found} in {scope_label}"),
+            format!("Nothing matches “{query}” in {scope_label}."),
+        )
     } else {
-        format!("{} found in {scope_label}", present::format_count(shown))
-    };
-    let empty = if scoped && !listing.view.everywhere {
-        format!("Nothing matches “{query}” in {scope_label}.")
-    } else {
-        format!("Nothing matches “{query}”.")
-    };
-    let widen = match (scoped, listing.view.everywhere) {
-        (false, _) => String::new(),
-        (true, false) => "Search all entries".to_owned(),
-        (true, true) => format!("Only in {scope_label}"),
-    };
-    (count, empty, widen)
+        (found, format!("Nothing matches “{query}”."))
+    }
 }
 
 fn file_name_of(path: &Path) -> String {
@@ -2474,6 +2532,7 @@ mod tests {
                 group(4, "Clients", 0, false),
             ],
             bin: Some((gid(9), 5)),
+            bin_enabled: true,
         }
     }
 
@@ -2545,17 +2604,17 @@ mod tests {
         assert_eq!(labels(&bare), ["Library", "All entries", "Codes"]);
     }
 
-    fn listing(shown: usize, scope: Scope, query: &str, everywhere: bool) -> Listing {
+    fn listing(shown: usize, scope: Scope, query: &str) -> Listing {
         let _ = shown;
         Listing {
             entries: Vec::new(),
             view: View {
                 scope,
                 query: query.into(),
-                everywhere,
                 seq: 0,
             },
             scope_count: 0,
+            in_place: false,
             took: Duration::ZERO,
         }
     }
@@ -2566,30 +2625,34 @@ mod tests {
             id: gid(1),
             deep: true,
         };
-        let (count, empty, widen) = list_texts(&listing(0, Scope::All, "", false), "All entries");
+        let (count, empty) = list_texts(&listing(0, Scope::All, ""), "All entries");
         assert_eq!(
-            (count.as_str(), empty.as_str(), widen.as_str()),
-            ("0 entries", "No entries yet.", "")
+            (count.as_str(), empty.as_str()),
+            ("0 entries", "No entries yet.")
         );
-        let (_, empty, _) = list_texts(&listing(0, work.clone(), "", false), "Work");
+        let (_, empty) = list_texts(&listing(0, work.clone(), ""), "Work");
         assert_eq!(empty, "No entries in Work.");
-        let (_, empty, _) = list_texts(&listing(0, Scope::Bin(gid(9)), "", false), "Recycle Bin");
+        let (_, empty) = list_texts(&listing(0, Scope::Bin(gid(9)), ""), "Recycle Bin");
         assert_eq!(empty, "The recycle bin is empty.");
 
-        let (count, empty, widen) =
-            list_texts(&listing(0, Scope::All, "zzz", false), "All entries");
-        assert_eq!(
-            (count.as_str(), empty.as_str(), widen.as_str()),
-            ("0 found", "Nothing matches “zzz”.", "")
-        );
-        let (count, empty, widen) = list_texts(&listing(0, work.clone(), "zzz", false), "Work");
-        assert_eq!(count, "0 found in Work");
-        assert_eq!(empty, "Nothing matches “zzz” in Work.");
-        assert_eq!(widen, "Search all entries");
-        let (count, empty, widen) = list_texts(&listing(0, work, "zzz", true), "Work");
-        assert_eq!(count, "0 found in all entries");
-        assert_eq!(empty, "Nothing matches “zzz”.");
-        assert_eq!(widen, "Only in Work");
+        // A query searches everything, so a selected group is not named.
+        for (scope, label) in [(Scope::All, "All entries"), (work.clone(), "Work")] {
+            let (count, empty) = list_texts(&listing(0, scope, "zzz"), label);
+            assert_eq!(
+                (count.as_str(), empty.as_str()),
+                ("0 found", "Nothing matches “zzz”.")
+            );
+        }
+        // A search that was limited to the place (the bin, a group with searching off) names it.
+        for (scope, label) in [(Scope::Bin(gid(9)), "Recycle Bin"), (work, "Work")] {
+            let limited = Listing {
+                in_place: true,
+                ..listing(0, scope, "zzz")
+            };
+            let (count, empty) = list_texts(&limited, label);
+            assert_eq!(count, format!("0 found in {label}"));
+            assert_eq!(empty, format!("Nothing matches “zzz” in {label}."));
+        }
     }
 
     // ---- state decisions without a window ------------------------------------------------
@@ -2609,7 +2672,7 @@ mod tests {
     fn answers_about_an_open_database_are_dropped_once_it_is_locked_or_before_it_is_open() {
         let late = || {
             vec![
-                Event::List(listing(0, Scope::All, "", false)),
+                Event::List(listing(0, Scope::All, "")),
                 Event::Detail(None),
                 Event::Revealed {
                     entry: entry_id(1),
@@ -2723,6 +2786,109 @@ mod tests {
             Some(Target::Codes),
             "no current row counts as the first"
         );
+    }
+
+    /// The line of the sidebar that selects `target`.
+    fn line_of(lines: &[SideLine], target: &Target) -> usize {
+        lines
+            .iter()
+            .position(|l| l.target.as_ref() == Some(target))
+            .unwrap()
+    }
+
+    #[test]
+    fn right_in_the_sidebar_opens_a_group_and_then_goes_to_the_list() {
+        let s = sidebar();
+        let servers = Target::Group { index: 0 };
+        let closed = side_lines(&s, &[false; 4]);
+        assert_eq!(
+            side_right(&closed, Some(&servers)),
+            SideKey::Toggle(line_of(&closed, &servers))
+        );
+        let open = side_lines(&s, &[true, false, false, false]);
+        assert_eq!(side_right(&open, Some(&servers)), SideKey::ToList);
+        let all = side_lines(&s, &[true, true, false, false]);
+        for still in [
+            Target::Group { index: 2 },
+            Target::Group { index: 3 },
+            Target::All,
+            Target::Codes,
+            Target::Tag("prod".into()),
+            Target::Bin(gid(9)),
+        ] {
+            assert_eq!(side_right(&all, Some(&still)), SideKey::ToList, "{still:?}");
+        }
+    }
+
+    #[test]
+    fn right_in_the_sidebar_with_nothing_selected_goes_to_the_list() {
+        let lines = side_lines(&sidebar(), &[false; 4]);
+        assert_eq!(side_right(&lines, None), SideKey::ToList);
+    }
+
+    #[test]
+    fn left_in_the_sidebar_closes_a_group_and_then_steps_out_of_it() {
+        let s = sidebar();
+        let lines = side_lines(&s, &[true, true, false, false]);
+        let db = Target::Group { index: 1 };
+        assert_eq!(
+            side_left(&lines, Some(&db)),
+            SideKey::Toggle(line_of(&lines, &db))
+        );
+        assert_eq!(
+            side_left(&lines, Some(&Target::Group { index: 2 })),
+            SideKey::Select(db.clone())
+        );
+        // A closed group with groups in it goes out too.
+        let closed_db = side_lines(&s, &[true, false, false, false]);
+        assert_eq!(
+            side_left(&closed_db, Some(&db)),
+            SideKey::Select(Target::Group { index: 0 })
+        );
+        let shut = side_lines(&s, &[false; 4]);
+        for still in [
+            Target::Group { index: 0 },
+            Target::Group { index: 3 },
+            Target::All,
+            Target::Codes,
+            Target::Tag("prod".into()),
+            Target::Bin(gid(9)),
+        ] {
+            assert_eq!(
+                side_left(&shut, Some(&still)),
+                SideKey::Nothing,
+                "{still:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_roots_own_row_has_nothing_to_open_and_nowhere_to_go_back_to() {
+        let mut s = sidebar();
+        s.groups.insert(
+            0,
+            GroupItem {
+                direct_only: true,
+                ..group(8, "Root", 0, false)
+            },
+        );
+        let lines = side_lines(&s, &[false, true, false, false, false]);
+        let root = Target::Group { index: 0 };
+        assert_eq!(side_right(&lines, Some(&root)), SideKey::ToList);
+        assert_eq!(side_left(&lines, Some(&root)), SideKey::Nothing);
+        // It is beside the top groups, not above them.
+        assert_eq!(
+            side_left(&lines, Some(&Target::Group { index: 4 })),
+            SideKey::Nothing
+        );
+    }
+
+    #[test]
+    fn right_and_left_in_the_sidebar_never_panic_on_an_empty_one() {
+        for current in [None, Some(&Target::All), Some(&Target::Group { index: 0 })] {
+            assert_eq!(side_right(&[], current), SideKey::ToList);
+            assert_eq!(side_left(&[], current), SideKey::Nothing);
+        }
     }
 
     #[test]

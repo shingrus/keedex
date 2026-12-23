@@ -71,6 +71,9 @@ export component CreateView inherits Rectangle {
 
     background: Theme.surface;
 
+    /// The space between the first password field and its strength line.
+    property <length> strength-gap: 6px;
+
     Column {
         space-top: 24px;
         space-bottom: 24px;
@@ -79,8 +82,10 @@ export component CreateView inherits Rectangle {
         centered: true;
         fine: true;
         // The error and the Caps Lock line come under the last field: they are not counted in the
-        // centring, so that nothing above them moves when they appear.
-        center-exclude: lines.preferred-height;
+        // centring, so that nothing above them moves when they appear. The strength line is counted
+        // even while it is not there, so that the top stays put when it appears.
+        center-exclude: lines.preferred-height
+            - (root.strength-level > 0 ? 0px : root.strength-gap + Theme.strength-line);
         // The title and what the screen is for: 18 px and 13 px at a line height of 1.4, 4 px
         // apart, then 14 px to the first caption. Every box of the screen is as the mockup's CSS
         // lays it out, in fractions of a point, and brought to the pixel grid where its own top
@@ -196,17 +201,19 @@ export component CreateView inherits Rectangle {
             }
         }
 
-        // The room for the strength line is kept while nothing is typed, so that the second field
-        // does not drop away under the first letter.
-        Rectangle {
-            height: 6px;
-        }
+        // With nothing typed there is no strength line and no room for it: "Again" follows the
+        // field as the other captions do.
+        if root.strength-level > 0: VerticalLayout {
+            Rectangle {
+                height: root.strength-gap;
+            }
 
-        Snap {
-            height: Theme.strength-line;
-            StrengthLine {
-                level: root.strength-level;
-                text: root.strength-text;
+            Snap {
+                height: Theme.strength-line;
+                StrengthLine {
+                    level: root.strength-level;
+                    text: root.strength-text;
+                }
             }
         }
 

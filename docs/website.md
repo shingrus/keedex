@@ -19,7 +19,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.2, Apple silicon, signed and
+The site states that the macOS desktop app is released (version 0.0.3, Apple silicon, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -29,9 +29,10 @@ text on the home page, and the pages listed under "What to update for a release"
 
 | Path | What it is |
 |---|---|
-| `/` | Home page: goals, mockup of the window (a design mockup, not a screenshot), principles, roadmap. Has the `SoftwareApplication` JSON-LD |
+| `/` | Home page: goals, mockup of the window (a design mockup, not a screenshot), principles, the latest 3 releases, roadmap (a timeline). Has the `SoftwareApplication` JSON-LD |
 | `/download/` | The DMG button, requirements, size, SHA-256 and how to check it, install steps, how to open a database, other platforms |
 | `/mac/` | "KeePass for Mac": what the Mac app does, what is not there yet, FAQ |
+| `/releases/` | Release notes: the full history, newest first, one anchor per version (`#v0-0-2`) |
 | `/features/` | Hub: the feature list of the released version and a "Not yet" list (no links) |
 | `/features/sync/` | How Keedex merges a changed file on save, and what it does not do yet (conflicted copies of sync services) |
 | `/features/kdbx/` | KDBX versions and ciphers, key files, round-trip tests |
@@ -48,7 +49,7 @@ from the app) do not exist on the site. Add one only when the feature ships.
 
 The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.2/Keedex-0.0.2-arm64.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.3/Keedex-0.0.3-arm64.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
@@ -70,19 +71,25 @@ release must exist before the site change is pushed. Order:
    in the version). That includes the DMG URL and the SHA-256 on `/download/`, the DMG
    URL in `site/index.html` (button, roadmap link and `SoftwareApplication` JSON-LD:
    `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`. Run the same grep on
-   `README.md` too.
+   `README.md` too. Leave the older entries on
+   `/releases/` and in the home page's "Release notes" as they are.
 2. The feature lists: "What the Mac app does today" on `/mac/`, "What Keedex does" and "Not yet" on
    `/features/`, the "Not yet" and "Features" answers on `/faq/` (and the same questions in its
    JSON-LD), the comparison tables under `/compare/`, the roadmap and the mockup figcaption on the
-   home page, and `/features/sync/` and `/security/` when the merge, locking or clipboard behavior
-   changes. A feature that ships moves from "Not yet" to the list, and may get its own page then.
+   home page, and `/features/sync/` and `/security/` when the merge, locking, clipboard or master password
+   field behavior changes. A feature that ships moves from "Not yet" to the list, and may get its own page then.
 3. Every page that names the previous version in prose (`grep -rln '<old version>' site/`) and the
    "Updated" line of any guide whose text changed.
 4. Page titles that carry a year (`/compare/best-keepass-client-mac/`: title, `og:title` and H1) are
    updated each January, together with the "Last checked" notes on the pages under `/compare/`.
 5. `README.md`: the version, the DMG URL, the release tag link, the size, and the "What works in"
    list.
-6. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
+6. Add the new entry at the top of `/releases/` (move the "Latest" badge to it) and to "Release
+   notes" on the home page. The home page shows the latest 3, so drop its oldest entry when you add one
+   (`/releases/` keeps them all). Update the version numbers in the `/releases/`
+   meta description, `og:description` and `site/llms.txt` line.
+7. Fill in the size and the SHA-256 everywhere from the output of the build.
+8. Then bump `lastmod` in `site/sitemap.xml` for the pages that changed.
 
 The site gives the size in decimal megabytes (bytes / 1,000,000, one decimal). GitHub's release page
 shows MiB with an "MB" label, so its figure is a little smaller.
@@ -271,6 +278,8 @@ component, add it to `styles.css` once and list it here.
 | `.page-head` | The H1 and the `.lead` paragraph, under the breadcrumbs. Guides add `<p class="note">Updated <time datetime="YYYY-MM-DD">D Month YYYY</time></p>` after the lead, with the same date as `dateModified` |
 | `.prose` | Long-form text, about 68 characters wide: `h2`, `h3`, `p`, `ul`, `ol`, `code`, `kbd`, `pre`, `blockquote`, `figure`. Do not put a `<section>` inside it |
 | `.callout` | A boxed note inside `.prose` |
+| `ol.timeline` | A vertical line with a dot per item, used by the home roadmap and `/releases/`. `li.done` is a filled dot, `li.now` a thick ring, a plain `li` a hollow dot. Always give the state as text too (`.st` in the `.h` row). `.releases` adds the release history styles |
+| `ul.relnotes` | The latest releases on the home page |
 | `ol.steps` | A numbered how-to list. Each `li` may start with a `<strong>` title on its own line |
 | `.table-wrap` | Wrapper for a comparison `<table>`; on screens wider than 720px it breaks out to 960px, centered on the page, and it scrolls sideways on narrow screens. Give the table a `<caption>` |
 | `ul.hub` with `a.card` | A grid of cards that are links: `<li><a class="card" href="..."><strong>Title</strong> <span>One line.</span></a></li>`. The hub pages use it |
@@ -299,7 +308,7 @@ Compare. The link whose URL is the current page carries `aria-current="page"` (`
 `/mac/`, `/features/`, `/guides/`, `/compare/`). On a page inside a section it is
 `aria-current="true"` on the section link: Features for `/features/…`, Guides for `/guides/…`,
 Compare for `/compare/…`. Every other page (the home page, `/security/`, `/faq/`,
-`/offline-password-manager/`, the 404 page) marks nothing. The breadcrumb's last item keeps
+`/offline-password-manager/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
 `aria-current="page"`. On a narrow screen the nav wraps onto a second row; there is no menu and no
 script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
 page, the home page and the 404 page included.
@@ -358,7 +367,7 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.2 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.3 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>

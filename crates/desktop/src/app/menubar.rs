@@ -203,6 +203,7 @@ impl App {
             || ui.get_editing()
             || ui.get_has_confirm()
             || ui.get_has_settings()
+            || ui.get_generator().open
         {
             return;
         }
