@@ -1093,7 +1093,7 @@ impl Open {
         for hidden in &summary.hidden {
             let (name, field) = match hidden {
                 StandardField::UserName => ("Username", Field::UserName),
-                StandardField::Url => ("Address", Field::Url),
+                StandardField::Url => ("URL", Field::Url),
                 _ => continue,
             };
             fields.push(DetailField {

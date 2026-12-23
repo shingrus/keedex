@@ -494,12 +494,12 @@ export component FormView inherits Rectangle {
                 }
             }
             Row {
-                caption: "Address";
+                caption: "URL";
                 problem: root.data.url-error;
                 FormField {
                     enabled: !root.busy;
                     text <=> root.data.url;
-                    label: "Address";
+                    label: "URL";
                     mono: true;
                     invalid: root.data.url-error != "";
                     edited(t) => {
