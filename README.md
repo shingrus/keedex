@@ -33,7 +33,7 @@ The command-line tool works but is not released yet. Build it from source.
 - One-time codes (TOTP), also live in the entry form.
 - Password generator, with a length and character types you choose: from the main window, to copy a password, or in the entry form, for the password or a custom field.
 - Password strength (Weak, Fair, Good or Strong) when you create a database and in the entry form. A stored password shows only the rating, not its length.
-- Copied passwords are cleared from the clipboard after 30 seconds.
+- Copied passwords are cleared from the clipboard after 30 seconds by default (10 to 90 seconds in Settings).
 - Auto-lock.
 - Master password fields show the keyboard layout and warn when Caps Lock is on. A shown master password is hidden again when you leave the app or the Mac locks, and the copy and cut shortcuts do nothing in it.
 - If the file has changed on disk since you opened it, saving merges the changes entry by entry.

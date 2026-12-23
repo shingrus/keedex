@@ -1,6 +1,5 @@
 //! The settings screen's controller: a sheet over the window (the `SettingsDialog` of
-//! `overlays.slint`) with "Lock after inactivity" and
-//! "Clear the clipboard after".
+//! `overlays.slint`) with "Lock after inactivity" and "Clear the clipboard after".
 //!
 //! - It opens with Cmd+, (Ctrl+, off macOS), from the app menu on macOS, and from the gear at the
 //!   bottom of the sidebar, while a database is open or the unlock screen is up. It does not open
@@ -8,7 +7,8 @@
 //! - A choice applies at once (the idle clock takes the new time, counted from the last activity)
 //!   and is written to the settings file right away, on a thread of its own, one write after the
 //!   other. If the write fails a notice says so and the choice stays for this run.
-//! - The clipboard time goes to the worker, which uses it from the next copy on.
+//! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
+//!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
 //!   as the sheet is open, and stays in the file until another one is chosen.
 //! - The automatic lock, a question, a lock or a quit close the sheet first (it counts like an

@@ -5,8 +5,9 @@
 //! monitoring exclusion formats; Linux: the exclusion hint). What is remembered of it is only a
 //! keyed hash, SHA-256 over a fresh random key and the text (a new key for every copy, kept in
 //! memory only), to recognise the text later without keeping it or a hash that could be tried
-//! against guesses. After the time set ([`CLEAR_AFTER`] unless changed) the clipboard is cleared if, and only if, it still
-//! holds that text: something the user copied in the meantime is theirs and stays.
+//! against guesses. After the time set ([`CLEAR_AFTER`] unless changed) the clipboard is cleared
+//! if, and only if, it still holds that text: something the user copied in the meantime is theirs
+//! and stays.
 //!
 //! # When the clipboard cannot be read
 //!
@@ -70,6 +71,8 @@ pub struct Clip {
     board: Box<dyn Board>,
     held: Option<Held>,
     clear_after: Duration,
+    /// When what is held was put there.
+    put_at: Option<Instant>,
     clear_at: Option<Instant>,
     /// Set at the first failed read after the deadline; the retries stop at it.
     give_up_at: Option<Instant>,
@@ -88,14 +91,19 @@ impl Clip {
             board,
             held: None,
             clear_after: CLEAR_AFTER,
+            put_at: None,
             clear_at: None,
             give_up_at: None,
         }
     }
 
-    /// How long what is put from now on stays; what is there already keeps its own deadline.
+    /// How long what is put from now on stays. What is there already is cleared sooner if the new
+    /// time asks for it, and never later than it was going to be.
     pub fn set_clear_after(&mut self, clear_after: Duration) {
         self.clear_after = clear_after;
+        if let (Some(put_at), Some(clear_at)) = (self.put_at, self.clear_at) {
+            self.clear_at = Some(clear_at.min(put_at + clear_after));
+        }
     }
 
     pub fn clear_after(&self) -> Duration {
@@ -114,6 +122,7 @@ impl Clip {
             key,
             digest: keyed(&key, text),
         });
+        self.put_at = Some(now);
         self.clear_at = Some(now + self.clear_after);
         self.give_up_at = None;
         match self.board.put_concealed(text) {
@@ -136,6 +145,7 @@ impl Clip {
 
     fn forget(&mut self) {
         self.held = None;
+        self.put_at = None;
         self.clear_at = None;
         self.give_up_at = None;
     }
@@ -395,10 +405,14 @@ mod tests {
         let (mut clip, _board) = clip();
         let t0 = Instant::now();
         clip.put("one", t0).unwrap();
+        // A shorter time counts from the copy, for what is there too.
         clip.set_clear_after(Duration::from_secs(10));
-        assert_eq!(clip.deadline(), Some(t0 + CLEAR_AFTER));
-        clip.put("two", t0).unwrap();
         assert_eq!(clip.deadline(), Some(t0 + Duration::from_secs(10)));
+        // A longer one does not put off what is there, only what comes next.
+        clip.set_clear_after(Duration::from_secs(90));
+        assert_eq!(clip.deadline(), Some(t0 + Duration::from_secs(10)));
+        clip.put("two", t0).unwrap();
+        assert_eq!(clip.deadline(), Some(t0 + Duration::from_secs(90)));
     }
 
     #[test]

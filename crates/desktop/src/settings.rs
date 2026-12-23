@@ -10,8 +10,8 @@
 //! clipboard_seconds = 30
 //! ```
 //!
-//! How many minutes without a key, a mouse press or move, or a scroll lock the open database.
-//! `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
+//! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
+//! the open database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
 //! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
 //! default of five; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
 //! keys that are not known are skipped, and when a key is given twice the last one counts.
@@ -160,12 +160,19 @@ fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()
     crate::recent::create_private_dir(dir)?;
     let target = dir.join(FILE_NAME);
     let mut old = Vec::new();
-    if let Ok(file) = std::fs::File::open(&target) {
-        // A file too big to be ours is not carried over (and no cut-off line of it either): it
-        // is replaced.
-        if file.take(MAX_FILE + 1).read_to_end(&mut old).is_err() || old.len() as u64 > MAX_FILE {
-            old.clear();
+    // Only a file that is not there is an empty one. One that cannot be read is left alone, or
+    // the other settings in it would be lost.
+    match std::fs::File::open(&target) {
+        Ok(file) => {
+            file.take(MAX_FILE + 1).read_to_end(&mut old)?;
+            // A file too big to be ours is not carried over (and no cut-off line of it either):
+            // it is replaced.
+            if old.len() as u64 > MAX_FILE {
+                old.clear();
+            }
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
     let (temp, mut file) = crate::recent::create_temp(dir, FILE_NAME)?;
     let written = file.write_all(&change(&old)).and_then(|()| file.sync_all());
@@ -225,7 +232,7 @@ pub fn clipboard_choices() -> [Duration; 4] {
 
 /// The words for one of those.
 pub fn clipboard_label(clipboard: Duration) -> String {
-    format!("{} seconds", clipboard.as_secs())
+    format!("{} s", clipboard.as_secs())
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
@@ -474,6 +481,24 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
             "idle_minutes = 0\nclipboard_seconds = 90\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("unreadable");
+        save_idle(&dir, minutes(15)).unwrap();
+        let file = dir.join(FILE_NAME);
+        let mode = |m| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m));
+        mode(0o000).unwrap();
+        assert!(save_clipboard(&dir, Duration::from_secs(60)).is_err());
+        mode(0o600).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "idle_minutes = 15\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

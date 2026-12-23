@@ -126,9 +126,10 @@ impl Runner {
         );
 
         // ---- Tab stays inside the sheet --------------------------------------------------------
-        self.press(Key::Tab);
-        self.press(Key::Tab);
-        self.press(Key::Tab);
+        // Idle choices, clipboard row, Done, and round to Done once more.
+        for _ in 0..5 {
+            self.press(Key::Tab);
+        }
         self.press(Key::Return);
         self.settle().await;
         self.check(

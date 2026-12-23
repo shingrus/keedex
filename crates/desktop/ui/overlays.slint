@@ -279,12 +279,14 @@ export component SettingsSection inherits Rectangle {
 
 /// One setting in a section: its name, the choices (one is chosen), and optionally a quiet line
 /// below. The group is one stop of the Tab order; Up and Down (or Left and Right) choose the
-/// neighbour, Home and End the first and the last, a click chooses the one it is on.
+/// neighbour, Home and End the first and the last, a click chooses the one it is on. The choices
+/// are radio rows, or with `in-row` pills side by side (the look of the generator's).
 export component SettingsChoice inherits Rectangle {
     in property <string> title;
     in property <[string]> labels;
     in property <int> selected;
     in property <string> hint;
+    in property <bool> in-row: false;
     /// A choice was made (its position in `labels`).
     callback choose(index: int);
     out property <bool> has-focus: scope.has-focus;
@@ -319,7 +321,47 @@ export component SettingsChoice inherits Rectangle {
         }
 
         // The rows follow one another (the 2 pt are only above the first and under the last).
-        VerticalLayout {
+        if root.in-row: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            height: 26px;
+            for label[i] in root.labels: Snap {
+                width: pill-text.preferred-width + 24px;
+                height: 26px;
+                Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    border-radius: 13px;
+                    background: i == root.selected ? Theme.selected : (pill-touch.has-hover ? Theme.hover : Theme.surface);
+                    border-width: scope.has-focus && i == root.selected ? 2px : 1px;
+                    border-color: scope.has-focus && i == root.selected ? Theme.accent : Theme.line-strong;
+                    accessible-role: radio-button;
+                    accessible-label: label;
+                    accessible-checked: i == root.selected;
+                    accessible-action-default => {
+                        root.choose(i);
+                    }
+                    pill-text := Label {
+                        y: -Theme.lift-small;
+                        height: parent.height;
+                        text: label;
+                        color: i == root.selected ? Theme.text : Theme.text-3;
+                        font-size: Theme.text-small;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    pill-touch := TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            scope.focus();
+                            root.choose(i);
+                        }
+                    }
+                }
+            }
+        }
+        if !root.in-row: VerticalLayout {
             spacing: 0px;
             for label[i] in root.labels: Snap {
               height: 32px;
@@ -489,6 +531,7 @@ export component SettingsDialog inherits Rectangle {
                 }
                 SettingsChoice {
                     title: "Clear the clipboard after";
+                    in-row: true;
                     labels: root.clipboard-labels;
                     selected: root.clipboard-selected;
                     choose(index) => {
