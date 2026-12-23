@@ -66,8 +66,9 @@ export component GeneratorPanel inherits Snap {
     in property <bool> avoid;
     in property <string> accept-text;
     /// The first and the last control of the panel, for a dialog that keeps Tab inside itself
-    /// (without a preview the primary button is off, and the last is "Done").
-    out property <bool> first-has-focus: another.has-focus;
+    /// (without a preview the eye and the primary button are off: the first is "Another password" and
+    /// the last "Done").
+    out property <bool> first-has-focus: root.preview != "" ? eye.has-focus : another.has-focus;
     out property <bool> last-has-focus: root.preview != "" ? primary-button.has-focus : done.has-focus;
     /// 0 another one, 3 lower, 4 upper, 5 digits, 6 symbols, 7 look-alikes.
     callback changed(what: int);
@@ -76,7 +77,11 @@ export component GeneratorPanel inherits Snap {
     callback close();
 
     public function focus-first() {
-        another.focus();
+        if (root.preview != "") {
+            eye.focus();
+        } else {
+            another.focus();
+        }
     }
     public function focus-last() {
         if (root.preview != "") {
@@ -84,6 +89,25 @@ export component GeneratorPanel inherits Snap {
         } else {
             done.focus();
         }
+    }
+
+    /// The preview is shown as text, not as dots. Hidden again in every new dialog.
+    property <bool> shown: false;
+    property <string> dots-4: "••••";
+    property <string> dots-16: root.dots-4 + root.dots-4 + root.dots-4 + root.dots-4;
+    property <string> dots-64: root.dots-16 + root.dots-16 + root.dots-16 + root.dots-16;
+
+    /// `count` bullets, up to 255 (the longest password of the generator is 128): Slint cannot
+    /// repeat a string, so they are put together by the bits of the number.
+    pure function dots(count: int) -> string {
+        return (mod(floor(count / 128), 2) == 1 ? root.dots-64 + root.dots-64 : "")
+            + (mod(floor(count / 64), 2) == 1 ? root.dots-64 : "")
+            + (mod(floor(count / 32), 2) == 1 ? root.dots-16 + root.dots-16 : "")
+            + (mod(floor(count / 16), 2) == 1 ? root.dots-16 : "")
+            + (mod(floor(count / 8), 2) == 1 ? root.dots-4 + root.dots-4 : "")
+            + (mod(floor(count / 4), 2) == 1 ? root.dots-4 : "")
+            + (mod(floor(count / 2), 2) == 1 ? "••" : "")
+            + (mod(count, 2) == 1 ? "•" : "");
     }
 
     height: gen.preferred-height;
@@ -97,9 +121,9 @@ export component GeneratorPanel inherits Snap {
             border-color: Theme.line;
             Label {
                 x: 12px;
-                width: another.x - self.x - 4px;
+                width: eye.x - self.x - 4px;
                 height: parent.height;
-                text: root.preview;
+                text: root.shown ? root.preview : root.dots(root.preview.character-count);
                 font-family: Theme.mono;
                 font-size: Theme.text-normal;
                 color: Theme.text;
@@ -107,6 +131,19 @@ export component GeneratorPanel inherits Snap {
                 overflow: elide;
                 accessible-role: text;
                 accessible-label: "Preview of the generated password";
+                accessible-description: root.shown || root.preview == "" ? "" : "hidden";
+            }
+
+            eye := IconBtn {
+                x: another.x - self.width - 2px;
+                y: (parent.height - self.height) / 2;
+                source: root.shown ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+                label: root.shown ? "Hide the password" : "Show the password";
+                enabled: root.preview != "";
+                tab-stop: true;
+                clicked => {
+                    root.shown = !root.shown;
+                }
             }
 
             another := IconBtn {
