@@ -31,6 +31,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use vault::{
     EntryChanges, EntryId, Error, FieldRef, GroupChanges, GroupId, NewEntry, NewField, NewGroup,
@@ -345,6 +346,9 @@ pub enum LockForm {
 /// the time is not waited for for ever.
 const SAVE_TRIES: usize = 4;
 
+/// How long "Save As…" waits before it reads once more a file that could not be read.
+const SAVE_AS_RETRY_AFTER: Duration = Duration::from_millis(500);
+
 /// What a save did: whether it worked, and what it merged from the file on the way (also when it
 /// did not work: the merge stays in memory).
 #[derive(Debug)]
@@ -458,6 +462,22 @@ pub(super) enum DiskMerge {
     Busy,
     /// Not merged: it cannot be read (damaged, or not accessible).
     Unreadable,
+}
+
+/// Why "Save As…" left behind what another program had written to the old file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftWhy {
+    Unreadable,
+    KeyChanged,
+}
+
+/// What stays on the screen after such a "Save As…".
+fn left_behind_message(old: &str, new: &str, why: LeftWhy) -> String {
+    let why = match why {
+        LeftWhy::Unreadable => format!("{old} could not be merged"),
+        LeftWhy::KeyChanged => "its master key was changed".to_owned(),
+    };
+    format!("Changes another program made to {old} are not in {new}: {why}.")
 }
 
 impl Open {
@@ -600,6 +620,35 @@ impl Open {
     }
 }
 
+impl Open {
+    /// The merge that "Save As…" makes before it leaves the old file behind. The file is read
+    /// even if it was refused before: what stood in the way may be gone without the file looking
+    /// any different (permissions, a cloud file that is back). A file that cannot be read is
+    /// given a moment and tried once more (a sync program may be half way through writing it).
+    /// The toast of a refusal is not passed on: the answer to "Save As…" says what became of it.
+    fn merge_for_save_as(&mut self, emit: &mut dyn FnMut(Event)) -> DiskMerge {
+        let mut told = Vec::new();
+        self.merge_refused = None;
+        let mut result = self.merge_from_disk(&mut |event| told.push(event));
+        if result == DiskMerge::Unreadable {
+            #[cfg(test)]
+            if let Some(meanwhile) = self.before_retry.take() {
+                meanwhile();
+            }
+            std::thread::sleep(SAVE_AS_RETRY_AFTER);
+            told.clear();
+            self.merge_refused = None;
+            result = self.merge_from_disk(&mut |event| told.push(event));
+        }
+        for event in told {
+            if !matches!(event, Event::Notice(_)) {
+                emit(event);
+            }
+        }
+        result
+    }
+}
+
 impl Session {
     /// Save what the commands of this batch changed. Called after a batch (see `spawn_with`), so
     /// that several changes that were queued together are written once. A merge that left
@@ -639,7 +688,7 @@ impl Session {
         let mut left_behind = None;
         emit(Event::Save(SaveEvent::Saving));
         if open.probe_changed() {
-            match open.merge_from_disk(emit) {
+            match open.merge_for_save_as(emit) {
                 DiskMerge::Busy => {
                     let old = open.vault.path().map(file_name).unwrap_or_default();
                     emit(Event::Notice(format!(
@@ -650,8 +699,15 @@ impl Session {
                     open.save_not_made(emit);
                     return;
                 }
-                DiskMerge::Unreadable => left_behind = open.vault.path().map(file_name),
-                DiskMerge::Done | DiskMerge::Gone | DiskMerge::KeyChanged => {}
+                DiskMerge::Unreadable => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    left_behind = Some((old, LeftWhy::Unreadable));
+                }
+                DiskMerge::KeyChanged => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    left_behind = Some((old, LeftWhy::KeyChanged));
+                }
+                DiskMerge::Done | DiskMerge::Gone => {}
             }
         }
         match open.vault.save_as_overwriting(path) {
@@ -677,13 +733,9 @@ impl Session {
                     without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
                 }));
                 emit(Event::FileState(super::FileState::Same));
-                // Last, so that it is the notice that stays.
-                if let Some(old) = left_behind {
-                    emit(Event::Notice(format!(
-                        "Saved as {}. What another program wrote to {old} could not be read, \
-                         so it is not in the new file.",
-                        new_name
-                    )));
+                // After the database has moved: it is about the new file.
+                if let Some((old, why)) = left_behind {
+                    emit(Event::LeftBehind(left_behind_message(&old, &new_name, why)));
                 }
             }
             Err(error) => {

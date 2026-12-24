@@ -281,6 +281,7 @@ enum BannerAct {
     ShowConflicts,
     DismissMerge,
     DismissRecovered,
+    DismissLeftBehind,
     /// Go to the draft that the automatic lock made.
     ShowDraft,
     DismissDraft,
@@ -336,6 +337,9 @@ pub(super) struct Editing {
     merge: Option<MergeNotice>,
     /// Which of its conflicts "Show" went to last.
     merge_cursor: usize,
+    /// What "Save As…" could not take along from the old file. Said in a banner until it is
+    /// dismissed (or the database is closed).
+    left_behind: Option<String>,
     /// What merges told while a lock or quit was under way: kept until it is known whether the
     /// vault closes (then it does not matter) or is blocked (then the person is told).
     held_merge: Option<MergeNotice>,
@@ -2202,6 +2206,14 @@ impl App {
         if e.disk_key_changed {
             return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
         }
+        if let Some(message) = &e.left_behind {
+            return plan(
+                1,
+                message,
+                Some(("Dismiss", BannerAct::DismissLeftBehind)),
+                None,
+            );
+        }
         if let Some(notice) = e.drafts.first() {
             let more = e.drafts.len() - 1;
             let mut message = draft_message(notice);
@@ -2275,6 +2287,10 @@ impl App {
                     e.merge = None;
                     e.merge_cursor = 0;
                 }
+                self.refresh_chrome();
+            }
+            Some(BannerAct::DismissLeftBehind) => {
+                self.editing.borrow_mut().left_behind = None;
                 self.refresh_chrome();
             }
             Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
@@ -2947,6 +2963,17 @@ impl App {
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),
+            Event::LeftBehind(message) => {
+                {
+                    let mut e = self.editing.borrow_mut();
+                    // One that is still up stays said: it is about another file.
+                    match &mut e.left_behind {
+                        Some(shown) => *shown = format!("{shown} {message}"),
+                        None => e.left_behind = Some(message),
+                    }
+                }
+                self.refresh_chrome();
+            }
             Event::CopySaved { then, result } => self.apply_copy_saved(ui, then, result),
             Event::EditFailed(message) => {
                 self.undoing.set(None);
@@ -3397,6 +3424,7 @@ impl App {
             let mut e = self.editing.borrow_mut();
             e.save = SaveStatus::Idle;
             e.merge = None;
+            e.left_behind = None;
             e.disk_key_changed = false;
             e.recovered.clear();
             e.drafts.clear();

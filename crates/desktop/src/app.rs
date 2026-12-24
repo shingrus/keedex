@@ -238,6 +238,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
+        | Event::LeftBehind(_)
         | Event::CopySaved { .. }
         | Event::EditFailed(_)
         | Event::ActionDone
@@ -2205,6 +2206,8 @@ impl App {
         };
         self.side.set_vec(rows);
         if let Some(ui) = self.ui.upgrade() {
+            // A row to scroll to was a row of the lines before these.
+            ui.set_reveal_side_row(-1);
             if lost {
                 self.clear_group_name(&ui);
             }
