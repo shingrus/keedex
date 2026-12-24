@@ -349,10 +349,6 @@ struct SideLine {
     edit: bool,
     /// A group is being moved and this row is not a place it can go (see `show_moving`).
     disabled: bool,
-    /// The top group's row, put up while a group is moved and the tree has none.
-    top: bool,
-    /// The strip that says which group is being moved.
-    strip: bool,
 }
 
 /// The group name that is being typed in the sidebar.
@@ -377,6 +373,8 @@ struct Browsing {
     group_edit: Option<GroupEdit>,
     /// The group that is being moved: the next click on a group says where to.
     moving: Option<GroupId>,
+    /// When the last move was sent (see `click_after_move`).
+    moved_at: Option<Instant>,
     /// The group whose right-click menu was opened last.
     menu_group: Option<(GroupId, i32)>,
     /// Counts what the person picked or typed to choose what is listed.
@@ -695,6 +693,10 @@ impl App {
         ui.on_group_name_cancelled({
             let app = app.clone();
             move || app.drop_group_edit()
+        });
+        ui.on_group_move_to_top({
+            let app = app.clone();
+            move || app.move_to_top()
         });
         ui.on_group_move_cancelled({
             let app = app.clone();
@@ -1426,7 +1428,8 @@ impl App {
         self.reset_editing(ui);
         self.clear_group_name(ui);
         ui.set_group_editing(false);
-        ui.set_group_moving(false);
+        ui.set_group_move_title(SharedString::new());
+        ui.set_group_move_top(SharedString::new());
         self.shut_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
@@ -1438,6 +1441,10 @@ impl App {
     }
 
     fn side_clicked(&self, index: i32) {
+        let moved_at = self.browsing.borrow().moved_at;
+        if click_after_move(moved_at, Instant::now()) {
+            return;
+        }
         // While a group is moved, a click says where to and selects nothing.
         if self.browsing.borrow().moving.is_some() {
             self.move_to_line(index);
@@ -2068,22 +2075,21 @@ impl App {
     }
 
     fn rebuild_side(&self) {
-        let (lines, rows) = {
+        let (lines, rows, header) = {
             let b = self.browsing.borrow();
             let mut lines = side_lines(&b.sidebar, &b.expanded, b.group_edit.as_ref());
-            if let Some(moving) = b.moving {
+            let header = b.moving.and_then(|moving| {
                 show_moving(&mut lines, &b.sidebar, moving);
-            }
+                move_header(&b.sidebar, moving)
+            });
             let rows: Vec<SideRow> = lines
                 .iter()
                 .map(|line| SideRow {
-                    kind: if line.strip {
-                        2
-                    } else {
-                        i32::from(line.target.is_some() || line.edit || line.top)
-                    },
+                    kind: i32::from(line.target.is_some() || line.edit),
                     disabled: line.disabled,
-                    add: line.target.is_none() && !line.top && line.label == GROUPS_CAPTION,
+                    add: b.moving.is_none()
+                        && line.target.is_none()
+                        && line.label == GROUPS_CAPTION,
                     menu: line.menu,
                     editing: line.edit,
                     icon: line.icon,
@@ -2101,10 +2107,9 @@ impl App {
                     quiet: line.quiet,
                 })
                 .collect();
-            (lines, rows)
+            (lines, rows, header)
         };
         let editing = lines.iter().any(|l| l.edit);
-        let moving = lines.iter().any(|l| l.strip);
         let lost = {
             let mut b = self.browsing.borrow_mut();
             b.lines = lines;
@@ -2117,7 +2122,9 @@ impl App {
                 self.clear_group_name(&ui);
             }
             ui.set_group_editing(editing);
-            ui.set_group_moving(moving);
+            let header = header.unwrap_or_default();
+            ui.set_group_move_title(header.title.as_str().into());
+            ui.set_group_move_top(header.top.unwrap_or_default().as_str().into());
         }
     }
 
@@ -2597,15 +2604,11 @@ fn move_survives(moving: GroupId, sidebar: &Sidebar) -> bool {
     sidebar.groups.iter().any(|g| g.id == moving && !g.in_bin)
 }
 
-/// Turn the sidebar's lines into the ones shown while `moving` is moved: the strip in place of
-/// the "Groups" caption, every row that is not a destination disabled, and no menus. A top group
-/// is in the root group already; for any other, the root group gets a row if it has none.
-fn show_moving(lines: &mut Vec<SideLine>, sidebar: &Sidebar, moving: GroupId) {
-    let Some(at) = sidebar.groups.iter().position(|g| g.id == moving) else {
-        return;
-    };
+/// The sidebar's lines while `moving` is moved: every row that is not a destination is
+/// disabled, and there are no menus.
+fn show_moving(lines: &mut [SideLine], sidebar: &Sidebar, moving: GroupId) {
     let destinations = move_destinations(sidebar, moving);
-    for line in lines.iter_mut() {
+    for line in lines {
         line.menu = MENU_NONE;
         line.disabled = match line.target {
             Some(Target::Group { index }) => !destinations.get(index).copied().unwrap_or(false),
@@ -2613,30 +2616,61 @@ fn show_moving(lines: &mut Vec<SideLine>, sidebar: &Sidebar, moving: GroupId) {
             None => false,
         };
     }
-    let Some(caption) = lines
-        .iter()
-        .position(|l| l.target.is_none() && l.label == GROUPS_CAPTION)
-    else {
-        return;
-    };
-    let name = editing::named_as(&sidebar.groups[at].name, "this group");
-    lines[caption].label = format!("Move {name} into…");
-    lines[caption].strip = true;
-    let top_listed = sidebar.groups.iter().any(|g| g.direct_only);
-    if !top_listed
-        && sidebar.groups[at].depth > 0
-        && let Some((_, root)) = &sidebar.root
-    {
-        let label = if root.is_empty() { "Top level" } else { root };
-        let row = SideLine {
-            label: label.to_owned(),
-            icon: 3,
-            top: true,
-            strip: false,
-            ..lines[caption].clone()
-        };
-        lines.insert(caption + 1, row);
+}
+
+/// What is pinned above the sidebar's rows while a group is moved.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct MoveHeader {
+    /// The strip's first line.
+    title: String,
+    /// The name on the top group's row, when one is needed: the tree has no row for the top
+    /// group (it has no entries of its own), and the moved group is not in it already.
+    top: Option<String>,
+}
+
+fn move_header(sidebar: &Sidebar, moving: GroupId) -> Option<MoveHeader> {
+    let group = sidebar.groups.iter().find(|g| g.id == moving)?;
+    let name = editing::named_as(&group.name, "this group");
+    let listed = sidebar.groups.iter().any(|g| g.direct_only);
+    let top = sidebar
+        .root
+        .as_ref()
+        .filter(|_| !listed && group.depth > 0)
+        .map(|(_, root)| {
+            if root.is_empty() {
+                "Top level".to_owned()
+            } else {
+                root.clone()
+            }
+        });
+    Some(MoveHeader {
+        title: format!("Move {name} into…"),
+        top,
+    })
+}
+
+/// The group a click on the sidebar line `line` picks as the destination, with its place in
+/// `Sidebar::groups`: none for a disabled row and for a row that is not a group.
+fn picked_on_line(lines: &[SideLine], sidebar: &Sidebar, line: i32) -> Option<(usize, GroupId)> {
+    let line = lines.get(usize::try_from(line).ok()?)?;
+    match line.target {
+        Some(Target::Group { index }) if !line.disabled => {
+            Some((index, sidebar.groups.get(index)?.id))
+        }
+        _ => None,
     }
+}
+
+/// The group a click on the pinned top row picks, while that row is up.
+fn picked_top(sidebar: &Sidebar, moving: GroupId) -> Option<GroupId> {
+    move_header(sidebar, moving)?.top?;
+    sidebar.root.as_ref().map(|(id, _)| *id)
+}
+
+/// Whether a click on a sidebar row is the rest of the double click that picked a destination:
+/// the rows move back as the pick is sent, so it would select whatever is under the pointer now.
+fn click_after_move(moved_at: Option<Instant>, now: Instant) -> bool {
+    moved_at.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_millis(500))
 }
 
 /// What is selected once the sidebar is `sidebar`: the same place, by name and not by position
@@ -2797,8 +2831,6 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
         menu: 0,
         edit: false,
         disabled: false,
-        top: false,
-        strip: false,
     };
     let caption = |label: &str| SideLine {
         target: None,
@@ -2811,8 +2843,6 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
         menu: 0,
         edit: false,
         disabled: false,
-        top: false,
-        strip: false,
     };
     let mut lines = vec![
         caption("Library"),
@@ -2882,8 +2912,6 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
             menu: group_menu_kind(group),
             edit: matches!(edit, Some(GroupEdit::Rename { group: id }) if *id == group.id),
             disabled: false,
-            top: false,
-            strip: false,
         });
     }
     if let Some((at, depth)) = new_at
@@ -3313,8 +3341,6 @@ mod tests {
             menu: 0,
             edit: false,
             disabled: false,
-            top: false,
-            strip: false,
         };
         let caption = SideLine {
             target: None,
@@ -3803,35 +3829,82 @@ mod tests {
         assert_eq!(move_destinations(&s, gid(77)), [false; 5]);
     }
 
+    fn moving_lines(s: &Sidebar, moving: GroupId) -> Vec<SideLine> {
+        let mut lines = side_lines(s, &vec![true; s.groups.len()], None);
+        show_moving(&mut lines, s, moving);
+        lines
+    }
+
     #[test]
     fn while_a_group_is_moved_only_destinations_can_be_clicked() {
-        let shown = |s: &Sidebar, moving| {
-            let mut lines = side_lines(s, &vec![true; s.groups.len()], None);
-            show_moving(&mut lines, s, moving);
-            lines
-        };
         let enabled = |lines: &[SideLine]| {
             lines
                 .iter()
-                .filter(|l| (l.target.is_some() || l.top) && !l.disabled)
+                .filter(|l| l.target.is_some() && !l.disabled)
                 .map(|l| l.label.clone())
                 .collect::<Vec<_>>()
         };
+        let top = |s: &Sidebar, moving| move_header(s, moving).unwrap().top;
         let s = binned(true, true);
-        let lines = shown(&s, gid(2));
-        assert_eq!(lines[3].label, "Move “Db” into…");
-        assert!(lines[3].strip && lines.iter().all(|l| l.menu == MENU_NONE));
-        // No row of the root group's own entries: the root group gets one for the move.
-        assert!(lines[4].top);
-        assert_eq!(enabled(&lines), ["Passwords", "Clients"]);
-        // Not for a top group, which is in it already.
-        let lines = shown(&s, gid(1));
-        assert!(lines.iter().all(|l| !l.top));
+        let lines = moving_lines(&s, gid(2));
+        assert!(lines.iter().all(|l| l.menu == MENU_NONE));
         assert_eq!(enabled(&lines), ["Clients"]);
+        assert_eq!(move_header(&s, gid(2)).unwrap().title, "Move “Db” into…");
+        // No row of the root group's own entries: a row for it is pinned for the move.
+        assert_eq!(top(&s, gid(2)).as_deref(), Some("Passwords"));
+        // Not for a top group, which is in it already.
+        assert_eq!(top(&s, gid(1)), None);
         // And not twice.
-        let lines = shown(&rooted(), gid(2));
-        assert!(lines.iter().all(|l| !l.top));
-        assert_eq!(enabled(&lines), ["Passwords", "Clients"]);
+        assert_eq!(top(&rooted(), gid(2)), None);
+        assert_eq!(
+            enabled(&moving_lines(&rooted(), gid(2))),
+            ["Passwords", "Clients"]
+        );
+        let mut unnamed = sidebar();
+        unnamed.root = Some((gid(100), String::new()));
+        assert_eq!(top(&unnamed, gid(2)).as_deref(), Some("Top level"));
+        assert_eq!(move_header(&unnamed, gid(77)), None);
+    }
+
+    #[test]
+    fn a_click_picks_the_group_of_its_row_if_it_is_a_destination() {
+        let s = binned(true, true);
+        let lines = moving_lines(&s, gid(2));
+        let on = |label: &str| {
+            let at = lines.iter().position(|l| l.label == label).unwrap();
+            picked_on_line(&lines, &s, at as i32)
+        };
+        assert_eq!(on("Clients"), Some((3, gid(4))));
+        for label in [
+            "Db",
+            "Servers",
+            "Replicas",
+            "All entries",
+            "prod",
+            "Recycle Bin",
+            "Old",
+            GROUPS_CAPTION,
+        ] {
+            assert_eq!(on(label), None, "{label}");
+        }
+        assert_eq!(picked_on_line(&lines, &s, -1), None);
+        assert_eq!(picked_on_line(&lines, &s, 99), None);
+        // The top group, by its pinned row or by its own.
+        assert_eq!(picked_top(&s, gid(2)), Some(gid(100)));
+        assert_eq!(picked_top(&s, gid(1)), None);
+        let s = rooted();
+        assert_eq!(picked_top(&s, gid(2)), None);
+        let lines = moving_lines(&s, gid(2));
+        assert_eq!(picked_on_line(&lines, &s, 4), Some((0, gid(100))));
+    }
+
+    #[test]
+    fn the_second_click_of_a_double_click_on_a_destination_is_not_taken() {
+        let sent = Instant::now();
+        let after = |ms| click_after_move(Some(sent), sent + Duration::from_millis(ms));
+        assert!(after(0) && after(499));
+        assert!(!after(500));
+        assert!(!click_after_move(None, sent));
     }
 
     #[test]

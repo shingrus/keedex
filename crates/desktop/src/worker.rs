@@ -3702,6 +3702,63 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_nested_bin_is_not_moved_into_or_out_of_but_its_holder_moves() {
+        let dir = temp_dir("groups-move-nested-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        let (old, below, other) = {
+            let vault = &mut session.open.as_mut().unwrap().vault;
+            assert!(vault.move_group(f.bin, f.deep).unwrap());
+            let old = vault.add_group(f.bin, vault::NewGroup::new("Old")).unwrap();
+            let below = vault.add_group(old, vault::NewGroup::new("Below")).unwrap();
+            let other = vault
+                .add_group(f.root, vault::NewGroup::new("Other"))
+                .unwrap();
+            assert!(save_current(vault).outcome.is_ok());
+            (old, below, other)
+        };
+        for (group, to, why) in [
+            (old, other, "it is in the Recycle Bin."),
+            (below, other, "it is in the Recycle Bin."),
+            (other, f.bin, "go into is in the Recycle Bin."),
+            (other, old, "go into is in the Recycle Bin."),
+            (other, below, "go into is in the Recycle Bin."),
+        ] {
+            let events = run(&mut session, move_to(group, to));
+            assert!(
+                matches!(&events[..], [Event::EditFailed(m)] if m.ends_with(why)),
+                "{why}: {events:?}"
+            );
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty(), "{why}");
+        }
+        // Decided: a group that holds the bin may be moved, the bin going with it.
+        let events = run(&mut session, move_to(f.work, other));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Work” moved to Other"),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert_eq!(open.vault.group(f.work).unwrap().parent, Some(other));
+        assert!(open.in_bin_tree(old));
+    }
+
+    #[test]
+    fn a_top_group_without_a_name_is_the_top_level_in_the_notice() {
+        let dir = temp_dir("groups-move-unnamed");
+        let (mut session, _, f) = unlocked(&dir);
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        vault
+            .update_group(f.root, vault::GroupChanges::new().with_name(""))
+            .unwrap();
+        let events = run(&mut session, move_to(f.deep, f.root));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Deep” moved to the top level"),
+            "{events:?}"
+        );
+    }
+
     fn restore(group: GroupId) -> Command {
         Command::Group(GroupAction::Restore { group })
     }

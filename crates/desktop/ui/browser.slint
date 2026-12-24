@@ -75,8 +75,12 @@ export component BrowserView inherits Rectangle {
 
     /// A group's name is being typed in the sidebar.
     in property <bool> group-editing;
-    /// Where a group moves to is being picked: Esc gives it up.
-    in property <bool> group-moving;
+    /// Where a group moves to is being picked: what the strip above the sidebar's rows says
+    /// (empty: nothing is being moved), and the name on the top group's row under it (empty: no
+    /// such row).
+    in property <string> group-move-title;
+    in property <string> group-move-top;
+    property <bool> group-moving: root.group-move-title != "";
     /// What is in that field. It is kept here, so that a sidebar that is rebuilt meanwhile (a
     /// merge) makes the field again with it.
     in-out property <string> group-name;
@@ -96,6 +100,8 @@ export component BrowserView inherits Rectangle {
     callback group-name-accepted(name: string);
     callback group-name-cancelled;
     callback group-move-cancelled;
+    /// The pinned row of the top group was clicked: move there.
+    callback group-move-to-top;
 
     /// The gear at the bottom of the sidebar.
     callback open-settings;
@@ -273,6 +279,10 @@ export component BrowserView inherits Rectangle {
             root.refocus-pending = false;
             if (root.group-moving && event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                 root.group-move-cancelled();
+                return accept;
+            }
+            // Return would copy a password of the list while a destination is picked.
+            if (root.group-moving && event.text == Key.Return) {
                 return accept;
             }
             if (root.editing) {
@@ -491,8 +501,98 @@ export component BrowserView inherits Rectangle {
                         }
                     }
 
+                    // While a group is moved: which one and the way out, and the top group's
+                    // row if the tree has none. They are above the rows, in view however far
+                    // those are scrolled.
+                    if root.group-moving: Rectangle {
+                        x: Theme.side-pad-x;
+                        y: Theme.side-pad-y + Theme.side-row + 4px;
+                        width: parent.width - 2 * Theme.side-pad-x;
+                        height: 44px;
+                        border-radius: Theme.radius-small;
+                        background: Theme.selected;
+                        Label {
+                            x: Theme.side-inset;
+                            y: 5px;
+                            width: parent.width - self.x - 32px;
+                            height: 17px;
+                            text: root.group-move-title;
+                            font-size: Theme.text-small;
+                            color: Theme.accent;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Label {
+                            x: Theme.side-inset;
+                            y: 22px;
+                            width: parent.width - self.x - 32px;
+                            height: 17px;
+                            text: "Click a group. Esc cancels.";
+                            font-size: Theme.text-small;
+                            color: Theme.text-2;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        IconBtn {
+                            x: parent.width - self.width - 2px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("icons/x.svg");
+                            label: "Cancel";
+                            clicked => {
+                                root.group-move-cancelled();
+                            }
+                        }
+                    }
+
+                    if root.group-move-top != "": Rectangle {
+                        x: Theme.side-pad-x;
+                        y: Theme.side-pad-y + Theme.side-row + 48px;
+                        width: parent.width - 2 * Theme.side-pad-x;
+                        height: Theme.side-row;
+                        border-radius: Theme.radius-small;
+                        background: top-touch.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: root.group-move-top;
+                        accessible-action-default => {
+                            root.group-move-to-top();
+                        }
+                        Icon {
+                            x: Theme.side-inset;
+                            y: (parent.height - self.height) / 2;
+                            source: Icons.by-id(3);
+                            tint: Theme.text;
+                        }
+                        Label {
+                            x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset;
+                            height: parent.height;
+                            text: root.group-move-top;
+                            font-size: Theme.text-normal;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        top-touch := TouchArea {
+                            mouse-cursor: MouseCursor.pointer;
+                            /// A right click, or Control and the left one: it picks nothing.
+                            property <bool> secondary;
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down) {
+                                    self.secondary = event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.meta);
+                                }
+                            }
+                            clicked => {
+                                if (!self.secondary) {
+                                    root.group-move-to-top();
+                                }
+                            }
+                        }
+                    }
+
                     side-list := Flickable {
-                        y: Theme.side-pad-y + Theme.side-row;
+                        // The height of what is pinned above the rows.
+                        property <length> pinned: !root.group-moving ? 0px : root.group-move-top == "" ? 48px : 48px + Theme.side-row;
+                        y: Theme.side-pad-y + Theme.side-row + self.pinned;
                         width: parent.width;
                         height: parent.height - self.y - Theme.side-pad-y - Theme.side-footer;
                         mouse-drag-pan-enabled: false;
@@ -502,47 +602,7 @@ export component BrowserView inherits Rectangle {
                             alignment: start;
                             spacing: 0px;
                             for row[i] in root.side: line := Rectangle {
-                                height: row.kind == 2 ? 48px : row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
-                                // Which group is being moved, and the way out.
-                                if row.kind == 2: Rectangle {
-                                    x: Theme.side-pad-x;
-                                    y: 4px;
-                                    width: parent.width - 2 * Theme.side-pad-x;
-                                    height: parent.height - self.y;
-                                    border-radius: Theme.radius-small;
-                                    background: Theme.selected;
-                                    Label {
-                                        x: Theme.side-inset;
-                                        y: 5px;
-                                        width: parent.width - self.x - 32px;
-                                        height: 17px;
-                                        text: row.label;
-                                        font-size: Theme.text-small;
-                                        color: Theme.accent;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                    Label {
-                                        x: Theme.side-inset;
-                                        y: 22px;
-                                        width: parent.width - self.x - 32px;
-                                        height: 17px;
-                                        text: "Click a group. Esc cancels.";
-                                        font-size: Theme.text-small;
-                                        color: Theme.text-2;
-                                        vertical-alignment: center;
-                                        overflow: elide;
-                                    }
-                                    IconBtn {
-                                        x: parent.width - self.width - 2px;
-                                        y: (parent.height - self.height) / 2;
-                                        source: @image-url("icons/x.svg");
-                                        label: "Cancel";
-                                        clicked => {
-                                            root.group-move-cancelled();
-                                        }
-                                    }
-                                }
+                                height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
                                 if row.kind == 0 && row.label != "": Label {
                                     x: Theme.side-pad-x + Theme.side-inset;
                                     width: parent.width - self.x - Theme.side-pad-x;
@@ -631,7 +691,7 @@ export component BrowserView inherits Rectangle {
                                         z: -1;
                                         enabled: !row.editing && !row.disabled;
                                         mouse-cursor: MouseCursor.pointer;
-                                        /// This press opened the menu: it selects nothing.
+                                        /// This press was for the menu: it selects nothing and picks nothing.
                                         property <bool> secondary;
                                         pointer-event(event) => {
                                             if (event.kind != PointerEventKind.down) {
@@ -639,8 +699,8 @@ export component BrowserView inherits Rectangle {
                                             }
                                             // The right button, or Control and the left one (on
                                             // macOS Control is `meta`).
-                                            self.secondary = row.menu != 0 && (event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.meta));
-                                            if (self.secondary) {
+                                            self.secondary = event.button == PointerEventButton.right || (event.button == PointerEventButton.left && event.modifiers.meta);
+                                            if (self.secondary && row.menu != 0) {
                                                 root.open-group-menu(i, self.absolute-position.x + self.mouse-x - root.absolute-position.x, self.absolute-position.y + self.mouse-y - root.absolute-position.y);
                                             }
                                         }

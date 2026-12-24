@@ -95,26 +95,37 @@ impl App {
     /// A click on the sidebar row `line` while a group is moved: the move goes to the worker if
     /// the row is a destination and a group may be changed now, else nothing happens.
     pub(super) fn move_to_line(&self, line: i32) {
+        let picked = {
+            let b = self.browsing.borrow();
+            picked_on_line(&b.lines, &b.sidebar, line)
+        };
+        if let Some((index, to)) = picked {
+            self.send_move(Some(index), to);
+        }
+    }
+
+    /// A click on the pinned row of the top group.
+    pub(super) fn move_to_top(&self) {
+        let to = {
+            let b = self.browsing.borrow();
+            b.moving.and_then(|moving| picked_top(&b.sidebar, moving))
+        };
+        if let Some(to) = to {
+            self.send_move(None, to);
+        }
+    }
+
+    /// Send the move to `to`, which is at `index` in the sidebar's groups if it has a row there.
+    fn send_move(&self, index: Option<usize>, to: GroupId) {
         if !self.can_change_groups() {
             return;
         }
-        let picked = {
+        let (group, opened) = {
             let mut b = self.browsing.borrow_mut();
-            let picked = usize::try_from(line)
-                .ok()
-                .and_then(|i| b.lines.get(i))
-                .filter(|l| !l.disabled)
-                .and_then(|l| match l.target {
-                    Some(Target::Group { index }) => {
-                        Some((Some(index), b.sidebar.groups[index].id))
-                    }
-                    None if l.top => b.sidebar.root.as_ref().map(|(id, _)| (None, *id)),
-                    _ => None,
-                });
-            let (Some(group), Some((index, to))) = (b.moving, picked) else {
+            let Some(group) = b.moving.take() else {
                 return;
             };
-            b.moving = None;
+            b.moved_at = Some(Instant::now());
             // The destination is open, so that the moved group is in view.
             let mut opened = false;
             if let Some(i) = index
@@ -124,9 +135,8 @@ impl App {
                 b.expanded[i] = true;
                 opened = true;
             }
-            (group, to, opened)
+            (group, opened)
         };
-        let (group, to, opened) = picked;
         if opened {
             self.worker.send(Command::SetExpanded {
                 group: to,

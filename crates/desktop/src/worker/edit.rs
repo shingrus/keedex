@@ -1302,11 +1302,12 @@ impl Open {
             return Ok(GroupOutcome::Nothing);
         }
         let name = quoted_group(&node.name);
-        // The top group goes by its name, as its row in the sidebar does.
-        let into = if destination.name.is_empty() {
-            "another group".to_owned()
-        } else {
-            destination.name.clone()
+        // A group goes by its name, as its row in the sidebar does; one without a name is told
+        // by what it is.
+        let into = match destination.name.as_str() {
+            "" if to == tree.root.id => "the top level",
+            "" => "another group",
+            name => name,
         };
         Ok(GroupOutcome::Moved(format!("{name} moved to {into}")))
     }
