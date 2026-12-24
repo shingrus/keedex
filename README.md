@@ -1,7 +1,7 @@
 # Keedex
 
 Keedex is a free, open source password manager for KeePass databases, written in Rust. It's built to
-be fast and light. The Mac app is a download of @@DMG_MB@@ MB, it doesn't use a web view or Electron, and search
+be fast and light. The Mac app is a download of 13.4 MB, it doesn't use a web view or Electron, and search
 runs in memory. Your passwords stay in one KDBX file that you own. Keep it on your disk or in any
 synced folder, and open the same file in KeePass, KeePassXC or any other KeePass app.
 
