@@ -709,10 +709,9 @@ export component MainWindow inherits Window {
         }
     }
 
-    // A short notice at the bottom, over everything; over the form's bar of Save and Cancel, not
-    // on them.
+    // A short notice in the middle of the window, over everything.
     if root.toast != "": Rectangle {
-        y: parent.height - self.height - 18px - (root.editing ? Theme.form-bar : 0px);
+        y: (parent.height - self.height) / 2;
         x: (parent.width - self.width) / 2;
         // The text's width is that of its letters, each followed by the letter spacing, the last too.
         width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast) + 32px;
