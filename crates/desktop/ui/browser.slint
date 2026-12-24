@@ -51,6 +51,8 @@ export component BrowserView inherits Rectangle {
     in property <int> focus-search-ticket;
     /// Changed by the owner after it chose a row itself: scroll to the current row.
     in property <int> reveal-row-ticket;
+    /// Set by the owner to the sidebar row to scroll into view; back to -1 when that is done.
+    in-out property <int> reveal-side-row: -1;
 
     /// The entry form is open: it takes the place of the list and the entry.
     in property <bool> editing;
@@ -624,6 +626,20 @@ export component BrowserView inherits Rectangle {
                             spacing: 0px;
                             for row[i] in root.side: line := Rectangle {
                                 height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
+                                // One turn later, when the rows have their places.
+                                Timer {
+                                    interval: 30ms;
+                                    running: root.reveal-side-row == i;
+                                    triggered => {
+                                        root.reveal-side-row = -1;
+                                        // Into view (the content's y is zero or less).
+                                        if (line.y + side-list.content-y < 0px) {
+                                            side-list.content-y = -line.y;
+                                        } else if (line.y + line.height + side-list.content-y > side-list.height) {
+                                            side-list.content-y = side-list.height - line.y - line.height;
+                                        }
+                                    }
+                                }
                                 if row.kind == 0 && row.label != "": Label {
                                     x: Theme.side-pad-x + Theme.side-inset;
                                     width: parent.width - self.x - Theme.side-pad-x;

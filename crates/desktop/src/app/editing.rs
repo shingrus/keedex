@@ -281,6 +281,7 @@ enum BannerAct {
     ShowConflicts,
     DismissMerge,
     DismissRecovered,
+    DismissLeftBehind,
     /// Go to the draft that the automatic lock made.
     ShowDraft,
     DismissDraft,
@@ -329,11 +330,16 @@ pub(super) struct Editing {
     /// A protected field that is to become plain when its value arrives.
     pending_unprotect: Option<String>,
     save: SaveStatus,
+    /// What `save` was when the last save started: it comes back if that save is not made.
+    before_saving: SaveStatus,
     /// What merging a file that another program changed told that stays on the screen: entries
     /// changed on both sides, times that were not believed. Until it is dismissed.
     merge: Option<MergeNotice>,
     /// Which of its conflicts "Show" went to last.
     merge_cursor: usize,
+    /// What "Save As…" could not take along from the old file. Said in a banner until it is
+    /// dismissed (or the database is closed).
+    left_behind: Option<String>,
     /// What merges told while a lock or quit was under way: kept until it is known whether the
     /// vault closes (then it does not matter) or is blocked (then the person is told).
     held_merge: Option<MergeNotice>,
@@ -2090,15 +2096,23 @@ impl App {
     // ---- saving: the line, the banner ----------------------------------------------------------
 
     fn apply_save(&self, event: SaveEvent) {
+        let restored = event == SaveEvent::Abandoned;
         let status = match event {
-            SaveEvent::Saving => SaveStatus::Saving,
+            SaveEvent::Saving => {
+                let mut e = self.editing.borrow_mut();
+                e.before_saving = e.save.clone();
+                SaveStatus::Saving
+            }
+            SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
             SaveEvent::Saved { without_backup } => {
                 self.editing.borrow_mut().lock_blocked = false;
                 SaveStatus::Saved { without_backup }
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
+        // What an abandoned save brings back is not news.
         let observed = match &status {
+            _ if restored => None,
             SaveStatus::Saved { .. } => Some(Observed::Saved),
             SaveStatus::Failed(f) => Some(Observed::SaveFailed {
                 key_changed: f.kind == FailureKind::KeyChanged,
@@ -2192,6 +2206,14 @@ impl App {
         if e.disk_key_changed {
             return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
         }
+        if let Some(message) = &e.left_behind {
+            return plan(
+                1,
+                message,
+                Some(("Dismiss", BannerAct::DismissLeftBehind)),
+                None,
+            );
+        }
         if let Some(notice) = e.drafts.first() {
             let more = e.drafts.len() - 1;
             let mut message = draft_message(notice);
@@ -2265,6 +2287,10 @@ impl App {
                     e.merge = None;
                     e.merge_cursor = 0;
                 }
+                self.refresh_chrome();
+            }
+            Some(BannerAct::DismissLeftBehind) => {
+                self.editing.borrow_mut().left_behind = None;
                 self.refresh_chrome();
             }
             Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
@@ -2922,6 +2948,14 @@ impl App {
                         }
                     }
                 }
+                // A restored group that is the one selected has moved in the sidebar.
+                if let Some(BinMove::Out {
+                    item: BinItem::Group(group),
+                    ..
+                }) = bin
+                {
+                    self.reveal_selected_group(ui, group);
+                }
             }
             Event::GroupAdded { group, sidebar } => {
                 self.action_answered();
@@ -2929,6 +2963,17 @@ impl App {
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),
+            Event::LeftBehind(message) => {
+                {
+                    let mut e = self.editing.borrow_mut();
+                    // One that is still up stays said: it is about another file.
+                    match &mut e.left_behind {
+                        Some(shown) => *shown = format!("{shown} {message}"),
+                        None => e.left_behind = Some(message),
+                    }
+                }
+                self.refresh_chrome();
+            }
             Event::CopySaved { then, result } => self.apply_copy_saved(ui, then, result),
             Event::EditFailed(message) => {
                 self.undoing.set(None);
@@ -3379,6 +3424,7 @@ impl App {
             let mut e = self.editing.borrow_mut();
             e.save = SaveStatus::Idle;
             e.merge = None;
+            e.left_behind = None;
             e.disk_key_changed = false;
             e.recovered.clear();
             e.drafts.clear();

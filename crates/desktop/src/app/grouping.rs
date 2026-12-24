@@ -9,7 +9,7 @@
 
 use super::editing::Confirm;
 use super::*;
-use crate::worker::{GroupAction, GroupDeleteWhy};
+use crate::worker::{GroupAction, GroupDeleteWhy, capitalised};
 
 impl App {
     /// Whether a group may be changed now: as for an entry action, and not while a copy of the
@@ -207,8 +207,24 @@ impl App {
         self.rebuild_side();
     }
 
-    /// Enter in the field. A blank name does nothing.
+    /// Enter in the field. A blank name does nothing. A name the vault would refuse stays in the
+    /// field, and the person is told why.
     pub(super) fn group_name_accepted(&self, name: &str) {
+        let refused = {
+            let b = self.browsing.borrow();
+            let Some(edit) = b.group_edit else {
+                return;
+            };
+            refused_group_name(name, current_name(edit, &b.sidebar))
+        };
+        if let Some(why) = refused
+            && matches!(*self.phase.borrow(), Phase::Open)
+            && !self.closing()
+            && !self.is_busy()
+        {
+            self.toast(&why);
+            return;
+        }
         let Some(edit) = self.browsing.borrow_mut().group_edit.take() else {
             return;
         };
@@ -265,6 +281,17 @@ impl App {
         ui.set_group_name_typed(false);
     }
 
+    /// Scroll the sidebar so that the row of `group` is in view, if it is the one selected.
+    pub(super) fn reveal_selected_group(&self, ui: &MainWindow, group: GroupId) {
+        let line = {
+            let b = self.browsing.borrow();
+            selected_group_line(&b.lines, &b.sidebar, b.scope_target.as_ref(), group)
+        };
+        if let Some(line) = line.and_then(|line| i32::try_from(line).ok()) {
+            ui.set_reveal_side_row(line);
+        }
+    }
+
     /// A group was added: take the new sidebar, and go to the new group, unless the person has
     /// gone on to something else meanwhile.
     pub(super) fn apply_group_added(&self, group: GroupId, sidebar: Sidebar) {
@@ -290,6 +317,45 @@ impl App {
     }
 }
 
+/// The sidebar line of `group` in the "Groups" tree, if it is what is selected.
+pub(super) fn selected_group_line(
+    lines: &[SideLine],
+    sidebar: &Sidebar,
+    selected: Option<&Target>,
+    group: GroupId,
+) -> Option<usize> {
+    let Some(Target::Group { index }) = selected else {
+        return None;
+    };
+    if sidebar.groups.get(*index)?.id != group {
+        return None;
+    }
+    lines.iter().position(|l| l.target.as_ref() == selected)
+}
+
+/// The name of the group that is being renamed; None for a new one.
+fn current_name(edit: GroupEdit, sidebar: &Sidebar) -> Option<&str> {
+    let GroupEdit::Rename { group } = edit else {
+        return None;
+    };
+    let found = sidebar.groups.iter().find(|g| g.id == group);
+    found.map(|g| g.name.as_str())
+}
+
+/// Why the vault would refuse `name`, typed for a group that is called `current` now, in the
+/// vault's words; None if it takes it. A name left as it is changes nothing and is not refused
+/// (another program may have written one that the vault would not).
+fn refused_group_name(name: &str, current: Option<&str>) -> Option<String> {
+    let trimmed = name.trim();
+    if current == Some(name) || vault::strip_unstorable(trimmed) == trimmed {
+        return None;
+    }
+    let error = vault::Error::InvalidText {
+        what: vault::TextInput::GroupName,
+    };
+    Some(capitalised(&error.to_string()))
+}
+
 /// The group of the sidebar line `line` and its menu, if it is a row that has one.
 pub(super) fn menu_on_line(
     lines: &[SideLine],
@@ -303,4 +369,31 @@ pub(super) fn menu_on_line(
         _ => return None,
     };
     (line.menu != MENU_NONE).then_some((id, line.menu))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_name_is_refused_exactly_when_the_vault_refuses_it_and_in_its_words() {
+        let password = vault::Credentials::password("test only");
+        let mut vault = vault::Vault::create(&password, "Names").unwrap();
+        let root = vault.groups().root.id;
+        for name in [
+            "Work",
+            " Work\t",
+            "a\u{1}b",
+            "a\u{b}",
+            "\u{1b}[0m",
+            "x\u{fffe}",
+        ] {
+            // The worker trims before it asks the vault.
+            let added = vault.add_group(root, vault::NewGroup::new(name.trim()));
+            let expected = added.err().map(|e| capitalised(&e.to_string()));
+            assert_eq!(refused_group_name(name, None), expected, "{name:?}");
+        }
+        assert!(refused_group_name("a\u{1}b", None).is_some());
+        assert_eq!(refused_group_name("a\u{1}b", Some("a\u{1}b")), None);
+    }
 }

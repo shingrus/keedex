@@ -290,6 +290,9 @@ pub enum Event {
         /// As [`Unlocked::recovered`], for the new file.
         recovered: Vec<Recovered>,
     },
+    /// After [`Event::SavedAs`]: the new file lacks what another program wrote to the old one.
+    /// To stay on the screen until it is dismissed.
+    LeftBehind(String),
     // ---- editing and saving
     /// What the entry form starts from.
     FormOpened {
@@ -712,6 +715,9 @@ struct Open {
     /// How many times a merge from the file was really tried (a test counts them).
     #[cfg(test)]
     merge_tries: u32,
+    /// What a test does between the two times "Save As…" reads a file that cannot be read.
+    #[cfg(test)]
+    before_retry: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Where the file is and how it looked when the database was opened: what a file check needs,
@@ -1056,6 +1062,8 @@ impl Session {
             last_save: None,
             #[cfg(test)]
             merge_tries: 0,
+            #[cfg(test)]
+            before_retry: None,
             vault,
         };
         let sidebar = open.sidebar();
@@ -8501,6 +8509,7 @@ mod tests {
 
         let events = run(&mut session, Command::SaveAs { path: new.clone() });
         let [
+            Event::Save(SaveEvent::Saving),
             Event::SavedAs {
                 path, file_name, ..
             },
@@ -8530,7 +8539,12 @@ mod tests {
         let new = dir.join("no-such-folder").join("copy.kdbx");
 
         let events = run(&mut session, Command::SaveAs { path: new.clone() });
-        let [Event::Notice(message)] = &events[..] else {
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::Notice(message),
+            Event::Save(SaveEvent::Abandoned),
+        ] = &events[..]
+        else {
             panic!("{events:?}");
         };
         assert!(message.starts_with("Cannot save as copy.kdbx"), "{message}");
@@ -8608,7 +8622,7 @@ mod tests {
                 path: other.clone(),
             },
         );
-        assert!(matches!(events[0], Event::SavedAs { .. }), "{events:?}");
+        assert!(matches!(events[1], Event::SavedAs { .. }), "{events:?}");
         assert_eq!(std::fs::read(dir.join("other.kdbx.bak")).unwrap(), replaced);
         assert_ne!(std::fs::read(&other).unwrap(), replaced);
         Vault::open(&other, &Credentials::password(PASSWORD)).unwrap();
@@ -8650,31 +8664,154 @@ mod tests {
             events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
             "{events:?}"
         );
+        // The banner about the master key is taken back by `Same`; the lasting message follows.
+        let [
+            ..,
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+            Event::LeftBehind(message),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            message,
+            "Changes another program made to test.kdbx are not in copy.kdbx: its master key \
+             was changed."
+        );
         Vault::open(&new, &Credentials::password(PASSWORD)).unwrap();
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
     }
 
+    /// The old file was overwritten with what cannot be read: saving elsewhere is the way to
+    /// rescue the open database, and the person is told what is not in the new file.
     #[test]
-    fn save_as_stops_when_the_changed_old_file_cannot_be_read() {
+    fn save_as_goes_on_when_the_changed_old_file_cannot_be_read() {
         let dir = temp_dir("save-as-unreadable");
         let (mut session, _board, f) = unlocked(&dir);
-        std::fs::write(&f.path, b"half written").unwrap();
+        std::fs::write(&f.path, b"garbage").unwrap();
         let new = dir.join("copy.kdbx");
 
-        // Twice: the second time the refusal is remembered and the file is not read again.
-        for _ in 0..2 {
-            let events = run(&mut session, Command::SaveAs { path: new.clone() });
-            let Some(Event::Notice(message)) = events.last() else {
-                panic!("{events:?}");
-            };
-            assert_eq!(
-                message,
-                "Cannot save as copy.kdbx: the file is being changed by another program. \
-                 Still working in test.kdbx."
-            );
-            assert!(!new.exists());
-            assert_eq!(session.file_probe().unwrap().path, f.path);
-        }
+        // A first try that fails remembers the refusal of the file; the next reads it again.
+        run(
+            &mut session,
+            Command::SaveAs {
+                path: dir.join("no-such-folder").join("copy.kdbx"),
+            },
+        );
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 4);
+        // The message is last, after the database has moved, and no toast goes with it.
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::SavedAs { .. },
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+            Event::LeftBehind(message),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            message,
+            "Changes another program made to test.kdbx are not in copy.kdbx: test.kdbx could \
+             not be merged."
+        );
+        assert_eq!(session.file_probe().unwrap().path, new);
+        assert!(has_entry(&new, "Wiki"));
+        assert_eq!(std::fs::read(&f.path).unwrap(), b"garbage");
+    }
+
+    #[test]
+    fn save_as_takes_along_a_file_that_can_be_read_the_second_time() {
+        let dir = temp_dir("save-as-second-try");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let whole = std::fs::read(&f.path).unwrap();
+        // Half written when it is read first.
+        std::fs::write(&f.path, &whole[..whole.len() / 2]).unwrap();
+        let path = f.path.clone();
+        session.open.as_mut().unwrap().before_retry = Some(Box::new(move || {
+            std::fs::write(path, whole).unwrap();
+        }));
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::LeftBehind(_) | Event::Notice(_))),
+            "{events:?}"
+        );
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+        assert!(has_entry(&new, "Added elsewhere"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_reads_again_a_file_that_was_refused_and_looks_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("save-as-permissions");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let mode = |mode| {
+            std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        file_checked(&mut session, &f.path);
+        assert!(session.open.as_ref().unwrap().merge_refused.is_some());
+        mode(0o600);
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::LeftBehind(_))),
+            "{events:?}"
+        );
+        assert!(has_entry(&new, "Added elsewhere"));
+    }
+
+    #[test]
+    fn save_as_stops_while_another_program_is_saving_the_old_file() {
+        let dir = temp_dir("save-as-busy");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        // The other program holds the lock of a save.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".test.kdbx.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        let mut options = vault.save_options().clone();
+        options.lock_timeout = std::time::Duration::ZERO;
+        vault.set_save_options(options);
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::Notice(message) if message
+                    == "Cannot save as copy.kdbx: the file is being changed by another program. \
+                        Still working in test.kdbx."
+            )),
+            "{events:?}"
+        );
+        assert_eq!(
+            saves(&events),
+            [SaveEvent::Saving, SaveEvent::Abandoned],
+            "{events:?}"
+        );
+        assert!(!new.exists());
+        assert_eq!(session.file_probe().unwrap().path, f.path);
     }
 
     #[cfg(unix)]
@@ -8696,7 +8833,18 @@ mod tests {
                 path: dir.join("copy.kdbx"),
             },
         );
-        assert!(matches!(&events[..], [Event::Notice(_)]), "{events:?}");
+        // The failure that was showing is what shows again, not "Saving…".
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Notice(_),
+                    Event::Save(SaveEvent::Failed(_)),
+                ]
+            ),
+            "{events:?}"
+        );
         assert!(session.has_unsaved());
 
         mode(0o755);

@@ -238,6 +238,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
+        | Event::LeftBehind(_)
         | Event::CopySaved { .. }
         | Event::EditFailed(_)
         | Event::ActionDone
@@ -1447,6 +1448,7 @@ impl App {
         self.reset_editing(ui);
         self.clear_group_name(ui);
         ui.set_group_editing(false);
+        ui.set_reveal_side_row(-1);
         ui.set_group_move_title(SharedString::new());
         ui.set_group_move_top(SharedString::new());
         self.shut_generator(ui);
@@ -2204,6 +2206,8 @@ impl App {
         };
         self.side.set_vec(rows);
         if let Some(ui) = self.ui.upgrade() {
+            // A row to scroll to was a row of the lines before these.
+            ui.set_reveal_side_row(-1);
             if lost {
                 self.clear_group_name(&ui);
             }
@@ -3271,6 +3275,24 @@ mod tests {
 
     fn gid(i: u8) -> GroupId {
         GroupId::from_uuid(uuid::Uuid::from_bytes([i; 16]))
+    }
+
+    #[test]
+    fn only_the_selected_group_has_a_sidebar_line_to_scroll_to() {
+        let s = sidebar();
+        let lines = side_lines(&s, &[true, true, false, false], None);
+        let db = Target::Group { index: 1 };
+        let line = grouping::selected_group_line(&lines, &s, Some(&db), gid(2));
+        assert_eq!(
+            line.and_then(|line| lines[line].target.clone()),
+            Some(db.clone())
+        );
+        for (selected, group) in [(Some(&db), 4), (Some(&Target::All), 2), (None, 2)] {
+            assert_eq!(
+                grouping::selected_group_line(&lines, &s, selected, gid(group)),
+                None
+            );
+        }
     }
 
     fn sidebar() -> Sidebar {
