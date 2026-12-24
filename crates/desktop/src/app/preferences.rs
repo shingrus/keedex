@@ -92,6 +92,7 @@ impl App {
         self.show_clipboard_choices(&ui);
         self.shut_generator(&ui);
         self.drop_group_edit();
+        self.drop_undo();
         ui.set_has_settings(true);
         // A copy key of the list that was waiting for a listing is not carried out behind it.
         self.list_sync.borrow_mut().drop_pending();

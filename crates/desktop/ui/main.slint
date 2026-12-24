@@ -206,6 +206,11 @@ export component MainWindow inherits Window {
     in property <string> error;
     in property <bool> kdf-prompt;
     in property <string> toast;
+    /// The notice has an Undo button (the last move to the Recycle Bin).
+    in property <bool> toast-undo;
+    /// Cmd+Z undoes that delete (not once the search text has been edited since).
+    in property <bool> undo-key;
+    callback undo-delete;
     // unlock
     in property <string> file-name;
     in property <string> where-line;
@@ -586,6 +591,10 @@ export component MainWindow inherits Window {
             delete-entry => {
                 root.delete-entry();
             }
+            undo-key: root.undo-key;
+            undo-delete => {
+                root.undo-delete();
+            }
             restore-entry => {
                 root.restore-entry();
             }
@@ -742,12 +751,17 @@ export component MainWindow inherits Window {
         }
     }
 
-    // A short notice in the middle of the window, over everything.
+    // A short notice in the middle of the window, over everything. Only its Undo button takes
+    // the pointer; a press on the rest of the pill goes to what is under it.
     if root.toast != "": Rectangle {
+        // The text's width is that of its letters, each followed by the letter spacing, the last too.
+        property <length> text-width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast);
+        // With Undo: 10px between text and button, the button, 5px after it. A long notice is
+        // cut short, so that it (and the button) stays in the window.
+        property <length> undo-room: root.toast-undo ? undo-text.preferred-width + 39px : 16px;
         y: (parent.height - self.height) / 2;
         x: (parent.width - self.width) / 2;
-        // The text's width is that of its letters, each followed by the letter spacing, the last too.
-        width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast) + 32px;
+        width: min(self.text-width + 16px + self.undo-room, parent.width - 16px);
         height: 34px;
         border-radius: 17px;
         background: Theme.primary;
@@ -756,11 +770,50 @@ export component MainWindow inherits Window {
         toast-text := Label {
             x: 16px;
             y: (parent.height - self.height) / 2 - Theme.lift-small;
+            // (The letter spacing after the last letter has room too, or the text would be cut.)
+            width: parent.width - 16px - parent.undo-room + Theme.tracking-for(Theme.text-small, root.toast) + 1px;
             text: root.toast;
             color: Theme.on-primary;
             font-size: Theme.text-small;
-            horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
+        }
+        undo-text := Label {
+            visible: false;
+            text: "Undo";
+            font-size: Theme.text-small;
+        }
+        if root.toast-undo: Rectangle {
+            x: parent.width - self.width - 5px;
+            y: (parent.height - self.height) / 2;
+            width: undo-text.preferred-width + 24px;
+            height: 24px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.on-primary;
+            accessible-role: button;
+            accessible-label: "Undo";
+            accessible-action-default => {
+                root.activity();
+                root.undo-delete();
+            }
+            Label {
+                width: parent.width;
+                height: parent.height;
+                y: -Theme.lift-small;
+                text: "Undo";
+                color: Theme.on-primary;
+                font-size: Theme.text-small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.activity();
+                    root.undo-delete();
+                }
+            }
         }
     }
 }

@@ -1018,12 +1018,13 @@ impl Session {
             return;
         };
         match open.run_action(action) {
-            Ok(Outcome::Done(notice)) => {
+            Ok(Outcome::Done(notice, bin)) => {
                 open.wants_save = true;
                 open.own_edits = true;
                 emit(Event::Mutated {
                     sidebar: open.sidebar(),
                     notice,
+                    bin,
                 });
             }
             // Already where it was asked to be (a second press of the same key): nothing to do.
@@ -1050,8 +1051,8 @@ impl Session {
             Ok(GroupOutcome::Added(_)
                 | GroupOutcome::Renamed
                 | GroupOutcome::Moved(_)
-                | GroupOutcome::Deleted(_)
-                | GroupOutcome::Restored(_))
+                | GroupOutcome::Deleted(..)
+                | GroupOutcome::Restored(..))
         ) {
             open.wants_save = true;
             open.own_edits = true;
@@ -1064,15 +1065,20 @@ impl Session {
             Ok(GroupOutcome::Renamed) => emit(Event::Mutated {
                 sidebar: open.sidebar(),
                 notice: None,
+                bin: None,
             }),
-            Ok(
-                GroupOutcome::Moved(notice)
-                | GroupOutcome::Deleted(notice)
-                | GroupOutcome::Restored(notice),
-            ) => emit(Event::Mutated {
+            Ok(GroupOutcome::Moved(notice)) => emit(Event::Mutated {
                 sidebar: open.sidebar(),
                 notice: Some(notice),
+                bin: None,
             }),
+            Ok(GroupOutcome::Deleted(notice, bin) | GroupOutcome::Restored(notice, bin)) => {
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: Some(notice),
+                    bin,
+                })
+            }
             Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -1105,6 +1111,23 @@ impl Session {
             Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
         }
     }
+}
+
+/// An entry or a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinItem {
+    Entry(EntryId),
+    Group(GroupId),
+}
+
+/// What a change did with the Recycle Bin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinMove {
+    /// Moved into the bin: the window may offer to undo it (by restoring it). A delete for good
+    /// is not one.
+    In(BinItem),
+    /// Restored from the bin, into (for an entry) or below (for a group) the group `to`.
+    Out { item: BinItem, to: GroupId },
 }
 
 /// What the entry view's buttons ask for.
@@ -1201,9 +1224,9 @@ enum GroupOutcome {
     /// It is below another group now; the notice is for the person.
     Moved(String),
     /// It is gone from where it was; the notice is for the person.
-    Deleted(String),
+    Deleted(String, Option<BinMove>),
     /// It is out of the recycle bin; the notice is for the person.
-    Restored(String),
+    Restored(String, Option<BinMove>),
     /// Nothing was changed (a blank name, or the name the group has).
     Nothing,
 }
@@ -1211,7 +1234,7 @@ enum GroupOutcome {
 /// What an entry action did.
 enum Outcome {
     /// It was done; the notice is for the person.
-    Done(Option<String>),
+    Done(Option<String>, Option<BinMove>),
     /// Nothing was changed (it was already so).
     Nothing,
     /// Nothing was deleted: the question the person answered is about a state that is gone.
@@ -1253,17 +1276,24 @@ impl Open {
                 }
                 let title = self.title_of(id);
                 match self.vault.delete_entry(id).map_err(say)? {
-                    vault::Deletion::Recycled => Ok(Outcome::Done(Some(format!(
-                        "“{title}” moved to the Recycle Bin"
-                    )))),
-                    _ => Ok(Outcome::Done(Some(format!("“{title}” deleted")))),
+                    vault::Deletion::Recycled => Ok(Outcome::Done(
+                        Some(format!("“{title}” moved to the Recycle Bin")),
+                        Some(BinMove::In(BinItem::Entry(id))),
+                    )),
+                    _ => Ok(Outcome::Done(Some(format!("“{title}” deleted")), None)),
                 }
             }
             EntryAction::Restore(id) => {
                 let title = self.title_of(id);
                 let group = self.vault.restore_entry(id).map_err(say)?;
                 let name = self.vault.group(group).map(|g| g.name).unwrap_or_default();
-                Ok(Outcome::Done(Some(format!("“{title}” restored to {name}"))))
+                Ok(Outcome::Done(
+                    Some(format!("“{title}” restored to {name}")),
+                    Some(BinMove::Out {
+                        item: BinItem::Entry(id),
+                        to: group,
+                    }),
+                ))
             }
             EntryAction::DeleteForever { entry: id, why } => {
                 let in_bin = self.vault.is_in_recycle_bin(id).map_err(say)?;
@@ -1276,7 +1306,10 @@ impl Open {
                 }
                 let title = self.title_of(id);
                 self.vault.delete_entry_permanently(id).map_err(say)?;
-                Ok(Outcome::Done(Some(format!("“{title}” deleted for good"))))
+                Ok(Outcome::Done(
+                    Some(format!("“{title}” deleted for good")),
+                    None,
+                ))
             }
             EntryAction::EmptyBin => {
                 // Groups in the bin are emptied too, and not counted: say so.
@@ -1285,12 +1318,13 @@ impl Open {
                         .is_some_and(|b| !b.children.is_empty())
                 });
                 let count = self.vault.empty_recycle_bin();
-                Ok(Outcome::Done(Some(match count {
+                let notice = match count {
                     _ if had_groups => "The Recycle Bin was emptied".to_owned(),
                     0 => "The Recycle Bin is empty".to_owned(),
                     1 => "1 entry deleted for good".to_owned(),
                     n => format!("{n} entries deleted for good"),
-                })))
+                };
+                Ok(Outcome::Done(Some(notice), None))
             }
         }
     }
@@ -1427,9 +1461,13 @@ impl Open {
                 error => capitalised(&error.to_string()),
             })?;
         let parent = self.vault.group(below).map(|g| g.name).unwrap_or_default();
-        Ok(GroupOutcome::Restored(format!(
-            "{name} restored to {parent}"
-        )))
+        Ok(GroupOutcome::Restored(
+            format!("{name} restored to {parent}"),
+            Some(BinMove::Out {
+                item: BinItem::Group(group),
+                to: below,
+            }),
+        ))
     }
 
     /// Delete a group, only if that still does what the person was told it would: the vault's
@@ -1481,10 +1519,14 @@ impl Open {
         }
         let name = quoted_group(&node.name);
         match self.vault.delete_group(group).map_err(say)? {
-            vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(format!(
-                "{name} moved to the Recycle Bin"
-            ))),
-            _ => Ok(GroupOutcome::Deleted(format!("{name} deleted for good"))),
+            vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(
+                format!("{name} moved to the Recycle Bin"),
+                Some(BinMove::In(BinItem::Group(group))),
+            )),
+            _ => Ok(GroupOutcome::Deleted(
+                format!("{name} deleted for good"),
+                None,
+            )),
         }
     }
 

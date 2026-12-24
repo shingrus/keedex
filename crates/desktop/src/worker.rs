@@ -40,9 +40,9 @@ pub use draft::{
     refusals_left_for_selftest, refuse_next_drafts_for_selftest, refuse_save_copy_for_selftest,
 };
 pub use edit::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure,
-    Stale, Submit, SubmitField, TotpEdit, capitalised,
+    BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
+    FormTarget, GroupAction, GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin,
+    Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -319,6 +319,8 @@ pub enum Event {
     Mutated {
         sidebar: Sidebar,
         notice: Option<String>,
+        /// What it moved into or out of the Recycle Bin.
+        bin: Option<BinMove>,
     },
     /// A group was added: as [`Event::Mutated`], and the new one is to be selected.
     GroupAdded {
@@ -3402,7 +3404,7 @@ mod tests {
 
         let events = run(&mut session, rename(added, "Hosts"));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: None, sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: None, sidebar, .. }]
                 if sidebar.groups.iter().any(|g| g.id == added && g.name == "Hosts")),
             "{events:?}"
         );
@@ -3455,7 +3457,7 @@ mod tests {
             run(&mut session, command)
         };
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "“Work” moved to the Recycle Bin"
                     && sidebar.groups.iter().all(|g| g.id != f.work && g.id != f.deep)),
             "{events:?}"
@@ -3657,7 +3659,7 @@ mod tests {
         let events = run(&mut session, move_to(f.deep, f.root));
         let notice = format!("“Deep” moved to {top}");
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if *n == notice && sidebar.groups.iter().any(|g| g.id == f.deep && g.depth == 0)),
             "{events:?}"
         );
@@ -3808,7 +3810,7 @@ mod tests {
         }
         let events = run(&mut session, restore(f.deep));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "“Deep” restored to Work" && sidebar.bin_groups.is_empty()),
             "{events:?}"
         );
@@ -3912,7 +3914,7 @@ mod tests {
         run(&mut session, command);
         let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "The Recycle Bin was emptied" && sidebar.bin_groups.is_empty()),
             "{events:?}"
         );
@@ -4011,13 +4013,143 @@ mod tests {
         assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
     }
 
+    /// What the answer to an action says about the Recycle Bin (`None` too for a refusal).
+    fn bin_move(events: &[Event]) -> Option<BinMove> {
+        events.iter().find_map(|event| match event {
+            Event::Mutated { bin, .. } => *bin,
+            _ => None,
+        })
+    }
+
+    /// Undo is the restore of what the delete said it moved to the bin.
+    fn undo(offered: Option<BinMove>) -> Command {
+        match offered {
+            Some(BinMove::In(BinItem::Entry(id))) => Command::Action(EntryAction::Restore(id)),
+            Some(BinMove::In(BinItem::Group(group))) => restore(group),
+            other => panic!("nothing to undo: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_deleted_entry_can_be_undone() {
+        let dir = temp_dir("undo-entry");
+        let (mut session, _, f) = unlocked(&dir);
+        let offered = bin_move(&run(
+            &mut session,
+            Command::Action(EntryAction::Delete(f.wiki)),
+        ));
+        assert_eq!(offered, Some(BinMove::In(BinItem::Entry(f.wiki))));
+        flushed(&mut session);
+        let events = run(&mut session, undo(offered));
+        assert_eq!(
+            bin_move(&events),
+            Some(BinMove::Out {
+                item: BinItem::Entry(f.wiki),
+                to: f.work
+            })
+        );
+        flushed(&mut session);
+        let vault = reopened(&f.path);
+        assert_eq!(vault.entry(f.wiki).unwrap().summary.group, f.work);
+        assert!(!vault.is_in_recycle_bin(f.wiki).unwrap());
+        // It is not in the bin any more: a second undo is refused.
+        let events = run(&mut session, undo(offered));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not in the recycle bin")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_group_can_be_undone_with_its_entries() {
+        let dir = temp_dir("undo-group");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.work, GroupDeleteWhy::ToBin);
+        let offered = bin_move(&run(&mut session, command));
+        assert_eq!(offered, Some(BinMove::In(BinItem::Group(f.work))));
+        flushed(&mut session);
+        let events = run(&mut session, undo(offered));
+        assert_eq!(
+            bin_move(&events),
+            Some(BinMove::Out {
+                item: BinItem::Group(f.work),
+                to: f.root
+            })
+        );
+        flushed(&mut session);
+        let vault = reopened(&f.path);
+        for (entry, group) in [(f.wiki, f.work), (f.mail, f.deep)] {
+            assert_eq!(vault.entry(entry).unwrap().summary.group, group);
+            assert!(!vault.is_in_recycle_bin(entry).unwrap());
+        }
+        let events = run(&mut session, undo(offered));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not in the Recycle Bin")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_delete_for_good_offers_no_undo() {
+        let dir = temp_dir("undo-for-good");
+        let (mut session, _, f) = unlocked(&dir);
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(matches!(&events[..], [Event::Mutated { bin: None, .. }]));
+        // Without a Recycle Bin, for an entry and for a group.
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_recycle_bin_enabled(false);
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.mail,
+                why: ForeverWhy::NoBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+        let command = delete_in(&session, f.work, GroupDeleteWhy::NoBin);
+        let events = run(&mut session, command);
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_what_is_in_the_bin_or_emptying_it_offers_no_undo() {
+        let dir = temp_dir("undo-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        // In the bin already: nothing moves.
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn entry_actions_move_to_the_bin_restore_and_delete_for_good() {
         let dir = temp_dir("actions");
         let (mut session, _, f) = unlocked(&dir);
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         assert!(
-            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("Recycle Bin") && sidebar.bin.unwrap().1 == 2)
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar, .. } if n.contains("Recycle Bin") && sidebar.bin.unwrap().1 == 2)
         );
         flushed(&mut session);
         let events = run(&mut session, Command::Select(Some(f.wiki)));
@@ -4049,7 +4181,7 @@ mod tests {
         assert!(reopened(&f.path).entry(f.wiki).is_err());
         let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
         assert!(
-            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("deleted for good") && sidebar.bin.unwrap().1 == 0),
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar, .. } if n.contains("deleted for good") && sidebar.bin.unwrap().1 == 0),
             "{events:?}"
         );
         // An entry that is not in the bin is not restored.

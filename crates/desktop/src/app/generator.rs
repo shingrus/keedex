@@ -49,6 +49,7 @@ impl App {
             return;
         }
         self.drop_group_edit();
+        self.drop_undo();
         ui.set_generator(generator_data(&self.generator_settings.borrow(), target));
         // A copy key of the list that was waiting for a listing is not carried out behind it.
         self.list_sync.borrow_mut().drop_pending();

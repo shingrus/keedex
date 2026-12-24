@@ -83,6 +83,7 @@ impl App {
                 self.show_group_field(&name);
             }
             Some(MenuChoice::Move) => {
+                self.drop_undo();
                 self.browsing.borrow_mut().moving = Some(id);
                 self.list_sync.borrow_mut().drop_pending();
                 self.rebuild_side();
@@ -197,6 +198,8 @@ impl App {
 
     /// Put up the field of the edit that has just been noted, with `name` in it.
     fn show_group_field(&self, name: &str) {
+        // Naming a group, like opening a form, ends the offer to undo.
+        self.drop_undo();
         let Some(ui) = self.ui.upgrade() else { return };
         self.list_sync.borrow_mut().drop_pending();
         ui.set_group_name(name.into());
