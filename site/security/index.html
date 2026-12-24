@@ -45,7 +45,7 @@
 
 <h2>No account, no server, no network use</h2>
 <p>Keedex has no account and no server of its own. Your passwords are in a file on your computer, in a folder you choose. If you put that file in Dropbox or iCloud Drive, that company holds an encrypted file it cannot read, and only you hold the key to it.</p>
-<p>The Mac app does not use the network. Its dependencies include no web client, and it does not contain the code that talks to 1time.io. It checks for no updates, and it sends no usage data. The one thing that leaves the app is the web address of an entry, and only when you click it: Keedex asks macOS to open it in your browser. This website uses no scripts, no trackers and no third-party requests.</p>
+<p>The Mac app does not use the network. Its dependencies include no web client, and it does not contain the code that talks to 1time.io. It checks for no updates, and it sends no usage data. The one thing that leaves the app is the web address of an entry, and only when you click it: Keedex asks macOS to open it in your browser. This website is separate from the app: it runs one script, Cloudflare Web Analytics, which counts page views and visits. It loads no other scripts and makes no other third-party requests.</p>
 
 <h2>How the file is encrypted</h2>
 <p>Keedex uses the KDBX format that KeePass uses. A new Keedex database is KDBX 4.1 with AES-256 encryption, ChaCha20 for protected values and Argon2d key derivation set to 64 MiB of memory, 10 passes and 2 lanes. The key derivation is slow on purpose, so guessing a master password costs an attacker time. See <a href="/features/kdbx/">KDBX compatibility</a> for the formats Keedex reads and writes.</p>
