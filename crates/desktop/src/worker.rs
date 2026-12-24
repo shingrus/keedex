@@ -4129,6 +4129,21 @@ mod tests {
     }
 
     #[test]
+    fn deleting_what_is_in_the_bin_or_emptying_it_offers_no_undo() {
+        let dir = temp_dir("undo-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        // In the bin already: nothing moves.
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
     fn entry_actions_move_to_the_bin_restore_and_delete_for_good() {
         let dir = temp_dir("actions");
         let (mut session, _, f) = unlocked(&dir);

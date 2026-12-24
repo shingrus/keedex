@@ -437,11 +437,11 @@ pub struct App {
     /// for as long as its notice shows.
     undo: Cell<Option<BinItem>>,
     /// The restore that Undo asked for and that is not answered yet: what it brings back is
-    /// selected.
-    undoing: Cell<Option<BinItem>>,
-    /// An entry that Undo brought back, to select in the next list; with the group to go to if
-    /// that list does not have it (`None`: gone there already).
-    reselect: Cell<Option<(EntryId, Option<GroupId>)>>,
+    /// selected, unless the person has picked something else meanwhile (`Browsing::picks` as it
+    /// was when the restore was sent).
+    undoing: Cell<Option<(BinItem, u64)>>,
+    /// An entry that Undo brought back, to select in the list that is on its way.
+    reselect: Cell<Option<Reselect>>,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
     form_code_timer: Timer,
@@ -1520,7 +1520,6 @@ impl App {
 
     /// As [`App::select_target`], without giving up a move.
     fn show_target(&self, target: Target) {
-        self.reselect.set(None);
         {
             let mut b = self.browsing.borrow_mut();
             b.picks += 1;
@@ -1598,7 +1597,10 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
-        self.reselect.set(None);
+        // The person is typing: Cmd+Z is the search box's own undo again.
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_undo_key(false);
+        }
         self.drop_move();
         {
             let mut b = self.browsing.borrow_mut();
@@ -1643,7 +1645,6 @@ impl App {
         // A row chosen by hand (a click, Up, Down, Esc) is the person's answer to what is on the
         // screen: a copy key that was waiting for a list is not carried out after it.
         self.list_sync.borrow_mut().drop_pending();
-        self.reselect.set(None);
         self.drop_group_edit();
         self.browsing.borrow_mut().picks += 1;
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
@@ -1921,6 +1922,8 @@ impl App {
         ui.set_toast(text.into());
         self.undo.set(undo);
         ui.set_toast_undo(undo.is_some());
+        // Cmd+Z is the delete's until the search text is edited (see `query_edited`).
+        ui.set_undo_key(undo.is_some());
         let times = if undo.is_some() { UNDO_TOAST_TIMES } else { 1 };
         let weak = self.ui.clone();
         self.toast_timer
@@ -1928,6 +1931,7 @@ impl App {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_toast(SharedString::new());
                     ui.set_toast_undo(false);
+                    ui.set_undo_key(false);
                 }
                 if let Some(app) = current() {
                     app.undo.set(None);
@@ -1941,6 +1945,7 @@ impl App {
             && let Some(ui) = self.ui.upgrade()
         {
             ui.set_toast_undo(false);
+            ui.set_undo_key(false);
         }
     }
 
@@ -2249,15 +2254,25 @@ impl App {
             }
         }
         // An entry that Undo brought back is selected, where it can be seen.
-        if let Some((id, group)) = self.reselect.take()
+        if let Some(wanted) = self.reselect.take()
             && !closing
         {
-            if let Some(row) = self.rows.position_of(id) {
-                self.highlight_row(ui, row);
-            } else if let Some(group) = group {
+            let picks = self.browsing.borrow().picks;
+            let row = self.rows.position_of(wanted.entry);
+            match reselect_step(wanted, seq, picks, row) {
+                ReselectStep::Wait => self.reselect.set(Some(wanted)),
+                ReselectStep::Select(row) => self.highlight_row(ui, row),
                 // Not in what is listed here: go to the group it is back in.
-                self.show_group(group);
-                self.reselect.set(Some((id, None)));
+                ReselectStep::GoTo(group) => {
+                    self.show_group(group);
+                    self.reselect.set(Some(Reselect {
+                        group: None,
+                        seq: self.list_sync.borrow().asked(),
+                        picks: self.browsing.borrow().picks,
+                        ..wanted
+                    }));
+                }
+                ReselectStep::Drop => {}
             }
         }
         // A copy key that was waiting for this list runs on the row that is highlighted now,
@@ -2900,6 +2915,40 @@ fn edit_survives(edit: GroupEdit, sidebar: &Sidebar) -> bool {
     }
 }
 
+/// An entry to select once a list that has it can be there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reselect {
+    entry: EntryId,
+    /// The group to go to if the list does not have it (`None`: gone there already).
+    group: Option<GroupId>,
+    /// The number of the list request that was made for it: older lists are not looked at.
+    seq: u64,
+    /// `Browsing::picks` then: what the person picks later comes first.
+    picks: u64,
+}
+
+/// What a list does about a [`Reselect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReselectStep {
+    Wait,
+    Select(usize),
+    GoTo(GroupId),
+    Drop,
+}
+
+/// `row`: where the list numbered `seq` has the entry, if it has.
+fn reselect_step(wanted: Reselect, seq: u64, picks: u64, row: Option<usize>) -> ReselectStep {
+    if picks != wanted.picks {
+        ReselectStep::Drop
+    } else if seq < wanted.seq {
+        ReselectStep::Wait
+    } else if let Some(row) = row {
+        ReselectStep::Select(row)
+    } else {
+        wanted.group.map_or(ReselectStep::Drop, ReselectStep::GoTo)
+    }
+}
+
 /// Whether a new group that has arrived is gone to: only if the person has picked and typed
 /// nothing since it was sent.
 fn follows_new_group(sent_at: Option<u64>, picks: u64) -> bool {
@@ -3140,6 +3189,28 @@ mod tests {
             path: PathBuf::from(path),
             last_opened,
         }
+    }
+
+    #[test]
+    fn an_undone_entry_is_selected_unless_the_person_moved_on() {
+        let group = gid(1);
+        let wanted = Reselect {
+            entry: EntryId::from_uuid(uuid::Uuid::from_bytes([2; 16])),
+            group: Some(group),
+            seq: 5,
+            picks: 3,
+        };
+        let step = |seq, picks, row| reselect_step(wanted, seq, picks, row);
+        // A list asked before the restore is not looked at.
+        assert_eq!(step(4, 3, None), ReselectStep::Wait);
+        assert_eq!(step(5, 3, Some(2)), ReselectStep::Select(2));
+        assert_eq!(step(6, 3, None), ReselectStep::GoTo(group));
+        assert_eq!(step(5, 4, Some(2)), ReselectStep::Drop);
+        let gone_there = Reselect {
+            group: None,
+            ..wanted
+        };
+        assert_eq!(reselect_step(gone_there, 5, 3, None), ReselectStep::Drop);
     }
 
     #[test]

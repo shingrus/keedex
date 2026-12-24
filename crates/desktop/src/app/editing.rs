@@ -111,6 +111,11 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
+/// Whether the settings or the generator are over the window.
+fn dialog_open(ui: &MainWindow) -> bool {
+    ui.get_has_settings() || ui.get_generator().open
+}
+
 /// The title and the text of the question when a lock or quit could not save first. The reason
 /// of a changed master key (`key_changed`) already says what is not saved, in the same words as
 /// the title.
@@ -1973,19 +1978,26 @@ impl App {
     /// The Undo button of the notice, or Cmd+Z while it shows: restore what the last delete
     /// moved to the Recycle Bin. The worker looks whether it is still there.
     pub(super) fn undo_delete(&self) {
-        if self.is_busy() || self.form_is_open() {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.is_busy() || self.form_is_open() || dialog_open(&ui) {
             return;
         }
         let Some(item) = self.undo.get() else { return };
-        let Some(ui) = self.ui.upgrade() else { return };
         self.drop_undo();
         self.toast_timer.stop();
         ui.set_toast(SharedString::new());
-        self.undoing.set(Some(item));
+        self.undoing.set(Some((item, self.browsing.borrow().picks)));
         match item {
             BinItem::Entry(id) => self.send_action(EntryAction::Restore(id)),
             BinItem::Group(group) => self.send_group_action(GroupAction::Restore { group }),
         }
+    }
+
+    /// Whether the notice of a delete may get its Undo now: not on the way out, nor under a
+    /// form, a question or a dialog, nor while a group is being named or moved.
+    fn can_offer_undo(&self, ui: &MainWindow) -> bool {
+        let b = self.browsing.borrow();
+        self.can_ask() && !dialog_open(ui) && b.group_edit.is_none() && b.moving.is_none()
     }
 
     pub(super) fn delete_forever(&self) {
@@ -2885,20 +2897,29 @@ impl App {
                     _ => None,
                 };
                 self.apply_mutated(sidebar, notice);
-                // Not on the way out, nor under a form or a question.
                 if let Some((notice, item)) = offer
-                    && self.can_ask()
+                    && self.can_offer_undo(ui)
                 {
                     self.show_toast(&notice, Some(item));
                 }
                 if let Some(BinMove::Out { item, to }) = bin
-                    && self.undoing.get() == Some(item)
+                    && let Some((undone, picks)) = self.undoing.get()
+                    && undone == item
                 {
                     self.undoing.set(None);
-                    match item {
-                        BinItem::Group(group) => self.show_group(group),
-                        // Selected when the list that was just asked for arrives.
-                        BinItem::Entry(entry) => self.reselect.set(Some((entry, Some(to)))),
+                    // Not if the person picked something else since Undo was pressed.
+                    let now = self.browsing.borrow().picks;
+                    if picks == now && !self.closing() {
+                        match item {
+                            BinItem::Group(group) => self.show_group(group),
+                            // Selected when the list that was just asked for arrives.
+                            BinItem::Entry(entry) => self.reselect.set(Some(Reselect {
+                                entry,
+                                group: Some(to),
+                                seq: self.list_sync.borrow().asked(),
+                                picks: now,
+                            })),
+                        }
                     }
                 }
             }

@@ -125,6 +125,11 @@ impl ListSync {
         self.asked
     }
 
+    /// The number of the latest request.
+    pub fn asked(&self) -> u64 {
+        self.asked
+    }
+
     /// A new list is asked for because what is searched changed (a letter typed, another scope):
     /// the number to put on the request.
     pub fn ask_search(&mut self) -> u64 {

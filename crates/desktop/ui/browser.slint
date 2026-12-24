@@ -108,8 +108,10 @@ export component BrowserView inherits Rectangle {
     callback new-entry;
     callback edit-entry;
     callback delete-entry;
-    /// The notice of a delete has its Undo button (the notice is the window's, over this view).
-    in property <bool> undo-shown;
+    /// Cmd+Z undoes the last delete (the window's notice of it has its Undo button).
+    in property <bool> undo-key;
+    /// The press of Cmd+Z that undid it is still held: its repeats are not the search box's.
+    property <bool> undo-key-held: false;
     callback undo-delete;
     callback restore-entry;
     callback delete-forever;
@@ -280,6 +282,12 @@ export component BrowserView inherits Rectangle {
         capture-key-pressed(event) => {
             // A key got here: something has the focus.
             root.refocus-pending = false;
+            if (event.text == "z") {
+                if (event.repeat && root.undo-key-held) {
+                    return accept;
+                }
+                root.undo-key-held = false;
+            }
             if (root.group-moving && event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                 root.group-move-cancelled();
                 return accept;
@@ -321,10 +329,11 @@ export component BrowserView inherits Rectangle {
                 return reject;
             }
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
-                // While the notice of a delete has Undo, Cmd+Z undoes the delete, except in a
-                // search box with text in it, where it stays the box's own undo.
-                if (event.text == "z" && root.undo-shown && (!search.has-focus || search.text == "")) {
+                // While the notice of a delete has Undo, Cmd+Z undoes the delete (the last thing
+                // done), until the search text is edited: then it is the box's own undo again.
+                if (event.text == "z" && root.undo-key) {
                     if (!event.repeat) {
+                        root.undo-key-held = true;
                         root.undo-delete();
                     }
                     return accept;
