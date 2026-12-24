@@ -8501,6 +8501,7 @@ mod tests {
 
         let events = run(&mut session, Command::SaveAs { path: new.clone() });
         let [
+            Event::Save(SaveEvent::Saving),
             Event::SavedAs {
                 path, file_name, ..
             },
@@ -8530,7 +8531,12 @@ mod tests {
         let new = dir.join("no-such-folder").join("copy.kdbx");
 
         let events = run(&mut session, Command::SaveAs { path: new.clone() });
-        let [Event::Notice(message)] = &events[..] else {
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::Notice(message),
+            Event::Save(SaveEvent::Abandoned),
+        ] = &events[..]
+        else {
             panic!("{events:?}");
         };
         assert!(message.starts_with("Cannot save as copy.kdbx"), "{message}");
@@ -8608,7 +8614,7 @@ mod tests {
                 path: other.clone(),
             },
         );
-        assert!(matches!(events[0], Event::SavedAs { .. }), "{events:?}");
+        assert!(matches!(events[1], Event::SavedAs { .. }), "{events:?}");
         assert_eq!(std::fs::read(dir.join("other.kdbx.bak")).unwrap(), replaced);
         assert_ne!(std::fs::read(&other).unwrap(), replaced);
         Vault::open(&other, &Credentials::password(PASSWORD)).unwrap();
@@ -8719,6 +8725,11 @@ mod tests {
             )),
             "{events:?}"
         );
+        assert_eq!(
+            saves(&events),
+            [SaveEvent::Saving, SaveEvent::Abandoned],
+            "{events:?}"
+        );
         assert!(!new.exists());
         assert_eq!(session.file_probe().unwrap().path, f.path);
     }
@@ -8742,7 +8753,18 @@ mod tests {
                 path: dir.join("copy.kdbx"),
             },
         );
-        assert!(matches!(&events[..], [Event::Notice(_)]), "{events:?}");
+        // The failure that was showing is what shows again, not "Saving…".
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Notice(_),
+                    Event::Save(SaveEvent::Failed(_)),
+                ]
+            ),
+            "{events:?}"
+        );
         assert!(session.has_unsaved());
 
         mode(0o755);

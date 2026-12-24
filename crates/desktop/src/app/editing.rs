@@ -329,6 +329,8 @@ pub(super) struct Editing {
     /// A protected field that is to become plain when its value arrives.
     pending_unprotect: Option<String>,
     save: SaveStatus,
+    /// What `save` was when the last save started: it comes back if that save is not made.
+    before_saving: SaveStatus,
     /// What merging a file that another program changed told that stays on the screen: entries
     /// changed on both sides, times that were not believed. Until it is dismissed.
     merge: Option<MergeNotice>,
@@ -2090,15 +2092,23 @@ impl App {
     // ---- saving: the line, the banner ----------------------------------------------------------
 
     fn apply_save(&self, event: SaveEvent) {
+        let restored = event == SaveEvent::Abandoned;
         let status = match event {
-            SaveEvent::Saving => SaveStatus::Saving,
+            SaveEvent::Saving => {
+                let mut e = self.editing.borrow_mut();
+                e.before_saving = e.save.clone();
+                SaveStatus::Saving
+            }
+            SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
             SaveEvent::Saved { without_backup } => {
                 self.editing.borrow_mut().lock_blocked = false;
                 SaveStatus::Saved { without_backup }
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
+        // What an abandoned save brings back is not news.
         let observed = match &status {
+            _ if restored => None,
             SaveStatus::Saved { .. } => Some(Observed::Saved),
             SaveStatus::Failed(f) => Some(Observed::SaveFailed {
                 key_changed: f.kind == FailureKind::KeyChanged,

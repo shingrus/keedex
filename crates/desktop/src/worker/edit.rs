@@ -283,6 +283,9 @@ pub enum SaveEvent {
         without_backup: bool,
     },
     Failed(SaveFailure),
+    /// The save that was said to have started did not take place, and no save had failed
+    /// before it: what was shown before it holds.
+    Abandoned,
 }
 
 /// What to do after the vault is saved, when the user asked to leave.
@@ -506,6 +509,14 @@ impl Open {
         }
     }
 
+    /// After [`SaveEvent::Saving`] for a save that was not made: say again how things stand.
+    fn save_not_made(&self, emit: &mut dyn FnMut(Event)) {
+        emit(Event::Save(match &self.failure {
+            Some(failure) => SaveEvent::Failed(failure.clone()),
+            None => SaveEvent::Abandoned,
+        }));
+    }
+
     /// The file on disk was changed by another program and nothing here is unsaved: merge it into
     /// the vault, and say what it brought. Whatever the merge left that the file lacks (a version
     /// of this vault's own that lost) is saved by the batch's flush. [`DiskMerge::Done`]: the file
@@ -626,6 +637,7 @@ impl Session {
         // being saved, this stops (it can be tried again). A file that cannot be read, or whose
         // master key was changed, cannot be merged, and saving elsewhere is the way out.
         let mut left_behind = None;
+        emit(Event::Save(SaveEvent::Saving));
         if open.probe_changed() {
             match open.merge_from_disk(emit) {
                 DiskMerge::Busy => {
@@ -635,6 +647,7 @@ impl Session {
                          Still working in {old}.",
                         file_name(path)
                     )));
+                    open.save_not_made(emit);
                     return;
                 }
                 DiskMerge::Unreadable => left_behind = open.vault.path().map(file_name),
@@ -680,6 +693,7 @@ impl Session {
                     file_name(path),
                     plain_message(&error).trim_end_matches('.')
                 )));
+                open.save_not_made(emit);
             }
         }
     }
