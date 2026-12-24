@@ -127,7 +127,7 @@ button.sq.off{color:var(--tm)}
 .bn .tx{flex:1;min-width:0}
 .bn button{flex:none}
 
-.toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);height:34px;padding:0 16px;border-radius:17px;background:var(--primary);color:var(--onprimary);font-size:12px;display:flex;align-items:center;white-space:nowrap}
+.toast{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:34px;padding:0 16px;border-radius:17px;background:var(--primary);color:var(--onprimary);font-size:12px;display:flex;align-items:center;white-space:nowrap}
 .toast.s{position:static;transform:none;display:inline-flex}
 .toasts{padding:16px 18px;display:grid;gap:10px;justify-items:start}
 .toasts .cap2{font-size:12px;color:var(--tm);margin-bottom:-4px}
@@ -790,7 +790,7 @@ button.sq.off{color:var(--tm)}
 </div>
 
 <h2 id="banners">12. Banners and toasts</h2>
-<p class="note">A banner stays at the top of the main window until the problem is dealt with: amber for a notice, red for a problem, up to two buttons (the first is the filled one). A toast is a dark pill at the bottom, over everything, and goes by itself after three seconds. The sidebar footer says whether the changes are on disk.</p>
+<p class="note">A banner stays at the top of the main window until the problem is dealt with: amber for a notice, red for a problem, up to two buttons (the first is the filled one). A toast is a dark pill in the middle of the window, over everything, and goes by itself after three seconds. The sidebar footer says whether the changes are on disk.</p>
 <div class="stack">
 <h3 class="st"><b>12a</b>Save failed, with Retry</h3>
 <div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">Your changes are not saved. The file keeps being changed by another program.</div><button class=primary>Retry</button></div><div class="kw" style="height:300px;overflow:hidden">
