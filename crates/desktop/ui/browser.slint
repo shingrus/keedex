@@ -75,6 +75,8 @@ export component BrowserView inherits Rectangle {
 
     /// A group's name is being typed in the sidebar.
     in property <bool> group-editing;
+    /// Where a group moves to is being picked: Esc gives it up.
+    in property <bool> group-moving;
     /// What is in that field. It is kept here, so that a sidebar that is rebuilt meanwhile (a
     /// merge) makes the field again with it.
     in-out property <string> group-name;
@@ -93,6 +95,7 @@ export component BrowserView inherits Rectangle {
     callback group-menu-chosen(what: int);
     callback group-name-accepted(name: string);
     callback group-name-cancelled;
+    callback group-move-cancelled;
 
     /// The gear at the bottom of the sidebar.
     callback open-settings;
@@ -175,6 +178,14 @@ export component BrowserView inherits Rectangle {
         root.refocus-pending = !root.group-editing;
     }
 
+    // The menu row that started a move leaves the focus nowhere: it is needed for Esc.
+    changed group-moving => {
+        if (root.group-moving) {
+            root.refocus-tries = 0;
+            root.refocus-pending = true;
+        }
+    }
+
     // A menu does not stay over a lock, a quit, a question, a dialog or the form.
     changed form-busy => {
         if (root.form-busy) {
@@ -197,9 +208,9 @@ export component BrowserView inherits Rectangle {
         root.refocus-pending = false;
         let kind = root.group-menu(index);
         if (kind == 2) {
-            group-menu-popup.open(x, y, ["New subgroup", "Rename", "Delete"]);
+            group-menu-popup.open(x, y, ["New subgroup", "Rename", "Move", "Delete"]);
         } else if (kind == 3) {
-            group-menu-popup.open(x, y, ["New subgroup", "Rename"]);
+            group-menu-popup.open(x, y, ["New subgroup", "Rename", "Move"]);
         } else if (kind == 4) {
             group-menu-popup.open(x, y, ["Restore"]);
         } else if (kind == 1) {
@@ -260,6 +271,10 @@ export component BrowserView inherits Rectangle {
         capture-key-pressed(event) => {
             // A key got here: something has the focus.
             root.refocus-pending = false;
+            if (root.group-moving && event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                root.group-move-cancelled();
+                return accept;
+            }
             if (root.editing) {
                 // The form has the keys, except these: Cmd+S saves, Esc closes it, Cmd+L locks.
                 if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
@@ -487,7 +502,47 @@ export component BrowserView inherits Rectangle {
                             alignment: start;
                             spacing: 0px;
                             for row[i] in root.side: line := Rectangle {
-                                height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
+                                height: row.kind == 2 ? 48px : row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
+                                // Which group is being moved, and the way out.
+                                if row.kind == 2: Rectangle {
+                                    x: Theme.side-pad-x;
+                                    y: 4px;
+                                    width: parent.width - 2 * Theme.side-pad-x;
+                                    height: parent.height - self.y;
+                                    border-radius: Theme.radius-small;
+                                    background: Theme.selected;
+                                    Label {
+                                        x: Theme.side-inset;
+                                        y: 5px;
+                                        width: parent.width - self.x - 32px;
+                                        height: 17px;
+                                        text: row.label;
+                                        font-size: Theme.text-small;
+                                        color: Theme.accent;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Label {
+                                        x: Theme.side-inset;
+                                        y: 22px;
+                                        width: parent.width - self.x - 32px;
+                                        height: 17px;
+                                        text: "Click a group. Esc cancels.";
+                                        font-size: Theme.text-small;
+                                        color: Theme.text-2;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    IconBtn {
+                                        x: parent.width - self.width - 2px;
+                                        y: (parent.height - self.height) / 2;
+                                        source: @image-url("icons/x.svg");
+                                        label: "Cancel";
+                                        clicked => {
+                                            root.group-move-cancelled();
+                                        }
+                                    }
+                                }
                                 if row.kind == 0 && row.label != "": Label {
                                     x: Theme.side-pad-x + Theme.side-inset;
                                     width: parent.width - self.x - Theme.side-pad-x;
@@ -518,6 +573,7 @@ export component BrowserView inherits Rectangle {
                                     property <bool> active: row.selected && sidebar.has-focus;
                                     background: self.active ? Theme.selected-active : row.selected ? Theme.selected : (side-touch.has-hover ? Theme.hover : transparent);
                                     accessible-role: button;
+                                    accessible-enabled: !row.disabled;
                                     accessible-label: row.editing ? "Group name" : row.label;
                                     // Where the icon starts: the inset, a step for each level of
                                     // the tree, and the room of the chevron (or where it would be).
@@ -544,7 +600,7 @@ export component BrowserView inherits Rectangle {
                                         x: parent.lead;
                                         y: (parent.height - self.height) / 2;
                                         source: Icons.by-id(row.icon);
-                                        tint: parent.active ? Theme.on-selected-active : Theme.text;
+                                        tint: parent.active ? Theme.on-selected-active : row.disabled ? Theme.text-3 : Theme.text;
                                     }
 
                                     // The count is at the right edge; the name has the room that is left.
@@ -566,14 +622,14 @@ export component BrowserView inherits Rectangle {
                                         height: parent.height;
                                         text: row.label;
                                         font-size: Theme.text-normal;
-                                        color: parent.active ? (row.quiet ? Theme.on-selected-active-2 : Theme.on-selected-active) : row.quiet ? Theme.text-2 : Theme.text;
+                                        color: parent.active ? (row.quiet ? Theme.on-selected-active-2 : Theme.on-selected-active) : row.disabled ? Theme.text-3 : row.quiet ? Theme.text-2 : Theme.text;
                                         vertical-alignment: center;
                                         overflow: elide;
                                     }
 
                                     side-touch := TouchArea {
                                         z: -1;
-                                        enabled: !row.editing;
+                                        enabled: !row.editing && !row.disabled;
                                         mouse-cursor: MouseCursor.pointer;
                                         /// This press opened the menu: it selects nothing.
                                         property <bool> secondary;

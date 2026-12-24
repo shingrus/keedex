@@ -1,5 +1,6 @@
 //! What the sidebar does to groups: "New group" (the plus on the "Groups" caption), and "New
-//! subgroup", "Rename" and "Delete" (a row's right-click menu). A new name is typed in place.
+//! subgroup", "Rename", "Move" and "Delete" (a row's right-click menu). A new name is typed in
+//! place; where a group moves to is picked by a click on that group.
 //!
 //! The row with the field is part of the sidebar's lines (see `side_lines`); what is typed stays
 //! in the window until Enter, and is dropped by anything else (Esc, the focus going elsewhere,
@@ -27,7 +28,7 @@ impl App {
     /// The secondary button on the sidebar row `line`: note whose menu it is, and say which menu
     /// to open (see `SideRow::menu`), 0 for none. A name half typed is given up.
     pub(super) fn group_menu(&self, line: i32) -> i32 {
-        if !self.can_change_groups() {
+        if !self.can_change_groups() || self.browsing.borrow().moving.is_some() {
             return MENU_NONE;
         }
         let found = {
@@ -42,8 +43,9 @@ impl App {
         menu
     }
 
-    /// A row of that menu, counted from 0: "New subgroup", "Rename", "Delete" (which asks
-    /// first), or "Restore" alone for a group in the recycle bin. It goes by the group, not by
+    /// A row of that menu, counted from 0: "New subgroup", "Rename", "Move" (which waits for a
+    /// click on the destination), "Delete" (which asks first), or "Restore" alone for a group in
+    /// the recycle bin. It goes by the group, not by
     /// the row (the sidebar may have changed meanwhile), does nothing if the group has another
     /// menu by now, and nothing after a lock.
     pub(super) fn group_menu_chosen(&self, what: i32) {
@@ -58,7 +60,7 @@ impl App {
                 let b = self.browsing.borrow();
                 b.sidebar.bin_groups.iter().any(|g| g.id == id)
             };
-            if binned && what == 0 {
+            if binned && menu_choice(menu, what) == Some(MenuChoice::Restore) {
                 self.send_group_action(GroupAction::Restore { group: id });
             }
             return;
@@ -73,16 +75,66 @@ impl App {
         let Some((root, name)) = found else {
             return;
         };
-        match what {
+        match menu_choice(menu, what) {
             // The root group's own row stands for the root: its subgroups are the top groups.
-            0 => self.start_new_group((!root).then_some(id)),
-            1 if matches!(menu, MENU_ALL | MENU_NEW_RENAME) => {
+            Some(MenuChoice::NewSubgroup) => self.start_new_group((!root).then_some(id)),
+            Some(MenuChoice::Rename) => {
                 self.browsing.borrow_mut().group_edit = Some(GroupEdit::Rename { group: id });
                 self.show_group_field(&name);
             }
-            2 if menu == MENU_ALL => self.ask_delete_group(id),
-            _ => {}
+            Some(MenuChoice::Move) => {
+                self.browsing.borrow_mut().moving = Some(id);
+                self.list_sync.borrow_mut().drop_pending();
+                self.rebuild_side();
+            }
+            Some(MenuChoice::Delete) => self.ask_delete_group(id),
+            Some(MenuChoice::Restore) | None => {}
         }
+    }
+
+    /// A click on the sidebar row `line` while a group is moved: the move goes to the worker if
+    /// the row is a destination and a group may be changed now, else nothing happens.
+    pub(super) fn move_to_line(&self, line: i32) {
+        if !self.can_change_groups() {
+            return;
+        }
+        let picked = {
+            let mut b = self.browsing.borrow_mut();
+            let picked = usize::try_from(line)
+                .ok()
+                .and_then(|i| b.lines.get(i))
+                .filter(|l| !l.disabled)
+                .and_then(|l| match l.target {
+                    Some(Target::Group { index }) => {
+                        Some((Some(index), b.sidebar.groups[index].id))
+                    }
+                    None if l.top => b.sidebar.root.as_ref().map(|(id, _)| (None, *id)),
+                    _ => None,
+                });
+            let (Some(group), Some((index, to))) = (b.moving, picked) else {
+                return;
+            };
+            b.moving = None;
+            // The destination is open, so that the moved group is in view.
+            let mut opened = false;
+            if let Some(i) = index
+                && !b.sidebar.groups[i].direct_only
+                && !b.expanded[i]
+            {
+                b.expanded[i] = true;
+                opened = true;
+            }
+            (group, to, opened)
+        };
+        let (group, to, opened) = picked;
+        if opened {
+            self.worker.send(Command::SetExpanded {
+                group: to,
+                expanded: true,
+            });
+        }
+        self.rebuild_side();
+        self.send_group_action(GroupAction::Move { group, to });
     }
 
     /// Ask before the group goes, saying what goes with it.
@@ -170,8 +222,22 @@ impl App {
         });
     }
 
-    /// Give up the name that is being typed, if one is.
+    /// Give up what the sidebar is in the middle of: the name that is being typed, or the move
+    /// whose destination is being picked. Every lock and close path calls this.
     pub(super) fn drop_group_edit(&self) {
+        self.drop_move();
+        self.drop_group_name();
+    }
+
+    /// Give up picking where a group moves to, if one is being moved.
+    pub(super) fn drop_move(&self) {
+        if self.browsing.borrow_mut().moving.take().is_some() {
+            self.rebuild_side();
+        }
+    }
+
+    /// Give up the name that is being typed, if one is.
+    pub(super) fn drop_group_name(&self) {
         if self.browsing.borrow_mut().group_edit.take().is_none() {
             return;
         }

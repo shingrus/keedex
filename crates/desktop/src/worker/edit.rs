@@ -952,6 +952,7 @@ impl Session {
             done,
             Ok(GroupOutcome::Added(_)
                 | GroupOutcome::Renamed
+                | GroupOutcome::Moved(_)
                 | GroupOutcome::Deleted(_)
                 | GroupOutcome::Restored(_))
         ) {
@@ -967,12 +968,14 @@ impl Session {
                 sidebar: open.sidebar(),
                 notice: None,
             }),
-            Ok(GroupOutcome::Deleted(notice) | GroupOutcome::Restored(notice)) => {
-                emit(Event::Mutated {
-                    sidebar: open.sidebar(),
-                    notice: Some(notice),
-                })
-            }
+            Ok(
+                GroupOutcome::Moved(notice)
+                | GroupOutcome::Deleted(notice)
+                | GroupOutcome::Restored(notice),
+            ) => emit(Event::Mutated {
+                sidebar: open.sidebar(),
+                notice: Some(notice),
+            }),
             Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -1043,6 +1046,11 @@ pub enum GroupAction {
         group: GroupId,
         name: String,
     },
+    /// Put the group, with everything in it, below `to`.
+    Move {
+        group: GroupId,
+        to: GroupId,
+    },
     /// Delete the group with everything in it, after the person said yes to a question that was
     /// asked for `why`.
     Delete {
@@ -1074,6 +1082,11 @@ impl std::fmt::Debug for GroupAction {
         match self {
             Self::Add { parent, .. } => f.debug_struct("Add").field("parent", parent).finish(),
             Self::Rename { group, .. } => f.debug_struct("Rename").field("group", group).finish(),
+            Self::Move { group, to } => f
+                .debug_struct("Move")
+                .field("group", group)
+                .field("to", to)
+                .finish(),
             Self::Delete { group, why, .. } => f
                 .debug_struct("Delete")
                 .field("group", group)
@@ -1088,6 +1101,8 @@ impl std::fmt::Debug for GroupAction {
 enum GroupOutcome {
     Added(GroupId),
     Renamed,
+    /// It is below another group now; the notice is for the person.
+    Moved(String),
     /// It is gone from where it was; the notice is for the person.
     Deleted(String),
     /// It is out of the recycle bin; the notice is for the person.
@@ -1235,6 +1250,7 @@ impl Open {
                     false => Ok(GroupOutcome::Nothing),
                 }
             }
+            GroupAction::Move { group, to } => self.move_group(group, to),
             GroupAction::Delete {
                 group,
                 why,
@@ -1243,6 +1259,56 @@ impl Open {
             } => self.delete_group(group, why, (entries, subgroups)),
             GroupAction::Restore { group } => self.restore_group(group),
         }
+    }
+
+    /// Move a group below another one, looking again at command time that both are still where
+    /// a move is offered: not the root, not the bin, nothing into or out of the bin.
+    fn move_group(&mut self, group: GroupId, to: GroupId) -> Result<GroupOutcome, String> {
+        let not = |why: &str| format!("The group was not moved: {why}.");
+        let gone = || not("it is not in the database any more");
+        let tree = self.vault.groups();
+        if group == tree.root.id {
+            return Err("The top group cannot be moved.".into());
+        }
+        let Some(node) = find_group(&tree.root, group) else {
+            return Err(gone());
+        };
+        if node.is_recycle_bin || self.vault.recycle_bin() == Some(group) {
+            return Err("The Recycle Bin cannot be moved.".into());
+        }
+        if self.in_bin_tree(group) {
+            return Err(not("it is in the Recycle Bin"));
+        }
+        let Some(destination) = find_group(&tree.root, to) else {
+            return Err(not(
+                "the group it was to go into is not in the database any more",
+            ));
+        };
+        if self.in_bin_tree(to) {
+            return Err(not("the group it was to go into is in the Recycle Bin"));
+        }
+        let moved = self
+            .vault
+            .move_group(group, to)
+            .map_err(|error| match error {
+                Error::InvalidMove(_) => {
+                    not("a group cannot be moved into itself or its own subgroup")
+                }
+                Error::TooDeeplyNested { .. } => not("it would be too deep in the tree"),
+                Error::GroupNotFound(_) => gone(),
+                _ => "The group was not moved.".to_owned(),
+            })?;
+        if !moved {
+            return Ok(GroupOutcome::Nothing);
+        }
+        let name = quoted_group(&node.name);
+        // The top group goes by its name, as its row in the sidebar does.
+        let into = if destination.name.is_empty() {
+            "another group".to_owned()
+        } else {
+            destination.name.clone()
+        };
+        Ok(GroupOutcome::Moved(format!("{name} moved to {into}")))
     }
 
     fn restore_group(&mut self, group: GroupId) -> Result<GroupOutcome, String> {

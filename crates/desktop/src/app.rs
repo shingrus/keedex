@@ -347,6 +347,12 @@ struct SideLine {
     menu: i32,
     /// The row holds the field a group's name is typed in.
     edit: bool,
+    /// A group is being moved and this row is not a place it can go (see `show_moving`).
+    disabled: bool,
+    /// The top group's row, put up while a group is moved and the tree has none.
+    top: bool,
+    /// The strip that says which group is being moved.
+    strip: bool,
 }
 
 /// The group name that is being typed in the sidebar.
@@ -369,6 +375,8 @@ struct Browsing {
     expanded: Vec<bool>,
     scope_target: Option<Target>,
     group_edit: Option<GroupEdit>,
+    /// The group that is being moved: the next click on a group says where to.
+    moving: Option<GroupId>,
     /// The group whose right-click menu was opened last.
     menu_group: Option<(GroupId, i32)>,
     /// Counts what the person picked or typed to choose what is listed.
@@ -687,6 +695,10 @@ impl App {
         ui.on_group_name_cancelled({
             let app = app.clone();
             move || app.drop_group_edit()
+        });
+        ui.on_group_move_cancelled({
+            let app = app.clone();
+            move || app.drop_move()
         });
         ui.on_query_edited({
             let app = app.clone();
@@ -1414,6 +1426,7 @@ impl App {
         self.reset_editing(ui);
         self.clear_group_name(ui);
         ui.set_group_editing(false);
+        ui.set_group_moving(false);
         self.shut_generator(ui);
         ui.set_toast(SharedString::new());
         ui.set_has_detail(false);
@@ -1425,6 +1438,11 @@ impl App {
     }
 
     fn side_clicked(&self, index: i32) {
+        // While a group is moved, a click says where to and selects nothing.
+        if self.browsing.borrow().moving.is_some() {
+            self.move_to_line(index);
+            return;
+        }
         let target = usize::try_from(index).ok().and_then(|i| {
             self.browsing
                 .borrow()
@@ -1439,6 +1457,11 @@ impl App {
 
     fn select_target(&self, target: Target) {
         self.drop_group_edit();
+        self.show_target(target);
+    }
+
+    /// As [`App::select_target`], without giving up a move.
+    fn show_target(&self, target: Target) {
         {
             let mut b = self.browsing.borrow_mut();
             b.picks += 1;
@@ -1463,8 +1486,8 @@ impl App {
         else {
             return;
         };
-        // A name half typed is given up (the rows are about to move).
-        self.drop_group_edit();
+        // A name half typed is given up (the rows are about to move); a move goes on.
+        self.drop_group_name();
         // (The rows as they are before this one opens or closes.)
         let over = {
             let b = self.browsing.borrow();
@@ -1478,7 +1501,7 @@ impl App {
         // The vault remembers it (quietly: it is not a change to save).
         self.worker.send(Command::SetExpanded { group, expanded });
         match over {
-            Some(closed) if !expanded => self.select_target(closed),
+            Some(closed) if !expanded => self.show_target(closed),
             _ => self.rebuild_side(),
         }
     }
@@ -1516,6 +1539,7 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
+        self.drop_move();
         {
             let mut b = self.browsing.borrow_mut();
             b.picks += 1;
@@ -2046,12 +2070,20 @@ impl App {
     fn rebuild_side(&self) {
         let (lines, rows) = {
             let b = self.browsing.borrow();
-            let lines = side_lines(&b.sidebar, &b.expanded, b.group_edit.as_ref());
+            let mut lines = side_lines(&b.sidebar, &b.expanded, b.group_edit.as_ref());
+            if let Some(moving) = b.moving {
+                show_moving(&mut lines, &b.sidebar, moving);
+            }
             let rows: Vec<SideRow> = lines
                 .iter()
                 .map(|line| SideRow {
-                    kind: i32::from(line.target.is_some() || line.edit),
-                    add: line.target.is_none() && line.label == GROUPS_CAPTION,
+                    kind: if line.strip {
+                        2
+                    } else {
+                        i32::from(line.target.is_some() || line.edit || line.top)
+                    },
+                    disabled: line.disabled,
+                    add: line.target.is_none() && !line.top && line.label == GROUPS_CAPTION,
                     menu: line.menu,
                     editing: line.edit,
                     icon: line.icon,
@@ -2072,6 +2104,7 @@ impl App {
             (lines, rows)
         };
         let editing = lines.iter().any(|l| l.edit);
+        let moving = lines.iter().any(|l| l.strip);
         let lost = {
             let mut b = self.browsing.borrow_mut();
             b.lines = lines;
@@ -2084,6 +2117,7 @@ impl App {
                 self.clear_group_name(&ui);
             }
             ui.set_group_editing(editing);
+            ui.set_group_moving(moving);
         }
     }
 
@@ -2506,6 +2540,105 @@ const MENU_NEW_RENAME: i32 = 3;
 /// "Restore": a group in the recycle bin.
 const MENU_RESTORE: i32 = 4;
 
+/// What a row of one of those menus does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuChoice {
+    NewSubgroup,
+    Rename,
+    Move,
+    Delete,
+    Restore,
+}
+
+/// The row `what` (counted from 0) of the menu `menu`, in the order the window lists them.
+fn menu_choice(menu: i32, what: i32) -> Option<MenuChoice> {
+    let rows: &[MenuChoice] = match menu {
+        MENU_NEW => &[MenuChoice::NewSubgroup],
+        MENU_ALL => &[
+            MenuChoice::NewSubgroup,
+            MenuChoice::Rename,
+            MenuChoice::Move,
+            MenuChoice::Delete,
+        ],
+        MENU_NEW_RENAME => &[
+            MenuChoice::NewSubgroup,
+            MenuChoice::Rename,
+            MenuChoice::Move,
+        ],
+        MENU_RESTORE => &[MenuChoice::Restore],
+        _ => &[],
+    };
+    rows.get(usize::try_from(what).ok()?).copied()
+}
+
+/// Which groups of `sidebar.groups` the group `moving` can go into (the root group's own row
+/// among them): not itself, not a group below it, not the group it is in, and nothing in the
+/// recycle bin.
+fn move_destinations(sidebar: &Sidebar, moving: GroupId) -> Vec<bool> {
+    let groups = &sidebar.groups;
+    let Some(at) = groups.iter().position(|g| g.id == moving) else {
+        return vec![false; groups.len()];
+    };
+    // The group it is in: a row above it, or the root group.
+    let parent = ancestors(groups, at)
+        .first()
+        .map(|&i| groups[i].id)
+        .or_else(|| sidebar.root.as_ref().map(|(id, _)| *id));
+    let end = at + 1 + subgroups_of(groups, at) as usize;
+    groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| !g.in_bin && !(at..end).contains(&i) && Some(g.id) != parent)
+        .collect()
+}
+
+/// Whether a move that is being picked still has its group, outside the recycle bin.
+fn move_survives(moving: GroupId, sidebar: &Sidebar) -> bool {
+    sidebar.groups.iter().any(|g| g.id == moving && !g.in_bin)
+}
+
+/// Turn the sidebar's lines into the ones shown while `moving` is moved: the strip in place of
+/// the "Groups" caption, every row that is not a destination disabled, and no menus. A top group
+/// is in the root group already; for any other, the root group gets a row if it has none.
+fn show_moving(lines: &mut Vec<SideLine>, sidebar: &Sidebar, moving: GroupId) {
+    let Some(at) = sidebar.groups.iter().position(|g| g.id == moving) else {
+        return;
+    };
+    let destinations = move_destinations(sidebar, moving);
+    for line in lines.iter_mut() {
+        line.menu = MENU_NONE;
+        line.disabled = match line.target {
+            Some(Target::Group { index }) => !destinations.get(index).copied().unwrap_or(false),
+            Some(_) => true,
+            None => false,
+        };
+    }
+    let Some(caption) = lines
+        .iter()
+        .position(|l| l.target.is_none() && l.label == GROUPS_CAPTION)
+    else {
+        return;
+    };
+    let name = editing::named_as(&sidebar.groups[at].name, "this group");
+    lines[caption].label = format!("Move {name} into…");
+    lines[caption].strip = true;
+    let top_listed = sidebar.groups.iter().any(|g| g.direct_only);
+    if !top_listed
+        && sidebar.groups[at].depth > 0
+        && let Some((_, root)) = &sidebar.root
+    {
+        let label = if root.is_empty() { "Top level" } else { root };
+        let row = SideLine {
+            label: label.to_owned(),
+            icon: 3,
+            top: true,
+            strip: false,
+            ..lines[caption].clone()
+        };
+        lines.insert(caption + 1, row);
+    }
+}
+
 /// What is selected once the sidebar is `sidebar`: the same place, by name and not by position
 /// (`old_group`: the id of the group that was selected), else "All entries". A group of the
 /// recycle bin that has left it (restored) is followed into the "Groups" tree; one that is gone
@@ -2663,6 +2796,9 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
         quiet: false,
         menu: 0,
         edit: false,
+        disabled: false,
+        top: false,
+        strip: false,
     };
     let caption = |label: &str| SideLine {
         target: None,
@@ -2674,6 +2810,9 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
         quiet: false,
         menu: 0,
         edit: false,
+        disabled: false,
+        top: false,
+        strip: false,
     };
     let mut lines = vec![
         caption("Library"),
@@ -2742,6 +2881,9 @@ fn side_lines(sidebar: &Sidebar, expanded: &[bool], edit: Option<&GroupEdit>) ->
             quiet: false,
             menu: group_menu_kind(group),
             edit: matches!(edit, Some(GroupEdit::Rename { group: id }) if *id == group.id),
+            disabled: false,
+            top: false,
+            strip: false,
         });
     }
     if let Some((at, depth)) = new_at
@@ -2950,6 +3092,7 @@ mod tests {
             bin_expanded: false,
             bin_groups: Vec::new(),
             bin_enabled: true,
+            root: Some((gid(100), "Passwords".into())),
         }
     }
 
@@ -3169,6 +3312,9 @@ mod tests {
             quiet: false,
             menu: 0,
             edit: false,
+            disabled: false,
+            top: false,
+            strip: false,
         };
         let caption = SideLine {
             target: None,
@@ -3621,6 +3767,109 @@ mod tests {
         assert!(edit_survives(rename(gid(4)), &s));
         assert!(!edit_survives(new(Some(gid(7))), &s));
         assert!(!edit_survives(rename(gid(7)), &s));
+    }
+
+    /// [`sidebar`] with the root group's own row first: Root, Servers > Db > Replicas, Clients.
+    fn rooted() -> Sidebar {
+        let mut s = sidebar();
+        s.groups.insert(
+            0,
+            GroupItem {
+                id: gid(100),
+                direct_only: true,
+                ..group(100, "Passwords", 0, false)
+            },
+        );
+        s
+    }
+
+    #[test]
+    fn a_group_can_go_anywhere_but_where_it_is_and_below_itself() {
+        let s = rooted();
+        let of = |i| move_destinations(&s, gid(i));
+        // Root, Servers, Db, Replicas, Clients. "Db": not itself, not below, not "Servers".
+        assert_eq!(of(2), [true, false, false, false, true]);
+        assert_eq!(of(3), [true, true, false, false, true]);
+        // A top group is in the root group already.
+        assert_eq!(of(1), [false, false, false, false, true]);
+        assert_eq!(of(4), [false, true, true, true, false]);
+        // Nothing in a recycle bin that is inside a group.
+        let mut s = rooted();
+        s.groups[4].in_bin = true;
+        assert_eq!(
+            move_destinations(&s, gid(2)),
+            [true, false, false, false, false]
+        );
+        assert_eq!(move_destinations(&s, gid(77)), [false; 5]);
+    }
+
+    #[test]
+    fn while_a_group_is_moved_only_destinations_can_be_clicked() {
+        let shown = |s: &Sidebar, moving| {
+            let mut lines = side_lines(s, &vec![true; s.groups.len()], None);
+            show_moving(&mut lines, s, moving);
+            lines
+        };
+        let enabled = |lines: &[SideLine]| {
+            lines
+                .iter()
+                .filter(|l| (l.target.is_some() || l.top) && !l.disabled)
+                .map(|l| l.label.clone())
+                .collect::<Vec<_>>()
+        };
+        let s = binned(true, true);
+        let lines = shown(&s, gid(2));
+        assert_eq!(lines[3].label, "Move “Db” into…");
+        assert!(lines[3].strip && lines.iter().all(|l| l.menu == MENU_NONE));
+        // No row of the root group's own entries: the root group gets one for the move.
+        assert!(lines[4].top);
+        assert_eq!(enabled(&lines), ["Passwords", "Clients"]);
+        // Not for a top group, which is in it already.
+        let lines = shown(&s, gid(1));
+        assert!(lines.iter().all(|l| !l.top));
+        assert_eq!(enabled(&lines), ["Clients"]);
+        // And not twice.
+        let lines = shown(&rooted(), gid(2));
+        assert!(lines.iter().all(|l| !l.top));
+        assert_eq!(enabled(&lines), ["Passwords", "Clients"]);
+    }
+
+    #[test]
+    fn the_menus_of_the_rows_have_move_between_rename_and_delete() {
+        use MenuChoice::*;
+        let rows = |menu| {
+            (0..5)
+                .map_while(|what| menu_choice(menu, what))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(MENU_NONE), []);
+        assert_eq!(rows(MENU_NEW), [NewSubgroup]);
+        assert_eq!(rows(MENU_ALL), [NewSubgroup, Rename, Move, Delete]);
+        assert_eq!(rows(MENU_NEW_RENAME), [NewSubgroup, Rename, Move]);
+        assert_eq!(rows(MENU_RESTORE), [Restore]);
+    }
+
+    #[test]
+    fn a_move_ends_with_its_group_and_the_selection_goes_with_a_moved_one() {
+        let s = sidebar();
+        assert!(move_survives(gid(2), &s));
+        assert!(!move_survives(gid(7), &s));
+        let mut binned = sidebar();
+        binned.groups[1].in_bin = true;
+        assert!(!move_survives(gid(2), &binned));
+
+        // "Db" (selected) goes into "Clients", which was opened as the move was sent.
+        let mut moved = sidebar();
+        moved.groups = vec![
+            group(1, "Servers", 0, false),
+            group(4, "Clients", 0, true),
+            group(2, "Db", 1, true),
+            group(3, "Replicas", 2, false),
+        ];
+        let selected = Some(Target::Group { index: 1 });
+        let after = carry_over(&s, &[true, false, false, true], selected, moved);
+        assert_eq!(after.target, Target::Group { index: 2 });
+        assert_eq!(after.expanded, [true, true, false, false]);
     }
 
     #[test]
