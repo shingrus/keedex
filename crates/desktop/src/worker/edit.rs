@@ -451,8 +451,10 @@ pub(super) enum DiskMerge {
     Gone,
     /// Refused: another program changed the master key.
     KeyChanged,
-    /// Not merged: another Keedex is saving it, or it cannot be read.
-    Blocked,
+    /// Not merged for now: another Keedex is saving it.
+    Busy,
+    /// Not merged: it cannot be read (damaged, or not accessible).
+    Unreadable,
 }
 
 impl Open {
@@ -522,7 +524,7 @@ impl Open {
             return if self.refused_for_key {
                 DiskMerge::KeyChanged
             } else {
-                DiskMerge::Blocked
+                DiskMerge::Unreadable
             };
         }
         #[cfg(test)]
@@ -562,7 +564,7 @@ impl Open {
                 }
             }
             // Another Keedex is saving just now: the next look finds the file again.
-            Err(Error::Busy) => DiskMerge::Blocked,
+            Err(Error::Busy) => DiskMerge::Busy,
             Err(error) => {
                 let key_changed = matches!(error, Error::DiskKeyChanged);
                 // Said once for a file, not at every look.
@@ -580,7 +582,7 @@ impl Open {
                 if key_changed {
                     DiskMerge::KeyChanged
                 } else {
-                    DiskMerge::Blocked
+                    DiskMerge::Unreadable
                 }
             }
         }
@@ -620,17 +622,24 @@ impl Session {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
-        // What another program wrote to the old file goes along into the new one. A file that
-        // cannot be read just now stops this; one with a changed master key cannot ever be
-        // merged, and saving elsewhere is the way out.
-        if open.probe_changed() && open.merge_from_disk(emit) == DiskMerge::Blocked {
-            let old = open.vault.path().map(file_name).unwrap_or_default();
-            emit(Event::Notice(format!(
-                "Cannot save as {}: the file is being changed by another program. \
-                 Still working in {old}.",
-                file_name(path)
-            )));
-            return;
+        // What another program wrote to the old file goes along into the new one. While it is
+        // being saved, this stops (it can be tried again). A file that cannot be read, or whose
+        // master key was changed, cannot be merged, and saving elsewhere is the way out.
+        let mut left_behind = None;
+        if open.probe_changed() {
+            match open.merge_from_disk(emit) {
+                DiskMerge::Busy => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    emit(Event::Notice(format!(
+                        "Cannot save as {}: the file is being changed by another program. \
+                         Still working in {old}.",
+                        file_name(path)
+                    )));
+                    return;
+                }
+                DiskMerge::Unreadable => left_behind = open.vault.path().map(file_name),
+                DiskMerge::Done | DiskMerge::Gone | DiskMerge::KeyChanged => {}
+            }
         }
         match open.vault.save_as_overwriting(path) {
             Ok(outcome) => {
@@ -645,8 +654,9 @@ impl Session {
                 open.wants_save = false;
                 open.created_stamp = None;
                 open.stamp = stamp_of(&path);
+                let new_name = file_name(&path);
                 emit(Event::SavedAs {
-                    file_name: file_name(&path),
+                    file_name: new_name.clone(),
                     recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
                     path,
                 });
@@ -654,6 +664,14 @@ impl Session {
                     without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
                 }));
                 emit(Event::FileState(super::FileState::Same));
+                // Last, so that it is the notice that stays.
+                if let Some(old) = left_behind {
+                    emit(Event::Notice(format!(
+                        "Saved as {}. What another program wrote to {old} could not be read, \
+                         so it is not in the new file.",
+                        new_name
+                    )));
+                }
             }
             Err(error) => {
                 let old = open.vault.path().map(file_name).unwrap_or_default();
