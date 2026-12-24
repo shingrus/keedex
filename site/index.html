@@ -143,7 +143,7 @@
       <div class="card"><strong>Your own .kdbx file</strong><span>One file you keep, copy and back up like any other.</span></div>
       <div class="card"><strong>Works with KeePass databases</strong><span><a href="/features/kdbx/">Opens KDBX 3.0, 3.1 and 4.x</a> and saves KDBX 4.1, so older files are upgraded. Tested on sample files from KeePass 2, KeePassXC, Strongbox and KeeWeb (mostly from other projects’ test suites) to check that saving keeps custom data, custom fields, attachments and history. XML elements the format library doesn’t know aren’t kept. Not tested with KeePassDX yet.</span></div>
       <div class="card"><strong>No account</strong><span>Nothing to sign up for, and Keedex has no server that holds your database. The Mac app makes no network connections of its own. Sharing as a one-time link through 1time.io works in the command-line tool today and is planned for the app. Then the encrypted secret is kept on 1time.io until it’s opened or expires.</span></div>
-      <div class="card"><strong>Secrets stay in Rust memory</strong><span>The open database <a href="/security/">lives only in the Rust core</a>; the interface gets just what’s on screen. A copied password goes straight to the clipboard, marked as concealed so clipboard managers that honour the mark don’t save it, and is cleared after 30 seconds (or 10, 60 or 90, as set in Settings), or when the app locks or quits, if it’s still there.</span></div>
+      <div class="card"><strong>Secrets stay in Rust memory</strong><span>The open database <a href="/security/">lives only in the Rust core</a>; the interface gets just what’s on screen. A copied password goes straight to the clipboard, marked as concealed so clipboard managers that honour the mark don’t save it, and is cleared after the time set in Settings (30 seconds by default), or when the app locks or quits, if it’s still there.</span></div>
       <div class="card"><strong>Sync through folders you already use</strong><span>Use Dropbox, iCloud or any folder you already sync. If the file changed elsewhere, <a href="/features/sync/">saving merges it entry by entry</a>. When both sides edited an entry, the newer one wins and the other goes into its history (if the database keeps history).</span></div>
       <div class="card"><strong>Open source</strong><span>GPL-3.0-only. The code, the tests and the plan are all public.</span></div>
     </div>
@@ -157,7 +157,7 @@
     <ul class="relnotes" role="list">
       <li>
         <a href="/releases/#v0-0-5">Keedex 0.0.5</a> <time datetime="2026-12-24">24 December 2026</time>
-        <p>Groups can be added, renamed, moved, deleted and restored, you choose when the clipboard is cleared, and a double click on an entry copies its password.</p>
+        <p>Add, rename, move, delete and restore groups, choose when the clipboard is cleared, and double-click an entry to copy its password.</p>
       </li>
       <li>
         <a href="/releases/#v0-0-4">Keedex 0.0.4</a> <time datetime="2026-12-23">23 December 2026</time>
