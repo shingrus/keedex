@@ -386,6 +386,11 @@ impl App {
     pub fn test_activity_count(&self) -> u64 {
         self.activity_count.get()
     }
+
+    /// What the Save As panel's answer does, without the panel.
+    pub fn test_save_as(&self, path: PathBuf) {
+        self.worker.send(Command::SaveAs { path });
+    }
 }
 
 #[cfg(test)]
