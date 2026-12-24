@@ -2932,6 +2932,14 @@ impl App {
                         }
                     }
                 }
+                // A restored group that is the one selected has moved in the sidebar.
+                if let Some(BinMove::Out {
+                    item: BinItem::Group(group),
+                    ..
+                }) = bin
+                {
+                    self.reveal_selected_group(ui, group);
+                }
             }
             Event::GroupAdded { group, sidebar } => {
                 self.action_answered();

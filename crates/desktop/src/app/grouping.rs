@@ -281,6 +281,17 @@ impl App {
         ui.set_group_name_typed(false);
     }
 
+    /// Scroll the sidebar so that the row of `group` is in view, if it is the one selected.
+    pub(super) fn reveal_selected_group(&self, ui: &MainWindow, group: GroupId) {
+        let line = {
+            let b = self.browsing.borrow();
+            selected_group_line(&b.lines, &b.sidebar, b.scope_target.as_ref(), group)
+        };
+        if let Some(line) = line.and_then(|line| i32::try_from(line).ok()) {
+            ui.set_reveal_side_row(line);
+        }
+    }
+
     /// A group was added: take the new sidebar, and go to the new group, unless the person has
     /// gone on to something else meanwhile.
     pub(super) fn apply_group_added(&self, group: GroupId, sidebar: Sidebar) {
@@ -304,6 +315,22 @@ impl App {
             self.select_target(Target::Group { index });
         }
     }
+}
+
+/// The sidebar line of `group` in the "Groups" tree, if it is what is selected.
+pub(super) fn selected_group_line(
+    lines: &[SideLine],
+    sidebar: &Sidebar,
+    selected: Option<&Target>,
+    group: GroupId,
+) -> Option<usize> {
+    let Some(Target::Group { index }) = selected else {
+        return None;
+    };
+    if sidebar.groups.get(*index)?.id != group {
+        return None;
+    }
+    lines.iter().position(|l| l.target.as_ref() == selected)
 }
 
 /// The name of the group that is being renamed; None for a new one.

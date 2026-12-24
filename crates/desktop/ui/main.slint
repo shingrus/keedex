@@ -249,6 +249,7 @@ export component MainWindow inherits Window {
     in property <int> clear-search-ticket;
     in property <int> focus-search-ticket;
     in property <int> reveal-row-ticket;
+    in-out property <int> reveal-side-row: -1;
     in-out property <int> current-row: -1;
     // editing and saving
     in property <bool> editing;
@@ -658,6 +659,7 @@ export component MainWindow inherits Window {
             clear-search-ticket: root.clear-search-ticket;
             focus-search-ticket: root.focus-search-ticket;
             reveal-row-ticket: root.reveal-row-ticket;
+            reveal-side-row <=> root.reveal-side-row;
             lock => {
                 root.lock();
             }
