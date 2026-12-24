@@ -180,14 +180,18 @@ Every HTML page, the 404 page included, has the Cloudflare Web Analytics snippet
 before `</body>`. The skeleton at the end of this file shows it.
 
 - It counts page views and visits. See them in the Cloudflare dashboard under **Web Analytics**.
-  The site sends `Referrer-Policy: no-referrer`, so a click from one page of the site to another may
-  count as a new visit.
+- The site sends `Referrer-Policy: strict-origin-when-cross-origin`, because Web Analytics needs the
+  referrer to tell a new visit from a click inside the site. Other sites see only `https://keedex.app/`.
+  Do not set it back to `no-referrer` while the counter is in use.
+- Keep the dashboard on the manual JS snippet option. Automatic injection would report to the site's own
+  address, which the policy blocks.
 - The token in the snippet is public by design.
 - The Content-Security-Policy allows exactly two hosts: `static.cloudflareinsights.com` for the script
   (`script-src`) and `cloudflareinsights.com` for the reports (`connect-src`).
 - Ad blockers block it, so the counts run low.
 - To remove it, delete the line from every page and from the skeleton, and set both `script-src` and
-  `connect-src` in `site/_headers` back to `'none'`.
+  `connect-src` in `site/_headers` back to `'none'`. The `Referrer-Policy` header can then go back to
+  `no-referrer`.
 
 ## After a deploy
 
