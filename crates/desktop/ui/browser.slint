@@ -362,10 +362,11 @@ export component BrowserView inherits Rectangle {
                     root.list-copy(2, false);
                     return accept;
                 }
-                if (event.text == "o") {
-                    root.open-url();
-                    return accept;
-                }
+            }
+            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window).
+            if (event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "o" || event.text == "O")) {
+                root.open-url();
+                return accept;
             }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;

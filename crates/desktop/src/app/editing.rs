@@ -2224,7 +2224,8 @@ impl App {
                 self.editing.borrow_mut().copying = true;
                 self.worker.send(Command::SaveCopy { then: None });
             }
-            Some(BannerAct::Lock) => self.leave(Intent::Lock),
+            // As Lock: a file picked by File, Open… is for the lock it asked for, not this one.
+            Some(BannerAct::Lock) => self.lock(),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -2571,6 +2572,7 @@ impl App {
         bump_refocus(&ui);
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
+            self.open_after_lock.borrow_mut().take();
             return;
         }
         // A lock or quit that is on its way already (an automatic one came while this was up):
@@ -2736,6 +2738,10 @@ impl App {
         };
         match origin.intent {
             Intent::Lock => {
+                // The file picked by File, Open… (not for a lock by itself: nobody is there).
+                // Taken before `close_main`, which forgets it.
+                let picked = self.open_after_lock.borrow_mut().take();
+                let picked = picked.filter(|_| done.reason.is_none());
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 // What a merge told while the lock was on its way is not shown on the unlock
                 // screen (nothing about entries stays on view), except what was decided for the
@@ -2752,7 +2758,7 @@ impl App {
                 });
                 self.close_main(ui);
                 super::autolocking::show_lock_note(ui, note.unwrap_or_default().as_str());
-                let path = self.path.borrow().clone();
+                let path = picked.or_else(|| self.path.borrow().clone());
                 match path {
                     Some(path) => self.show_unlock(path),
                     None => self.show_home(),
@@ -2892,6 +2898,7 @@ impl App {
             // The lock behind answers next, and its answer is the end of it.
             Blocked::Hold => self.observe(Observed::CloseBlockedHeld),
             Blocked::Auto { reason, then } => {
+                self.open_after_lock.borrow_mut().take();
                 ui.set_form_busy(self.closing());
                 {
                     let mut e = self.editing.borrow_mut();
@@ -3162,6 +3169,9 @@ impl App {
                 }
             }
             Err(why) => {
+                if then.is_some() {
+                    self.open_after_lock.borrow_mut().take();
+                }
                 // The close that waited for the copy is off (an automatic close behind it, if
                 // there is one, is still on its way and answers for itself): what merges told
                 // meanwhile is said now, unless that one is going to close the vault.

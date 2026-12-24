@@ -945,6 +945,32 @@ impl Vault {
         self.write_to(path.as_ref(), true)
     }
 
+    /// Whether `path` names the file the vault is in: the same path, or another name of the same
+    /// file (a symbolic link, and on unix a hard link or another spelling on a file system that
+    /// ignores case). `false` for a vault with no file. For a shell's "save as": onto its own
+    /// file that is [`Vault::save`], as [`Vault::save_as_overwriting`] would discard what another
+    /// program wrote there.
+    pub fn is_own_file(&self, path: impl AsRef<Path>) -> bool {
+        let Some(own) = self.path.as_deref() else {
+            return false;
+        };
+        let path = path.as_ref();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let (Ok(a), Ok(b)) = (fs::metadata(own), fs::metadata(path))
+                && a.dev() == b.dev()
+                && a.ino() == b.ino()
+            {
+                return true;
+            }
+        }
+        matches!(
+            (resolve_target(own), resolve_target(path)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
+
     /// Change how the vault saves.
     pub fn set_save_options(&mut self, options: SaveOptions) {
         self.save.options = options;
@@ -2243,6 +2269,32 @@ mod tests {
             read_target(&dir.0.join("none"), false).unwrap().is_none(),
             "no file, no answer"
         );
+    }
+
+    #[test]
+    fn the_own_file_is_known_by_any_of_its_names() {
+        let dir = Dir::new("own-file");
+        let target = dir.0.join("db.kdbx");
+        let mut vault = Vault::create(&Credentials::password(PASSWORD), "Own").unwrap();
+        assert!(!vault.is_own_file(&target), "no file yet");
+        vault.save_as(&target).unwrap();
+        assert!(vault.is_own_file(&target));
+        assert!(vault.is_own_file(dir.0.join(".").join("db.kdbx")));
+        assert!(!vault.is_own_file(dir.0.join("other.kdbx")));
+        fs::write(dir.0.join("other.kdbx"), b"x").unwrap();
+        assert!(!vault.is_own_file(dir.0.join("other.kdbx")));
+        #[cfg(unix)]
+        {
+            let link = dir.0.join("link.kdbx");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(vault.is_own_file(&link));
+            let hard = dir.0.join("hard.kdbx");
+            fs::hard_link(&target, &hard).unwrap();
+            assert!(vault.is_own_file(&hard));
+            // The file is gone: its path still names it.
+            fs::remove_file(&target).unwrap();
+            assert!(vault.is_own_file(&target));
+        }
     }
 
     #[test]
