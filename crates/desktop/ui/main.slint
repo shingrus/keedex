@@ -71,7 +71,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Open…";
                 shortcut: @keys(Control + O);
-                enabled: root.browsing || (root.screen == Screen.unlock && !root.busy && !root.has-confirm && !root.has-settings);
+                enabled: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
                 activated => {
                     root.activity();
                     root.menu-open();

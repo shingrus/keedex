@@ -2224,7 +2224,8 @@ impl App {
                 self.editing.borrow_mut().copying = true;
                 self.worker.send(Command::SaveCopy { then: None });
             }
-            Some(BannerAct::Lock) => self.leave(Intent::Lock),
+            // As Lock: a file picked by File, Open… is for the lock it asked for, not this one.
+            Some(BannerAct::Lock) => self.lock(),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -3168,6 +3169,9 @@ impl App {
                 }
             }
             Err(why) => {
+                if then.is_some() {
+                    self.open_after_lock.borrow_mut().take();
+                }
                 // The close that waited for the copy is off (an automatic close behind it, if
                 // there is one, is still on its way and answers for itself): what merges told
                 // meanwhile is said now, unless that one is going to close the vault.

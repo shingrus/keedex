@@ -442,6 +442,19 @@ const KEY_CHANGED_OWED: &str = "The master key of this database was changed by a
                                 so the versions of entries from this device that the file lacks \
                                 cannot be saved in it. Keedex does not overwrite it.";
 
+/// What a look at a changed file came to (see [`Open::merge_from_disk`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiskMerge {
+    /// Merged, or never different.
+    Done,
+    /// The file is not there.
+    Gone,
+    /// Refused: another program changed the master key.
+    KeyChanged,
+    /// Not merged: another Keedex is saving it, or it cannot be read.
+    Blocked,
+}
+
 impl Open {
     /// Whether the file does not look as it did when it was last read or written.
     fn probe_changed(&self) -> bool {
@@ -493,20 +506,24 @@ impl Open {
 
     /// The file on disk was changed by another program and nothing here is unsaved: merge it into
     /// the vault, and say what it brought. Whatever the merge left that the file lacks (a version
-    /// of this vault's own that lost) is saved by the batch's flush. Returns whether the file is
-    /// merged (or was never different), so that it is not a change any more.
+    /// of this vault's own that lost) is saved by the batch's flush. [`DiskMerge::Done`]: the file
+    /// is merged (or was never different), so that it is not a change any more.
     ///
     /// A file that was refused (its master key was changed) is not read again while it looks as
     /// it did then: the merge costs a full read and a key derivation, and nothing new could come
     /// of it. It is "changed, and the person was told". A file that changes again is tried once.
-    pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
+    pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> DiskMerge {
         let Some(path) = self.vault.path().map(Path::to_path_buf) else {
-            return false;
+            return DiskMerge::Gone;
         };
         // Taken before the file is read: a change in between is then seen as one.
         let seen = stamp_of(&path);
         if seen.is_some() && seen == self.merge_refused {
-            return false;
+            return if self.refused_for_key {
+                DiskMerge::KeyChanged
+            } else {
+                DiskMerge::Blocked
+            };
         }
         #[cfg(test)]
         {
@@ -538,14 +555,20 @@ impl Open {
                         self.wants_save = true;
                     }
                 }
-                seen.is_some()
+                if seen.is_some() {
+                    DiskMerge::Done
+                } else {
+                    DiskMerge::Gone
+                }
             }
             // Another Keedex is saving just now: the next look finds the file again.
-            Err(Error::Busy) => false,
+            Err(Error::Busy) => DiskMerge::Blocked,
             Err(error) => {
+                let key_changed = matches!(error, Error::DiskKeyChanged);
                 // Said once for a file, not at every look.
                 if self.merge_refused != seen || seen.is_none() {
                     self.merge_refused = seen;
+                    self.refused_for_key = key_changed;
                     emit(match error {
                         Error::DiskKeyChanged => Event::DiskKeyChanged,
                         other => Event::Notice(format!(
@@ -554,7 +577,11 @@ impl Open {
                         )),
                     });
                 }
-                false
+                if key_changed {
+                    DiskMerge::KeyChanged
+                } else {
+                    DiskMerge::Blocked
+                }
             }
         }
     }
@@ -588,15 +615,23 @@ impl Session {
             open.save(emit);
             return;
         }
-        // What another program wrote to the old file goes along into the new one.
-        if open.probe_changed() {
-            open.merge_from_disk(emit);
-        }
         let file_name = |path: &Path| {
             path.file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default()
         };
+        // What another program wrote to the old file goes along into the new one. A file that
+        // cannot be read just now stops this; one with a changed master key cannot ever be
+        // merged, and saving elsewhere is the way out.
+        if open.probe_changed() && open.merge_from_disk(emit) == DiskMerge::Blocked {
+            let old = open.vault.path().map(file_name).unwrap_or_default();
+            emit(Event::Notice(format!(
+                "Cannot save as {}: the file is being changed by another program. \
+                 Still working in {old}.",
+                file_name(path)
+            )));
+            return;
+        }
         match open.vault.save_as_overwriting(path) {
             Ok(outcome) => {
                 let path = open

@@ -697,6 +697,8 @@ struct Open {
     /// How the file looked when merging it was refused and the person was told: not read again
     /// and not told again while it looks the same.
     merge_refused: Option<Stamp>,
+    /// Whether that refusal was for a changed master key.
+    refused_for_key: bool,
     /// The person changed something (a form's Save, an entry action) that no save has written
     /// yet. A vault that is unsaved without this holds only versions a merge owes to the file.
     own_edits: bool,
@@ -867,7 +869,7 @@ impl Session {
                     {
                         if !open.vault.is_dirty() {
                             // Nothing unsaved: the file is merged in, and the person is told.
-                            if open.merge_from_disk(emit) {
+                            if open.merge_from_disk(emit) == edit::DiskMerge::Done {
                                 state = FileState::Same;
                             }
                         } else if open.failure.is_none() {
@@ -1047,6 +1049,7 @@ impl Session {
             stamp,
             created_stamp: created.then_some(stamp).flatten(),
             merge_refused: None,
+            refused_for_key: false,
             own_edits: false,
             last_save: None,
             #[cfg(test)]
@@ -8439,5 +8442,135 @@ mod tests {
             "{events:?}"
         );
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    /// Another program adds an entry to the file.
+    fn add_elsewhere(path: &Path, title: &str) {
+        let mut other = Vault::open(path, &Credentials::password(PASSWORD)).unwrap();
+        let root = other.groups().root.id;
+        other.add_entry(root, vault::NewEntry::new(title)).unwrap();
+        other.save().unwrap();
+    }
+
+    fn has_entry(path: &Path, title: &str) -> bool {
+        let (mut session, _board) = session();
+        run(&mut session, Command::Unlock(request(path, PASSWORD)));
+        let listing = list(run(&mut session, view(Scope::All, "")));
+        titles(&listing).contains(&title)
+    }
+
+    #[test]
+    fn save_as_over_another_file_keeps_it_as_the_backup() {
+        let dir = temp_dir("save-as-over");
+        let (mut session, _board, f) = unlocked(&dir);
+        let other = dir.join("other.kdbx");
+        Vault::create(&Credentials::password("unrelated"), "Other")
+            .unwrap()
+            .save_as(&other)
+            .unwrap();
+        let replaced = std::fs::read(&other).unwrap();
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: other.clone(),
+            },
+        );
+        assert!(matches!(events[0], Event::SavedAs { .. }), "{events:?}");
+        assert_eq!(std::fs::read(dir.join("other.kdbx.bak")).unwrap(), replaced);
+        assert_ne!(std::fs::read(&other).unwrap(), replaced);
+        Vault::open(&other, &Credentials::password(PASSWORD)).unwrap();
+        assert_eq!(session.file_probe().unwrap().path, other);
+        assert!(f.path.exists());
+    }
+
+    #[test]
+    fn save_as_takes_along_what_another_program_wrote_to_the_old_file() {
+        let dir = temp_dir("save-as-merge");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let theirs = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        assert!(has_entry(&new, "Added elsewhere"));
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    #[test]
+    fn save_as_works_when_the_old_files_master_key_was_changed() {
+        let dir = temp_dir("save-as-new-key");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mut other = Vault::open(&f.path, &Credentials::password(PASSWORD)).unwrap();
+        other
+            .set_credentials(Credentials::password("another key"))
+            .unwrap();
+        other.save().unwrap();
+        let theirs = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        Vault::open(&new, &Credentials::password(PASSWORD)).unwrap();
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    #[test]
+    fn save_as_stops_when_the_changed_old_file_cannot_be_read() {
+        let dir = temp_dir("save-as-unreadable");
+        let (mut session, _board, f) = unlocked(&dir);
+        std::fs::write(&f.path, b"half written").unwrap();
+        let new = dir.join("copy.kdbx");
+
+        // Twice: the second time the refusal is remembered and the file is not read again.
+        for _ in 0..2 {
+            let events = run(&mut session, Command::SaveAs { path: new.clone() });
+            let Some(Event::Notice(message)) = events.last() else {
+                panic!("{events:?}");
+            };
+            assert_eq!(
+                message,
+                "Cannot save as copy.kdbx: the file is being changed by another program. \
+                 Still working in test.kdbx."
+            );
+            assert!(!new.exists());
+            assert_eq!(session.file_probe().unwrap().path, f.path);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_as_keeps_the_unsaved_changes_for_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("save-as-dirty");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mode = |mode| {
+            std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        delete_entry(&mut session, f.wiki);
+        assert!(session.has_unsaved());
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: dir.join("copy.kdbx"),
+            },
+        );
+        assert!(matches!(&events[..], [Event::Notice(_)]), "{events:?}");
+        assert!(session.has_unsaved());
+
+        mode(0o755);
+        run(&mut session, Command::Retry);
+        assert!(!session.has_unsaved());
+        assert!(is_deleted(&f.path, f.wiki));
+        assert!(!dir.join("copy.kdbx").exists());
     }
 }

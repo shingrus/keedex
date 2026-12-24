@@ -166,6 +166,15 @@ fn forward_to_key_window(item: EditItem) {
     }
 }
 
+/// Whether two paths name the same file: the same path, or the same one once links are followed.
+fn names_same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
 impl App {
     /// The menu bar's callbacks.
     pub(super) fn wire_menubar(ui: &MainWindow, app: &Rc<App>) {
@@ -228,6 +237,15 @@ impl App {
     fn open_picked(&self, path: PathBuf) {
         if !matches!(*self.phase.borrow(), Phase::Open) {
             self.open_path(path);
+            return;
+        }
+        // The file that is open already: there is nothing to do.
+        if self
+            .path
+            .borrow()
+            .as_deref()
+            .is_some_and(|open| names_same_file(open, &path))
+        {
             return;
         }
         // A question, or a lock or quit on its way, came while the dialog was up: that goes first.
@@ -367,5 +385,30 @@ impl App {
     /// How many times the window has said that the person did something.
     pub fn test_activity_count(&self) -> u64 {
         self.activity_count.get()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_file_is_known_by_its_links() {
+        let dir = std::env::temp_dir().join(format!("kdx-menubar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.kdbx");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::write(dir.join("b.kdbx"), b"x").unwrap();
+        assert!(names_same_file(&file, &file));
+        assert!(names_same_file(&file, &dir.join(".").join("a.kdbx")));
+        assert!(!names_same_file(&file, &dir.join("b.kdbx")));
+        assert!(!names_same_file(&file, &dir.join("missing.kdbx")));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.kdbx");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(names_same_file(&file, &link));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
