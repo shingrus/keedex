@@ -868,3 +868,99 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
     );
     assert!(log.contains("selftest: PASSED"), "{log}");
 }
+
+/// What was merged last: group editing in the sidebar, Undo of a delete, the notice in the middle
+/// of the window, Save and Save As of the File menu, and the focus around the password generator.
+#[test]
+#[ignore = "needs a display"]
+fn the_window_does_group_editing_undo_the_file_menu_and_the_notice() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("recent");
+    let path = dir.join("recent.kdbx");
+
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Recent").unwrap();
+    let root = vault.groups().root.id;
+    let alpha = vault.add_group(root, NewGroup::new("Alpha")).unwrap();
+    let beta = vault.add_group(root, NewGroup::new("Beta")).unwrap();
+    for (group, title) in [
+        (alpha, "Alpha one"),
+        (alpha, "Alpha two"),
+        (beta, "Beta one"),
+    ] {
+        vault
+            .add_entry(
+                group,
+                NewEntry::new(title).with_password("not-shown-anywhere"),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "recent")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        // The notices with Undo stay while the self-test looks at them.
+        .env("KEEDEX_DESKTOP_TOAST_SECS", "60")
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+
+    // The files that are left: the one that was opened, and the one of Save As.
+    for (file, user) in [
+        ("recent.kdbx", "saved-by-cmd-s"),
+        ("copy.kdbx", "after-save-as"),
+    ] {
+        let saved = Vault::open(dir.join(file), &Credentials::password(PASSWORD)).unwrap();
+        let tree = saved.groups();
+        let names = |node: &vault::GroupNode| {
+            let mut names: Vec<String> = node
+                .children
+                .iter()
+                .filter(|c| !c.is_recycle_bin)
+                .map(|c| c.name.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        let child = |node: &vault::GroupNode, name: &str| {
+            node.children
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("{file}: no group {name}"))
+                .clone()
+        };
+        let titles = |group: vault::GroupId| {
+            let mut titles: Vec<String> = saved
+                .entries(Filter::InGroup(group))
+                .into_iter()
+                .map(|e| e.title)
+                .collect();
+            titles.sort();
+            titles
+        };
+        assert_eq!(names(&tree.root), ["Alpha", "Gamma"], "{file}: the top");
+        let alpha = child(&tree.root, "Alpha");
+        let gamma = child(&tree.root, "Gamma");
+        assert_eq!(names(&alpha), ["Beta"], "{file}: in Alpha");
+        assert_eq!(names(&gamma), ["Epsilon"], "{file}: in Gamma");
+        assert_eq!(titles(alpha.id), ["Alpha two"], "{file}: entries of Alpha");
+        let beta = child(&alpha, "Beta");
+        assert_eq!(titles(beta.id), ["Beta one"], "{file}: entries of Beta");
+        if let Some(bin) = saved.recycle_bin() {
+            assert!(
+                saved.entries(Filter::InGroupDeep(bin)).is_empty(),
+                "{file}: the bin is empty"
+            );
+        }
+        let one = saved.entries(Filter::InGroup(beta.id)).remove(0);
+        assert_eq!(one.username, user, "{file}: the user name of Beta one");
+    }
+}
