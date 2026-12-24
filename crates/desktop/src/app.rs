@@ -46,7 +46,7 @@ use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
 use crate::window_mode::{self, Mode};
 use crate::worker::{
-    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState,
+    self, BinItem, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState,
     GroupItem, Intent, Listing, Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
 };
 use crate::{
@@ -56,6 +56,8 @@ use crate::{
 
 /// How long a notice ("Copied") stays.
 const TOAST_FOR: Duration = Duration::from_secs(3);
+/// A notice with an Undo button stays this many times as long (6 s).
+const UNDO_TOAST_TIMES: u32 = 2;
 
 /// How long a notice stays. A self-test build lets `KEEDEX_DESKTOP_TOAST_SECS` make it longer,
 /// because the self-test takes its snapshots slowly.
@@ -431,6 +433,15 @@ pub struct App {
     /// The password generator's settings, for the whole run (see `generator`).
     generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
+    /// What the Undo button of the notice on screen restores: the last move to the Recycle Bin,
+    /// for as long as its notice shows.
+    undo: Cell<Option<BinItem>>,
+    /// The restore that Undo asked for and that is not answered yet: what it brings back is
+    /// selected.
+    undoing: Cell<Option<BinItem>>,
+    /// An entry that Undo brought back, to select in the next list; with the group to go to if
+    /// that list does not have it (`None`: gone there already).
+    reselect: Cell<Option<(EntryId, Option<GroupId>)>>,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
     form_code_timer: Timer,
@@ -555,6 +566,9 @@ impl App {
             editing: RefCell::default(),
             generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
+            undo: Cell::new(None),
+            undoing: Cell::new(None),
+            reselect: Cell::new(None),
             code_timer: Timer::default(),
             form_code_timer: Timer::default(),
             form_code_expiry: Timer::default(),
@@ -775,6 +789,7 @@ impl App {
         wire!(on_edit_entry, edit_entry);
         wire!(on_delete_entry, delete_entry);
         wire!(on_restore_entry, restore_entry);
+        wire!(on_undo_delete, undo_delete);
         wire!(on_delete_forever, delete_forever);
         wire!(on_empty_bin, empty_bin);
         wire!(on_banner_action, banner_action, 1);
@@ -1436,6 +1451,9 @@ impl App {
         ui.set_group_move_top(SharedString::new());
         self.shut_generator(ui);
         ui.set_toast(SharedString::new());
+        self.drop_undo();
+        self.undoing.set(None);
+        self.reselect.set(None);
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());
         ui.set_current_row(-1);
@@ -1471,8 +1489,38 @@ impl App {
         self.show_target(target);
     }
 
+    /// Select a group of the "Groups" tree, opening the groups that hold it; "All entries" if
+    /// it has no row.
+    fn show_group(&self, group: GroupId) {
+        let mut opened = Vec::new();
+        let target = {
+            let b = &mut *self.browsing.borrow_mut();
+            match b.sidebar.groups.iter().position(|g| g.id == group) {
+                Some(index) => {
+                    for at in ancestors(&b.sidebar.groups, index) {
+                        if let Some(open) = b.expanded.get_mut(at)
+                            && !std::mem::replace(open, true)
+                        {
+                            opened.push(b.sidebar.groups[at].id);
+                        }
+                    }
+                    Target::Group { index }
+                }
+                None => Target::All,
+            }
+        };
+        for group in opened {
+            self.worker.send(Command::SetExpanded {
+                group,
+                expanded: true,
+            });
+        }
+        self.select_target(target);
+    }
+
     /// As [`App::select_target`], without giving up a move.
     fn show_target(&self, target: Target) {
+        self.reselect.set(None);
         {
             let mut b = self.browsing.borrow_mut();
             b.picks += 1;
@@ -1550,6 +1598,7 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
+        self.reselect.set(None);
         self.drop_move();
         {
             let mut b = self.browsing.borrow_mut();
@@ -1594,6 +1643,7 @@ impl App {
         // A row chosen by hand (a click, Up, Down, Esc) is the person's answer to what is on the
         // screen: a copy key that was waiting for a list is not carried out after it.
         self.list_sync.borrow_mut().drop_pending();
+        self.reselect.set(None);
         self.drop_group_edit();
         self.browsing.borrow_mut().picks += 1;
         let id = usize::try_from(index).ok().and_then(|i| self.rows.id_at(i));
@@ -1861,15 +1911,37 @@ impl App {
     }
 
     fn toast(&self, text: &str) {
+        self.show_toast(text, None);
+    }
+
+    /// Show a notice; with `undo` it has the Undo button and stays longer. Any notice replaces
+    /// the one before, and its Undo with it.
+    fn show_toast(&self, text: &str, undo: Option<BinItem>) {
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_toast(text.into());
+        self.undo.set(undo);
+        ui.set_toast_undo(undo.is_some());
+        let times = if undo.is_some() { UNDO_TOAST_TIMES } else { 1 };
         let weak = self.ui.clone();
         self.toast_timer
-            .start(TimerMode::SingleShot, toast_for(), move || {
+            .start(TimerMode::SingleShot, toast_for() * times, move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_toast(SharedString::new());
+                    ui.set_toast_undo(false);
+                }
+                if let Some(app) = current() {
+                    app.undo.set(None);
                 }
             });
+    }
+
+    /// The pending undo is given up; the text of its notice stays until its time is over.
+    fn drop_undo(&self) {
+        if self.undo.take().is_some()
+            && let Some(ui) = self.ui.upgrade()
+        {
+            ui.set_toast_undo(false);
+        }
     }
 
     // ---- what the worker says ----------------------------------------------------------
@@ -2174,6 +2246,18 @@ impl App {
                     ui.set_has_detail(false);
                     self.code_timer.stop();
                 }
+            }
+        }
+        // An entry that Undo brought back is selected, where it can be seen.
+        if let Some((id, group)) = self.reselect.take()
+            && !closing
+        {
+            if let Some(row) = self.rows.position_of(id) {
+                self.highlight_row(ui, row);
+            } else if let Some(group) = group {
+                // Not in what is listed here: go to the group it is back in.
+                self.show_group(group);
+                self.reselect.set(Some((id, None)));
             }
         }
         // A copy key that was waiting for this list runs on the row that is highlighted now,

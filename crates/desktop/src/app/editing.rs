@@ -27,8 +27,9 @@ use crate::worker::{
     AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
 };
 use crate::worker::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    GroupDeleteWhy, Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale,
+    BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
+    FormTarget, GroupAction, GroupDeleteWhy, Intent, Kept, Rejection, SaveEvent, SaveFailure,
+    Stale,
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
@@ -788,6 +789,7 @@ impl App {
             return;
         }
         self.forget_revealed();
+        self.drop_undo();
         // A new entry arrives with a password made by the generator (with its default settings,
         // whatever the dialog was last set to): masked, and part of what the form
         // starts from, so an untouched form is not a change. The person can clear it or make
@@ -1968,6 +1970,24 @@ impl App {
         }
     }
 
+    /// The Undo button of the notice, or Cmd+Z while it shows: restore what the last delete
+    /// moved to the Recycle Bin. The worker looks whether it is still there.
+    pub(super) fn undo_delete(&self) {
+        if self.is_busy() || self.form_is_open() {
+            return;
+        }
+        let Some(item) = self.undo.get() else { return };
+        let Some(ui) = self.ui.upgrade() else { return };
+        self.drop_undo();
+        self.toast_timer.stop();
+        ui.set_toast(SharedString::new());
+        self.undoing.set(Some(item));
+        match item {
+            BinItem::Entry(id) => self.send_action(EntryAction::Restore(id)),
+            BinItem::Group(group) => self.send_group_action(GroupAction::Restore { group }),
+        }
+    }
+
     pub(super) fn delete_forever(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || !ui.get_detail().in_bin
@@ -2415,6 +2435,7 @@ impl App {
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
         self.drop_move();
+        self.drop_undo();
         // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
         self.shut_generator(&ui);
@@ -2645,6 +2666,8 @@ impl App {
     pub(super) fn leave(&self, intent: Intent) {
         // A half-typed group name is not a change to ask about: it is dropped.
         self.drop_group_edit();
+        // A lock or a quit ends what can be undone.
+        self.drop_undo();
         if let Some(ui) = self.ui.upgrade() {
             self.shut_generator(&ui);
         }
@@ -2851,9 +2874,33 @@ impl App {
             Event::EntryRejected { request, rejection } => {
                 self.apply_entry_rejected(ui, request, rejection);
             }
-            Event::Mutated { sidebar, notice } => {
+            Event::Mutated {
+                sidebar,
+                notice,
+                bin,
+            } => {
                 self.action_answered();
+                let offer = match bin {
+                    Some(BinMove::In(item)) => notice.clone().map(|notice| (notice, item)),
+                    _ => None,
+                };
                 self.apply_mutated(sidebar, notice);
+                // Not on the way out, nor under a form or a question.
+                if let Some((notice, item)) = offer
+                    && self.can_ask()
+                {
+                    self.show_toast(&notice, Some(item));
+                }
+                if let Some(BinMove::Out { item, to }) = bin
+                    && self.undoing.get() == Some(item)
+                {
+                    self.undoing.set(None);
+                    match item {
+                        BinItem::Group(group) => self.show_group(group),
+                        // Selected when the list that was just asked for arrives.
+                        BinItem::Entry(entry) => self.reselect.set(Some((entry, Some(to)))),
+                    }
+                }
             }
             Event::GroupAdded { group, sidebar } => {
                 self.action_answered();
@@ -2863,6 +2910,7 @@ impl App {
             Event::Notice(message) => self.toast(&message),
             Event::CopySaved { then, result } => self.apply_copy_saved(ui, then, result),
             Event::EditFailed(message) => {
+                self.undoing.set(None);
                 self.action_answered();
                 self.toast(&message);
             }
@@ -2983,6 +3031,7 @@ impl App {
         close_form: bool,
     ) -> bool {
         let mut quit_dismissed = false;
+        self.drop_undo();
         if plan.drop_form_request {
             self.editing.borrow_mut().opening = None;
         }

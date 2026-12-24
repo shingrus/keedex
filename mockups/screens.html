@@ -129,6 +129,8 @@ button.sq.off{color:var(--tm)}
 
 .toast{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:34px;padding:0 16px;border-radius:17px;background:var(--primary);color:var(--onprimary);font-size:12px;display:flex;align-items:center;white-space:nowrap}
 .toast.s{position:static;transform:none;display:inline-flex}
+.toast.u{padding-right:5px;gap:10px}
+.toast .undo{height:24px;box-sizing:border-box;padding:0 11px;border:1px solid var(--onprimary);border-radius:12px;display:flex;align-items:center}
 .toasts{padding:16px 18px;display:grid;gap:10px;justify-items:start}
 .toasts .cap2{font-size:12px;color:var(--tm);margin-bottom:-4px}
 
@@ -790,7 +792,7 @@ button.sq.off{color:var(--tm)}
 </div>
 
 <h2 id="banners">12. Banners and toasts</h2>
-<p class="note">A banner stays at the top of the main window until the problem is dealt with: amber for a notice, red for a problem, up to two buttons (the first is the filled one). A toast is a dark pill in the middle of the window, over everything, and goes by itself after three seconds. The sidebar footer says whether the changes are on disk.</p>
+<p class="note">A banner stays at the top of the main window until the problem is dealt with: amber for a notice, red for a problem, up to two buttons (the first is the filled one). A toast is a dark pill in the middle of the window, over everything, and goes by itself after three seconds (six for the one with Undo, after a move to the Recycle Bin). The sidebar footer says whether the changes are on disk.</p>
 <div class="stack">
 <h3 class="st"><b>12a</b>Save failed, with Retry</h3>
 <div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">Your changes are not saved. The file keeps being changed by another program.</div><button class=primary>Retry</button></div><div class="kw" style="height:300px;overflow:hidden">
@@ -913,7 +915,7 @@ button.sq.off{color:var(--tm)}
 </div><div class="toast">Password copied · clears in 30 s</div></div>
 </div>
 <h3 class="st"><b>12h</b>Other toasts</h3>
-<div class="win toasts"><span class="toast s">Username copied · clears in 30 s</span><span class="toast s">Code copied · clears in 30 s</span><span class="toast s">Could not clear the clipboard. Copy something else to replace it.</span><span class="toast s">“Production database” moved to the Recycle Bin</span><span class="toast s">The Recycle Bin was emptied</span><span class="toast s">Finish editing this entry first.</span></div>
+<div class="win toasts"><span class="toast s">Username copied · clears in 30 s</span><span class="toast s">Code copied · clears in 30 s</span><span class="toast s">Could not clear the clipboard. Copy something else to replace it.</span><div class="cap2">After a delete: Undo (also Cmd+Z), for six seconds</div><span class="toast s u">“Production database” moved to the Recycle Bin<span class="undo">Undo</span></span><span class="toast s">The Recycle Bin was emptied</span><span class="toast s">Finish editing this entry first.</span></div>
 <h3 class="st"><b>12i</b>In the form: the entry was changed by another program while it was open (Save is off until one is chosen)</h3>
 <div class="win"><div class="kw2" style="grid-template-columns:176px minmax(0,1fr)"><div class="sb">
 <div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>

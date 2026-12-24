@@ -108,6 +108,9 @@ export component BrowserView inherits Rectangle {
     callback new-entry;
     callback edit-entry;
     callback delete-entry;
+    /// The notice of a delete has its Undo button (the notice is the window's, over this view).
+    in property <bool> undo-shown;
+    callback undo-delete;
     callback restore-entry;
     callback delete-forever;
     callback empty-bin;
@@ -318,6 +321,14 @@ export component BrowserView inherits Rectangle {
                 return reject;
             }
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                // While the notice of a delete has Undo, Cmd+Z undoes the delete, except in a
+                // search box with text in it, where it stays the box's own undo.
+                if (event.text == "z" && root.undo-shown && (!search.has-focus || search.text == "")) {
+                    if (!event.repeat) {
+                        root.undo-delete();
+                    }
+                    return accept;
+                }
                 if (event.text == "n") {
                     if (!event.repeat) {
                         root.new-entry();
