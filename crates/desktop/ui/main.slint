@@ -658,7 +658,7 @@ export component MainWindow inherits Window {
         // The password generator, a dialog like the settings' (never both).
         if root.generator.open: GeneratorDialog {
             init => {
-                self.focus-first();
+                self.focus-initial();
             }
             data: root.generator;
             change(what) => {

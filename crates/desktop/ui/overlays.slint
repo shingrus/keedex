@@ -459,9 +459,9 @@ export component GeneratorDialog inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Password generator";
 
-    /// The focus goes to the first control when the dialog appears.
-    public function focus-first() {
-        panel.focus-first();
+    /// Where the focus is when the dialog appears (see `GeneratorPanel.focus-initial`).
+    public function focus-initial() {
+        panel.focus-initial();
     }
 
     scope := FocusScope {

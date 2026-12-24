@@ -76,6 +76,12 @@ export component GeneratorPanel inherits Snap {
     callback accept();
     callback close();
 
+    /// Where the focus is when the dialog opens: not the eye, so that Space or Return makes another
+    /// password instead of showing this one.
+    public function focus-initial() {
+        another.focus();
+    }
+    /// The first stop of the Tab cycle.
     public function focus-first() {
         if (root.preview != "") {
             eye.focus();

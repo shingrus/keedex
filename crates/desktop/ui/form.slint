@@ -263,20 +263,31 @@ export component FormView inherits Rectangle {
     /// The column of the form, as far from the pane's edges as the pane is wide.
     property <length> side: max(16px, (root.width - Theme.form-width) / 2);
 
+    /// The dice that opened the generator's dialog (a target of `open-generator`, -1 none): when
+    /// the dialog closes, the keys go back to its field.
+    property <int> dice-target: -1;
+    /// The custom field whose value box is to take the keys (-1 none); the box takes it itself.
+    property <int> value-wanted: -1;
+
     // The focus goes to the title when a new entry's form opens; editing an entry starts with
     // nothing focused (the form itself has the keys, Tab goes to the title). The same after a
-    // question. From a timer, because a focus set while a change is handled does not stay.
+    // question, and after the generator unless a dice of the form opened it. From a timer, because a focus set while a change is handled does not stay.
     property <bool> focus-pending: true;
     Timer {
         interval: 20ms;
         running: root.focus-pending;
         triggered => {
             root.focus-pending = false;
-            if (root.data.is-new) {
+            if (root.dice-target == 0) {
+                password-field.focus();
+            } else if (root.dice-target > 0) {
+                root.value-wanted = root.dice-target - 1;
+            } else if (root.data.is-new) {
                 title-field.focus();
             } else {
                 rest.focus();
             }
+            root.dice-target = -1;
         }
     }
     init => {
@@ -426,7 +437,7 @@ export component FormView inherits Rectangle {
                 problem: root.data.password-error;
                 HorizontalLayout {
                     spacing: 8px;
-                    FormField {
+                    password-field := FormField {
                         enabled: !root.busy;
                         text <=> root.data.password;
                         label: "Password";
@@ -458,6 +469,7 @@ export component FormView inherits Rectangle {
                         source: @image-url("icons/dice.svg");
                         label: "Password generator";
                         clicked => {
+                            root.dice-target = 0;
                             root.open-generator(0);
                         }
                     }
@@ -770,7 +782,7 @@ export component FormView inherits Rectangle {
                     height: Theme.form-note-gap;
                 }
 
-                FormField {
+                value-field := FormField {
                     enabled: !root.busy;
                     text <=> field.value;
                     placeholder: field.protected && !field.loaded && field.original-name != "" ? "•••••••• unchanged" : "Value";
@@ -784,7 +796,17 @@ export component FormView inherits Rectangle {
                         root.field-edited(i, t);
                     }
                     button-clicked => {
+                        root.dice-target = 1 + i;
                         root.open-generator(1 + i);
+                    }
+                }
+
+                Timer {
+                    interval: 20ms;
+                    running: root.value-wanted == i;
+                    triggered => {
+                        root.value-wanted = -1;
+                        value-field.focus();
                     }
                 }
 
