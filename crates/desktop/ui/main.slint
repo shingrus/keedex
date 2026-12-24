@@ -69,6 +69,36 @@ export component MainWindow inherits Window {
         Menu {
             title: "File";
             MenuItem {
+                title: "Open…";
+                shortcut: @keys(Control + O);
+                enabled: root.browsing || (root.screen == Screen.unlock && !root.busy && !root.has-confirm && !root.has-settings);
+                activated => {
+                    root.activity();
+                    root.menu-open();
+                }
+            }
+            MenuSeparator {}
+            // Every change is saved as it is made: only the entry form has something to save.
+            MenuItem {
+                title: "Save";
+                shortcut: @keys(Control + S);
+                enabled: root.browsing && root.editing && !root.form-busy;
+                activated => {
+                    root.activity();
+                    root.menu-save();
+                }
+            }
+            MenuItem {
+                title: "Save As…";
+                shortcut: @keys(Control + Shift + S);
+                enabled: root.browsing && !root.editing;
+                activated => {
+                    root.activity();
+                    root.menu-save-as();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: "Lock";
                 shortcut: @keys(Control + L);
                 enabled: root.browsing;
@@ -289,6 +319,9 @@ export component MainWindow inherits Window {
     /// button), Find (Cmd+F: the search field), an Edit item (0 Cut, 1 Copy, 2 Paste, 3 Select
     /// All: the key that the platform has for it, sent to the field in focus), and a Window item
     /// (0 Minimize, 1 Zoom).
+    callback menu-open;
+    callback menu-save;
+    callback menu-save-as;
     callback menu-close-window;
     callback menu-find;
     callback menu-edit(which: int);

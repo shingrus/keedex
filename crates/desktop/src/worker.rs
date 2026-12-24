@@ -239,6 +239,12 @@ pub enum Command {
         /// The [`FormSeed::revision`] the form started from.
         revision: Option<u64>,
     },
+    /// Write the database to `path` and go on in that file; the old one is left as it is.
+    /// Answered by [`Event::SavedAs`], or by [`Event::Notice`] with the database still in the old
+    /// file. The vault's own path is an ordinary save.
+    SaveAs {
+        path: PathBuf,
+    },
     /// Try the save again after it failed.
     Retry,
     /// Keep what is unsaved in a copy of its own, next to the database (the answer to a save that
@@ -277,6 +283,13 @@ pub enum Event {
     FileState(FileState),
     /// The vault was dropped.
     Locked,
+    /// [`Command::SaveAs`] worked: the database is in this file now.
+    SavedAs {
+        path: PathBuf,
+        file_name: String,
+        /// As [`Unlocked::recovered`], for the new file.
+        recovered: Vec<Recovered>,
+    },
     // ---- editing and saving
     /// What the entry form starts from.
     FormOpened {
@@ -885,6 +898,7 @@ impl Session {
                 entry,
                 revision,
             } => self.check_form(serial, entry, revision, emit),
+            Command::SaveAs { path } => self.save_as(&path, emit),
             Command::Retry => self.retry_save(emit),
             Command::SaveCopy { then } => self.save_copy(then, emit),
             Command::Shutdown => {
@@ -1562,6 +1576,7 @@ fn changes_vault(command: &Command) -> bool {
             | Command::Action(_)
             | Command::Group(_)
             | Command::FileChecked { .. }
+            | Command::SaveAs { .. }
     )
 }
 
@@ -8330,5 +8345,99 @@ mod tests {
         };
         assert!(!copy.beside, "{copy:?}");
         assert!(spare.join(&copy.name).exists());
+    }
+
+    fn delete_entry(session: &mut Session, entry: EntryId) {
+        run(session, Command::Action(EntryAction::Delete(entry)));
+        session.flush(&mut |_| {});
+    }
+
+    fn is_deleted(path: &Path, entry: EntryId) -> bool {
+        let vault = Vault::open(path, &Credentials::password(PASSWORD)).unwrap();
+        vault.is_in_recycle_bin(entry).unwrap()
+    }
+
+    #[test]
+    fn save_as_moves_to_the_new_file_and_leaves_the_old_one() {
+        let dir = temp_dir("save-as");
+        let (mut session, _board, f) = unlocked(&dir);
+        let old = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        let [
+            Event::SavedAs {
+                path, file_name, ..
+            },
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(path, &new);
+        assert_eq!(file_name, "copy.kdbx");
+        let probe = session.file_probe().unwrap();
+        assert_eq!(probe.path, new);
+        assert_eq!(probe.state(), FileState::Same);
+
+        // Later saves go to the new file.
+        delete_entry(&mut session, f.wiki);
+        assert!(is_deleted(&new, f.wiki));
+        assert_eq!(std::fs::read(&f.path).unwrap(), old);
+    }
+
+    #[test]
+    fn save_as_that_fails_stays_on_the_old_file() {
+        let dir = temp_dir("save-as-fails");
+        let (mut session, _board, f) = unlocked(&dir);
+        let old = std::fs::read(&f.path).unwrap();
+        let new = dir.join("no-such-folder").join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        let [Event::Notice(message)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert!(message.starts_with("Cannot save as copy.kdbx"), "{message}");
+        assert!(
+            message.ends_with("Still working in test.kdbx."),
+            "{message}"
+        );
+        assert_eq!(session.file_probe().unwrap().path, f.path);
+        assert!(!session.has_unsaved());
+        assert_eq!(std::fs::read(&f.path).unwrap(), old);
+        assert!(!new.exists());
+
+        delete_entry(&mut session, f.wiki);
+        assert!(is_deleted(&f.path, f.wiki));
+    }
+
+    #[test]
+    fn save_as_onto_the_own_file_does_not_overwrite_a_changed_master_key() {
+        let dir = temp_dir("save-as-own");
+        let (mut session, _board, f) = unlocked(&dir);
+        // Another program changes the master key.
+        let mut other = Vault::open(&f.path, &Credentials::password(PASSWORD)).unwrap();
+        other
+            .set_credentials(Credentials::password("another key"))
+            .unwrap();
+        other.save().unwrap();
+        let theirs = std::fs::read(&f.path).unwrap();
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: f.path.clone(),
+            },
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::Save(SaveEvent::Failed(failure)) if failure.kind == FailureKind::KeyChanged
+            )),
+            "{events:?}"
+        );
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
     }
 }

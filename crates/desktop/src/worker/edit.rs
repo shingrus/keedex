@@ -443,6 +443,13 @@ const KEY_CHANGED_OWED: &str = "The master key of this database was changed by a
                                 cannot be saved in it. Keedex does not overwrite it.";
 
 impl Open {
+    /// Whether the file does not look as it did when it was last read or written.
+    fn probe_changed(&self) -> bool {
+        self.vault
+            .path()
+            .is_some_and(|path| stamp_of(path) != self.stamp)
+    }
+
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
     pub(super) fn save(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
         emit(Event::Save(SaveEvent::Saving));
@@ -567,6 +574,61 @@ impl Session {
             return;
         }
         open.save(emit);
+    }
+
+    /// "Save As…" (see [`Command::SaveAs`]). A file that is already there was confirmed in the
+    /// system's dialog; the vault keeps it as `.bak`.
+    pub(super) fn save_as(&mut self, path: &Path, emit: &mut dyn FnMut(Event)) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        // The file the database is in: the ordinary save, which merges what another program
+        // wrote and never overwrites a changed master key. "Save as, overwriting" would not.
+        if open.vault.is_own_file(path) {
+            open.save(emit);
+            return;
+        }
+        // What another program wrote to the old file goes along into the new one.
+        if open.probe_changed() {
+            open.merge_from_disk(emit);
+        }
+        let file_name = |path: &Path| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        match open.vault.save_as_overwriting(path) {
+            Ok(outcome) => {
+                let path = open
+                    .vault
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| path.to_path_buf());
+                open.failure = None;
+                open.merge_refused = None;
+                open.own_edits = false;
+                open.wants_save = false;
+                open.created_stamp = None;
+                open.stamp = stamp_of(&path);
+                emit(Event::SavedAs {
+                    file_name: file_name(&path),
+                    recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
+                    path,
+                });
+                emit(Event::Save(SaveEvent::Saved {
+                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
+                }));
+                emit(Event::FileState(super::FileState::Same));
+            }
+            Err(error) => {
+                let old = open.vault.path().map(file_name).unwrap_or_default();
+                emit(Event::Notice(format!(
+                    "Cannot save as {}: {}. Still working in {old}.",
+                    file_name(path),
+                    plain_message(&error).trim_end_matches('.')
+                )));
+            }
+        }
     }
 
     /// "Retry" on a failed save.

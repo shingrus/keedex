@@ -1,6 +1,10 @@
 //! What the menu bar (macOS; see the `MenuBar` in `ui/main.slint`) does that the window has no
 //! callback for. Lock calls the callback that the window's own Lock calls and is not here.
 //!
+//! * **Open…** shows the unlock screen's file picker. With a database open, a picked file locks
+//!   it (the way Lock does, questions and all) and its unlock screen follows.
+//! * **Save** is the entry form's Save (every other change is saved as it is made).
+//! * **Save As…** writes the database to a new file, and the app goes on in that one.
 //! * **Close Window** is the window's own close: the same event the red button makes, so that it
 //!   goes through `close_requested` (an open database is saved or asked about, as for Cmd+Q).
 //! * **Find** does what Cmd+F does on the main screen: the focus goes to the search field and
@@ -19,6 +23,7 @@
 use slint::platform::{Key, WindowEvent};
 
 use super::*;
+use crate::worker::Recovered;
 
 /// The menu's Edit items, in the order of the `menu-edit` callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,6 +169,18 @@ fn forward_to_key_window(item: EditItem) {
 impl App {
     /// The menu bar's callbacks.
     pub(super) fn wire_menubar(ui: &MainWindow, app: &Rc<App>) {
+        ui.on_menu_open({
+            let app = app.clone();
+            move || app.menu_open()
+        });
+        ui.on_menu_save({
+            let app = app.clone();
+            move || app.menu_save()
+        });
+        ui.on_menu_save_as({
+            let app = app.clone();
+            move || app.menu_save_as()
+        });
         ui.on_menu_close_window({
             let app = app.clone();
             move || app.menu_close_window()
@@ -180,6 +197,103 @@ impl App {
             let app = app.clone();
             move |which| app.menu_window(which)
         });
+    }
+
+    /// Whether a file dialog has the keyboard: the File menu's items do nothing then.
+    fn dialog_has_keys(ui: &MainWindow) -> bool {
+        #[cfg(target_os = "macos")]
+        return other_key_window(ui).is_some();
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = ui;
+            false
+        }
+    }
+
+    fn menu_open(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if Self::dialog_has_keys(&ui) {
+            return;
+        }
+        let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let _ = slint::spawn_local(async move {
+            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+                app.open_picked(file.path().to_path_buf());
+            }
+        });
+    }
+
+    /// A file was picked by File, Open…. With a database open it is locked first, the way Lock
+    /// does it, and the unlock screen that follows is the picked file's (see `closed`).
+    fn open_picked(&self, path: PathBuf) {
+        if !matches!(*self.phase.borrow(), Phase::Open) {
+            self.open_path(path);
+            return;
+        }
+        // A question, or a lock or quit on its way, came while the dialog was up: that goes first.
+        if self.leaving_or_asking() {
+            return;
+        }
+        *self.open_after_lock.borrow_mut() = Some(path);
+        self.leave(Intent::Lock);
+    }
+
+    fn menu_save(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !Self::dialog_has_keys(&ui) && ui.get_editing() && !ui.get_form_busy() {
+            self.form_save();
+        }
+    }
+
+    fn menu_save_as(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if Self::dialog_has_keys(&ui) || !self.can_save_as(&ui) {
+            return;
+        }
+        let Some(from) = self.path.borrow().clone() else {
+            return;
+        };
+        let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let _ = slint::spawn_local(async move {
+            let mut dialog = rfd::AsyncFileDialog::new()
+                .set_title("Save the database as")
+                .set_file_name(file_name_of(&from))
+                .add_filter("KeePass database", &["kdbx"]);
+            if let Some(folder) = from.parent() {
+                dialog = dialog.set_directory(folder);
+            }
+            // The answer is for the database the dialog was opened for, if it is still open.
+            if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
+                && let Some(ui) = app.ui.upgrade()
+                && app.can_save_as(&ui)
+                && app.path.borrow().as_ref() == Some(&from)
+            {
+                app.worker.send(Command::SaveAs {
+                    path: file.path().to_path_buf(),
+                });
+            }
+        });
+    }
+
+    fn can_save_as(&self, ui: &MainWindow) -> bool {
+        matches!(*self.phase.borrow(), Phase::Open)
+            && !ui.get_editing()
+            && !self.leaving_or_asking()
+    }
+
+    /// The database was saved as another file: everything on this side follows it.
+    pub(super) fn apply_saved_as(
+        &self,
+        ui: &MainWindow,
+        path: PathBuf,
+        file_name: String,
+        recovered: Vec<Recovered>,
+    ) {
+        self.remember(&path);
+        ui.set_file_name(file_name.as_str().into());
+        self.browsing.borrow_mut().file_name = file_name;
+        *self.path.borrow_mut() = Some(path);
+        self.set_recovered(recovered);
     }
 
     /// The same event as the red button's: `close_requested` answers it, and hides the window

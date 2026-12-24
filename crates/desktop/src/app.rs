@@ -247,7 +247,8 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Code(_)
         | Event::Copied { .. }
         | Event::CopyFailed(_)
-        | Event::FileState(_) => matches!(phase, Phase::Open),
+        | Event::FileState(_)
+        | Event::SavedAs { .. } => matches!(phase, Phase::Open),
     }
 }
 
@@ -403,6 +404,9 @@ pub struct App {
     next_attempt: Cell<u64>,
     /// The database the unlock screen is for.
     path: RefCell<Option<PathBuf>>,
+    /// The file picked by File, Open… while a database was open: the lock that it asked for ends
+    /// on its unlock screen. Gone when that lock is called off.
+    open_after_lock: RefCell<Option<PathBuf>>,
     /// The database the app was started with, if any.
     #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     launch_path: RefCell<Option<PathBuf>>,
@@ -532,6 +536,7 @@ impl App {
             deferred_polls: Cell::new(0),
             next_attempt: Cell::new(1),
             path: RefCell::new(None),
+            open_after_lock: RefCell::new(None),
             launch_path: RefCell::new(path.clone()),
             key_file: RefCell::new(None),
             pending_kdf: Cell::new(None),
@@ -1327,10 +1332,7 @@ impl App {
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Choose a database")
-                .add_filter("KeePass database", &["kdbx"]);
-            if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
                 app.open_path(file.path().to_path_buf());
             }
         });
@@ -1408,12 +1410,14 @@ impl App {
         }
         // The worker saves what is unsaved first, drops the vault, and says so (`Event::Closed`);
         // the screen follows then. A save that does not work asks the person (see `editing`).
+        self.open_after_lock.borrow_mut().take();
         self.leave(Intent::Lock);
     }
 
     /// Forget everything about the open database on this side.
     fn close_main(&self, ui: &MainWindow) {
         *self.phase.borrow_mut() = Phase::Closed;
+        self.open_after_lock.borrow_mut().take();
         self.rows.clear();
         self.side.set_vec(Vec::new());
         *self.browsing.borrow_mut() = Browsing::default();
@@ -1972,6 +1976,11 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
+            Event::SavedAs {
+                path,
+                file_name,
+                recovered,
+            } => self.apply_saved_as(&ui, path, file_name, recovered),
             other => self.apply_editing(&ui, other),
         }
     }
@@ -2992,6 +3001,13 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
     } else {
         (found, format!("Nothing matches “{query}”."))
     }
+}
+
+/// The dialog that chooses a database to open.
+fn database_picker() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a database")
+        .add_filter("KeePass database", &["kdbx"])
 }
 
 fn file_name_of(path: &Path) -> String {
