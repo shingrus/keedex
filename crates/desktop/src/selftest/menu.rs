@@ -13,6 +13,9 @@ use super::*;
 
 /// Every item that can be on or off, by path.
 const LEAVES: &[&str] = &[
+    "File/Open…",
+    "File/Save",
+    "File/Save As…",
     "File/Lock",
     "File/Close Window",
     "Edit/Cut",
@@ -26,7 +29,18 @@ const LEAVES: &[&str] = &[
 
 /// The menus as the window declares them: title and shortcut of each item, separators as `-`.
 const STRUCTURE: &[(&str, &[&str])] = &[
-    ("File", &["Lock ⌘L", "Close Window ⌘W"]),
+    (
+        "File",
+        &[
+            "Open… ⌘O",
+            "-",
+            "Save ⌘S",
+            "Save As… ⇧⌘S",
+            "-",
+            "Lock ⌘L",
+            "Close Window ⌘W",
+        ],
+    ),
     (
         "Edit",
         &[
@@ -43,6 +57,10 @@ const STRUCTURE: &[(&str, &[&str])] = &[
 
 /// The items that are on where a field takes keys.
 const EDIT_KEYS: &[&str] = &["Edit/Cut", "Edit/Copy", "Edit/Paste", "Edit/Select All"];
+
+/// Open…: on where a database may be picked (unlock, first run) and on the main screen with
+/// nothing over it, the form included.
+const OPEN: &[&str] = &["File/Open…"];
 
 /// The items every state has on: the window can always be closed and minimized.
 const ALWAYS: &[&str] = &["File/Close Window", "Window/Minimize"];
@@ -250,7 +268,8 @@ impl Runner {
         self.menu_structure();
 
         // ---- the unlock screen, and Edit in its master password field -------------------------
-        self.menu_state("unlock", on(&[ALWAYS, EDIT_KEYS])).await;
+        self.menu_state("unlock", on(&[ALWAYS, OPEN, EDIT_KEYS]))
+            .await;
         self.clipboard_set("before the menu");
         self.type_text("abcdef12");
         self.settle().await;
@@ -316,7 +335,7 @@ impl Runner {
 
         // ---- the other screens before a database is open -----------------------------------------
         self.app.show_first_run();
-        self.menu_state("first run", on(&[ALWAYS])).await;
+        self.menu_state("first run", on(&[ALWAYS, OPEN])).await;
         // The create screen with the same password in both fields; the focus is in the second.
         self.create_with(super::passwordview::STRONG, super::passwordview::STRONG)
             .await;
@@ -380,8 +399,9 @@ impl Runner {
             "main",
             on(&[
                 ALWAYS,
+                OPEN,
                 EDIT_KEYS,
-                &["File/Lock", "Edit/Find", "Window/Zoom"],
+                &["File/Save As…", "File/Lock", "Edit/Find", "Window/Zoom"],
             ]),
         )
         .await;
@@ -455,7 +475,12 @@ impl Runner {
         self.check("the form opens with Cmd+N", self.open_new().await);
         self.menu_state(
             "the entry form",
-            on(&[ALWAYS, EDIT_KEYS, &["File/Lock", "Window/Zoom"]]),
+            on(&[
+                ALWAYS,
+                OPEN,
+                EDIT_KEYS,
+                &["File/Save", "File/Lock", "Window/Zoom"],
+            ]),
         )
         .await;
         self.set_form(|d| d.title = "A change".into());
@@ -581,7 +606,7 @@ impl Runner {
             cleared == Some(crate::clipboard::Cleared::Yes)
                 && clipboard_text().is_none_or(|t| t.is_empty()),
         );
-        self.menu_state("locked (the unlock screen)", on(&[ALWAYS, EDIT_KEYS]))
+        self.menu_state("locked (the unlock screen)", on(&[ALWAYS, OPEN, EDIT_KEYS]))
             .await;
         self.check("unlocks again", self.open_database().await);
         self.forget_seen();
