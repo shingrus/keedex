@@ -187,7 +187,7 @@ fn named(title: &str) -> String {
 }
 
 /// As [`named`], with what an empty name is called.
-fn named_as(title: &str, unnamed: &str) -> String {
+pub(super) fn named_as(title: &str, unnamed: &str) -> String {
     const MOST: usize = 80;
     if title.is_empty() {
         return unnamed.to_owned();
@@ -733,6 +733,7 @@ impl App {
 
     /// Send an entry action. The window counts it as under way until its answer comes.
     fn send_action(&self, action: EntryAction) {
+        self.drop_move();
         self.editing.borrow_mut().actions += 1;
         self.worker.send(Command::Action(action));
     }
@@ -2042,7 +2043,14 @@ impl App {
                 .is_some_and(|edit| !edit_survives(edit, &b.sidebar))
         };
         if gone {
-            self.drop_group_edit();
+            self.drop_group_name();
+        }
+        // And a move of a group that is gone, or in the recycle bin now.
+        {
+            let mut b = self.browsing.borrow_mut();
+            if b.moving.is_some_and(|id| !move_survives(id, &b.sidebar)) {
+                b.moving = None;
+            }
         }
         self.rebuild_side();
     }
@@ -2405,6 +2413,7 @@ impl App {
 
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.drop_move();
         // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
         self.shut_generator(&ui);

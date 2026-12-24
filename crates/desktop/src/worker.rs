@@ -227,7 +227,7 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
-    /// Add, rename, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
+    /// Add, rename, move, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
     /// [`Event::ActionDone`] or [`Event::EditFailed`].
     Group(GroupAction),
     /// Is the entry that a form is open for still what the form started from? Asked after a merge
@@ -435,6 +435,8 @@ pub struct Sidebar {
     pub bin_groups: Vec<GroupItem>,
     /// Deleting moves to the recycle bin (also while no bin group has been made yet).
     pub bin_enabled: bool,
+    /// The root group and its name (it has a row in `groups` only while it holds entries).
+    pub root: Option<(GroupId, String)>,
 }
 
 /// One group of the tree.
@@ -1098,6 +1100,7 @@ impl Open {
             bin_expanded,
             bin_groups,
             bin_enabled: self.vault.recycle_bin_enabled(),
+            root: Some((root.id, root.name.clone())),
         }
     }
 
@@ -3622,6 +3625,138 @@ mod tests {
         assert_eq!(flags(f.work), (true, false));
         assert_eq!(flags(f.deep), (true, false));
         assert_eq!(flags(f.bin), (false, true));
+    }
+
+    fn move_to(group: GroupId, to: GroupId) -> Command {
+        Command::Group(GroupAction::Move { group, to })
+    }
+
+    #[test]
+    fn a_group_is_moved_and_saved() {
+        let dir = temp_dir("groups-move");
+        let (mut session, _, f) = unlocked(&dir);
+        let top = session.open.as_ref().unwrap().vault.groups().root.name;
+        let events = run(&mut session, move_to(f.deep, f.root));
+        let notice = format!("“Deep” moved to {top}");
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+                if *n == notice && sidebar.groups.iter().any(|g| g.id == f.deep && g.depth == 0)),
+            "{events:?}"
+        );
+        assert!(matches!(
+            &saves(&flushed(&mut session))[..],
+            [.., SaveEvent::Saved { .. }]
+        ));
+        let events = run(&mut session, move_to(f.deep, f.work));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Deep” moved to Work"),
+            "{events:?}"
+        );
+        flushed(&mut session);
+        let vault = &session.open.as_ref().unwrap().vault;
+        assert!(!vault.is_dirty());
+        assert_eq!(vault.group(f.deep).unwrap().parent, Some(f.work));
+
+        // Where it is already: nothing to save, nothing to say.
+        let events = run(&mut session, move_to(f.deep, f.work));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        assert!(saves(&flushed(&mut session)).is_empty());
+    }
+
+    #[test]
+    fn a_move_that_cannot_be_made_changes_nothing() {
+        let dir = temp_dir("groups-move-refused");
+        let (mut session, _, f) = unlocked(&dir);
+        let (binned, chain) = {
+            let vault = &mut session.open.as_mut().unwrap().vault;
+            let binned = vault.add_group(f.bin, vault::NewGroup::new("Old")).unwrap();
+            let mut chain = f.root;
+            while let Ok(next) = vault.add_group(chain, vault::NewGroup::new("Link")) {
+                chain = next;
+            }
+            assert!(save_current(vault).outcome.is_ok());
+            (binned, chain)
+        };
+        let gone = GroupId::from_uuid(uuid::Uuid::from_bytes([0xee; 16]));
+        for (group, to, why) in [
+            (f.root, f.work, "The top group cannot be moved."),
+            (f.bin, f.work, "The Recycle Bin cannot be moved."),
+            (binned, f.work, "it is in the Recycle Bin."),
+            (f.work, f.bin, "go into is in the Recycle Bin."),
+            (f.work, binned, "go into is in the Recycle Bin."),
+            (gone, f.work, "it is not in the database any more."),
+            (f.work, gone, "go into is not in the database any more."),
+            (f.work, f.work, "into itself or its own subgroup."),
+            (f.work, f.deep, "into itself or its own subgroup."),
+            (f.work, chain, "it would be too deep in the tree."),
+        ] {
+            let events = run(&mut session, move_to(group, to));
+            assert!(
+                matches!(&events[..], [Event::EditFailed(m)] if m.ends_with(why)),
+                "{why}: {events:?}"
+            );
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty(), "{why}");
+            assert!(saves(&flushed(&mut session)).is_empty(), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_nested_bin_is_not_moved_into_or_out_of_but_its_holder_moves() {
+        let dir = temp_dir("groups-move-nested-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        let (old, below, other) = {
+            let vault = &mut session.open.as_mut().unwrap().vault;
+            assert!(vault.move_group(f.bin, f.deep).unwrap());
+            let old = vault.add_group(f.bin, vault::NewGroup::new("Old")).unwrap();
+            let below = vault.add_group(old, vault::NewGroup::new("Below")).unwrap();
+            let other = vault
+                .add_group(f.root, vault::NewGroup::new("Other"))
+                .unwrap();
+            assert!(save_current(vault).outcome.is_ok());
+            (old, below, other)
+        };
+        for (group, to, why) in [
+            (old, other, "it is in the Recycle Bin."),
+            (below, other, "it is in the Recycle Bin."),
+            (other, f.bin, "go into is in the Recycle Bin."),
+            (other, old, "go into is in the Recycle Bin."),
+            (other, below, "go into is in the Recycle Bin."),
+        ] {
+            let events = run(&mut session, move_to(group, to));
+            assert!(
+                matches!(&events[..], [Event::EditFailed(m)] if m.ends_with(why)),
+                "{why}: {events:?}"
+            );
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty(), "{why}");
+        }
+        // Decided: a group that holds the bin may be moved, the bin going with it.
+        let events = run(&mut session, move_to(f.work, other));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Work” moved to Other"),
+            "{events:?}"
+        );
+        let open = session.open.as_ref().unwrap();
+        assert_eq!(open.vault.group(f.work).unwrap().parent, Some(other));
+        assert!(open.in_bin_tree(old));
+    }
+
+    #[test]
+    fn a_top_group_without_a_name_is_the_top_level_in_the_notice() {
+        let dir = temp_dir("groups-move-unnamed");
+        let (mut session, _, f) = unlocked(&dir);
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        vault
+            .update_group(f.root, vault::GroupChanges::new().with_name(""))
+            .unwrap();
+        let events = run(&mut session, move_to(f.deep, f.root));
+        assert!(
+            matches!(&events[..], [Event::Mutated { notice: Some(n), .. }]
+                if n == "“Deep” moved to the top level"),
+            "{events:?}"
+        );
     }
 
     fn restore(group: GroupId) -> Command {
