@@ -107,7 +107,7 @@
 <p>The <a href="/guides/sync-keepass-between-devices/">guide to syncing KeePass between devices</a> covers the other services and the rules in more detail.</p>
 
 <h2>How Keedex handles this</h2>
-<p>Keedex 0.0.6 does not merge or remove a conflicted copy that Dropbox has already made. Merge that one by hand, as described above. What Keedex does is help to avoid new ones: when it saves and finds that the file on disk has changed since it opened it, it compares the two versions entry by entry and combines them, instead of overwriting what your sync tool delivered. A sync tool can still make a conflicted copy if two devices save while they are offline from each other. When Keedex replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Read how it works on the <a href="/features/sync/">merge page</a>. Keedex opens the same files as KeePass 2 and KeePassXC; see <a href="/features/kdbx/">KDBX compatibility</a>.</p>
+<p>Keedex 0.0.7 does not merge or remove a conflicted copy that Dropbox has already made. Merge that one by hand, as described above. What Keedex does is help to avoid new ones: when it saves and finds that the file on disk has changed since it opened it, it compares the two versions entry by entry and combines them, instead of overwriting what your sync tool delivered. A sync tool can still make a conflicted copy if two devices save while they are offline from each other. When Keedex replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Read how it works on the <a href="/features/sync/">merge page</a>. Keedex opens the same files as KeePass 2 and KeePassXC; see <a href="/features/kdbx/">KDBX compatibility</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Can I just delete the conflicted copy?</h3>
@@ -125,7 +125,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Merge on save, in Keedex</h2>
-      <p>Keedex 0.0.6 merges a changed file when it saves, which avoids many conflicted copies. It does not merge ones a sync tool has already made. For Macs with Apple silicon.</p>
+      <p>Keedex 0.0.7 merges a changed file when it saves, which avoids many conflicted copies. It does not merge ones a sync tool has already made. For Macs with Apple silicon.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/sync/">How the merge works</a></div>
     </div>
   </div>

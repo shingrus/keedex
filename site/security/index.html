@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Is Keedex safe? What the code does with your passwords</title>
-<meta name="description" content="What Keedex 0.0.6 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta name="description" content="What Keedex 0.0.7 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Is Keedex safe? What the code does with your passwords">
-<meta property="og:description" content="What Keedex 0.0.6 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta property="og:description" content="What Keedex 0.0.7 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
 <meta property="og:url" content="https://keedex.app/security/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -41,7 +41,7 @@
 </div>
 
 <div class="prose">
-<p>Is Keedex safe? This page gives facts you can check in the <a href="https://github.com/shingrus/keedex">source code</a>: where your data lives, how Keedex handles it while the app runs, and what it cannot protect you from. Keedex is a KeePass-compatible password manager, so your database is an ordinary encrypted <code>.kdbx</code> file that you own and can open in other apps. Version 0.0.6 is early software, and it has not had an independent security audit.</p>
+<p>Is Keedex safe? This page gives facts you can check in the <a href="https://github.com/shingrus/keedex">source code</a>: where your data lives, how Keedex handles it while the app runs, and what it cannot protect you from. Keedex is a KeePass-compatible password manager, so your database is an ordinary encrypted <code>.kdbx</code> file that you own and can open in other apps. Version 0.0.7 is early software, and it has not had an independent security audit.</p>
 
 <h2>No account, no server, no network use</h2>
 <p>Keedex has no account and no server of its own. Your passwords are in a file on your computer, in a folder you choose. If you put that file in Dropbox or iCloud Drive, that company holds an encrypted file it cannot read, and only you hold the key to it.</p>
@@ -59,7 +59,7 @@
 <ul>
 <li><strong>Clipboard.</strong> A copied password (a generated one too), user name or code goes to the clipboard marked as concealed, so that clipboard managers that follow that convention do not keep it. After 30 seconds (or 10, 60 or 90, as you choose in Settings) Keedex clears the clipboard, but only if it still holds what Keedex put there; something you copied meanwhile stays. Keedex also clears it when the database locks and when the app quits.</li>
 <li><strong>Auto-lock.</strong> Keedex locks the database after idle time (5 minutes unless you change it to 1, 15, 30 or 60 minutes, or never), when the Mac goes to sleep, when the screen or display sleeps or locks, and when you switch user. Locking saves what is unsaved, removes the database from memory and clears Keedex&#8217;s text from the clipboard. A locked database needs the master password again.</li>
-<li><strong>Master password field.</strong> A master password you chose to show on the unlock or create screen is hidden again when you switch to another app, when the window is hidden, when the Mac sleeps or locks, and when you switch user. The field does not copy or cut the password, with the keyboard shortcuts or the Edit menu, even while it is shown.</li>
+<li><strong>Master password field.</strong> A master password you chose to show on the unlock or create screen, or in the <em>Change master password</em> dialog, is hidden again when you switch to another app, when the window is hidden, when the Mac sleeps or locks, and when you switch user. These fields do not copy or cut the password, with the keyboard shortcuts or the Edit menu, even while it is shown.</li>
 </ul>
 
 <h2>Saving without damaging the file</h2>
@@ -70,7 +70,7 @@
 <li>It keeps a <code>.bak</code> backup of a file it did not write itself, such as a version from your sync tool or another app.</li>
 <li>If the file changed on disk while it was open, Keedex merges the two versions entry by entry instead of overwriting the newer one. See <a href="/features/sync/">how Keedex merges a changed file</a>.</li>
 </ul>
-<p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, delete the backup too.</p>
+<p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, in Keedex or in another app, delete the <code>.bak</code> backup too.</p>
 
 <h2>What Keedex stores besides your database</h2>
 <p>Keedex remembers the paths of the last ten databases you opened or saved as, in a small file in <code>~/Library/Application Support/Keedex</code>, so that it can list them. The file holds a path and a time per line, readable by you only. It holds no password, no key file content and no key file path. A second small file holds the idle time for auto-lock.</p>
@@ -100,7 +100,7 @@
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Does Keedex send my passwords anywhere?</h3>
-<p>No. Your database is a file on your computer. The Keedex 0.0.6 app makes no network connections of its own. If you click an entry&#8217;s web address, it asks macOS to open that address in your browser.</p>
+<p>No. Your database is a file on your computer. The Keedex 0.0.7 app makes no network connections of its own. If you click an entry&#8217;s web address, it asks macOS to open that address in your browser.</p>
 <h3>Can Keedex recover a lost master password?</h3>
 <p>No. Nothing is stored anywhere that could reset it: there is no Keedex account and no Keedex server. Without the password, and the key file if the database uses one, the file cannot be opened. Write the password down and keep it somewhere safe, and back up the file.</p>
 </div>
@@ -110,7 +110,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Read the code, then try it</h2>
-      <p>Keedex is open source. Download version 0.0.6 for Macs with Apple silicon and open a copy of your database.</p>
+      <p>Keedex is open source. Download version 0.0.7 for Macs with Apple silicon and open a copy of your database.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>

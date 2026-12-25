@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex: fast, open source KeePass password manager</title>
-<meta name="description" content="Keedex is a free, open source password manager for KeePass databases, written in Rust and built to be fast and light. 0.0.6 is out for Mac (Apple silicon).">
+<meta name="description" content="Keedex is a free, open source password manager for KeePass databases, written in Rust and built to be fast and light. 0.0.7 is out for Mac (Apple silicon).">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex: your passwords, in a file you own">
-<meta property="og:description" content="Keedex is a free, open source password manager for KeePass databases, written in Rust and built to be fast and light. 0.0.6 is out for Mac (Apple silicon).">
+<meta property="og:description" content="Keedex is a free, open source password manager for KeePass databases, written in Rust and built to be fast and light. 0.0.7 is out for Mac (Apple silicon).">
 <meta property="og:url" content="https://keedex.app/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -20,7 +20,7 @@
 <link rel="canonical" href="https://keedex.app/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Keedex","description":"A free, open source password manager for KeePass (.kdbx) databases, written in Rust and built to be fast and light. Version 0.0.6 is out for macOS (Apple silicon).","url":"https://keedex.app/","applicationCategory":"SecurityApplication","operatingSystem":"macOS 11 or later (Apple silicon)","softwareVersion":"0.0.6","downloadUrl":"https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://spdx.org/licenses/GPL-3.0-only.html"}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Keedex","description":"A free, open source password manager for KeePass (.kdbx) databases, written in Rust and built to be fast and light. Version 0.0.7 is out for macOS (Apple silicon).","url":"https://keedex.app/","applicationCategory":"SecurityApplication","operatingSystem":"macOS 11 or later (Apple silicon)","softwareVersion":"0.0.7","downloadUrl":"https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"license":"https://spdx.org/licenses/GPL-3.0-only.html"}</script>
 </head>
 <body>
 <svg class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
@@ -58,15 +58,15 @@
 
 <section class="hero" aria-labelledby="hero-title">
   <div class="wrap">
-    <span class="badge">Version 0.0.6 · early release for Mac</span>
+    <span class="badge">Version 0.0.7 · early release for Mac</span>
     <h1 id="hero-title">Your passwords, in a file you own</h1>
     <p class="lead">Keedex is a password manager that works with KeePass files. Your passwords live in one <code>.kdbx</code> file that you keep — no account, and no Keedex server.</p>
     <div class="actions">
-      <a class="btn primary" href="https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-dl"/></svg>Download for Mac (Apple silicon)</a>
+      <a class="btn primary" href="https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-dl"/></svg>Download for Mac (Apple silicon)</a>
       <a class="btn" href="https://github.com/shingrus/keedex"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#i-gh"/></svg>View on GitHub</a>
       <a class="btn" href="#roadmap">See the roadmap</a>
     </div>
-    <p class="note">Version 0.0.6 · Apple silicon, macOS 11 or later · 13.4 MB · notarized by Apple · free and open source (GPL-3.0-only) · <a href="/download/">install steps and checksum</a></p>
+    <p class="note">Version 0.0.7 · Apple silicon, macOS 11 or later · 13.5 MB · notarized by Apple · free and open source (GPL-3.0-only) · <a href="/download/">install steps and checksum</a></p>
     <p class="note">It’s early software, so keep a backup. Intel Macs aren’t supported yet. Open files from inside the app — double-clicking a <code>.kdbx</code> doesn’t work yet. No Windows, Android or iOS app yet.</p>
   </div>
 </section>
@@ -77,7 +77,7 @@
     <p class="sub">Where it’s heading. The Mac app is the first step.</p>
     <ul class="goals" role="list">
       <li><strong>Polished</strong><span>Calm and search-first. Pleasant every day, not just on setup day.</span></li>
-      <li><strong>Fast and light</strong><span>Written in Rust. The Mac app download is 13.4 MB, it doesn’t use a web view or Electron, and search runs in memory. Unlocking is slow on purpose, to make guessing the master password harder.</span></li>
+      <li><strong>Fast and light</strong><span>Written in Rust. The Mac app download is 13.5 MB, it doesn’t use a web view or Electron, and search runs in memory. Unlocking is slow on purpose, to make guessing the master password harder.</span></li>
       <li><strong>On all five platforms</strong><span>Windows, macOS, Android, iOS and the command line, all on one shared core.</span></li>
       <li><strong>Sync without conflict files</strong><span>Keep your file in Dropbox, iCloud or any synced folder. If another device changed it, saving <a href="/features/sync/">merges the changes entry by entry</a> instead of overwriting them. Conflicted copies made by the sync service itself aren’t merged yet.</span></li>
       <li><strong>Share as a one-time link</strong><span>Send a password as a link that opens once and then disappears, through <a href="https://1time.io">1time.io</a>. The command-line tool can share a single field today; the app can’t yet.</span></li>
@@ -156,16 +156,16 @@
     <p class="sub">The latest releases.</p>
     <ul class="relnotes" role="list">
       <li>
+        <a href="/releases/#v0-0-7">Keedex 0.0.7</a> <time datetime="2026-12-25">25 December 2026</time>
+        <p>Change the master password of your database from the File menu.</p>
+      </li>
+      <li>
         <a href="/releases/#v0-0-6">Keedex 0.0.6</a> <time datetime="2026-12-25">25 December 2026</time>
         <p>Open another database or save yours as a new file from the File menu, and undo your last move to the Recycle Bin.</p>
       </li>
       <li>
         <a href="/releases/#v0-0-5">Keedex 0.0.5</a> <time datetime="2026-12-24">24 December 2026</time>
         <p>Add, rename, move, delete and restore groups, choose when the clipboard is cleared, and double-click an entry to copy its password.</p>
-      </li>
-      <li>
-        <a href="/releases/#v0-0-4">Keedex 0.0.4</a> <time datetime="2026-12-23">23 December 2026</time>
-        <p>A password generator one click away on the main window, the same generator in the entry form for the password and custom fields, and &#8220;Address&#8221; renamed to &#8220;URL&#8221;.</p>
       </li>
     </ul>
     <p><a href="/releases/">Full release history</a></p>
@@ -179,11 +179,11 @@
     <ol class="timeline" role="list">
       <li class="done">
         <div class="h"><strong>Core and command line</strong><span class="st">Working · CLI not released</span></div>
-        <p>Reading and writing KDBX files, search, one-time codes (TOTP), a password generator, attachments, safe saving with a backup, entry-by-entry merging, and sharing through 1time.io. The command-line tool already lists, shows, adds, edits and moves entries, and shares a single field as a one-time link, but for now you have to build it from source. A proper release comes after desktop version 1.</p>
+        <p>Reading and writing KDBX files, search, one-time codes (TOTP), a password generator, attachments, safe saving with a backup, entry-by-entry merging, and sharing through 1time.io. The command-line tool already lists, shows, adds, edits and moves entries, lists the entries that match a web address, and shares a single field as a one-time link, but for now you have to build it from source. A proper release comes after desktop version 1.</p>
       </li>
       <li class="done">
-        <div class="h"><strong>Desktop app for Mac</strong><span class="st">Available · 0.0.6</span></div>
-        <p>Version 0.0.6 for Mac is out (Apple silicon, macOS 11 or later; <a href="/mac/">more about the Mac app</a>): <a href="https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg">download it (13.4 MB)</a>. It creates databases with a password, opens them with a password, a key file or both, browses by group and tag, adds, renames, moves, deletes and restores groups, searches the database (except the Recycle Bin), adds, edits and deletes entries (asking before one goes to the Recycle Bin), has File, Edit and Window menus, opens another database or saves the open one as a new file from the File menu, can undo the last move to the Recycle Bin, generates passwords, attaches files, sets up and shows one-time codes (also live in the entry form), shows the keyboard layout and a Caps Lock warning on master password fields, rates the master password when you create a database, clears copied passwords from the clipboard, locks itself when idle, on sleep or on screen lock, and merges changes made elsewhere.</p>
+        <div class="h"><strong>Desktop app for Mac</strong><span class="st">Available · 0.0.7</span></div>
+        <p>Version 0.0.7 for Mac is out (Apple silicon, macOS 11 or later; <a href="/mac/">more about the Mac app</a>): <a href="https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg">download it (13.5 MB)</a>. It creates databases with a password, opens them with a password, a key file or both, browses by group and tag, adds, renames, moves, deletes and restores groups, searches the database (except the Recycle Bin), adds, edits and deletes entries (asking before one goes to the Recycle Bin), has File, Edit and Window menus, opens another database or saves the open one as a new file from the File menu, changes the master password, can undo the last move to the Recycle Bin, generates passwords, attaches files, sets up and shows one-time codes (also live in the entry form), shows the keyboard layout and a Caps Lock warning on master password fields, rates the master password when you create a database or change the password, clears copied passwords from the clipboard, locks itself when idle, on sleep or on screen lock, and merges changes made elsewhere.</p>
       </li>
       <li class="now">
         <div class="h"><strong>Desktop version 1</strong><span class="st">Next</span></div>
