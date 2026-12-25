@@ -70,7 +70,7 @@
 <li>It keeps a <code>.bak</code> backup of a file it did not write itself, such as a version from your sync tool or another app.</li>
 <li>If the file changed on disk while it was open, Keedex merges the two versions entry by entry instead of overwriting the newer one. See <a href="/features/sync/">how Keedex merges a changed file</a>.</li>
 </ul>
-<p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, with <em>Change master password…</em> in the File menu or in another app, delete the backup too.</p>
+<p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, in Keedex or in another app, delete the <code>.bak</code> backup too.</p>
 
 <h2>What Keedex stores besides your database</h2>
 <p>Keedex remembers the paths of the last ten databases you opened or saved as, in a small file in <code>~/Library/Application Support/Keedex</code>, so that it can list them. The file holds a path and a time per line, readable by you only. It holds no password, no key file content and no key file path. A second small file holds the idle time for auto-lock.</p>

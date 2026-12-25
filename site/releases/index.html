@@ -49,11 +49,11 @@
 <li>The File menu has &#8220;Change master password&#8230;&#8221;. It is greyed out while the entry form is open.</li>
 <li>The dialog asks for &#8220;Current password&#8221;, &#8220;New password&#8221; and &#8220;New password, again&#8221;, rates the new password, and changes it when you press &#8220;Change&#8221; or Return. An empty new password is refused.</li>
 <li>The database is saved at once with the new password. If it can&#8217;t be saved, the password is not changed.</li>
-<li>A key file stays as it is: you can&#8217;t add, remove or replace one. If the database has only a key file, leave &#8220;Current password&#8221; empty; it then needs both the new password and the key file.</li>
+<li>A key file stays as it is: you can&#8217;t add, remove or replace one. If the database has only a key file, leave &#8220;Current password&#8221; empty. After the change, the database opens only with the new password and the key file together.</li>
 <li>If another program changed the file, Keedex merges those changes first. If that program changed the master password, Keedex leaves the file as it is and does not change the password.</li>
-<li>Backups made before the change, and a .bak backup made while saving it, still open with the old password.</li>
+<li>The .bak backup that Keedex may keep when it saves the change, and copies you made earlier, still open with your earlier password. If that password leaked, delete them.</li>
 <li>If the database locks or you quit, the dialog closes and what you typed is dropped.</li>
-<li>In the entry form, the cursor goes back to the field you opened the password generator from only when you close the generator yourself.</li>
+<li>Fixed: when a question or a lock closed the password generator, the cursor could later jump back into the entry form&#8217;s field.</li>
 </ul>
 <p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg">Download the 0.0.7 DMG (@@DMG_MB@@ MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.7">0.0.7 on GitHub</a></p>
 </article>
@@ -169,7 +169,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.6 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.7 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
