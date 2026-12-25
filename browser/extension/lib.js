@@ -1,0 +1,115 @@
+// Pure helpers, shared by the service worker and the node tests. No chrome.* here.
+
+export const HOST = "app.keedex.browser";
+
+// Pages Keedex does not fill, decided from the tab's address alone. A missing address
+// (no permission for that tab, chrome:// pages) counts as unsupported too.
+export function isUnsupportedUrl(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return true;
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return true;
+  // Chrome blocks scripting on the Web Store.
+  const host = u.hostname.replace(/\.$/, "");
+  if (host === "chromewebstore.google.com") return true;
+  if (host === "chrome.google.com" && u.pathname.startsWith("/webstore")) return true;
+  // Chrome's PDF viewer.
+  return /\.pdf$/i.test(u.pathname);
+}
+
+export function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+export function bytesToBase64(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+// The entry to fill without asking: the only exact match. Never a same-site one.
+export function autoFillEntry(matches) {
+  const exact = matches.filter((m) => m.kind === "exact");
+  return exact.length === 1 ? exact[0].entry : null;
+}
+
+// What to do with a `logins` response: {state: "fill"|"list"|"none", ...}.
+export function viewFromLogins(response, url) {
+  const matches = (Array.isArray(response.matches) ? response.matches : []).map((m) => ({
+    entry: String(m.entry),
+    title: String(m.title ?? ""),
+    user: String(m.user ?? ""),
+    kind: m.kind === "exact" ? "exact" : "site",
+  }));
+  const host = response.host || new URL(url).host;
+  if (matches.length === 0) return { state: "none", host };
+  const entry = autoFillEntry(matches);
+  if (entry !== null) return { state: "fill", entry };
+  return { state: "list", host, site: response.site || host, origin: new URL(url).origin, matches };
+}
+
+// Cosmetic only: the name shown in Keedex's question.
+export function browserName(nav) {
+  if (nav?.brave) return "Brave";
+  const brands = (nav?.userAgentData?.brands ?? []).map((b) => b.brand);
+  if (brands.includes("Microsoft Edge")) return "Edge";
+  if (brands.includes("Vivaldi")) return "Vivaldi";
+  if (brands.includes("Chromium") && !brands.includes("Google Chrome") && !brands.includes("Opera")) {
+    return "Chromium";
+  }
+  return "Chrome";
+}
+
+export class NotRunning extends Error {}
+
+// Requests and responses with numeric ids over one native messaging port.
+export function createSession(port, onDisconnected = () => {}) {
+  const waiting = new Map();
+  let nextId = 1;
+  let open = true;
+
+  function end() {
+    open = false;
+    for (const { reject } of waiting.values()) reject(new NotRunning());
+    waiting.clear();
+  }
+
+  port.onMessage.addListener((message) => {
+    const request = waiting.get(message?.id);
+    if (!request) return;
+    waiting.delete(message.id);
+    request.resolve(message);
+  });
+  port.onDisconnect.addListener(() => {
+    onDisconnected();
+    end();
+  });
+
+  return {
+    request(message) {
+      return new Promise((resolve, reject) => {
+        if (!open) return reject(new NotRunning());
+        const id = nextId++;
+        waiting.set(id, { resolve, reject });
+        try {
+          port.postMessage({ ...message, id });
+        } catch {
+          waiting.delete(id);
+          reject(new NotRunning());
+        }
+      });
+    },
+    close() {
+      if (!open) return;
+      end();
+      port.disconnect();
+    },
+  };
+}
