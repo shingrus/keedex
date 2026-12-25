@@ -1,10 +1,13 @@
-//! Renders the project's icon (`site/favicon.svg`) into the PNG files of a macOS `.iconset`.
+//! Renders the project's icon (`site/favicon.svg`) into the PNG files of a macOS `.iconset`, or
+//! into a Windows `.ico` (a name that ends so).
 //!
 //! `cargo run -p keedex-desktop --example render_icon -- site/favicon.svg out.iconset`
+//! `cargo run -p keedex-desktop --example render_icon -- site/favicon.svg crates/desktop/packaging/windows/Keedex.ico`
 //!
 //! macOS does not round or pad an app icon for you: the artwork sits on a transparent square
 //! canvas at 824/1024 of its size (Apple's grid), centred, like the icons next to it in the Dock.
 //! Every size is rendered from the SVG itself, not scaled down from the biggest one.
+//! On Windows the artwork fills the canvas, as the icons beside it on the taskbar do.
 //! `crates/desktop/packaging/macos/make-icon.sh` runs this and then `iconutil`. It uses `resvg`,
 //! which the window toolkit already pulls in, as a dev-dependency without any of its features.
 
@@ -31,10 +34,13 @@ const FILES: [(u32, &str); 10] = [
 /// The share of the canvas the artwork takes: Apple's template has 824 of 1024 pixels.
 const ARTWORK: f32 = 824.0 / 1024.0;
 
+/// The sizes of an `.ico`: what Explorer and the taskbar use at 100 % to 250 %, and the big one.
+const ICO_SIDES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [svg, out] = args.as_slice() else {
-        eprintln!("usage: render_icon <icon.svg> <out.iconset>");
+        eprintln!("usage: render_icon <icon.svg> <out.iconset | out.ico>");
         return ExitCode::FAILURE;
     };
     match run(Path::new(svg), Path::new(out)) {
@@ -50,19 +56,86 @@ fn run(svg: &Path, out: &Path) -> Result<(), String> {
     let data = std::fs::read(svg).map_err(|e| format!("cannot read {}: {e}", svg.display()))?;
     let tree = usvg::Tree::from_data(&data, &usvg::Options::default())
         .map_err(|e| format!("cannot parse {}: {e}", svg.display()))?;
+    if out.extension().is_some_and(|e| e == "ico") {
+        return std::fs::write(out, ico(&tree)?)
+            .map_err(|e| format!("cannot write {}: {e}", out.display()));
+    }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
     for (side, name) in FILES {
-        let mut pixmap = Pixmap::new(side, side).ok_or("cannot allocate the image")?;
-        let size = tree.size();
-        let scale = side as f32 * ARTWORK / size.width().max(size.height());
-        let offset = (side as f32 - size.width() * scale) / 2.0;
-        let offset_y = (side as f32 - size.height() * scale) / 2.0;
-        let transform = Transform::from_scale(scale, scale).post_translate(offset, offset_y);
-        resvg::render(&tree, transform, &mut pixmap.as_mut());
+        let pixmap = render(&tree, side, ARTWORK)?;
         let path = out.join(name);
         pixmap
             .save_png(&path)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// The artwork in the middle of a square of this side, at this share of it.
+fn render(tree: &usvg::Tree, side: u32, share: f32) -> Result<Pixmap, String> {
+    let mut pixmap = Pixmap::new(side, side).ok_or("cannot allocate the image")?;
+    let size = tree.size();
+    let scale = side as f32 * share / size.width().max(size.height());
+    let offset = (side as f32 - size.width() * scale) / 2.0;
+    let offset_y = (side as f32 - size.height() * scale) / 2.0;
+    let transform = Transform::from_scale(scale, scale).post_translate(offset, offset_y);
+    resvg::render(tree, transform, &mut pixmap.as_mut());
+    Ok(pixmap)
+}
+
+/// An `.ico`: a directory of the images and then the images, the biggest as PNG and the others as
+/// bitmaps with alpha, as Windows' own icons are.
+fn ico(tree: &usvg::Tree) -> Result<Vec<u8>, String> {
+    let mut directory = Vec::new();
+    let mut images = Vec::new();
+    for word in [0, 1, ICO_SIDES.len() as u16] {
+        directory.extend(word.to_le_bytes());
+    }
+    let first = directory.len() + 16 * ICO_SIDES.len();
+    for side in ICO_SIDES {
+        let pixmap = render(tree, side, 1.0)?;
+        let image = if side == 256 {
+            pixmap.encode_png().map_err(|e| e.to_string())?
+        } else {
+            bitmap(&pixmap)
+        };
+        // (A side of 256 is written as 0.)
+        directory.extend([side as u8, side as u8, 0, 0, 1, 0, 32, 0]);
+        directory.extend((image.len() as u32).to_le_bytes());
+        directory.extend(((first + images.len()) as u32).to_le_bytes());
+        images.extend(image);
+    }
+    directory.extend(images);
+    Ok(directory)
+}
+
+/// A `BITMAPINFOHEADER`, the pixels from the bottom row up (blue, green, red, alpha), and the
+/// one-bit mask, which is empty: the alpha says what is transparent.
+fn bitmap(pixmap: &Pixmap) -> Vec<u8> {
+    let side = pixmap.width();
+    let mask = side.div_ceil(32) * 4 * side;
+    let mut out = Vec::new();
+    // The height counts the pixels and the mask.
+    for value in [
+        40,
+        side,
+        2 * side,
+        1 | 32 << 16,
+        0,
+        side * side * 4 + mask,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        out.extend(value.to_le_bytes());
+    }
+    for row in pixmap.pixels().chunks(side as usize).rev() {
+        for pixel in row {
+            let c = pixel.demultiply();
+            out.extend([c.blue(), c.green(), c.red(), c.alpha()]);
+        }
+    }
+    out.resize(out.len() + mask as usize, 0);
+    out
 }

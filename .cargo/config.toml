@@ -1,0 +1,5 @@
+# Windows: Microsoft's C runtime is linked into the program. Without this the .exe needs
+# VCRUNTIME140.dll, which comes with the Visual C++ Redistributable and is not on every PC.
+# (A RUSTFLAGS environment variable replaces this setting: do not set one for a release build.)
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

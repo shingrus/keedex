@@ -11,4 +11,32 @@ fn main() {
         CompilerConfiguration::new().with_style(style.into()),
     )
     .expect("the Slint files compile");
+    #[cfg(windows)]
+    windows_resources();
+}
+
+/// The icon and the version details of the .exe, which Explorer and the Task Manager show.
+#[cfg(windows)]
+fn windows_resources() {
+    const ICON: &str = "packaging/windows/Keedex.ico";
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={ICON}");
+    if std::env::var_os("CARGO_CFG_WINDOWS").is_none() {
+        return;
+    }
+    // (The version numbers are the crate's: `winresource` takes them from cargo.)
+    winresource::WindowsResource::new()
+        .set_icon(ICON)
+        .set("ProductName", "Keedex")
+        // What the Task Manager and "Open with" call the program.
+        .set("FileDescription", "Keedex")
+        .set("CompanyName", "The Keedex authors")
+        .set(
+            "LegalCopyright",
+            "Copyright © 2026 The Keedex authors. Licensed under the GNU General Public License, version 3 only.",
+        )
+        .set("InternalName", "keedex-desktop")
+        .set("OriginalFilename", "keedex-desktop.exe")
+        .compile()
+        .expect("the resource compiler of the Windows SDK runs");
 }
