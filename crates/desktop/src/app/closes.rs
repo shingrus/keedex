@@ -269,6 +269,9 @@ impl App {
     /// A close that is going to be sent to the worker: it is known from now until it is answered.
     pub(super) fn ask_close(&self, intent: Intent, auto: Option<Reason>) -> Origin {
         let origin = self.closes.borrow_mut().ask(intent, auto);
+        // No browser is given anything from here on, and a question for one is off.
+        self.drop_connect_question();
+        self.sync_browser_state();
         // While a lock or quit is on its way no one-time code is on view.
         if let Some(ui) = self.ui.upgrade() {
             self.blank_form_code(&ui);

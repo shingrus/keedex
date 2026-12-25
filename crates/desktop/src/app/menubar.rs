@@ -253,6 +253,8 @@ impl App {
         {
             return;
         }
+        // (A browser's question is no reason to drop what the person picked.)
+        self.drop_connect_question();
         // A question, or a lock or quit on its way, came while the dialog was up: that goes first.
         if self.leaving_or_asking() {
             return;

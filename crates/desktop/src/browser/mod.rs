@@ -22,6 +22,10 @@
 //!   matches the page it is asked for (the vault checks again). The page's address is the
 //!   extension's word: the match ties an entry to an address, not to what is on a screen.
 //! * **The automatic lock.** Nothing a browser asks counts as activity.
+//! * **A hidden database.** While the window does not show the open database (it is locked, a
+//!   lock or quit is on its way, an automatic lock waits or could not drop the vault) browsers
+//!   are answered as if it were locked, though the worker may still hold it: see
+//!   [`BrowserService::set_hidden`]. A new service starts hidden.
 //!
 //! # Use
 //!
@@ -40,6 +44,7 @@ mod scratch;
 mod tests;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -125,6 +130,12 @@ pub trait Ui: Send + Sync + 'static {
 /// The person's answer to one pairing question.
 pub struct PairAnswer(mpsc::Sender<bool>);
 
+impl std::fmt::Debug for PairAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairAnswer")
+    }
+}
+
 impl PairAnswer {
     /// `true` for "Connect". (An answer to a question that was withdrawn goes nowhere.)
     pub fn answer(self, connect: bool) {
@@ -141,9 +152,10 @@ pub enum EnableError {
     NoFolder,
     /// Another Keedex is listening.
     InUse,
-    /// The socket could not be made (the system's words).
-    Socket(String),
-    /// Not on this system yet.
+    /// The socket could not be made.
+    Socket,
+    /// Not on this system yet (never made where there is a listener).
+    #[cfg_attr(unix, allow(dead_code))]
     Unsupported,
 }
 
@@ -170,6 +182,8 @@ struct Inner {
     config_dir: Option<PathBuf>,
     refusal_pause: Duration,
     question: Mutex<Question>,
+    /// The window does not show the open database: see [`BrowserService::set_hidden`].
+    hidden: AtomicBool,
     /// How many times a database has been opened.
     opened: Mutex<u64>,
     opened_changed: Condvar,
@@ -225,6 +239,7 @@ impl BrowserService {
                 config_dir: paths.config_dir.clone(),
                 refusal_pause: limits.refusal_pause,
                 question: Mutex::default(),
+                hidden: AtomicBool::new(true),
                 opened: Mutex::default(),
                 opened_changed: Condvar::new(),
             }),
@@ -263,7 +278,7 @@ impl BrowserService {
         if self.server.is_none() {
             let failed = |e: std::io::Error| match e.kind() {
                 std::io::ErrorKind::AddrInUse => EnableError::InUse,
-                _ => EnableError::Socket(e.to_string()),
+                _ => EnableError::Socket,
             };
             let listener = socket::bind(&socket::socket_path(&dir)).map_err(failed)?;
             let server =
@@ -314,7 +329,16 @@ impl BrowserService {
         self.inner.save_paired()
     }
 
-    /// The app calls this when a database has been opened: browsers that wait for that are told.
+    /// Whether the window shows no open database. While hidden, browsers are answered as if the
+    /// database were locked (and an `unlock` waits), whatever the worker holds. Returns whether
+    /// this changed anything. After un-hiding an open database the app calls
+    /// [`BrowserService::vault_opened`].
+    pub fn set_hidden(&self, hidden: bool) -> bool {
+        self.inner.hidden.swap(hidden, Ordering::SeqCst) != hidden
+    }
+
+    /// The app calls this when a database has been opened (and is shown): browsers that wait for
+    /// that are told.
     pub fn vault_opened(&self) {
         *lock(&self.inner.opened) += 1;
         self.inner.opened_changed.notify_all();
@@ -364,13 +388,19 @@ mod backend {
         }
     }
 
+    impl Inner {
+        fn hidden(&self) -> bool {
+            self.hidden.load(Ordering::SeqCst)
+        }
+    }
+
     impl Backend for Inner {
         fn is_paired(&self, key: &Key) -> bool {
             self.store.is_paired(key)
         }
 
         fn state(&self) -> VaultState {
-            if self.worker.is_open() {
+            if !self.hidden() && self.worker.is_open() {
                 VaultState::Open
             } else {
                 VaultState::Locked
@@ -378,7 +408,14 @@ mod backend {
         }
 
         fn logins(&self, url: &str) -> Option<Logins> {
+            if self.hidden() {
+                return None;
+            }
             let found = self.worker.logins(url)?;
+            // Asked again after the worker answered: a lock may have been asked for meanwhile.
+            if self.hidden() {
+                return None;
+            }
             let (host, site) = match found.page {
                 Some(page) => (Some(page.host), page.site),
                 None => (None, None),
@@ -401,7 +438,14 @@ mod backend {
         }
 
         fn login(&self, url: &str, entry: &str) -> LoginAnswer {
-            match self.worker.login(url, entry) {
+            if self.hidden() {
+                return LoginAnswer::Locked;
+            }
+            let answer = self.worker.login(url, entry);
+            if self.hidden() {
+                return LoginAnswer::Locked;
+            }
+            match answer {
                 BrowserLoginAnswer::Locked => LoginAnswer::Locked,
                 BrowserLoginAnswer::NoMatch => LoginAnswer::NoMatch,
                 BrowserLoginAnswer::Found {
@@ -466,7 +510,7 @@ mod backend {
         fn unlock(&self, stop: &StopSignal, timeout: Duration) -> bool {
             // Noted before the worker is asked: an opening in between is not missed.
             let before = *lock(&self.opened);
-            if self.worker.is_open() {
+            if !self.hidden() && self.worker.is_open() {
                 return true;
             }
             self.ui.bring_forward();

@@ -7,6 +7,7 @@
 //! - A choice applies at once (the idle clock takes the new time, counted from the last activity)
 //!   and is written to the settings file right away, on a thread of its own, one write after the
 //!   other. If the write fails a notice says so and the choice stays for this run.
+//! - "Browser integration" and the connected browsers are `browsers`'.
 //! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
 //!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
@@ -68,7 +69,8 @@ impl App {
     /// Open the settings, if this is a moment for it (see the module docs).
     pub(super) fn open_settings(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if ui.get_has_settings() || ui.get_has_password_change() {
+        // A question has the keys (the unlock screen's shortcut still reaches here).
+        if ui.get_has_settings() || ui.get_has_password_change() || ui.get_has_confirm() {
             return;
         }
         match ui.get_screen() {
@@ -90,6 +92,7 @@ impl App {
         let choices = settings::idle_choices(current);
         self.show_idle_choices(&ui, choices, current);
         self.show_clipboard_choices(&ui);
+        self.show_browsers();
         self.shut_generator(&ui);
         self.drop_group_edit();
         self.drop_undo();

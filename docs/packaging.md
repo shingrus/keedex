@@ -23,7 +23,7 @@ Output, in `dist/` (git-ignored):
 
 | File | What it is |
 |---|---|
-| `dist/Keedex.app` | The bundle, ad-hoc signed (Developer ID signed with `KEEDEX_SIGN_IDENTITY`) |
+| `dist/Keedex.app` | The bundle, ad-hoc signed (Developer ID signed with `KEEDEX_SIGN_IDENTITY`). In `Contents/MacOS`: the app (`Keedex`) and `keedex-browser-host`, the [browser integration](browser-integration.md)'s helper |
 | `dist/Keedex-<version>-<arch>.dmg` | Compressed disk image: `Keedex.app` and a link to `/Applications` |
 
 The script prints the path, size and SHA-256 of the dmg at the end, and how it was signed
@@ -75,13 +75,15 @@ What the signed build does, in order:
    fails here) and Apple's timestamp server is reachable; and, with a profile,
    `xcrun notarytool history --keychain-profile <profile>` works (this asks Apple's service, so it
    also needs the network). A wrong setting stops the script in seconds.
-2. **Signs the app** with `codesign --force --options runtime --timestamp -s <identity>`: the
-   hardened runtime and a secure timestamp, which notarization requires. No entitlements file
-   (the app needs none: no JIT, no unsigned memory, no camera or microphone) and no `--deep`
-   (deprecated for signing; the bundle is one executable with nothing nested). It verifies the
-   signature and prints the `Authority`, `TeamIdentifier`, `flags=0x10000(runtime)` and
-   `Timestamp` lines of `codesign -dvv`, and stops unless `Authority=Developer ID Application: `
-   is among them.
+2. **Signs inside out:** first `Contents/MacOS/keedex-browser-host`, with
+   `codesign --force --options runtime --timestamp --identifier app.keedex.desktop.browser-host
+   -s <identity>`, then the bundle with `codesign --force --options runtime --timestamp -s
+   <identity>`: the hardened runtime and a secure timestamp, which notarization requires. No
+   entitlements file (neither program needs one: no JIT, no unsigned memory, no camera or
+   microphone) and no `--deep` when signing (deprecated, and it would sign the helper again under
+   another identifier). It verifies both signatures, prints their `Authority`, `TeamIdentifier`,
+   `flags=0x10000(runtime)` and `Timestamp` lines of `codesign -dvv`, and stops unless each has
+   the runtime flag, a timestamp and `Authority=Developer ID Application: `.
 3. **Notarizes the app** (profile set): zips it with `ditto -c -k --keepParent`, submits the zip
    with `notarytool submit --wait --timeout <KEEDEX_NOTARY_TIMEOUT>`. On `Invalid` or `Rejected` it
    prints Apple's log (`notarytool log`) and stops. If the wait runs out (status `In Progress`;
@@ -103,6 +105,8 @@ Temporary files (the app's zip, the signing probe and the dmg staging folder; th
 submitted as it is) live in one `mktemp` directory that is
 removed when the script ends, however it ends.
 
+- **The helper.** `keedex-browser-host` is built with the same profile for the same targets
+  (and joined with `lipo` the same way), without the Skia features, which it does not use.
 - **Profile.** It builds with `--profile dist` (see the workspace `Cargo.toml`): release with
   thin LTO, one codegen unit and stripped symbols. Default features only, so none of the
   `selftest` hooks are in the binary.
@@ -248,8 +252,8 @@ The signing items are done by the script (see "Signed and notarized build"); the
 - [x] Apple Developer Program membership and a **Developer ID Application** certificate (the
       identity is in the maintainer's login keychain).
 - [x] Signing with it: `codesign --force --options runtime --timestamp -s "Developer ID
-      Application: ..."`. The bundle has one executable and nothing nested, so there is no
-      inside-out signing and no `--deep`.
+      Application: ..."`. The bundle has two executables, signed inside out (the helper, then the
+      bundle), with no `--deep`.
 - [x] **Hardened runtime** (`--options runtime`) with no entitlements file: the app needs none (no
       JIT, no unsigned memory, no camera/microphone). Add one only if a future feature needs it.
 - [x] Sign the dmg too.

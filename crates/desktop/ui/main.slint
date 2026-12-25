@@ -288,6 +288,11 @@ export component MainWindow inherits Window {
     out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
+    /// The settings' browser rows: whether the integration is on, and who is connected.
+    in property <bool> browser-on;
+    in property <[string]> browser-names;
+    callback toggle-browser;
+    callback disconnect-browser(index: int);
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
@@ -810,6 +815,14 @@ export component MainWindow inherits Window {
             clipboard-selected <=> root.clipboard-selected;
             choose-clipboard(index) => {
                 root.choose-clipboard(index);
+            }
+            browser-on: root.browser-on;
+            browsers: root.browser-names;
+            toggle-browser => {
+                root.toggle-browser();
+            }
+            disconnect-browser(index) => {
+                root.disconnect-browser(index);
             }
             close => {
                 root.close-settings();

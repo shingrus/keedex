@@ -153,6 +153,7 @@ impl Rig {
             cancel: Arc::new(AtomicBool::new(false)),
         }));
         assert!(self.worker.browser_handle().is_open());
+        assert!(self.service.set_hidden(false));
         self.service.vault_opened();
     }
 }
@@ -363,4 +364,47 @@ fn an_unlock_brings_the_window_forward_and_is_answered_when_a_database_opens() {
         json!({"type":"unlocked","id":3})
     );
     assert_eq!(rig.window.forward.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_hidden_database_is_answered_as_a_locked_one_until_it_is_shown_again() {
+    let mut rig = rig();
+    rig.service.enable().unwrap();
+    let mut client = Client::connect(&rig.socket());
+    client.send(&pair(1));
+    rig.window.question().1.answer(true);
+    client.read();
+    rig.open();
+    let status = || Request::Status { id: 2, key: key(1) };
+    let logins = || Request::Logins {
+        id: 3,
+        key: key(1),
+        url: "https://a.example/".into(),
+    };
+    let entry = client.ask(logins())["matches"][0]["entry"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let login = || Request::Login {
+        id: 4,
+        key: key(1),
+        url: "https://a.example/".into(),
+        entry: entry.clone(),
+    };
+
+    assert!(rig.service.set_hidden(true));
+    assert!(!rig.service.set_hidden(true));
+    // The worker still holds the database.
+    assert!(rig.worker.browser_handle().is_open());
+    assert_eq!(client.ask(status())["state"], "locked");
+    assert_eq!(client.ask(logins()), json!({"type":"locked","id":3}));
+    assert_eq!(client.ask(login()), json!({"type":"locked","id":4}));
+    client.send(&Request::Unlock { id: 5, key: key(1) });
+    until(|| rig.window.forward.load(Ordering::SeqCst) == 1);
+
+    assert!(rig.service.set_hidden(false));
+    rig.service.vault_opened();
+    assert_eq!(client.read(), json!({"type":"unlocked","id":5}));
+    assert_eq!(client.ask(status())["state"], "open");
+    assert_eq!(client.ask(login())["type"], "login");
 }

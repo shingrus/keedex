@@ -73,8 +73,6 @@ impl BrowserHandle {
 
 impl Worker {
     /// A handle for the threads that answer browsers.
-    // Wired in by the app.
-    #[allow(dead_code)]
     pub fn browser_handle(&self) -> BrowserHandle {
         BrowserHandle {
             tx: self.tx.clone(),
