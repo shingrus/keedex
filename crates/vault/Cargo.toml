@@ -16,6 +16,10 @@ hmac.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
+# Web addresses, for matching entries to a page (`urlmatch.rs`). `psl` is the Public Suffix
+# List compiled into the program, so nothing is read or fetched at run time.
+url = "2"
+psl = "2"
 
 [dev-dependencies]
 kdbx = { workspace = true, features = ["test-clock"] }

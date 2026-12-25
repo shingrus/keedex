@@ -1,7 +1,7 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Select, Btn, FitLabel, Icon, Label, Snap } from "components.slint";
+import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
 
@@ -531,6 +531,325 @@ export component GeneratorDialog inherits Rectangle {
                 }
             }
 
+        }
+    }
+}
+
+/// What is typed in the "Change master password" dialog. Here, not in the dialog, so that the
+/// owner can empty the fields whatever closes it (a button, a question, a lock).
+export global PasswordChangeFields {
+    in-out property <string> current-password;
+    in-out property <string> new-password;
+    in-out property <string> repeated;
+}
+
+/// Change the master password: a card like the settings', with the current password, the new one
+/// twice (the eye of the first of them shows both) and how strong it looks. Enter submits, Esc
+/// cancels; while the new password is being saved, neither does anything. A click outside the
+/// card does nothing.
+export component ChangePasswordDialog inherits Rectangle {
+    in property <string> file-name;
+    in property <string> error;
+    /// The field the error is about: 1 the current password, 2 the new one, 3 the repeat; 0 none.
+    in property <int> error-field;
+    /// Changed by the owner after a refusal: the focus goes to the field the error is about.
+    in property <int> focus-ticket;
+    in property <bool> busy;
+    /// See `Field`.
+    in property <string> keyboard-badge;
+    in property <bool> caps-lock;
+    /// As on the create screen.
+    in property <int> strength-level;
+    in property <string> strength-text;
+    /// As on the create screen: the person left, so the passwords are masked again.
+    in property <int> hide-reveal-ticket;
+    in-out property <bool> reveal: false;
+    callback submit(current: string, new: string, again: string);
+    /// The new password was typed in.
+    callback new-edited(text: string);
+    callback reveal-changed(shown: bool);
+    callback cancel;
+    /// Cmd+L or Ctrl+L: the window under the dialog does not see its keys.
+    callback lock;
+
+    background: Theme.scrim-settings;
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
+    accessible-role: groupbox;
+    accessible-label: "Change master password";
+
+    public function focus-first() {
+        current.focus();
+    }
+
+    changed focus-ticket => {
+        if (root.error-field == 1) {
+            current.focus();
+            current.select-all();
+        } else if (root.error-field == 2) {
+            new-field.focus();
+        } else if (root.error-field == 3) {
+            again.focus();
+        } else {
+            current.focus();
+        }
+    }
+    changed hide-reveal-ticket => {
+        root.reveal = false;
+    }
+    // As on the create screen: masked while the key is derived.
+    changed busy => {
+        if (root.busy) {
+            root.reveal = false;
+        }
+    }
+    changed reveal => {
+        root.reveal-changed(root.reveal);
+    }
+    init => {
+        root.reveal-changed(root.reveal);
+    }
+
+    function send() {
+        if (!root.busy) {
+            // (The buttons are off while busy: the focus is not to be left on one of them.)
+            current.focus();
+            root.submit(current.text, new-field.text, again.text);
+        }
+    }
+
+    scope := FocusScope {
+        // Tab stays inside the card: from "Change" on to the first field, and back.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (!root.busy) {
+                    root.cancel();
+                }
+                return accept;
+            }
+            if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && (event.text == "l" || event.text == "L")) {
+                root.lock();
+                return accept;
+            }
+            // While busy the buttons and the eye are off, and Tab would walk past them out of
+            // the card to what is behind it.
+            if (root.busy && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                return accept;
+            }
+            if (event.text == Key.Tab && change.has-focus) {
+                current.focus();
+                return accept;
+            }
+            if (event.text == Key.Backtab && current.has-focus) {
+                change.focus();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { }
+
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
+
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 0px;
+            alignment: start;
+            FitLabel {
+                text: "Change master password";
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            FitLabel {
+                text: root.file-name + " · It cannot be recovered.";
+                color: Theme.text-2;
+                font-size: Theme.text-normal;
+                line-ratio: Theme.line-ratio;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                height: 14px;
+            }
+
+            Caption {
+                text: "Current password";
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            Snap {
+                height: Theme.control-large;
+                current := Field {
+                    text <=> PasswordChangeFields.current-password;
+                    password: true;
+                    no-copy: true;
+                    label: "Current password";
+                    read-only: root.busy;
+                    invalid: root.error != "" && root.error-field == 1;
+                    layout-badge: root.keyboard-badge;
+                    caps-lock: root.caps-lock;
+                    accepted => {
+                        root.send();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 12px;
+            }
+
+            Caption {
+                text: "New password";
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            Snap {
+                height: Theme.control-large;
+                new-field := Field {
+                    text <=> PasswordChangeFields.new-password;
+                    password: !root.reveal;
+                    eye: true;
+                    eye-on: root.reveal;
+                    eye-enabled: !root.busy;
+                    eye-clicked => {
+                        root.reveal = !root.reveal;
+                    }
+                    label: "New password";
+                    read-only: root.busy;
+                    invalid: root.error != "" && root.error-field == 2;
+                    layout-badge: root.keyboard-badge;
+                    caps-lock: root.caps-lock;
+                    edited(text) => {
+                        root.new-edited(text);
+                    }
+                    accepted => {
+                        root.send();
+                    }
+                }
+            }
+
+            if root.strength-level > 0: VerticalLayout {
+                Rectangle {
+                    height: 6px;
+                }
+
+                Snap {
+                    height: Theme.strength-line;
+                    StrengthLine {
+                        level: root.strength-level;
+                        text: root.strength-text;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 12px;
+            }
+
+            Caption {
+                text: "New password, again";
+            }
+
+            Rectangle {
+                height: 4px;
+            }
+
+            Snap {
+                height: Theme.control-large;
+                again := Field {
+                    text <=> PasswordChangeFields.repeated;
+                    password: !root.reveal;
+                    no-copy: true;
+                    label: "New password, again";
+                    read-only: root.busy;
+                    invalid: root.error != "" && root.error-field == 3;
+                    layout-badge: root.keyboard-badge;
+                    caps-lock: root.caps-lock;
+                    accepted => {
+                        root.send();
+                    }
+                }
+            }
+
+            if root.error != "": VerticalLayout {
+                Rectangle {
+                    height: Theme.caps-line-gap;
+                }
+
+                FitLabel {
+                    text: root.error;
+                    color: Theme.danger;
+                    font-size: Theme.text-small;
+                    line-ratio: Theme.line-ratio;
+                    wrap: word-wrap;
+                    accessible-role: text;
+                }
+            }
+
+            if root.caps-lock: CapsLockLine { }
+
+            Rectangle {
+                height: 14px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: end;
+                height: 36px;
+                if root.busy: Spin {
+                    size: 20px;
+                    y: (parent.height - self.height) / 2;
+                }
+
+                Snap {
+                    width: cancel-button.min-width;
+                    height: 36px;
+                    cancel-button := Btn {
+                        text: "Cancel";
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        enabled: !root.busy;
+                        text-lift: frame.button-lift(root.button-y);
+                        clicked => {
+                            root.cancel();
+                        }
+                    }
+                }
+
+                Snap {
+                    width: change.min-width;
+                    height: 36px;
+                    change := Btn {
+                        text: "Change";
+                        primary: true;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        enabled: !root.busy;
+                        text-lift: frame.button-lift(root.button-y);
+                        clicked => {
+                            root.send();
+                        }
+                    }
+                }
+            }
         }
     }
 }

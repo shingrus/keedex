@@ -5,6 +5,7 @@
 //!   it (the way Lock does, questions and all) and its unlock screen follows.
 //! * **Save** is the entry form's Save (every other change is saved as it is made).
 //! * **Save As…** writes the database to a new file, and the app goes on in that one.
+//! * **Change master password…** opens its dialog (see `app/password_change.rs`).
 //! * **Close Window** is the window's own close: the same event the red button makes, so that it
 //!   goes through `close_requested` (an open database is saved or asked about, as for Cmd+Q).
 //! * **Find** does what Cmd+F does on the main screen: the focus goes to the search field and
@@ -190,6 +191,10 @@ impl App {
             let app = app.clone();
             move || app.menu_save_as()
         });
+        ui.on_menu_change_password({
+            let app = app.clone();
+            move || app.menu_change_password()
+        });
         ui.on_menu_close_window({
             let app = app.clone();
             move || app.menu_close_window()
@@ -263,6 +268,13 @@ impl App {
         }
     }
 
+    fn menu_change_password(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !Self::dialog_has_keys(&ui) {
+            self.open_password_change();
+        }
+    }
+
     fn menu_save_as(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         if Self::dialog_has_keys(&ui) || !self.can_save_as(&ui) {
@@ -296,6 +308,7 @@ impl App {
     fn can_save_as(&self, ui: &MainWindow) -> bool {
         matches!(*self.phase.borrow(), Phase::Open)
             && !ui.get_editing()
+            && !ui.get_has_password_change()
             && !self.leaving_or_asking()
     }
 
@@ -336,6 +349,7 @@ impl App {
             || ui.get_has_confirm()
             || ui.get_has_settings()
             || ui.get_generator().open
+            || ui.get_has_password_change()
         {
             return;
         }

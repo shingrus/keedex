@@ -16,6 +16,7 @@ const LEAVES: &[&str] = &[
     "File/Open…",
     "File/Save",
     "File/Save As…",
+    "File/Change master password…",
     "File/Lock",
     "File/Close Window",
     "Edit/Cut",
@@ -36,6 +37,8 @@ const STRUCTURE: &[(&str, &[&str])] = &[
             "-",
             "Save ⌘S",
             "Save As… ⇧⌘S",
+            "-",
+            "Change master password…",
             "-",
             "Lock ⌘L",
             "Close Window ⌘W",
@@ -210,7 +213,7 @@ impl Runner {
 
     /// Copy and Cut, by the menu and by the typed key, leave the clipboard as it was and the text
     /// in the field: the master password fields do not copy or cut.
-    async fn password_field_keeps_clipboard(&self, what: &str, kept: impl Fn() -> bool) {
+    pub(super) async fn password_field_keeps_clipboard(&self, what: &str, kept: impl Fn() -> bool) {
         for (name, path, letter) in [("Copy", "Edit/Copy", 'c'), ("Cut", "Edit/Cut", 'x')] {
             self.clipboard_set("before the menu");
             self.click("Edit/Select All");
@@ -401,7 +404,13 @@ impl Runner {
                 ALWAYS,
                 OPEN,
                 EDIT_KEYS,
-                &["File/Save As…", "File/Lock", "Edit/Find", "Window/Zoom"],
+                &[
+                    "File/Save As…",
+                    "File/Change master password…",
+                    "File/Lock",
+                    "Edit/Find",
+                    "Window/Zoom",
+                ],
             ]),
         )
         .await;
@@ -534,6 +543,21 @@ impl Runner {
         self.settle().await;
         self.menu_state("the settings sheet is up", on(&[ALWAYS, &["Window/Zoom"]]))
             .await;
+        self.press(Key::Escape);
+        self.settle().await;
+        // The change of the master password: its fields take keys, and Lock stays on.
+        self.check(
+            "File > Change master password… opens its dialog",
+            self.click_until("File/Change master password…", || {
+                ui.get_has_password_change()
+            })
+            .await,
+        );
+        self.menu_state(
+            "the change of the master password is up",
+            on(&[ALWAYS, EDIT_KEYS, &["File/Lock", "Window/Zoom"]]),
+        )
+        .await;
         self.press(Key::Escape);
         self.settle().await;
 

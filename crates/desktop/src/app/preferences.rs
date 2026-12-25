@@ -68,7 +68,7 @@ impl App {
     /// Open the settings, if this is a moment for it (see the module docs).
     pub(super) fn open_settings(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if ui.get_has_settings() {
+        if ui.get_has_settings() || ui.get_has_password_change() {
             return;
         }
         match ui.get_screen() {
