@@ -72,6 +72,8 @@ fn toast_for() -> Duration {
     }
     TOAST_FOR
 }
+/// The longest the window stays cloaked while it changes its size (see `window_mode`).
+const CLOAK_WAIT: Duration = Duration::from_millis(600);
 /// How long the screens wait for the window to get the size a switch asked for (see
 /// `window_mode`) before they are drawn at whatever size it has.
 const SWITCH_WAIT: Duration = Duration::from_millis(300);
@@ -430,6 +432,9 @@ pub struct App {
     observer: RefCell<Option<Observer>>,
     switch_timer: Timer,
     deferred_timer: Timer,
+    /// The window is cloaked while it changes its size (Windows, see `window_mode`).
+    cloaked: Cell<bool>,
+    cloak_timer: Timer,
     reveal_timer: Timer,
     form_reveal_timer: Timer,
     /// The entry form, the save state and the questions (see `editing`).
@@ -565,6 +570,8 @@ impl App {
             observer: RefCell::default(),
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
+            cloaked: Cell::new(false),
+            cloak_timer: Timer::default(),
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
@@ -1015,6 +1022,7 @@ impl App {
             } else {
                 self.deferred_switch.set(None);
                 self.deferred_timer.stop();
+                self.cloak(ui);
                 window_mode::switch(ui, mode, self.main_size.get());
             }
         }
@@ -1074,7 +1082,49 @@ impl App {
         self.deferred_switch.set(None);
         self.deferred_timer.stop();
         self.begin_switching(&ui);
+        self.cloak(&ui);
         window_mode::switch(&ui, mode, self.main_size.get());
+    }
+
+    /// Take the window off the screen until the screen it changes to is drawn (Windows only, see
+    /// `window_mode`). It comes back after [`CLOAK_WAIT`] whatever happens: a window that is
+    /// minimised, for one, draws nothing.
+    fn cloak(&self, ui: &MainWindow) {
+        if !window_mode::set_cloaked(ui, true) {
+            return;
+        }
+        self.cloaked.set(true);
+        self.cloak_timer
+            .start(TimerMode::SingleShot, CLOAK_WAIT, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+    }
+
+    fn uncloak(&self) {
+        self.cloak_timer.stop();
+        if self.cloaked.replace(false)
+            && let Some(ui) = self.ui.upgrade()
+        {
+            window_mode::set_cloaked(&ui, false);
+        }
+    }
+
+    /// The window has drawn a frame. The first one with the screen that it was cloaked for puts it
+    /// back, a turn of the event loop later: the frame is handed to the system after this.
+    pub fn frame_drawn(&self) {
+        let drawn = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| !ui.get_switching() && ui.get_content_visible());
+        if self.cloaked.get() && drawn {
+            Timer::single_shot(Duration::ZERO, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+        }
     }
 
     /// The screen to be on when no database was named: the unlock screen of the most recent

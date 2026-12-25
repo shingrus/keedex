@@ -64,6 +64,18 @@ fn main() -> ExitCode {
         watch_system();
     }
 
+    // The frames that end a cloak of the window (Windows only, see `window_mode`). A window has one
+    // notifier: a build with the self-test sets its own later, if it is asked for, and that one
+    // tells the app too. A renderer without notifiers leaves it to the time limit of the cloak.
+    #[cfg(windows)]
+    let _ = ui.window().set_rendering_notifier(|state, _| {
+        if matches!(state, slint::RenderingState::AfterRendering)
+            && let Some(app) = app::current()
+        {
+            app.frame_drawn();
+        }
+    });
+
     #[cfg(feature = "selftest")]
     let outcome = {
         if selftest.is_some() || std::env::var_os("KEEDEX_DESKTOP_TIMINGS").is_some() {

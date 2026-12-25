@@ -45,6 +45,12 @@
 //! wait the screen is drawn at whatever size the window has. The compact screens keep their
 //! content in a centred column of fixed maximum width, so that they look right in any size.
 //!
+//! On Windows the system shows what the window drew last, stretched over the new size (or with
+//! black beside it, as the graphics driver likes), until the next frame is there: 150 ms and more
+//! when the main screen is drawn for the first time. So the window is *cloaked* there (see
+//! [`set_cloaked`]) from before the resize until the new screen has been drawn at the new size
+//! (`App::frame_drawn`), or for `CLOAK_WAIT` at most.
+//!
 //! Leaving full screen (macOS) is an animation at whose end AppKit puts the window back where it
 //! was before full screen, over any size, place or limits given meanwhile. So the size and place
 //! are given only when the window system says the window is out of full screen (`is_fullscreen`,
@@ -222,6 +228,40 @@ pub fn skip_switch(ui: &MainWindow, skip: bool) {
         (true, true) => 1,
         (true, false) => 2,
     });
+}
+
+/// Take the window off the screen, or put it back, without anything else noticing: a cloaked
+/// window keeps its place, its focus and its button in the taskbar, and goes on drawing. Whether
+/// the system did it.
+#[cfg(all(windows, feature = "winit-hooks"))]
+pub fn set_cloaked(ui: &MainWindow, cloaked: bool) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+
+    ui.window()
+        .with_winit_window(|w| {
+            let Ok(RawWindowHandle::Win32(handle)) = w.window_handle().map(|h| h.as_raw()) else {
+                return false;
+            };
+            let value = windows_sys::core::BOOL::from(cloaked);
+            // SAFETY: the window is alive (it is borrowed), and the attribute is one BOOL.
+            let result = unsafe {
+                DwmSetWindowAttribute(
+                    handle.hwnd.get() as *mut std::ffi::c_void,
+                    DWMWA_CLOAK as u32,
+                    (&raw const value).cast(),
+                    size_of_val(&value) as u32,
+                )
+            };
+            result >= 0
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(all(windows, feature = "winit-hooks")))]
+pub fn set_cloaked(_ui: &MainWindow, _cloaked: bool) -> bool {
+    false
 }
 
 /// Make the window the kind `to`: its size, its place and its limits (see the module notes).

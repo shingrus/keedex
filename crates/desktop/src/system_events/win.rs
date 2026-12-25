@@ -261,15 +261,15 @@ fn screen_saver_runs() -> bool {
 pub(super) fn post_for_test(what: super::Posted) {
     use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
-    let display_off = POWERBROADCAST_SETTING {
-        PowerSetting: GUID_SESSION_DISPLAY_STATUS,
-        DataLength: size_of::<u32>() as u32,
-        Data: [0],
-    };
-    // (`Data` is one byte in the declaration, and the system sends four: room for all of them.)
+    // The structure of the system with the four bytes of data that this setting has (it is declared
+    // with one, and what follows it would be padding, whose bytes can be anything).
     #[repr(C)]
-    struct WithData(POWERBROADCAST_SETTING, [u8; 4]);
-    let display_off = WithData(display_off, [0; 4]);
+    struct Setting(GUID, u32, [u8; 4]);
+    let display_off = Setting(
+        GUID_SESSION_DISPLAY_STATUS,
+        size_of::<u32>() as u32,
+        DISPLAY_OFF.to_ne_bytes(),
+    );
 
     let (message, wparam, lparam) = match what {
         super::Posted::WillSleep => (WM_POWERBROADCAST, PBT_APMSUSPEND, 0),
