@@ -46,6 +46,12 @@ pub struct BrowserHandle {
 }
 
 impl BrowserHandle {
+    /// A handle whose questions go to a made-up worker.
+    #[cfg(test)]
+    pub(crate) fn fake(tx: Sender<Command>) -> Self {
+        Self { tx }
+    }
+
     fn ask<T>(&self, command: impl FnOnce(Sender<T>) -> Command) -> Option<T> {
         let (reply, answer) = mpsc::channel();
         self.tx.send(command(reply)).ok()?;

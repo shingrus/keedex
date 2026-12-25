@@ -387,6 +387,11 @@ impl App {
             Some(reason) => self.auto.borrow_mut().session_locked(clock(), reason),
             None => self.auto.borrow_mut().tick(clock()),
         };
+        // Nothing is due, so no lock waits behind the mask (the idle time may have been changed
+        // while a save was waited for).
+        if decision == Decision::Wait && self.auto_masked.replace(false) {
+            self.sync_browser_state();
+        }
         self.act_on(&ui, decision, false);
     }
 

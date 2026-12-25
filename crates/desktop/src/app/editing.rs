@@ -194,6 +194,15 @@ pub(super) enum Confirm {
     },
 }
 
+/// What a button of the browser's question says: 0 "Don't connect", 1 "Connect".
+fn connect_answer(which: i32) -> Option<bool> {
+    match which {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
 /// The question before a browser is connected. `name` is only what the asker calls itself: it is
 /// cut short and kept to one line.
 fn connect_question(name: &str) -> ConfirmData {
@@ -2638,6 +2647,8 @@ impl App {
             },
             Confirm::ConnectBrowser { name, .. } => connect_question(name),
         };
+        // Lock stays available over a browser's question (see the menu bar and the dialog).
+        ui.set_confirm_is_browser(matches!(what, Confirm::ConnectBrowser { .. }));
         self.editing.borrow_mut().confirm = Some(what);
         ui.set_confirm(data);
         ui.set_has_confirm(true);
@@ -2697,8 +2708,11 @@ impl App {
         bump_refocus(&ui);
         // Not one of the database's questions: "Don't connect" calls off nothing else.
         if let Confirm::ConnectBrowser { answer, .. } = &mut what {
-            if let Some(answer) = answer.take() {
-                answer.answer(which == 1);
+            // Anything else leaves it to be dropped, unanswered.
+            if let Some(connect) = connect_answer(which)
+                && let Some(answer) = answer.take()
+            {
+                answer.answer(connect);
             }
             return;
         }
@@ -3161,7 +3175,6 @@ impl App {
                     && self.can_ask()
                     && !self.is_busy()
                     && !browsing_busy
-                    && !self.auto_masked.get()
                     && !self.lock_pending_unattended()
             }
             _ => false,
@@ -3192,32 +3205,43 @@ impl App {
         }
     }
 
-    /// An automatic lock masked the screen and waits, or could not drop the vault, and nobody
+    /// An automatic lock masked the screen and waits, or could not drop the vault and nobody
     /// has been at the window since.
     fn lock_pending_unattended(&self) -> bool {
         self.editing.try_borrow().map_or(true, |e| {
-            (self.auto_masked.get() || e.lock_blocked) && !self.person_back.get()
+            browsers::lock_pending(
+                self.auto_masked.get(),
+                e.lock_blocked,
+                self.person_back.get(),
+            )
         })
     }
 
     /// Whether the window shows an open database that nothing is closing: what a browser may be
-    /// answered from (see `BrowserService::set_hidden`). Any doubt is a no.
+    /// answered from (see `Visibility::set_hidden`). Any doubt is a no.
     pub(super) fn database_shown(&self) -> bool {
         let Some(ui) = self.ui.upgrade() else {
             return false;
         };
-        ui.get_screen() == Screen::Main
-            && self
+        let Ok(e) = self.editing.try_borrow() else {
+            return false;
+        };
+        let (deferred, lock_blocked) = (e.leave_after_save.is_some(), e.lock_blocked);
+        drop(e);
+        let closes_known = self.closes.try_borrow_mut().is_ok();
+        browsers::is_shown(browsers::Shown {
+            main_screen: ui.get_screen() == Screen::Main,
+            phase_open: self
                 .phase
                 .try_borrow()
-                .is_ok_and(|phase| matches!(*phase, Phase::Open))
-            && self.closes.try_borrow_mut().is_ok()
-            && !self.closing()
-            && !self.lock_pending_unattended()
-            && self
-                .editing
-                .try_borrow()
-                .is_ok_and(|e| e.leave_after_save.is_none())
+                .is_ok_and(|phase| matches!(*phase, Phase::Open)),
+            closes_known,
+            leaving: !closes_known || self.closing(),
+            deferred,
+            auto_masked: self.auto_masked.get(),
+            lock_blocked,
+            person_back: self.person_back.get(),
+        })
     }
 
     // ---- for the automatic lock (see `autolocking`) ----------------------------------------------

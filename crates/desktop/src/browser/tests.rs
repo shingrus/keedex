@@ -24,12 +24,18 @@ struct Window {
     forward: AtomicUsize,
     changed: AtomicUsize,
     busy: AtomicBool,
+    /// The window says it cannot show the question now.
+    occupied: AtomicBool,
 }
 
 impl Ui for Window {
     fn ask_pair(&self, name: String, answer: PairAnswer) -> bool {
         if self.busy.load(Ordering::SeqCst) {
             return false;
+        }
+        if self.occupied.load(Ordering::SeqCst) {
+            answer.not_shown();
+            return true;
         }
         lock(&self.asked).push((name, answer));
         true
@@ -77,6 +83,7 @@ impl Drop for Rig {
 }
 
 const PAUSE: Duration = Duration::from_millis(300);
+const LONG_PAUSE: Duration = Duration::from_secs(2);
 
 fn rig() -> Rig {
     let dir = Scratch::new("w");
@@ -117,7 +124,7 @@ fn rig() -> Rig {
 
 fn service(paths: &Paths, worker: &Worker, window: &Arc<Window>) -> BrowserService {
     let limits = Limits {
-        refusal_pause: PAUSE,
+        pair_pauses: [PAUSE, LONG_PAUSE, LONG_PAUSE],
         ..Limits::default()
     };
     BrowserService::with_paths(
@@ -153,8 +160,8 @@ impl Rig {
             cancel: Arc::new(AtomicBool::new(false)),
         }));
         assert!(self.worker.browser_handle().is_open());
-        assert!(self.service.set_hidden(false));
-        self.service.vault_opened();
+        assert!(self.service.visibility().set_hidden(false));
+        self.service.visibility().vault_opened();
     }
 }
 
@@ -355,7 +362,6 @@ fn an_unlock_brings_the_window_forward_and_is_answered_when_a_database_opens() {
     client.read();
     client.send(&Request::Unlock { id: 2, key: key(1) });
     until(|| rig.window.forward.load(Ordering::SeqCst) == 1);
-    rig.service.vault_locked();
     rig.open();
     assert_eq!(client.read(), json!({"type":"unlocked","id":2}));
     // Open already: at once, and the window stays where it is.
@@ -392,8 +398,9 @@ fn a_hidden_database_is_answered_as_a_locked_one_until_it_is_shown_again() {
         entry: entry.clone(),
     };
 
-    assert!(rig.service.set_hidden(true));
-    assert!(!rig.service.set_hidden(true));
+    let visibility = rig.service.visibility();
+    assert!(visibility.set_hidden(true));
+    assert!(!visibility.set_hidden(true));
     // The worker still holds the database.
     assert!(rig.worker.browser_handle().is_open());
     assert_eq!(client.ask(status())["state"], "locked");
@@ -402,9 +409,146 @@ fn a_hidden_database_is_answered_as_a_locked_one_until_it_is_shown_again() {
     client.send(&Request::Unlock { id: 5, key: key(1) });
     until(|| rig.window.forward.load(Ordering::SeqCst) == 1);
 
-    assert!(rig.service.set_hidden(false));
-    rig.service.vault_opened();
+    assert!(visibility.set_hidden(false));
+    visibility.vault_opened();
     assert_eq!(client.read(), json!({"type":"unlocked","id":5}));
     assert_eq!(client.ask(status())["state"], "open");
     assert_eq!(client.ask(login())["type"], "login");
+}
+
+#[test]
+fn the_pause_grows_with_each_question_that_does_not_end_in_connect() {
+    let pauses = [10, 60, 600].map(Duration::from_secs);
+    let start = Instant::now();
+    let mut question = Question::default();
+    let mut now = start;
+    for pause in [10, 60, 600, 600].map(Duration::from_secs) {
+        question.ended(&pauses, now);
+        assert!(question.paused(now + pause - Duration::from_millis(1)));
+        now += pause;
+        assert!(!question.paused(now));
+    }
+    // Not shown: the first step, and nothing is counted.
+    question.connected();
+    for _ in 0..3 {
+        question.not_shown(&pauses, start);
+        assert!(!question.paused(start + pauses[0]));
+    }
+    assert_eq!(question.endings, 0);
+    // It does not cut a longer pause short.
+    question.ended(&pauses, start);
+    question.ended(&pauses, start);
+    question.not_shown(&pauses, start);
+    assert!(question.paused(start + pauses[1] - Duration::from_millis(1)));
+    // "Connect" and switching off both start over.
+    question.connected();
+    assert!(!question.paused(start) && question.endings == 0);
+    question.ended(&pauses, start);
+    question.switched_off();
+    assert!(!question.paused(start) && question.endings == 0);
+}
+
+#[test]
+fn a_dropped_question_pauses_longer_and_switching_off_and_on_starts_over() {
+    let mut rig = rig();
+    rig.service.enable().unwrap();
+    let mut client = Client::connect(&rig.socket());
+    for _ in 0..2 {
+        client.send(&pair(1));
+        drop(rig.window.question());
+        assert_eq!(result(&client.read()), "unavailable");
+        std::thread::sleep(PAUSE);
+    }
+    // The second ending in a row: the first step has passed, the pause has not.
+    let forward = rig.window.forward.load(Ordering::SeqCst);
+    assert_eq!(result(&client.ask(pair(1))), "unavailable");
+    assert!(lock(&rig.window.asked).is_empty());
+    assert_eq!(rig.window.forward.load(Ordering::SeqCst), forward);
+
+    rig.service.disable();
+    rig.service.enable().unwrap();
+    let mut client = Client::connect(&rig.socket());
+    client.send(&pair(1));
+    rig.window.question().1.answer(true);
+    assert_eq!(result(&client.read()), "paired");
+}
+
+#[test]
+fn a_question_that_could_not_be_shown_pauses_only_briefly() {
+    let mut rig = rig();
+    rig.service.enable().unwrap();
+    let mut client = Client::connect(&rig.socket());
+    rig.window.occupied.store(true, Ordering::SeqCst);
+    for _ in 0..3 {
+        assert_eq!(result(&client.ask(pair(1))), "unavailable");
+        std::thread::sleep(PAUSE);
+    }
+    rig.window.occupied.store(false, Ordering::SeqCst);
+    client.send(&pair(1));
+    rig.window.question().1.answer(true);
+    assert_eq!(result(&client.read()), "paired");
+}
+
+#[test]
+fn an_unlock_asks_the_worker_again_when_it_did_not_say_open_at_first() {
+    let dir = Scratch::new("wf");
+    let (tx, commands) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut asked = 0;
+        for command in commands {
+            if let Command::BrowserState { reply } = command {
+                asked += 1;
+                let _ = reply.send(asked > 1);
+            }
+        }
+        asked
+    });
+    let window = Arc::new(Window::default());
+    let paths = Paths {
+        config_dir: Some(dir.join("c")),
+        browsers: Vec::new(),
+        helper: Some(dir.join("keedex-browser-host")),
+    };
+    let mut service = BrowserService::with_paths(
+        paths,
+        BrowserHandle::fake(tx),
+        window.clone(),
+        Limits::default(),
+    );
+    service.enable().unwrap();
+    assert!(service.visibility().set_hidden(false));
+    let mut client = Client::connect(&socket::socket_path(&dir.join("c")));
+    client.send(&pair(1));
+    window.question().1.answer(true);
+    client.read();
+    assert_eq!(
+        client.ask(Request::Unlock { id: 2, key: key(1) }),
+        json!({"type":"unlocked","id":2})
+    );
+    assert_eq!(window.forward.load(Ordering::SeqCst), 1);
+    drop(service);
+    drop(client);
+    assert_eq!(worker.join().unwrap(), 2);
+}
+
+#[test]
+fn changes_of_the_pairings_from_several_threads_leave_the_file_as_the_list() {
+    let rig = rig();
+    let inner = &rig.service.inner;
+    std::thread::scope(|scope| {
+        for byte in 0..8 {
+            scope.spawn(move || {
+                inner
+                    .change_paired(|store| store.add(&key(byte), "b"))
+                    .unwrap();
+                if byte % 2 == 0 {
+                    inner
+                        .change_paired(|store| store.remove(&key(byte).hash_hex()))
+                        .unwrap();
+                }
+            });
+        }
+    });
+    assert_eq!(rig.service.paired().len(), 4);
+    assert_eq!(rig.setting().paired, rig.service.paired());
 }

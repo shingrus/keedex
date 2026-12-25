@@ -143,6 +143,9 @@ export component ConfirmDialog inherits Rectangle {
     in property <ConfirmData> data;
     /// 1 primary, 2 secondary, 0 cancel.
     callback answer(which: int);
+    /// Cmd+L locks over this question (only the browser's).
+    in property <bool> can-lock;
+    callback lock;
 
     background: Theme.scrim-question;
     /// Where the buttons' boxes are (the card ends with them, 21 pt under their 36 pt).
@@ -155,6 +158,10 @@ export component ConfirmDialog inherits Rectangle {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.answer(0);
+                return accept;
+            }
+            if (root.can-lock && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "l") {
+                root.lock();
                 return accept;
             }
             // (The unlock screen under it does not switch its own fields off.)
@@ -349,6 +356,8 @@ component BrowserRows inherits Rectangle {
     in property <bool> on;
     /// The names of the connected browsers.
     in property <[string]> browsers;
+    /// The quiet line under the switch.
+    in property <string> line;
     callback toggle;
     /// The position in `browsers`.
     callback disconnect(index: int);
@@ -394,7 +403,7 @@ component BrowserRows inherits Rectangle {
                 }
             }
             FitLabel {
-                text: "Lets the Keedex extension fill logins";
+                text: root.line;
                 color: Theme.text-3;
                 font-size: Theme.text-small;
                 line-ratio: Theme.line-ratio;
@@ -462,6 +471,7 @@ export component SettingsDialog inherits Rectangle {
     /// The browser integration: whether it is on, and the connected browsers' names.
     in property <bool> browser-on;
     in property <[string]> browsers;
+    in property <string> browser-line;
     callback toggle-browser;
     callback disconnect-browser(index: int);
     callback close;
@@ -544,6 +554,7 @@ export component SettingsDialog inherits Rectangle {
                 BrowserRows {
                     on: root.browser-on;
                     browsers: root.browsers;
+                    line: root.browser-line;
                     toggle => {
                         root.toggle-browser();
                     }

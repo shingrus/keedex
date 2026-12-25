@@ -10,8 +10,9 @@ The full text is in the module docs of [`crates/browser-proto`](../crates/browse
 (the protocol) and [`crates/desktop/src/browser/mod.rs`](../crates/desktop/src/browser/mod.rs).
 
 1. Off until you switch it on in Settings.
-2. The app listens on a Unix socket in its own folder and serves only your own user. That does
-   not stop another program that runs as you.
+2. The app listens on a Unix socket in its own folder and serves only your own user. The checks
+   stop other users of the computer, web pages, other extensions, and a silent first connection
+   by a program that has not tampered with the settings file.
 3. The browser starts the helper only for the one extension that the manifest names.
 4. Everything but the status and the question needs a key you allowed: "Connect … to Keedex?".
 5. Only the key's hash is stored, in the settings file and never in the database.
@@ -20,6 +21,15 @@ The full text is in the module docs of [`crates/browser-proto`](../crates/browse
 8. One password at a time, and only of an entry that matches the page it is asked for.
 9. The page's address is the extension's word.
 10. Nothing a browser asks counts as activity for the automatic lock.
+11. After a question that did not end in "Connect" there is a pause in which nothing is asked
+    (10 seconds, 1 minute, then 10 minutes).
+
+**Not stopped: a program that runs as you.** It can write a pairing line into `settings.txt`
+itself (pairings are plain lines), or stand between the helper and the app and learn the
+browser's key. Such a program can also read the browser's profile and the screen.
+
+A paired asker can name any site's address: the app cannot verify which tab is open. The
+browser's name in the question is what the asker calls itself.
 
 ## Try it in a debug build
 

@@ -290,6 +290,12 @@ fn is_visible(c: char) -> bool {
                 | '\u{202A}'..='\u{202E}'
                 | '\u{2060}'..='\u{2064}'
                 | '\u{2066}'..='\u{206F}'
+                // Letters and signs that show as a blank.
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{FFA0}'
                 | '\u{FEFF}'
                 | '\u{FFF9}'..='\u{FFFB}'
                 | '\u{E0000}'..='\u{E007F}'
@@ -691,6 +697,16 @@ mod tests {
         assert_eq!(sanitise_browser_name(&"é".repeat(100)), "é".repeat(32));
         let cut_at_a_space = format!("{} tail", "a".repeat(31));
         assert_eq!(sanitise_browser_name(&cut_at_a_space), "a".repeat(31));
+    }
+
+    #[test]
+    fn glyphs_that_show_as_a_blank_are_dropped_from_a_name() {
+        let blank = "\u{3164}\u{115F}\u{1160}\u{2800}\u{FFA0}";
+        assert_eq!(sanitise_browser_name(blank), UNNAMED_BROWSER);
+        assert_eq!(
+            sanitise_browser_name(&format!("Chr{blank}ome {blank} x")),
+            "Chrome x"
+        );
     }
 
     #[test]

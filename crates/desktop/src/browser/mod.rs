@@ -3,29 +3,41 @@
 //!
 //! # Who gets what
 //!
-//! * **Who can connect.** The app listens on a Unix socket in its own folder (the folder 0700,
-//!   the socket 0600) and serves only processes of the same user id. That stops other users of
-//!   the computer. It does **not** stop another program of the same user: such a program can
-//!   open the socket and say what the helper says.
+//! * **What these checks stop.** Other users of the computer (the socket is in the app's own
+//!   folder, the folder 0700, the socket 0600, and only processes of the same user id are
+//!   served), web pages, other extensions, and a silent first connection by a program that has
+//!   not tampered with the settings file.
+//! * **What they do not stop: a program that runs as the same user.** It can open the socket and
+//!   say what the helper says; it can write a pairing line into `settings.txt` itself (pairings
+//!   are plain lines), and so connect without any question; or it can stand between the helper
+//!   and the app and learn the browser's key. Such a program can also read the browser's profile
+//!   and the screen.
 //! * **The hello.** A connection must name this protocol and the one extension. The origin in it
 //!   is the helper's word, and so the word of whoever connected: it keeps out mistakes, not a
 //!   program that lies. What holds another extension back is the browser, which starts the helper
 //!   only for the extension that the manifest names (see `manifest`).
 //! * **Pairing.** Everything but the status and the question needs a key that the person allowed
-//!   ("Connect … to Keedex?"). A program of the same user therefore needs a paired key, which is
-//!   a secret of the browser's profile (a program that can read the profile can take it), or a
-//!   yes to that question (the name in it is only what the asker calls itself). Only the key's
-//!   hash is stored, in the settings file and never in the database. One question at a time, and
-//!   after a no there is a short pause in which nothing is asked.
+//!   ("Connect … to Keedex?"). The browser's name in that question is only what the asker calls
+//!   itself. Only the key's hash is stored, in the settings file and never in the database. One
+//!   question at a time.
+//! * **The pause after a question.** A question that was shown and did not end in "Connect" (a
+//!   no, the asker gone, the question dropped by a lock or another screen) starts a pause in
+//!   which `pair` is answered "unavailable" with nothing shown and the window not brought
+//!   forward. It grows with each such ending in a row: 10 seconds, 1 minute, then 10 minutes
+//!   each time. A "Connect", or switching the integration off and on, starts over. A question
+//!   that could not be shown at all (the app was busy with another question or sheet) brought
+//!   nothing forward and is often the person's own first try: it gets the first, 10 second step
+//!   only and is not counted.
 //! * **What is given.** Nothing about entries while no database is open. Titles and user names
 //!   only of the entries that match the page; one password at a time, and only of an entry that
 //!   matches the page it is asked for (the vault checks again). The page's address is the
-//!   extension's word: the match ties an entry to an address, not to what is on a screen.
+//!   asker's word: the app cannot verify which tab is open, so a paired asker can name any
+//!   site's address. The match ties an entry to an address, not to what is on a screen.
 //! * **The automatic lock.** Nothing a browser asks counts as activity.
 //! * **A hidden database.** While the window does not show the open database (it is locked, a
 //!   lock or quit is on its way, an automatic lock waits or could not drop the vault) browsers
 //!   are answered as if it were locked, though the worker may still hold it: see
-//!   [`BrowserService::set_hidden`]. A new service starts hidden.
+//!   [`Visibility::set_hidden`]. A new service starts hidden.
 //!
 //! # Use
 //!
@@ -57,6 +69,9 @@ use pairing::{Paired, PairingStore};
 /// How often a waiting call looks whether it should give up.
 #[cfg(unix)]
 const LOOK: Duration = Duration::from_millis(50);
+/// How often a waiting `unlock` asks the worker again.
+#[cfg(unix)]
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// The listener's limits and times (the protocol's; tests make them short).
 #[derive(Debug, Clone, Copy)]
@@ -66,8 +81,9 @@ pub struct Limits {
     pub idle_timeout: Duration,
     pub write_timeout: Duration,
     pub unlock_timeout: Duration,
-    /// How long after a no nothing is asked.
-    pub refusal_pause: Duration,
+    /// How long nothing is asked after a question that did not end in "Connect": the first,
+    /// the second, and every later such ending in a row.
+    pub pair_pauses: [Duration; 3],
     /// The only user id that is served; `None` is this process's own.
     pub uid: Option<u32>,
 }
@@ -80,7 +96,7 @@ impl Default for Limits {
             idle_timeout: Duration::from_secs(120),
             write_timeout: Duration::from_secs(10),
             unlock_timeout: Duration::from_secs(5 * 60),
-            refusal_pause: Duration::from_secs(10),
+            pair_pauses: [10, 60, 10 * 60].map(Duration::from_secs),
             uid: None,
         }
     }
@@ -127,8 +143,17 @@ pub trait Ui: Send + Sync + 'static {
     fn paired_changed(&self);
 }
 
+/// How the window ended a question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answered {
+    Connect,
+    Refuse,
+    /// The question was never put on the screen.
+    NotShown,
+}
+
 /// The person's answer to one pairing question.
-pub struct PairAnswer(mpsc::Sender<bool>);
+pub struct PairAnswer(mpsc::Sender<Answered>);
 
 impl std::fmt::Debug for PairAnswer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,7 +164,17 @@ impl std::fmt::Debug for PairAnswer {
 impl PairAnswer {
     /// `true` for "Connect". (An answer to a question that was withdrawn goes nowhere.)
     pub fn answer(self, connect: bool) {
-        let _ = self.0.send(connect);
+        let _ = self.0.send(if connect {
+            Answered::Connect
+        } else {
+            Answered::Refuse
+        });
+    }
+
+    /// This is no moment to ask: nothing was shown. (Dropping the answer says that a question
+    /// that was shown went away.)
+    pub fn not_shown(self) {
+        let _ = self.0.send(Answered::NotShown);
     }
 }
 
@@ -154,6 +189,8 @@ pub enum EnableError {
     InUse,
     /// The socket could not be made.
     Socket,
+    /// The app runs from a disk image or a translocated copy: the path would not last.
+    Temporary,
     /// Not on this system yet (never made where there is a listener).
     #[cfg_attr(unix, allow(dead_code))]
     Unsupported,
@@ -171,7 +208,74 @@ pub struct Report {
 #[derive(Default)]
 struct Question {
     open: bool,
-    refused_until: Option<Instant>,
+    paused_until: Option<Instant>,
+    /// Questions in a row that were shown and did not end in "Connect".
+    endings: usize,
+    /// Goes up when the integration is switched off: an older question then counts no more.
+    switched: u64,
+}
+
+impl Question {
+    fn paused(&self, now: Instant) -> bool {
+        self.paused_until.is_some_and(|until| now < until)
+    }
+
+    /// A question that was shown ended without "Connect".
+    fn ended(&mut self, pauses: &[Duration; 3], now: Instant) {
+        let step = self.endings.min(pauses.len() - 1);
+        self.endings = self.endings.saturating_add(1);
+        self.paused_until = Some(now + pauses[step]);
+    }
+
+    /// A question could not be shown.
+    fn not_shown(&mut self, pauses: &[Duration; 3], now: Instant) {
+        self.paused_until = self.paused_until.max(Some(now + pauses[0]));
+    }
+
+    fn connected(&mut self) {
+        (self.paused_until, self.endings) = (None, 0);
+    }
+
+    fn switched_off(&mut self) {
+        self.connected();
+        self.switched += 1;
+    }
+}
+
+/// Whether the window shows no open database, and how many have been opened: shared by the
+/// service, its listener threads and the app, which keeps its own handle so that hiding never
+/// depends on the service being free to borrow.
+#[derive(Clone)]
+pub struct Visibility(Arc<VisibilityState>);
+
+struct VisibilityState {
+    hidden: AtomicBool,
+    opened: Mutex<u64>,
+    opened_changed: Condvar,
+}
+
+impl Visibility {
+    /// Hidden, as everything starts.
+    fn new() -> Self {
+        Self(Arc::new(VisibilityState {
+            hidden: AtomicBool::new(true),
+            opened: Mutex::default(),
+            opened_changed: Condvar::new(),
+        }))
+    }
+
+    /// While hidden, browsers are answered as if the database were locked (and an `unlock`
+    /// waits), whatever the worker holds. Returns whether this changed anything. After
+    /// un-hiding an open database the app calls [`Visibility::vault_opened`].
+    pub fn set_hidden(&self, hidden: bool) -> bool {
+        self.0.hidden.swap(hidden, Ordering::SeqCst) != hidden
+    }
+
+    /// A database has been opened (and is shown): browsers that wait for that are told.
+    pub fn vault_opened(&self) {
+        *lock(&self.0.opened) += 1;
+        self.0.opened_changed.notify_all();
+    }
 }
 
 /// What the listener threads share with the service.
@@ -180,13 +284,11 @@ struct Inner {
     worker: BrowserHandle,
     ui: Arc<dyn Ui>,
     config_dir: Option<PathBuf>,
-    refusal_pause: Duration,
+    pair_pauses: [Duration; 3],
     question: Mutex<Question>,
-    /// The window does not show the open database: see [`BrowserService::set_hidden`].
-    hidden: AtomicBool,
-    /// How many times a database has been opened.
-    opened: Mutex<u64>,
-    opened_changed: Condvar,
+    visibility: Visibility,
+    /// Held from a change of the pairings until the list is in the file.
+    saving: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -194,7 +296,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Inner {
-    fn save_paired(&self) -> std::io::Result<()> {
+    /// Change the pairings and write them. One at a time, so that an older list is never
+    /// written over a newer one.
+    fn change_paired(&self, change: impl FnOnce(&PairingStore)) -> std::io::Result<()> {
+        let _saving = lock(&self.saving);
+        change(&self.store);
         match &self.config_dir {
             Some(dir) => settings::save_browser_paired(dir, &self.store.list()),
             None => Err(std::io::ErrorKind::NotFound.into()),
@@ -237,11 +343,10 @@ impl BrowserService {
                 worker,
                 ui,
                 config_dir: paths.config_dir.clone(),
-                refusal_pause: limits.refusal_pause,
+                pair_pauses: limits.pair_pauses,
                 question: Mutex::default(),
-                hidden: AtomicBool::new(true),
-                opened: Mutex::default(),
-                opened_changed: Condvar::new(),
+                visibility: Visibility::new(),
+                saving: Mutex::default(),
             }),
             paths,
             limits,
@@ -275,6 +380,9 @@ impl BrowserService {
         let Some(helper) = self.paths.helper.clone() else {
             return Err(EnableError::HelperMissing);
         };
+        if manifest::is_temporary(&helper) {
+            return Err(EnableError::Temporary);
+        }
         if self.server.is_none() {
             let failed = |e: std::io::Error| match e.kind() {
                 std::io::ErrorKind::AddrInUse => EnableError::InUse,
@@ -304,6 +412,7 @@ impl BrowserService {
     /// Switch off: close everything, delete the manifests, keep the setting. The pairings stay.
     pub fn disable(&mut self) -> Report {
         self.shutdown();
+        lock(&self.inner.question).switched_off();
         self.enabled = false;
         let failed_browsers = manifest::remove(&self.paths.browsers);
         let not_saved = self
@@ -325,29 +434,13 @@ impl BrowserService {
     /// Forget a browser, at once (an open connection of its is refused from its next request),
     /// and write the list. On an error it is forgotten for this run, but the file still has it.
     pub fn disconnect(&mut self, hash: &str) -> std::io::Result<()> {
-        self.inner.store.remove(hash);
-        self.inner.save_paired()
+        self.inner.change_paired(|store| store.remove(hash))
     }
 
-    /// Whether the window shows no open database. While hidden, browsers are answered as if the
-    /// database were locked (and an `unlock` waits), whatever the worker holds. Returns whether
-    /// this changed anything. After un-hiding an open database the app calls
-    /// [`BrowserService::vault_opened`].
-    pub fn set_hidden(&self, hidden: bool) -> bool {
-        self.inner.hidden.swap(hidden, Ordering::SeqCst) != hidden
+    /// The handle that says whether the database is on the screen. A new service is hidden.
+    pub fn visibility(&self) -> Visibility {
+        self.inner.visibility.clone()
     }
-
-    /// The app calls this when a database has been opened (and is shown): browsers that wait for
-    /// that are told.
-    pub fn vault_opened(&self) {
-        *lock(&self.inner.opened) += 1;
-        self.inner.opened_changed.notify_all();
-    }
-
-    /// The app calls this when the database is locked. Nothing is done here: a browser that
-    /// waits for an unlock goes on waiting, and an open pairing question is the window's to drop
-    /// (dropping its [`PairAnswer`] answers "unavailable").
-    pub fn vault_locked(&self) {}
 
     /// Quit: stop listening and close the connections. The manifests and the setting stay.
     pub fn shutdown(&mut self) {
@@ -390,7 +483,7 @@ mod backend {
 
     impl Inner {
         fn hidden(&self) -> bool {
-            self.hidden.load(Ordering::SeqCst)
+            self.visibility.0.hidden.load(Ordering::SeqCst)
         }
     }
 
@@ -461,23 +554,30 @@ mod backend {
         }
 
         fn pair(&self, key: &Key, browser: &str, stop: &StopSignal) -> PairResult {
-            {
+            let switched = {
                 let mut question = lock(&self.question);
                 // A browser that was just allowed, on another connection.
                 if self.store.is_paired(key) {
                     return PairResult::Paired;
                 }
-                let paused = question
-                    .refused_until
-                    .is_some_and(|until| Instant::now() < until);
-                if question.open || paused {
+                if question.open || question.paused(Instant::now()) {
                     return PairResult::Unavailable;
                 }
                 question.open = true;
-            }
+                question.switched
+            };
             let _asking = Asking(self);
+            // What the ending means for the next question, unless the integration was switched
+            // off meanwhile.
+            let note = |ending: fn(&mut Question, &[Duration; 3], Instant)| {
+                let mut question = lock(&self.question);
+                if question.switched == switched {
+                    ending(&mut question, &self.pair_pauses, Instant::now());
+                }
+            };
             let (answer, answered) = mpsc::channel();
             if !self.ui.ask_pair(browser.to_owned(), PairAnswer(answer)) {
+                note(Question::not_shown);
                 return PairResult::Unavailable;
             }
             loop {
@@ -486,39 +586,52 @@ mod backend {
                 // pairs nothing.
                 if stop.is_set() {
                     self.ui.withdraw_pair();
+                    if got == Ok(Answered::NotShown) {
+                        note(Question::not_shown);
+                    } else {
+                        note(Question::ended);
+                    }
                     return PairResult::Unavailable;
                 }
                 match got {
-                    Ok(true) => {
-                        self.store.add(key, browser);
+                    Ok(Answered::Connect) => {
                         // If it cannot be written the browser is paired until the app quits.
-                        let _ = self.save_paired();
+                        let _ = self.change_paired(|store| store.add(key, browser));
+                        lock(&self.question).connected();
                         self.ui.paired_changed();
                         return PairResult::Paired;
                     }
-                    Ok(false) => {
-                        lock(&self.question).refused_until =
-                            Some(Instant::now() + self.refusal_pause);
+                    Ok(Answered::Refuse) => {
+                        note(Question::ended);
                         return PairResult::Refused;
                     }
-                    Err(RecvTimeoutError::Disconnected) => return PairResult::Unavailable,
+                    Ok(Answered::NotShown) => {
+                        note(Question::not_shown);
+                        return PairResult::Unavailable;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => {
+                        note(Question::ended);
+                        return PairResult::Unavailable;
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                 }
             }
         }
 
         fn unlock(&self, stop: &StopSignal, timeout: Duration) -> bool {
+            let visibility = &self.visibility.0;
             // Noted before the worker is asked: an opening in between is not missed.
-            let before = *lock(&self.opened);
+            let before = *lock(&visibility.opened);
             if !self.hidden() && self.worker.is_open() {
                 return true;
             }
             self.ui.bring_forward();
             let deadline = Instant::now() + timeout;
+            let mut asked = Instant::now();
             loop {
                 {
-                    let opened = lock(&self.opened);
-                    let (opened, _) = self
+                    let opened = lock(&visibility.opened);
+                    let (opened, _) = visibility
                         .opened_changed
                         .wait_timeout_while(opened, LOOK, |now| *now == before)
                         .unwrap_or_else(|e| e.into_inner());
@@ -528,6 +641,14 @@ mod backend {
                 }
                 if stop.is_set() || Instant::now() >= deadline {
                     return false;
+                }
+                // The database may be open already, with a worker that was too busy to say so
+                // when it was asked: no new opening would come.
+                if !self.hidden() && asked.elapsed() >= ASK_AGAIN {
+                    if self.worker.is_open() && !self.hidden() {
+                        return true;
+                    }
+                    asked = Instant::now();
                 }
             }
         }

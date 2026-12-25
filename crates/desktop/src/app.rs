@@ -13,7 +13,7 @@
 //! seconds it is shown. Nothing blocking runs here: the file system and the system's "open"
 //! are asked on helper threads that post their answer back.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -38,7 +38,7 @@ pub use keyboarding::keyboard_notice;
 mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
-use crate::browser::BrowserService;
+use crate::browser::{BrowserService, Visibility};
 use crate::clipboard;
 use crate::panel::{
     AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
@@ -497,6 +497,8 @@ pub struct App {
     /// The browser integration (see `browsers`), and the key hashes of the rows the settings
     /// list, in their order.
     browser: RefCell<Option<BrowserService>>,
+    /// The service's handle on "is the database on the screen", outside the `RefCell`.
+    visibility: OnceCell<Visibility>,
     browser_rows: RefCell<Vec<String>>,
 }
 
@@ -605,6 +607,7 @@ impl App {
             clipboard_time: Cell::new(Settings::default().clipboard),
             clipboard_touched: Cell::new(false),
             browser: RefCell::new(None),
+            visibility: OnceCell::new(),
             browser_rows: RefCell::new(Vec::new()),
         });
 
@@ -1499,11 +1502,6 @@ impl App {
         ui.set_empty_text(SharedString::new());
         ui.set_status_text(SharedString::new());
         self.hide_from_browsers();
-        if let Ok(browser) = self.browser.try_borrow()
-            && let Some(browser) = browser.as_ref()
-        {
-            browser.vault_locked();
-        }
     }
 
     fn side_clicked(&self, index: i32) {

@@ -38,9 +38,9 @@
 //!
 //! | request | fields | responses |
 //! |---|---|---|
-//! | `open` | – | answered **by the helper**, never relayed: starts the app by bundle id, answers `opened` (or `error` `open_failed`) |
+//! | `open` | – | answered **by the helper**, never relayed: starts the app (the bundle the helper is in, else by bundle id), answers `opened` (or `error` `open_failed`) |
 //! | `status` | key | `status` with `"state"`: `"not_paired"`, `"locked"` or `"open"` |
-//! | `pair` | key, `browser` (a name, cosmetic) | the app comes forward and asks; then `pair` with `"result"`: `"paired"`, `"refused"` or `"unavailable"` (the app cannot ask now: another question or sheet is up, a previous question for another browser is still open, or the short pause after a refusal). An already paired key: `"paired"` at once, no question |
+//! | `pair` | key, `browser` (a name, cosmetic) | the app comes forward and asks; then `pair` with `"result"`: `"paired"`, `"refused"` or `"unavailable"` (the app cannot ask now: another question or sheet is up, a previous question for another browser is still open, or a pause after a question that did not end in "Connect": 10 s, 1 min, then 10 min). An already paired key: `"paired"` at once, no question |
 //! | `logins` | key, `url` | `logins`, or `locked`, or `not_paired` |
 //! | `login` | key, `url`, `entry` (the entry id from `logins`, a UUID string) | `login` with `"user"`, `"password"`, `"kind"`; or `no_match` (unknown id, or the entry does not match the page), `locked`, `not_paired` |
 //! | `unlock` | key | the app's window comes forward on its unlock screen; answered `unlocked` when the database is open (at once if it already is), or `not_paired`. No answer while it stays locked; after 5 minutes the app answers `error` `timeout` |

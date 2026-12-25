@@ -69,6 +69,16 @@ pub fn helper_path() -> Option<PathBuf> {
     helper.is_file().then_some(helper)
 }
 
+/// Whether a program at `path` is somewhere that does not last: a mounted disk image, or the
+/// read-only copy that macOS makes of an app started from where it was downloaded to. A manifest
+/// that named it would soon name nothing.
+pub fn is_temporary(path: &Path) -> bool {
+    path.starts_with("/Volumes/")
+        || path
+            .components()
+            .any(|part| part.as_os_str() == "AppTranslocation")
+}
+
 fn manifest_path(browser: &BrowserDir) -> PathBuf {
     browser
         .root
@@ -199,6 +209,23 @@ mod tests {
         assert!(!manifest_path(&there).exists());
         assert!(other.exists() && folder.is_dir());
         assert!(remove(&browsers).is_empty(), "nothing left to remove");
+    }
+
+    #[test]
+    fn a_disk_image_and_a_translocated_copy_are_temporary_places() {
+        for path in [
+            "/Volumes/Keedex/Keedex.app/Contents/MacOS/keedex-browser-host",
+            "/private/var/folders/a/T/AppTranslocation/1F/d/Keedex.app/Contents/MacOS/h",
+        ] {
+            assert!(is_temporary(Path::new(path)), "{path}");
+        }
+        for path in [
+            "/Applications/Keedex.app/Contents/MacOS/keedex-browser-host",
+            "/Users/a/Volumes/keedex-browser-host",
+            "/Users/a/MyAppTranslocation/keedex-browser-host",
+        ] {
+            assert!(!is_temporary(Path::new(path)), "{path}");
+        }
     }
 
     #[test]

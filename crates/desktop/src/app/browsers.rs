@@ -62,6 +62,10 @@ fn enable_notice(error: &EnableError) -> &'static str {
         EnableError::Socket => {
             "Browser integration could not be switched on: browsers cannot be listened for."
         }
+        EnableError::Temporary => {
+            "Browser integration could not be switched on: move Keedex to the Applications folder \
+             first."
+        }
         EnableError::Unsupported => {
             "Browser integration could not be switched on: it does not work on this system yet."
         }
@@ -89,6 +93,50 @@ fn report_notice(report: &Report, on: bool) -> Option<String> {
     (!said.is_empty()).then(|| said.join(" "))
 }
 
+/// The quiet line under the switch.
+fn quiet_line(enabled: bool, listening: bool) -> &'static str {
+    if enabled && !listening {
+        "On, but not working now. Switch it off and on to try again."
+    } else {
+        "Lets the Keedex extension fill logins"
+    }
+}
+
+/// What "is the open database on the screen" is decided from.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Shown {
+    pub main_screen: bool,
+    pub phase_open: bool,
+    /// The registry of closes can be read.
+    pub closes_known: bool,
+    /// A lock or quit is on its way.
+    pub leaving: bool,
+    /// A lock or quit waits for the form's save (or that cannot be told).
+    pub deferred: bool,
+    /// A due automatic lock waits behind a form's save.
+    pub auto_masked: bool,
+    /// The automatic lock could not drop the vault.
+    pub lock_blocked: bool,
+    /// The person did something in the window since.
+    pub person_back: bool,
+}
+
+/// An automatic lock waits (activity does not cancel a due one), or one could not drop the
+/// vault and nobody has been at the window since.
+pub(super) fn lock_pending(auto_masked: bool, lock_blocked: bool, person_back: bool) -> bool {
+    auto_masked || (lock_blocked && !person_back)
+}
+
+/// Whether browsers may be answered from the open database. Any doubt is a no.
+pub(super) fn is_shown(s: Shown) -> bool {
+    s.main_screen
+        && s.phase_open
+        && s.closes_known
+        && !s.leaving
+        && !s.deferred
+        && !lock_pending(s.auto_masked, s.lock_blocked, s.person_back)
+}
+
 const DISCONNECT_NOT_SAVED: &str =
     "Could not save the setting. The browser is disconnected until Keedex is closed.";
 
@@ -101,6 +149,7 @@ impl App {
             app.worker.browser_handle(),
             Arc::new(WindowUi),
         );
+        let _ = app.visibility.set(service.visibility());
         *app.browser.borrow_mut() = Some(service);
         ui.on_toggle_browser({
             let app = app.clone();
@@ -135,9 +184,10 @@ impl App {
     /// Put the integration's state into the settings: the switch and the connected browsers.
     pub(super) fn show_browsers(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let (on, paired) = match self.browser.borrow().as_ref() {
-            Some(service) if service.listening() => (true, service.paired()),
-            _ => (false, Vec::new()),
+        let (on, listening, paired) = match self.browser.borrow().as_ref() {
+            Some(service) if service.listening() => (service.enabled(), true, service.paired()),
+            Some(service) => (service.enabled(), false, Vec::new()),
+            None => (false, false, Vec::new()),
         };
         let (hashes, names): (Vec<String>, Vec<SharedString>) = paired
             .into_iter()
@@ -145,6 +195,7 @@ impl App {
             .unzip();
         *self.browser_rows.borrow_mut() = hashes;
         ui.set_browser_on(on);
+        ui.set_browser_line(quiet_line(on, listening).into());
         ui.set_browser_names(ModelRc::new(VecModel::from(names)));
     }
 
@@ -154,7 +205,7 @@ impl App {
             let Some(service) = browser.as_mut() else {
                 return;
             };
-            if service.listening() {
+            if service.enabled() {
                 report_notice(&service.disable(), false)
             } else {
                 match service.enable() {
@@ -196,11 +247,12 @@ impl App {
             .is_some_and(BrowserService::listening)
     }
 
-    /// A browser asks to be connected. If this is no moment to ask, `answer` is dropped here,
-    /// which tells the browser "unavailable".
+    /// A browser asks to be connected. If this is no moment to ask, the browser is told
+    /// "unavailable".
     fn ask_to_connect(&self, name: String, answer: PairAnswer) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !self.listening_for_browsers() || !self.can_ask_to_connect(&ui) {
+            answer.not_shown();
             return;
         }
         foreground::bring_forward(&ui);
@@ -217,27 +269,23 @@ impl App {
         }
     }
 
-    /// Browsers are answered as if the database were locked, from now on.
+    /// Browsers are answered as if the database were locked, from now on. It takes no borrow,
+    /// so it always happens.
     pub(super) fn hide_from_browsers(&self) {
-        if let Ok(browser) = self.browser.try_borrow()
-            && let Some(service) = browser.as_ref()
-        {
-            service.set_hidden(true);
+        if let Some(visibility) = self.visibility.get() {
+            visibility.set_hidden(true);
         }
     }
 
     /// Tell the service whether the open database is on the screen (see the module docs).
     pub(super) fn sync_browser_state(&self) {
-        let Ok(browser) = self.browser.try_borrow() else {
-            return;
-        };
-        let Some(service) = browser.as_ref() else {
+        let Some(visibility) = self.visibility.get() else {
             return;
         };
         let shown = self.database_shown();
         // Those who wait for an unlock are told when it has become theirs.
-        if service.set_hidden(!shown) && shown {
-            service.vault_opened();
+        if visibility.set_hidden(!shown) && shown {
+            visibility.vault_opened();
         }
     }
 }
@@ -253,6 +301,7 @@ mod tests {
             EnableError::NoFolder,
             EnableError::InUse,
             EnableError::Socket,
+            EnableError::Temporary,
             EnableError::Unsupported,
         ]
         .map(|error| enable_notice(&error));
@@ -284,5 +333,57 @@ mod tests {
                  closed."
             )
         );
+    }
+
+    #[test]
+    fn the_line_says_when_the_integration_is_on_but_not_working() {
+        let usual = "Lets the Keedex extension fill logins";
+        assert_eq!(quiet_line(false, false), usual);
+        assert_eq!(quiet_line(true, true), usual);
+        assert_eq!(
+            quiet_line(true, false),
+            "On, but not working now. Switch it off and on to try again."
+        );
+    }
+
+    #[test]
+    fn every_single_condition_hides_the_database() {
+        let shown = Shown {
+            main_screen: true,
+            phase_open: true,
+            closes_known: true,
+            leaving: false,
+            deferred: false,
+            auto_masked: false,
+            lock_blocked: false,
+            person_back: false,
+        };
+        assert!(is_shown(shown));
+        let flips: [fn(&mut Shown); 7] = [
+            |s| s.main_screen = false,
+            |s| s.phase_open = false,
+            |s| s.closes_known = false,
+            |s| s.leaving = true,
+            |s| s.deferred = true,
+            |s| s.auto_masked = true,
+            |s| s.lock_blocked = true,
+        ];
+        for (at, flip) in flips.iter().enumerate() {
+            let mut hidden = shown;
+            flip(&mut hidden);
+            assert!(!is_shown(hidden), "{at}");
+        }
+        // The person coming back ends a blocked lock's hiding, never a waiting lock's.
+        let back = |auto_masked, lock_blocked| {
+            is_shown(Shown {
+                auto_masked,
+                lock_blocked,
+                person_back: true,
+                ..shown
+            })
+        };
+        assert!(back(false, true));
+        assert!(!back(true, false));
+        assert!(!back(true, true));
     }
 }

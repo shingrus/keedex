@@ -49,10 +49,14 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
     std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))?;
     match std::fs::symlink_metadata(path) {
         Ok(found) if found.file_type().is_socket() => {
-            if UnixStream::connect(path).is_ok() {
-                return Err(io::ErrorKind::AddrInUse.into());
+            // Stale only when nobody listens: any other failure says nothing about that.
+            match UnixStream::connect(path) {
+                Ok(_) => return Err(io::ErrorKind::AddrInUse.into()),
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(path)?;
+                }
+                Err(e) => return Err(e),
             }
-            std::fs::remove_file(path)?;
         }
         Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -183,6 +187,23 @@ mod tests {
         let _first = bind(&path).unwrap();
         assert_eq!(bind(&path).unwrap_err().kind(), io::ErrorKind::AddrInUse);
         assert!(UnixStream::connect(&path).is_ok());
+    }
+
+    #[test]
+    fn a_socket_that_cannot_be_tried_is_not_deleted() {
+        // Root may connect whatever the bits say.
+        if own_uid() == 0 {
+            return;
+        }
+        let dir = Scratch::new("sn");
+        let path = socket_path(&dir);
+        let _first = bind(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o0)).unwrap();
+        assert_eq!(
+            bind(&path).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(path.exists());
     }
 
     #[test]
