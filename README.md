@@ -1,7 +1,7 @@
 # Keedex
 
 Keedex is a free, open source password manager for KeePass databases, written in Rust. It's built to
-be fast and light. The Mac app is a download of 13.4 MB, it doesn't use a web view or Electron, and search
+be fast and light. The Mac app is a download of @@DMG_MB@@ MB, it doesn't use a web view or Electron, and search
 runs in memory. Your passwords stay in one KDBX file that you own. Keep it on your disk or in any
 synced folder, and open the same file in KeePass, KeePassXC or any other KeePass app.
 
@@ -11,17 +11,17 @@ Website: <https://keedex.app>
 
 ## Status
 
-Keedex 0.0.6 for macOS is released.
+Keedex 0.0.7 for macOS is released.
 
 - Apple silicon only, macOS 11 or later.
 - Signed with a Developer ID and notarized by Apple.
-- Download: [Keedex-0.0.6-arm64.dmg](https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg)
-  (release [v0.0.6](https://github.com/shingrus/keedex/releases/tag/v0.0.6)), or see
+- Download: [Keedex-0.0.7-arm64.dmg](https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg)
+  (release [v0.0.7](https://github.com/shingrus/keedex/releases/tag/v0.0.7)), or see
   <https://keedex.app/download/>.
 
 The command-line tool works but is not released yet. Build it from source.
 
-### What works in 0.0.6
+### What works in 0.0.7
 
 - Create a database with a password. Open one with a password, a key file or both.
 - Open KDBX 3.0, 3.1 and 4.x. Saving always writes KDBX 4.1, which needs KeePass 2.48 or later, or another app that reads KDBX 4.1.
@@ -35,7 +35,7 @@ The command-line tool works but is not released yet. Build it from source.
 - File attachments.
 - One-time codes (TOTP), also live in the entry form.
 - Password generator, with a length and character types you choose: from the main window, to copy a password, or in the entry form, for the password or a custom field.
-- Password strength (Weak, Fair, Good or Strong) when you create a database and in the entry form. A stored password shows only the rating, not its length.
+- Password strength (Weak, Fair, Good or Strong) when you create a database or change its master password, and in the entry form. A stored password shows only the rating, not its length.
 - Copied passwords are cleared from the clipboard after 30 seconds by default (10, 30, 60 or 90 seconds in Settings).
 - Auto-lock.
 - Master password fields show the keyboard layout and warn when Caps Lock is on. A shown master password is hidden again when you leave the app or the Mac locks, and the copy and cut shortcuts do nothing in it.
