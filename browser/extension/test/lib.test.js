@@ -6,9 +6,13 @@ import {
   browserName,
   bytesToBase64,
   createSession,
+  isFromPopup,
   isUnsupportedUrl,
+  kindAllowsFill,
+  loadKey,
   pageAddress,
   sameOrigin,
+  tabAllowsFill,
   viewFromLogins,
 } from "../lib.js";
 
@@ -127,4 +131,79 @@ test("a disconnect or a close rejects waiting requests as not running", async ()
     await assert.rejects(waiting, NotRunning);
     await assert.rejects(session.request({ type: "b" }), NotRunning);
   }
+});
+
+test("only our own popup page is listened to", () => {
+  const id = "abc";
+  const url = "chrome-extension://abc/popup.html";
+  assert.equal(isFromPopup({ id, url }, id, url), true);
+  for (const sender of [
+    undefined,
+    {},
+    { id },
+    { url },
+    { id: "other", url },
+    { id, url, tab: { id: 1 } },
+    { id, url: "https://evil.example/" },
+    { id, url: `${url}?x` },
+    { id, url: `${url}#x` },
+    { id, url: "chrome-extension://abc/other.html" },
+  ]) {
+    assert.equal(isFromPopup(sender, id, url), false, JSON.stringify(sender));
+  }
+});
+
+test("an unpicked login is filled only when exact", () => {
+  assert.equal(kindAllowsFill("exact", false), true);
+  assert.equal(kindAllowsFill("site", false), false);
+  assert.equal(kindAllowsFill(undefined, false), false);
+  assert.equal(kindAllowsFill("site", true), true);
+});
+
+test("the tab must be on the same origin, and active unless picked", () => {
+  const url = "https://a.com/x";
+  const tab = { url: "https://a.com/y", active: true };
+  assert.equal(tabAllowsFill(tab, url, false), true);
+  assert.equal(tabAllowsFill({ ...tab, active: false }, url, false), false);
+  assert.equal(tabAllowsFill({ ...tab, active: false }, url, true), true);
+  assert.equal(tabAllowsFill({ ...tab, url: "https://b.com/" }, url, false), false);
+  assert.equal(tabAllowsFill({ ...tab, url: "https://b.com/" }, url, true), false);
+  assert.equal(tabAllowsFill({ active: true }, url, true), false);
+  assert.equal(tabAllowsFill(undefined, url, true), false);
+});
+
+function fakeArea(stored = {}, level = async () => {}) {
+  const steps = [];
+  return {
+    steps,
+    stored,
+    setAccessLevel: async (options) => {
+      steps.push(`level:${options.accessLevel}`);
+      await level();
+    },
+    get: async () => (steps.push("get"), { ...stored }),
+    set: async (values) => (steps.push("set"), Object.assign(stored, values)),
+  };
+}
+const bytes = () => new Uint8Array(32);
+
+test("the storage is closed to injected scripts before the key is touched", async () => {
+  const area = fakeArea();
+  const key = await loadKey(area, bytes);
+  assert.equal(area.stored.key, key);
+  assert.deepEqual(area.steps, ["level:TRUSTED_CONTEXTS", "get", "set"]);
+});
+
+test("if closing the storage fails, the key is not read or stored", async () => {
+  const area = fakeArea({}, async () => {
+    throw new Error("no");
+  });
+  await assert.rejects(loadKey(area, bytes));
+  assert.deepEqual(area.steps, ["level:TRUSTED_CONTEXTS"]);
+});
+
+test("a missing setAccessLevel is not an error", async () => {
+  const area = fakeArea({ key: "k" });
+  delete area.setAccessLevel;
+  assert.equal(await loadKey(area, bytes), "k");
 });

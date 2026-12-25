@@ -97,6 +97,10 @@ test("without a form, document order; hints beat nearness", () => {
   assert.deepEqual(chooseFields(fields), { user: 0, password: 2 });
 });
 
+test("fill never throws: with no page to read it fills nothing", () => {
+  assert.deepEqual(globalThis.keedexFields.fill("me", "secret"), { filled: "none" });
+});
+
 test("search and other types are never the user field", () => {
   const fields = page({ type: "search", name: "user" }, pw());
   assert.equal(chooseFields(fields).user, null);

@@ -7,11 +7,14 @@ import {
   HOST,
   NotRunning,
   browserName,
-  bytesToBase64,
   createSession,
+  isFromPopup,
   isUnsupportedUrl,
+  kindAllowsFill,
+  loadKey,
   pageAddress,
   sameOrigin,
+  tabAllowsFill,
   viewFromLogins,
 } from "./lib.js";
 
@@ -20,13 +23,9 @@ import {
 let keyPromise = null;
 
 function getKey() {
-  keyPromise ??= (async () => {
-    const { key } = await chrome.storage.local.get("key");
-    if (key) return key;
-    const made = bytesToBase64(crypto.getRandomValues(new Uint8Array(32)));
-    await chrome.storage.local.set({ key: made });
-    return made;
-  })().catch((error) => {
+  keyPromise ??= loadKey(chrome.storage.local, () =>
+    crypto.getRandomValues(new Uint8Array(32)),
+  ).catch((error) => {
     keyPromise = null;
     throw error;
   });
@@ -70,14 +69,16 @@ function otherView(response) {
 
 // --- the page ---
 
-// The address as Chrome tells it to the extension, never anything a page says.
-async function tabUrl(tabId) {
+// The tab as Chrome tells it to the extension, never anything a page says.
+async function getTab(tabId) {
   try {
-    return (await chrome.tabs.get(tabId)).url;
+    return await chrome.tabs.get(tabId);
   } catch {
     return undefined;
   }
 }
+
+const tabUrl = async (tabId) => (await getTab(tabId))?.url;
 
 // Serialised into the page by executeScript: it must not use anything from this file.
 function fillLogin(user, password, origin) {
@@ -88,7 +89,9 @@ function fillLogin(user, password, origin) {
 // Fills one entry into the tab's top frame. `picked` is true when the person chose it from
 // the list; otherwise only an exact match is filled.
 async function fillEntry(tabId, entry, picked) {
-  if (isUnsupportedUrl(await tabUrl(tabId))) return { state: "unsupported" };
+  const tab = await getTab(tabId);
+  if (isUnsupportedUrl(tab?.url)) return { state: "unsupported" };
+  if (!picked && !tab.active) return { state: "inactive" };
 
   // Put the field code into the page first: the documentId it returns ties the password to
   // this very document, so a page that navigates meanwhile gets nothing.
@@ -108,8 +111,8 @@ async function fillEntry(tabId, entry, picked) {
   const response = await ask({ type: "login", key: await getKey(), url: pageAddress(url), entry });
   if (response.type === "not_paired") return beginPairing(tabId);
   if (response.type !== "login") return otherView(response);
-  if (!picked && response.kind !== "exact") return { state: "error" };
-  if (!sameOrigin(url, await tabUrl(tabId))) return { state: "error" };
+  if (!kindAllowsFill(response.kind, picked)) return { state: "error" };
+  if (!tabAllowsFill(await getTab(tabId), url, picked)) return { state: "error" };
 
   let result;
   try {
@@ -137,7 +140,7 @@ async function viewForLogins(tabId, url, response) {
 
 async function showPopup(tabId) {
   try {
-    if (!(await chrome.tabs.get(tabId)).active) return;
+    if (!(await getTab(tabId))?.active) return;
     await chrome.action.openPopup();
   } catch {
     // The window is not focused, or the popup is open already: the person presses the
@@ -146,7 +149,10 @@ async function showPopup(tabId) {
 }
 
 async function continueFill(tabId) {
-  const url = await tabUrl(tabId);
+  const tab = await getTab(tabId);
+  // Not the tab in front any more: nothing is done; the person presses the shortcut there.
+  if (!tab?.active) return { state: "inactive" };
+  const url = tab.url;
   if (isUnsupportedUrl(url)) return { state: "unsupported" };
   const response = await askLogins(url);
   if (response.type !== "logins") return otherView(response);
@@ -259,11 +265,8 @@ async function handle(message) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  const fromPopup =
-    sender.id === chrome.runtime.id &&
-    !sender.tab &&
-    sender.url === chrome.runtime.getURL("popup.html");
-  if (!fromPopup || !message) return false;
+  const popup = chrome.runtime.getURL("popup.html");
+  if (!isFromPopup(sender, chrome.runtime.id, popup) || !message) return false;
   handle(message)
     .catch(() => ({ state: "error" }))
     .then(sendResponse);

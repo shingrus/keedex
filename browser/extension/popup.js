@@ -96,7 +96,13 @@ async function openKeedex(event) {
   button.disabled = true;
   button.parentElement.append(element("p", "quiet", "Opening…"));
   const opened = await send({ type: "open" });
-  if (opened.state !== "opened") return render({ state: "error" });
+  // With browser integration off there is no helper to start the app with.
+  if (opened.state !== "opened") {
+    return message(
+      "Keedex could not be opened",
+      "Open it yourself and turn on Browser integration in Settings",
+    );
+  }
   // Up to about 5 s for the app to come up.
   for (let attempt = 0; attempt < 8; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -109,6 +115,7 @@ async function openKeedex(event) {
 function render(state) {
   switch (state.state) {
     case "filled":
+    case "inactive": // another tab is in front now: nothing was done
       return window.close();
     case "list":
       return list(state);

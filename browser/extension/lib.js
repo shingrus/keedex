@@ -66,6 +66,37 @@ export function viewFromLogins(response, url) {
   return { state: "list", host, site: response.site || host, origin: new URL(url).origin, matches };
 }
 
+// Messages are taken from our own popup page only: not from a tab, a script injected into
+// a page, or another extension.
+export function isFromPopup(sender, extensionId, popupUrl) {
+  return sender?.id === extensionId && !sender.tab && sender.url === popupUrl;
+}
+
+// A login the person did not pick is filled only when the app calls it exact.
+export function kindAllowsFill(kind, picked) {
+  return picked === true || kind === "exact";
+}
+
+// The tab must still be on the origin the password was asked for and, unless the person
+// picked the login just now, still be the active tab of its window.
+export function tabAllowsFill(tab, askedUrl, picked) {
+  if (!tab || !sameOrigin(askedUrl, tab.url)) return false;
+  return picked === true || tab.active === true;
+}
+
+// The pairing key, made once. The storage area is first closed to injected scripts; if
+// that fails, the key is neither read nor written.
+export async function loadKey(area, randomBytes) {
+  if (typeof area.setAccessLevel === "function") {
+    await area.setAccessLevel({ accessLevel: "TRUSTED_CONTEXTS" });
+  }
+  const { key } = await area.get("key");
+  if (key) return key;
+  const made = bytesToBase64(randomBytes());
+  await area.set({ key: made });
+  return made;
+}
+
 // Cosmetic only: the name shown in Keedex's question.
 export function browserName(nav) {
   if (nav?.brave) return "Brave";

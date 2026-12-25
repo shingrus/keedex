@@ -10,6 +10,8 @@ Fills logins from the Keedex app on this computer.
 
 ## Load it
 
+Needs Chrome 127 or newer (the version from which an extension can reopen its popup).
+
 1. Open `chrome://extensions` and turn on **Developer mode**.
 2. Press **Load unpacked** and choose this folder.
 3. The id must be `oiokonpeaacicididojjmcliiicbjegn`.
