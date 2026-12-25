@@ -2902,3 +2902,25 @@ fn snapshot(ui: &MainWindow, dir: &std::path::Path, name: &str) {
         eprintln!("selftest: cannot write {}: {error}", path.display());
     }
 }
+
+/// Let a folder be written, or not (a read-only folder is how a copy is made impossible).
+#[cfg(unix)]
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o700 } else { 0o500 };
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+}
+
+/// The same with an entry in the folder's ACL (see `read_only` in the tests of `worker.rs`).
+#[cfg(windows)]
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    let change = if writable {
+        ["/remove:d", "*S-1-1-0"]
+    } else {
+        ["/deny", "*S-1-1-0:(WD,AD)"]
+    };
+    let _ = std::process::Command::new("icacls")
+        .arg(dir)
+        .args(change)
+        .output();
+}
