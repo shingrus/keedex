@@ -298,6 +298,33 @@ export component Snap inherits Rectangle {
     }
 }
 
+/// The background and the border of a box, as big as what it is in, with every edge on a whole physical
+/// pixel. Slint draws a border where its box is: on a screen at 125 % or 150 % a box at a whole
+/// point is often between two pixels, and its lines are then smeared over two rows. Each edge goes
+/// to its nearest pixel by itself, as in a browser. Put it first in the box: it is drawn under what
+/// comes after it.
+export component Frame inherits Rectangle {
+    in property <length> radius: Theme.radius;
+    /// The width of the border.
+    in property <length> line: 1px;
+    in property <brush> line-color: Theme.line-strong;
+    in property <brush> fill: transparent;
+    property <length> left: self.absolute-position.x;
+    property <length> top: self.absolute-position.y;
+    property <length> left-px: round(root.left / 1phx) * 1phx;
+    property <length> top-px: round(root.top / 1phx) * 1phx;
+    Rectangle {
+        x: root.left-px - root.left;
+        y: root.top-px - root.top;
+        width: max(0px, round((root.left + root.width) / 1phx) * 1phx - root.left-px);
+        height: max(0px, round((root.top + root.height) / 1phx) * 1phx - root.top-px);
+        border-radius: root.radius;
+        border-width: root.line;
+        border-color: root.line-color;
+        background: root.fill;
+    }
+}
+
 /// The caption over a field (the mockup's `.ef label`: 12 px, muted, 16.8 px high).
 export component Caption inherits Snap {
     in property <string> text;
@@ -532,11 +559,13 @@ export component Field inherits Rectangle {
     }
 
     height: root.large ? Theme.control-large : 36px;
-    background: Theme.surface;
-    border-radius: Theme.radius;
-    border-width: root.large && input.has-focus ? 2px : 1px;
-    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
+
+    Frame {
+        line: root.large && input.has-focus ? 2px : 1px;
+        line-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+        fill: Theme.surface;
+    }
 
     FocusScope {
         focus-on-tab-navigation: false;
@@ -612,10 +641,12 @@ export component Field inherits Rectangle {
             y: (parent.height - Theme.kb-height) / 2;
             width: Theme.kb-width;
             height: Theme.kb-height;
-            border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.kb-radius;
-            background: Theme.side;
+            Frame {
+                radius: Theme.kb-radius;
+                line-color: Theme.line;
+                fill: Theme.side;
+            }
+
             Label {
                 width: parent.width;
                 height: parent.height;
@@ -707,10 +738,6 @@ export component Btn inherits Rectangle {
     forward-focus: key-focus;
     height: root.large ? Theme.control-large : 36px;
     min-width: root.shrinkable ? 0px : label.preferred-width + 2 * root.pad;
-    border-radius: Theme.radius;
-    background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
-    border-width: key-focus.has-focus ? (root.ring-outside ? 1px : 2px) : (root.primary ? 0px : 1px);
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.text;
@@ -721,15 +748,20 @@ export component Btn inherits Rectangle {
         }
     }
 
+    Frame {
+        line: key-focus.has-focus ? (root.ring-outside ? 1px : 2px) : (root.primary ? 0px : 1px);
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
+    }
+
     // The ring of a focused button, outside its box.
-    if root.ring-outside && key-focus.has-focus: Rectangle {
+    if root.ring-outside && key-focus.has-focus: Frame {
         x: -1px;
         y: -1px;
         width: parent.width + 2px;
         height: parent.height + 2px;
-        border-radius: Theme.radius + 1px;
-        border-width: 1px;
-        border-color: Theme.accent;
+        radius: Theme.radius + 1px;
+        line-color: Theme.accent;
     }
 
     HorizontalLayout {
@@ -987,10 +1019,6 @@ export component Area inherits Rectangle {
     /// that follows a browser's fractions makes room for.
     out property <length> exact-height: min(160px, max(root.least-height, input.preferred-height + 2 * Theme.area-inset));
     height: round(root.exact-height / 1phx) * 1phx;
-    background: Theme.surface;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
 
     property <length> top: self.absolute-position.y;
@@ -1013,6 +1041,11 @@ export component Area inherits Rectangle {
     /// Never scrolled past the end of the text (after text was deleted) or above its start.
     function clamp-scroll() {
         flick.content-y = min(0px, max(flick.content-y, flick.height - flick.content-height));
+    }
+
+    Frame {
+        line-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+        fill: Theme.surface;
     }
 
     TouchArea {
@@ -1087,10 +1120,6 @@ export component SquareBtn inherits Rectangle {
     callback clicked;
     width: root.size;
     height: root.size;
-    border-radius: Theme.radius;
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
-    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.label;
@@ -1100,6 +1129,12 @@ export component SquareBtn inherits Rectangle {
             root.clicked();
         }
     }
+    Frame {
+        line: key-focus.has-focus ? 2px : 1px;
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
+    }
+
     Icon {
         source: root.source;
         tint: root.tint;
@@ -1139,11 +1174,6 @@ export component Pill inherits Rectangle {
     callback clicked;
     height: 26px;
     width: label.preferred-width + 24px;
-    border-radius: 13px;
-    // Soft: a grey fill and the main text when on, a bare frame and dimmer text when off.
-    background: root.on ? Theme.selected : (touch.has-hover ? Theme.hover : Theme.surface);
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -1154,6 +1184,14 @@ export component Pill inherits Rectangle {
             root.clicked();
         }
     }
+    // Soft: a grey fill and the main text when on, a bare frame and dimmer text when off.
+    Frame {
+        radius: 13px;
+        line: key-focus.has-focus ? 2px : 1px;
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: root.on ? Theme.selected : (touch.has-hover ? Theme.hover : Theme.surface);
+    }
+
     label := Label {
         y: -root.text-lift;
         height: parent.height;
@@ -1561,10 +1599,11 @@ export component ChoiceList inherits Rectangle {
                 drop-shadow-color: Theme.popup-shadow;
             }
             Rectangle {
-                background: root.shadow ? transparent : Theme.surface;
-                border-radius: Theme.radius;
-                border-width: 1px;
-                border-color: Theme.line-strong;
+                Frame {
+                    line-color: Theme.line-strong;
+                    fill: root.shadow ? transparent : Theme.surface;
+                }
+
                 Flickable {
                     x: root.inset;
                     y: root.inset;
@@ -1670,10 +1709,11 @@ export component PointMenu inherits Rectangle {
             }
 
             Rectangle {
-                background: Theme.surface;
-                border-radius: Theme.radius;
-                border-width: 1px;
-                border-color: Theme.line-strong;
+                Frame {
+                    line-color: Theme.line-strong;
+                    fill: Theme.surface;
+                }
+
                 VerticalLayout {
                     padding: Theme.choice-padding;
                     for item[index] in root.items: ChoiceItem {
@@ -1861,10 +1901,10 @@ export component ChoiceBox inherits Rectangle {
         }
 
         Rectangle {
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: keys.has-focus ? Theme.accent : Theme.line-strong;
+            Frame {
+                line-color: keys.has-focus ? Theme.accent : Theme.line-strong;
+                fill: Theme.surface;
+            }
 
             // The scrolling rows, in a window of whole rows. A wheel or a trackpad moves them by
             // whole rows (the Flickable itself is not moved by the pointer, which would stop on a
@@ -1987,10 +2027,6 @@ export component Select inherits Rectangle {
     property <bool> framed: key-focus.has-focus || (root.frame-while-open && list.is-open);
     forward-focus: key-focus;
     height: 36px;
-    border-radius: Theme.radius;
-    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
-    border-width: framed ? root.focus-border : 1px;
-    border-color: root.invalid ? Theme.danger : (framed ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: combobox;
     accessible-label: root.label;
@@ -2004,6 +2040,12 @@ export component Select inherits Rectangle {
 
     function open() {
         list.open(max(0, root.current-index));
+    }
+
+    Frame {
+        line: framed ? root.focus-border : 1px;
+        line-color: root.invalid ? Theme.danger : (framed ? Theme.accent : Theme.line-strong);
+        fill: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
     }
 
     list := ChoiceList {

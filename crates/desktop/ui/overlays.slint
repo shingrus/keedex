@@ -108,7 +108,7 @@ component CardFrame inherits Rectangle {
     /// The height of the content with its padding and frame.
     in property <length> content-height;
     out property <length> card-width: min(420px, root.width - 32px);
-    out property <length> card-x: (root.width - root.card-width) / 2;
+    out property <length> card-x: round((root.width - root.card-width) / 2 / 1phx) * 1phx;
     out property <length> card-top: (root.height - root.content-height) / 2;
     /// See `Theme.button-text-lift`.
     pure public function button-lift(y: length) -> length {
