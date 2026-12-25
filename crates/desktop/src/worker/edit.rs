@@ -41,7 +41,7 @@ use vault::{
 use super::draft::AutoForm;
 use super::merge::MergeNotice;
 use super::{Open, Session, recovery, stamp_of};
-use crate::worker::{Event, Field};
+use crate::worker::{Event, Field, PasswordRefusal};
 
 // ---- the form's data ------------------------------------------------------------------------
 
@@ -375,17 +375,7 @@ pub(super) fn save_with(
     let outcome = loop {
         tried += 1;
         let result = save(vault);
-        if let Some(summary) = vault.last_merge() {
-            let listed = |id| !matches!(vault.is_in_recycle_bin(id), Ok(true) | Err(_));
-            if let Some(notice) =
-                MergeNotice::from_summary(summary, listed, keeps_no_history(vault))
-            {
-                match &mut merged {
-                    Some(all) => all.absorb(notice),
-                    None => merged = Some(notice),
-                }
-            }
-        }
+        add_notice(&mut merged, last_notice(vault));
         match result {
             Ok(outcome) => break Ok(outcome),
             Err(Error::FileChanged) if tried < tries => {}
@@ -409,6 +399,21 @@ pub(super) fn save_with(
         }
     };
     SaveResult { outcome, merged }
+}
+
+/// What to tell of the vault's last merge ([`Vault::last_merge`]), if there is something.
+fn last_notice(vault: &Vault) -> Option<MergeNotice> {
+    let listed = |id| !matches!(vault.is_in_recycle_bin(id), Ok(true) | Err(_));
+    MergeNotice::from_summary(vault.last_merge()?, listed, keeps_no_history(vault))
+}
+
+/// Add a notice to those gathered so far.
+fn add_notice(all: &mut Option<MergeNotice>, notice: Option<MergeNotice>) {
+    match (all.as_mut(), notice) {
+        (Some(all), Some(notice)) => all.absorb(notice),
+        (None, notice) => *all = notice,
+        (Some(_), None) => {}
+    }
 }
 
 /// Whether the database keeps no history at all (a limit of 0 versions): a version that lost a
@@ -448,6 +453,11 @@ const KEY_CHANGED: &str = "The master key of this database was changed by anothe
 const KEY_CHANGED_OWED: &str = "The master key of this database was changed by another program, \
                                 so the versions of entries from this device that the file lacks \
                                 cannot be saved in it. Keedex does not overwrite it.";
+
+/// The same, for a change of the master password, which leaves nothing unsaved behind.
+const KEY_CHANGED_PASSWORD: &str = "The master key of this database was changed by another \
+                                    program, so the password cannot be changed here. Keedex does \
+                                    not overwrite it.";
 
 /// What a look at a changed file came to (see [`Open::merge_from_disk`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -764,6 +774,73 @@ impl Session {
                 }));
             }
         }
+    }
+
+    /// "Change master password" (see [`Command::ChangePassword`]). The save is the ordinary one
+    /// and its bookkeeping that of any save. One that does not work is not a failed save of the
+    /// database: the vault has its old password back, the dialog says why, and what the banner
+    /// said before (or nothing) stands.
+    pub(super) fn change_password(
+        &mut self,
+        current: &str,
+        new: &str,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let refused = |why| Event::PasswordNotChanged(why);
+        let Some(open) = self.open.as_mut() else {
+            emit(refused(PasswordRefusal::Failed(
+                "The database is not open.".into(),
+            )));
+            return;
+        };
+        if !open.vault.password_matches(current) {
+            emit(refused(PasswordRefusal::WrongPassword));
+            return;
+        }
+        emit(Event::Save(SaveEvent::Saving));
+        // Taken before the file is read: a change in between is then seen as one.
+        let seen = open.vault.path().and_then(stamp_of);
+        let mut merged = None;
+        let mut read_first = false;
+        let result = open.vault.change_password_with(new, |vault| {
+            // The file was merged before the password changed, if another program changed it.
+            read_first = vault.last_merge().is_some();
+            merged = last_notice(vault);
+            let result = save_current(vault);
+            add_notice(&mut merged, result.merged);
+            result.outcome
+        });
+        let message = match result {
+            Ok(Ok(outcome)) => {
+                open.wants_save = false;
+                let outcome = Ok(outcome);
+                open.after_save(SaveResult { outcome, merged }, emit);
+                emit(Event::PasswordChanged);
+                return;
+            }
+            Ok(Err(failure)) if failure.kind == FailureKind::KeyChanged => {
+                KEY_CHANGED_PASSWORD.into()
+            }
+            Ok(Err(failure)) => failure.message,
+            Err(Error::DiskKeyChanged) => KEY_CHANGED_PASSWORD.into(),
+            Err(error) => plain_message(&error),
+        };
+        // That file is in the vault now, whatever became of the save.
+        if read_first && seen.is_some() {
+            open.stamp = seen;
+            open.merge_refused = None;
+        }
+        // What was merged on the way stays in the vault, saved or not.
+        if let Some(notice) = merged {
+            // Versions that only this vault has are saved at once, as after any merge.
+            open.wants_save |= open.vault.has_versions_owed_to_the_file();
+            emit(Event::Merged {
+                sidebar: open.sidebar(),
+                notice,
+            });
+        }
+        open.save_not_made(emit);
+        emit(refused(PasswordRefusal::Failed(message)));
     }
 
     /// "Save a copy…" on a save that cannot be made (the master key was changed elsewhere): what

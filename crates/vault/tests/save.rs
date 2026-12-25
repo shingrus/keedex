@@ -2322,3 +2322,262 @@ fn a_prepared_save_can_only_be_committed_by_the_vault_that_made_it() {
     first.commit_saved(&from_first).unwrap();
     assert!(!first.is_dirty());
 }
+
+// ---- changing the master password only ------------------------------------------------------
+
+const NEW_PASSWORD: &str = "a new master password";
+
+/// The password of the cheap sample (see `samples/README.md`).
+fn cheap_password() -> String {
+    fs::read_to_string(sample_path(CHEAP).with_extension("password"))
+        .unwrap_or_else(|_| "keedex-test".into())
+}
+
+/// Whether the file opens with these credentials.
+fn opens(path: &Path, credentials: &Credentials) -> bool {
+    match Vault::open(path, credentials) {
+        Ok(_) => true,
+        Err(Error::WrongCredentials) => false,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+#[test]
+fn a_password_change_is_saved_and_the_backup_keeps_the_old_one() {
+    let dir = TempDir::new("password-change");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let before = fs::read(&path).unwrap();
+
+    assert_eq!(
+        vault.change_password(NEW_PASSWORD).unwrap(),
+        SaveOutcome::Saved
+    );
+    assert!(!vault.is_dirty());
+    assert!(vault.password_matches(NEW_PASSWORD));
+    assert!(opens(&path, &Credentials::password(NEW_PASSWORD)));
+    assert!(!opens(&path, &old));
+    let backup = vault.backup_path().unwrap();
+    assert_eq!(fs::read(&backup).unwrap(), before);
+    assert!(opens(&backup, &old));
+
+    // The next save writes with the new password, and leaves the backup as it is.
+    let root = vault.groups().root.id;
+    vault
+        .add_entry(root, vault::NewEntry::new("After the change"))
+        .unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    let reopened = Vault::open(&path, &Credentials::password(NEW_PASSWORD)).unwrap();
+    assert!(titles(&reopened.entries(Filter::All)).contains(&"After the change"));
+    assert_eq!(fs::read(&backup).unwrap(), before);
+}
+
+#[test]
+fn a_password_change_keeps_the_key_file() {
+    let dir = TempDir::new("password-change-key-file");
+    let path = dir.join("keyed.kdbx");
+    let key = b"some key file content".to_vec();
+    let old = Credentials::password("old password").with_key_file(key.clone());
+    let mut vault = Vault::create(&old, "Keyed").unwrap();
+    vault.save_as(&path).unwrap();
+    assert!(vault.password_matches("old password"));
+    assert!(!vault.password_matches("old passwor"));
+    assert!(!vault.password_matches(""));
+
+    vault.change_password(NEW_PASSWORD).unwrap();
+    let new = Credentials::password(NEW_PASSWORD).with_key_file(key.clone());
+    assert!(opens(&path, &new));
+    assert!(!opens(&path, &Credentials::password(NEW_PASSWORD)));
+    assert!(!opens(&path, &old));
+    assert!(!opens(&path, &Credentials::key_file(key)));
+}
+
+#[test]
+fn a_database_with_a_key_file_alone_gets_a_password_when_the_current_one_is_left_empty() {
+    let dir = TempDir::new("password-change-add");
+    let path = dir.join("keyed.kdbx");
+    let key = b"some key file content".to_vec();
+    let mut vault = Vault::create(&Credentials::key_file(key.clone()), "Keyed").unwrap();
+    vault.save_as(&path).unwrap();
+    assert!(vault.password_matches(""));
+    assert!(!vault.password_matches("anything"));
+
+    vault.change_password(NEW_PASSWORD).unwrap();
+    assert!(!vault.password_matches(""));
+    assert!(opens(
+        &path,
+        &Credentials::password(NEW_PASSWORD).with_key_file(key.clone())
+    ));
+    assert!(!opens(&path, &Credentials::key_file(key)));
+}
+
+#[test]
+fn an_empty_new_password_changes_nothing() {
+    let dir = TempDir::new("password-change-empty");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(matches!(
+        vault.change_password(""),
+        Err(Error::EmptyPassword)
+    ));
+    assert!(!vault.is_dirty());
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(dir.names(), ["passwords.kdbx"]);
+}
+
+#[test]
+fn a_password_change_that_cannot_be_saved_is_not_made() {
+    if is_root() || cfg!(not(unix)) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("password-change-failed");
+        let (path, old) = cheap_copy(&dir);
+        let mut vault = Vault::open(&path, &old).unwrap();
+        let current = cheap_password();
+        let before = fs::read(&path).unwrap();
+
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(vault.change_password(NEW_PASSWORD).is_err());
+        assert!(vault.password_matches(&current));
+        assert!(!vault.password_matches(NEW_PASSWORD));
+        assert!(!vault.is_dirty(), "a clean vault stays clean");
+        assert_eq!(fs::read(&path).unwrap(), before);
+
+        // An unsaved change stays unsaved, and goes out later with the old password.
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let root = vault.groups().root.id;
+        vault
+            .add_entry(root, vault::NewEntry::new("Unsaved"))
+            .unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(vault.change_password(NEW_PASSWORD).is_err());
+        assert!(vault.is_dirty());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        let reopened = Vault::open(&path, &old).unwrap();
+        assert!(titles(&reopened.entries(Filter::All)).contains(&"Unsaved"));
+    }
+}
+
+#[test]
+fn a_password_change_does_not_overwrite_a_file_whose_key_was_changed_elsewhere() {
+    let dir = TempDir::new("password-change-elsewhere");
+    let (path, old) = cheap_copy(&dir);
+    let current = cheap_password();
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let mut other = Vault::open(&path, &old).unwrap();
+    other.change_password("changed by somebody else").unwrap();
+    let theirs = fs::read(&path).unwrap();
+
+    assert!(matches!(
+        vault.change_password(NEW_PASSWORD),
+        Err(Error::DiskKeyChanged)
+    ));
+    assert!(vault.password_matches(&current));
+    assert!(!vault.is_dirty());
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+}
+
+/// When the file says its master key was changed.
+fn key_changed(path: &Path, credentials: &Credentials) -> Option<chrono::NaiveDateTime> {
+    let bytes = fs::read(path).unwrap();
+    kdbx::open(&bytes, credentials)
+        .unwrap()
+        .meta
+        .master_key_changed
+}
+
+fn add_and_save(vault: &mut Vault, title: &str) {
+    let root = vault.groups().root.id;
+    vault.add_entry(root, vault::NewEntry::new(title)).unwrap();
+    vault.save().unwrap();
+}
+
+#[test]
+fn a_password_change_dates_the_master_key_and_a_failed_one_does_not() {
+    let dir = TempDir::new("password-change-date");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let before = key_changed(&path, &old);
+
+    let failed = vault.change_password_with(NEW_PASSWORD, |_| Err::<(), ()>(()));
+    assert!(matches!(failed, Ok(Err(()))));
+    assert!(!vault.is_dirty());
+    add_and_save(&mut vault, "After the failure");
+    assert_eq!(key_changed(&path, &old), before);
+
+    vault.change_password(NEW_PASSWORD).unwrap();
+    let after = key_changed(&path, &Credentials::password(NEW_PASSWORD));
+    assert!(after.is_some() && after != before, "{before:?} {after:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_by_a_failed_change_stays_unsaved_however_often_the_save_was_tried() {
+    use std::os::unix::fs::PermissionsExt;
+    if is_root() {
+        return;
+    }
+    let dir = TempDir::new("password-change-merge-twice");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let mut other = Vault::open(&path, &old).unwrap();
+
+    let failed = vault
+        .change_password_with(NEW_PASSWORD, |vault| {
+            add_and_save(&mut other, "From elsewhere");
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+            assert!(vault.save().is_err());
+            assert!(vault.last_merge().is_some());
+            // The second try has nothing to merge.
+            let again = vault.save();
+            assert!(vault.last_merge().is_none());
+            again
+        })
+        .unwrap();
+    assert!(failed.is_err());
+    assert!(vault.is_dirty(), "what was merged is only in memory");
+
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+    let reopened = Vault::open(&path, &old).unwrap();
+    assert!(titles(&reopened.entries(Filter::All)).contains(&"From elsewhere"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_changed_to_the_same_new_password_is_not_overwritten_with_the_old_one() {
+    use std::os::unix::fs::PermissionsExt;
+    if is_root() {
+        return;
+    }
+    let dir = TempDir::new("password-change-same-new");
+    let (path, old) = cheap_copy(&dir);
+    let mut vault = Vault::open(&path, &old).unwrap();
+    let mut other = Vault::open(&path, &old).unwrap();
+
+    // Another device changes to the same password between the first look and the save, which
+    // merges its file and then cannot write.
+    let failed = vault
+        .change_password_with(NEW_PASSWORD, |vault| {
+            other.change_password(NEW_PASSWORD).unwrap();
+            fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+            let result = vault.save();
+            assert!(vault.last_merge().is_some());
+            result
+        })
+        .unwrap();
+    assert!(failed.is_err());
+    assert!(vault.password_matches(&cheap_password()));
+    assert!(vault.is_dirty());
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+
+    let theirs = fs::read(&path).unwrap();
+    assert!(matches!(vault.save(), Err(Error::DiskKeyChanged)));
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+    assert!(opens(&path, &Credentials::password(NEW_PASSWORD)));
+}

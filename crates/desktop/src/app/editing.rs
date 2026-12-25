@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 
 use super::closes::Blocked;
+use super::password_change;
 use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
 use crate::form::{
@@ -111,9 +112,9 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
-/// Whether the settings or the generator are over the window.
+/// Whether the settings, the generator or the change of the master password are over the window.
 fn dialog_open(ui: &MainWindow) -> bool {
-    ui.get_has_settings() || ui.get_generator().open
+    ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
 }
 
 /// The title and the text of the question when a lock or quit could not save first. The reason
@@ -343,6 +344,9 @@ pub(super) struct Editing {
     /// What merges told while a lock or quit was under way: kept until it is known whether the
     /// vault closes (then it does not matter) or is blocked (then the person is told).
     held_merge: Option<MergeNotice>,
+    /// A change of the master password that was answered while a lock or quit was on its way:
+    /// whether it was made. Said on the unlock screen, or once the vault turns out to stay open.
+    pub(super) held_password: Option<bool>,
     /// The file has another master key than this vault: it cannot be merged, and nothing is
     /// unsaved here. Said in a banner until the file is as this vault knows it again.
     disk_key_changed: bool,
@@ -719,6 +723,9 @@ impl App {
     // ---- opening the form ------------------------------------------------------------------
 
     pub(super) fn can_start_editing(&self) -> bool {
+        if self.under_dialog() {
+            return false;
+        }
         let e = self.editing.borrow();
         matches!(*self.phase.borrow(), Phase::Open)
             && e.form.is_none()
@@ -735,10 +742,15 @@ impl App {
         e.confirm.is_some() || e.opening.is_some() || self.closing() || e.actions > 0 || e.copying
     }
 
+    /// A dialog is over the main screen: nothing under it is edited, however the request came.
+    fn under_dialog(&self) -> bool {
+        self.ui.upgrade().is_some_and(|ui| dialog_open(&ui))
+    }
+
     /// Whether a question can be put to the person now: not while another is up, or a form is
     /// open or on its way (what the worker asked about would be asked on top of it), or a lock
     /// or quit is under way. The worker's question is then dropped, and nothing was done.
-    fn can_ask(&self) -> bool {
+    pub(super) fn can_ask(&self) -> bool {
         let e = self.editing.borrow();
         e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && !self.closing()
     }
@@ -1957,7 +1969,12 @@ impl App {
 
     pub(super) fn delete_entry(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || ui.get_detail().in_bin {
+        if self.under_dialog()
+            || self.is_busy()
+            || self.form_is_open()
+            || !ui.get_has_detail()
+            || ui.get_detail().in_bin
+        {
             return;
         }
         if let Some(id) = self.shown_entry() {
@@ -1973,7 +1990,7 @@ impl App {
     }
 
     pub(super) fn restore_entry(&self) {
-        if self.is_busy() || self.form_is_open() {
+        if self.under_dialog() || self.is_busy() || self.form_is_open() {
             return;
         }
         if let Some(id) = self.shown_entry() {
@@ -2008,7 +2025,11 @@ impl App {
 
     pub(super) fn delete_forever(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || !ui.get_detail().in_bin
+        if self.under_dialog()
+            || self.is_busy()
+            || self.form_is_open()
+            || !ui.get_has_detail()
+            || !ui.get_detail().in_bin
         {
             return;
         }
@@ -2031,7 +2052,11 @@ impl App {
     }
 
     pub(super) fn empty_bin(&self) {
-        if self.is_busy() || self.form_is_open() || self.browsing.borrow().sidebar.bin.is_none() {
+        if self.under_dialog()
+            || self.is_busy()
+            || self.form_is_open()
+            || self.browsing.borrow().sidebar.bin.is_none()
+        {
             return;
         }
         self.ask(Confirm::EmptyBin);
@@ -2477,6 +2502,7 @@ impl App {
         // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
         self.shut_generator(&ui);
+        self.close_password_change_quietly(&ui);
         let leaving = |intent: Intent| match intent {
             Intent::Lock => "lock",
             Intent::Quit => "quit",
@@ -2708,6 +2734,7 @@ impl App {
         self.drop_undo();
         if let Some(ui) = self.ui.upgrade() {
             self.shut_generator(&ui);
+            self.close_password_change_quietly(&ui);
         }
         {
             let e = self.editing.borrow();
@@ -2757,6 +2784,8 @@ impl App {
         // Every lock and quit comes through here (or through `leave`).
         self.drop_group_edit();
         if let Some(ui) = self.ui.upgrade() {
+            // Typed passwords are secrets: a lock drops them, it never keeps them as a draft.
+            self.close_password_change_quietly(&ui);
             ui.set_form_busy(true);
         }
     }
@@ -2817,6 +2846,14 @@ impl App {
                         done.report.form_lost,
                     )
                 });
+                // Which password to unlock with is not to be guessed.
+                let note = match self.editing.borrow_mut().held_password.take() {
+                    Some(changed) => {
+                        let line = password_change::outcome_line(changed);
+                        Some(note.map_or_else(|| line.to_owned(), |n| format!("{n}\n{line}")))
+                    }
+                    None => note,
+                };
                 self.close_main(ui);
                 super::autolocking::show_lock_note(ui, note.unwrap_or_default().as_str());
                 let path = picked.or_else(|| self.path.borrow().clone());
@@ -3080,7 +3117,7 @@ impl App {
         Situation {
             form,
             question,
-            sheet: ui.get_has_settings() || ui.get_generator().open,
+            sheet: dialog_open(ui),
             form_requested,
             closing,
         }
@@ -3118,6 +3155,7 @@ impl App {
         if plan.close_sheet {
             self.close_settings_quietly(ui);
             self.shut_generator(ui);
+            self.close_password_change_quietly(ui);
         }
         if close_form && self.form_is_open() {
             self.close_form(ui);
@@ -3256,6 +3294,10 @@ impl App {
         let held = self.editing.borrow_mut().held_merge.take();
         if let Some(notice) = held {
             self.tell_merge(notice);
+        }
+        let password = self.editing.borrow_mut().held_password.take();
+        if let Some(changed) = password {
+            self.toast(password_change::outcome_line(changed));
         }
     }
 

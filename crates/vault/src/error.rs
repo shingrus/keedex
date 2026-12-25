@@ -15,6 +15,11 @@ pub enum Error {
     #[error("no password or key file was given")]
     NoCredentials,
 
+    /// A new master password that is empty: a database that opens with an empty password is open
+    /// to anybody. Nothing changed.
+    #[error("the new master password is empty")]
+    EmptyPassword,
+
     /// The password or key file does not unlock the database.
     #[error("wrong password or key file")]
     WrongCredentials,

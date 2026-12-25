@@ -869,6 +869,56 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
     assert!(log.contains("selftest: PASSED"), "{log}");
 }
 
+/// The "Change master password" dialog in the real window: the keys, the fields that neither copy
+/// nor cut, the refusals, a change, and a lock with the dialog filled in. The file that is left
+/// opens with the new password and not with the old one.
+#[test]
+#[ignore = "needs a display; overwrites the system clipboard"]
+#[cfg(target_os = "macos")]
+fn the_window_changes_the_master_password() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("password-change");
+    let path = dir.join("password-change.kdbx");
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Password").unwrap();
+    let root = vault.groups().root.id;
+    for i in 0..3 {
+        vault
+            .add_entry(
+                root,
+                NewEntry::new(format!("Mailbox {i}")).with_password("x"),
+            )
+            .unwrap();
+    }
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "password-change")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+
+    // The new password of the scenario (`selftest/passwordview.rs`, `STRONG`).
+    let new = Credentials::password("Vq7#mPz2!Lw9&Kd4xRb");
+    let saved = Vault::open(&path, &new).expect("the new password opens the file");
+    assert_eq!(saved.entries(Filter::All).len(), 3);
+    assert!(
+        Vault::open(&path, &Credentials::password(PASSWORD)).is_err(),
+        "the old password still opens the file"
+    );
+}
+
 /// What was merged last: group editing in the sidebar, Undo of a delete, the notice in the middle
 /// of the window, Save and Save As of the File menu, and the focus around the password generator.
 #[test]

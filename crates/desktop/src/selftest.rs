@@ -43,6 +43,7 @@ mod menu;
 mod minsize;
 mod nativemenu;
 mod overlayview;
+mod password_change;
 mod passwordview;
 mod recent;
 mod settings;
@@ -94,6 +95,7 @@ impl Plan {
                     | "menu"
                     | "formview"
                     | "passwordview"
+                    | "password-change"
                     | "overlayview"
                     | "recent"
             )
@@ -588,6 +590,10 @@ impl Runner {
         }
         if scenario == "passwordview" {
             self.passwordview_scenario().await;
+            return;
+        }
+        if scenario == "password-change" {
+            self.password_change_scenario().await;
             return;
         }
         if scenario == "formview" {

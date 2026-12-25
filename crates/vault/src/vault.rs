@@ -38,6 +38,12 @@ pub struct Vault {
     pub(crate) search: crate::search::SearchCache,
 }
 
+/// See [`Vault::rekey_state`].
+pub(crate) struct RekeyState {
+    key_changed: Option<chrono::NaiveDateTime>,
+    dirty: bool,
+}
+
 /// A random 64-bit number for [`Vault::id`].
 fn new_id() -> Result<u64> {
     let mut random = [0u8; 8];
@@ -250,6 +256,23 @@ impl Vault {
     /// How many times the database was handed out for change.
     pub(crate) fn change_count(&self) -> u64 {
         self.changes
+    }
+
+    /// What a change of the master password alters besides the password: when the master key was
+    /// changed, and whether there was anything unsaved. See `change_password_with` in `save.rs`.
+    pub(crate) fn rekey_state(&self) -> RekeyState {
+        RekeyState {
+            key_changed: self.db.meta.master_key_changed,
+            dirty: self.dirty,
+        }
+    }
+
+    /// Put back what [`Vault::rekey_state`] took, after a change that could not be saved. With
+    /// `keep_dirty` (the save had merged the file into memory) the vault stays unsaved. Not a
+    /// change: the change counter is left alone.
+    pub(crate) fn restore_rekey_state(&mut self, state: RekeyState, keep_dirty: bool) {
+        self.db.meta.master_key_changed = state.key_changed;
+        self.dirty = state.dirty || keep_dirty;
     }
 
     /// A save of the database as it was after `changes` changes has been stored. The vault is

@@ -298,6 +298,20 @@ export component Snap inherits Rectangle {
     }
 }
 
+/// The caption over a field (the mockup's `.ef label`: 12 px, muted, 16.8 px high).
+export component Caption inherits Snap {
+    in property <string> text;
+    height: Theme.small-line;
+    FitLabel {
+        y: -Theme.lift-small;
+        width: parent.width;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.text-2;
+        line-ratio: Theme.line-ratio;
+    }
+}
+
 /// A single-colour icon.
 export component Icon inherits Image {
     in property <color> tint: Theme.text-2;
