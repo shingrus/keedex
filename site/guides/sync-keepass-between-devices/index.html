@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Sync KeePass between devices","item":"https://keedex.app/guides/sync-keepass-between-devices/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Sync KeePass between devices","description":"Sync a KeePass database between Mac, Windows and phones with Dropbox, iCloud Drive, OneDrive, Google Drive or Syncthing. Compare them, then follow the steps.","datePublished":"2026-12-21","dateModified":"2026-12-23","mainEntityOfPage":"https://keedex.app/guides/sync-keepass-between-devices/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Sync KeePass between devices","description":"Sync a KeePass database between Mac, Windows and phones with Dropbox, iCloud Drive, OneDrive, Google Drive or Syncthing. Compare them, then follow the steps.","datePublished":"2026-12-21","dateModified":"2026-12-25","mainEntityOfPage":"https://keedex.app/guides/sync-keepass-between-devices/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is the best way to keep a KeePass database in sync?","acceptedAnswer":{"@type":"Answer","text":"Use the file sync service you already have on all your devices. Dropbox and OneDrive work on Windows, Mac and both phone platforms. iCloud Drive suits Apple devices only. Syncthing needs no cloud account but needs devices to be online together."}},{"@type":"Question","name":"Is it safe to put a KeePass database in Dropbox or iCloud?","acceptedAnswer":{"@type":"Answer","text":"The database is encrypted before it leaves your computer, so the service stores only ciphertext. Safety then depends on your master password, and on a key file if you use one. Keep the key file out of the synced folder."}},{"@type":"Question","name":"Can I sync KeePass between a Mac, a Windows PC and a phone?","acceptedAnswer":{"@type":"Answer","text":"Yes. Put the .kdbx file in a service that has apps for all of them, and open that same file in a KeePass app on each device. The file format is the same everywhere, so any KeePass app can read it."}},{"@type":"Question","name":"Why does my synced database make a second copy?","acceptedAnswer":{"@type":"Answer","text":"Two devices changed the file before they synced, and the sync service cannot merge an encrypted file. It keeps both. Merge the copies, and use a KeePass app that merges on save to avoid it."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>Sync KeePass between devices</h1>
 <p class="lead">To sync KeePass between devices, you put one <code>.kdbx</code> file in a folder that a sync service keeps up to date, and open that same file on every device. KeePass has no sync service of its own. This guide compares the common choices and gives the rules that keep your passwords safe.</p>
-<p class="note">Updated <time datetime="2026-12-23">23 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-25">25 December 2026</time></p>
 </div>
 <div class="prose">
 <p>The database is an ordinary file, so any tool that syncs files can sync it. The file is encrypted before it leaves your computer, so the service only ever holds ciphertext. What you choose depends on the devices you use, because iCloud Drive is easy on Apple devices and awkward elsewhere, and Syncthing needs no cloud account but needs your devices to be on at the same time.</p>
@@ -89,7 +89,7 @@
 
 <h2>Where merging fits in</h2>
 <p>A sync service moves files. It does not know about entries. That is why a KeePass app that can merge is the real fix for conflicts: it combines the two versions entry by entry. KeePassXC watches the open file and offers to merge when it changes on disk. KeePass 2 offers to synchronize when you save over a changed file. Both also have a manual command: <em>File › Synchronize</em> in KeePass 2 and <em>Database › Merge From Database</em> in KeePassXC.</p>
-<p>Keedex 0.0.5 merges when it saves a file that changed on disk, with no separate step. You keep using Dropbox, iCloud Drive or Syncthing as an ordinary folder, and Keedex combines edits made on two computers instead of overwriting them. It does not merge a conflicted copy that the sync tool has already made, so those still need the manual merge. Keedex 0.0.5 runs on Macs with Apple silicon only, and it opens the same file your phone apps use. See <a href="/features/sync/">how Keedex merges a changed file</a>.</p>
+<p>Keedex 0.0.6 merges when it saves a file that changed on disk, with no separate step. You keep using Dropbox, iCloud Drive or Syncthing as an ordinary folder, and Keedex combines edits made on two computers instead of overwriting them. It does not merge a conflicted copy that the sync tool has already made, so those still need the manual merge. Keedex 0.0.6 runs on Macs with Apple silicon only, and it opens the same file your phone apps use. See <a href="/features/sync/">how Keedex merges a changed file</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>What is the best way to keep a KeePass database in sync?</h3>
@@ -107,7 +107,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Sync with Keedex on a Mac</h2>
-      <p>Keedex 0.0.5 merges a changed file when it saves. Free, for Macs with Apple silicon, no account.</p>
+      <p>Keedex 0.0.6 merges a changed file when it saves. Free, for Macs with Apple silicon, no account.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/sync/">How the merge works</a></div>
     </div>
   </div>

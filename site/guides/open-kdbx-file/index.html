@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Open a .kdbx file","item":"https://keedex.app/guides/open-kdbx-file/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"How to open a .kdbx file","description":"How to open a .kdbx file on Windows, Mac, iPhone, Android and Linux, what you need to unlock it, how to fix common errors, and why not to use an online viewer.","datePublished":"2026-12-21","dateModified":"2026-12-23","mainEntityOfPage":"https://keedex.app/guides/open-kdbx-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"How to open a .kdbx file","description":"How to open a .kdbx file on Windows, Mac, iPhone, Android and Linux, what you need to unlock it, how to fix common errors, and why not to use an online viewer.","datePublished":"2026-12-21","dateModified":"2026-12-25","mainEntityOfPage":"https://keedex.app/guides/open-kdbx-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What program opens a .kdbx file?","acceptedAnswer":{"@type":"Answer","text":"Any KeePass-compatible app: KeePass 2 or KeePassXC on Windows, KeePassXC, MacPass, Strongbox or Keedex on a Mac, KeePassium or Strongbox on iPhone, KeePassDX on Android, and KeePassXC on Linux. You also need the master password and any key file."}},{"@type":"Question","name":"Can I open a .kdbx file without the password?","acceptedAnswer":{"@type":"Answer","text":"No. The file is encrypted with a key made from the master password and the key file. There is no reset and no back door, so keep both safe and backed up."}},{"@type":"Question","name":"What is the difference between .kdb and .kdbx?","acceptedAnswer":{"@type":"Answer","text":"A .kdb file is a KeePass 1.x database. A .kdbx file is the KeePass 2 format. They are different formats, and KeePass 2 and KeePassXC can import a .kdb file to make a .kdbx file."}},{"@type":"Question","name":"Is it safe to use an online KDBX viewer?","acceptedAnswer":{"@type":"Answer","text":"No. Uploading the file sends a copy of your vault to a server you do not control. Open it with an app on your own device instead."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>How to open a .kdbx file</h1>
 <p class="lead">A <code>.kdbx</code> file is a KeePass password database. To open a .kdbx file you need a KeePass-compatible app and the key that locks the file: a master password, a key file, or both. This guide lists an app for each platform and explains the errors people hit.</p>
-<p class="note">Updated <time datetime="2026-12-23">23 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-25">25 December 2026</time></p>
 </div>
 <div class="prose">
 <p>A .kdbx file does not open like a document. It is encrypted, and no text editor or file viewer can show what is inside. Double-clicking it works only if a KeePass app is installed and set to handle the extension. The steps are the same everywhere: install an app, choose <em>Open database</em>, pick the file, and enter the key.</p>
@@ -67,12 +67,12 @@
 </tbody>
 </table>
 </div>
-<p>All of these read the same format, so a database made in one opens in the others. Keedex 0.0.5 runs on Macs with Apple silicon only: it has no Windows, phone or Linux version yet. Pick any one app per device, and you do not need the one that created the file.</p>
+<p>All of these read the same format, so a database made in one opens in the others. Keedex 0.0.6 runs on Macs with Apple silicon only: it has no Windows, phone or Linux version yet. Pick any one app per device, and you do not need the one that created the file.</p>
 
 <h2>Open a .kdbx file on a computer</h2>
 <ol class="steps">
 <li><strong>Install an app</strong> Download it from the project's own site. Do not use a download site that wraps the installer.</li>
-<li><strong>Choose Open</strong> In KeePass 2 it is <em>File › Open</em>. In KeePassXC, <em>Open Database</em>. In Keedex, <em>Open a database</em> on the first screen.</li>
+<li><strong>Choose Open</strong> In KeePass 2 it is <em>File › Open</em>. In KeePassXC, <em>Open Database</em>. In Keedex, <em>Open a database</em> on the first screen, or <em>File › Open…</em> (Cmd+O).</li>
 <li><strong>Pick the file</strong> Browse to the <code>.kdbx</code> file. If it is in a synced folder, make sure it has finished downloading first.</li>
 <li><strong>Enter the key</strong> Type the master password. If there is a key file, select it too.</li>
 </ol>
@@ -100,7 +100,7 @@
 <p>The same goes for sending the file to a chat or an email "to look at it". Use the apps listed above; they are free.</p>
 
 <h2>Opening your file in Keedex</h2>
-<p>Keedex 0.0.5 is a free KeePass client for Macs with Apple silicon. Open the database you already have, with the same password and key file: choose <em>Open a database</em>, or drop the file on the window, and use <em>Add key file</em> if the database has one. If you keep the file in Dropbox, iCloud Drive or Syncthing, Keedex merges a changed file entry by entry when it saves. Touch ID unlock is not there yet (it is planned for version 1). Keedex saves in KDBX 4.1, so an older file is upgraded the first time you save; open a copy first if you still use an app that cannot read it. More on <a href="/features/kdbx/">KDBX compatibility</a>.</p>
+<p>Keedex 0.0.6 is a free KeePass client for Macs with Apple silicon. Open the database you already have, with the same password and key file: choose <em>Open a database</em>, or drop the file on the window, and use <em>Add key file</em> if the database has one. If you keep the file in Dropbox, iCloud Drive or Syncthing, Keedex merges a changed file entry by entry when it saves. Touch ID unlock is not there yet (it is planned for version 1). Keedex saves in KDBX 4.1, so an older file is upgraded the first time you save; open a copy first if you still use an app that cannot read it. More on <a href="/features/kdbx/">KDBX compatibility</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>What program opens a .kdbx file?</h3>

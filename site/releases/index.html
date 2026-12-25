@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in 0.0.5, 0.0.4, 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in 0.0.6, 0.0.5, 0.0.4, 0.0.3, 0.0.2 and 0.0.1, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in 0.0.5, 0.0.4, 0.0.3, 0.0.2 and 0.0.1 for Mac, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in 0.0.6, 0.0.5, 0.0.4, 0.0.3, 0.0.2 and 0.0.1, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,28 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-6" aria-labelledby="v0-0-6-title">
+<h2 id="v0-0-6-title">Keedex 0.0.6 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-25">25 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>The File menu has &#8220;Open&#8230;&#8221; (Cmd+O), &#8220;Save&#8221; (Cmd+S) and &#8220;Save As&#8230;&#8221; (Shift+Cmd+S).</li>
+<li>&#8220;Open&#8230;&#8221; opens another database. If one is open, Keedex locks it first, as &#8220;Lock&#8221; does: it asks before it drops changes in an open entry form. Then it shows the unlock screen for the new file.</li>
+<li>&#8220;Save&#8221; (Cmd+S, as before) saves the entry form; it is greyed out when no form is open. Other changes are saved as you make them.</li>
+<li>&#8220;Save As&#8230;&#8221; writes the database to a new file, and Keedex then works in the new file. The old file is not changed. It is greyed out while the entry form is open.</li>
+<li>If another program changed the old file, &#8220;Save As&#8230;&#8221; merges those changes into the new one. If it can&#8217;t read the old file, or another program changed its master password, it saves without those changes and a banner says so.</li>
+<li>After you move an entry or a group to the Recycle Bin, the notice has an &#8220;Undo&#8221; button, and Cmd+Z does the same. Only that last move can be undone this way, not a permanent delete.</li>
+<li>The Undo button stays for 6 seconds. It goes sooner if another notice replaces it, if you open the entry form, Settings or the password generator, if a question appears, if you add, rename or move a group, or if the database locks or you quit. After you type in the search field, Cmd+Z undoes your typing instead, but the button still works.</li>
+<li>Shift+Cmd+O now opens the selected entry&#8217;s URL. It was Cmd+O, which is now &#8220;Open&#8230;&#8221;.</li>
+<li>Short notices, such as &#8220;Password copied&#8221;, now show in the middle of the window.</li>
+<li>A group name that a database can&#8217;t store now stays in the field, and a notice says why.</li>
+<li>When the selected group is restored from the Recycle Bin, the sidebar scrolls to it.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg">Download the 0.0.6 DMG (13.4 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.6">0.0.6 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-5" aria-labelledby="v0-0-5-title">
-<h2 id="v0-0-5-title">Keedex 0.0.5 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-5-title">Keedex 0.0.5</h2>
 <p><time datetime="2026-12-24">24 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>The plus at the right of &#8220;Groups&#8221; in the sidebar adds a group. A right click or Control-click on a group offers &#8220;New subgroup&#8221;, &#8220;Rename&#8221;, &#8220;Move&#8221; and &#8220;Delete&#8221;. The top group offers only &#8220;New subgroup&#8221;, and a group that holds the Recycle Bin can&#8217;t be deleted.</li>
@@ -132,7 +152,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.5 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.6 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>

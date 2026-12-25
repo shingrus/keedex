@@ -11,24 +11,26 @@ Website: <https://keedex.app>
 
 ## Status
 
-Keedex 0.0.5 for macOS is released.
+Keedex 0.0.6 for macOS is released.
 
 - Apple silicon only, macOS 11 or later.
 - Signed with a Developer ID and notarized by Apple.
-- Download: [Keedex-0.0.5-arm64.dmg](https://github.com/shingrus/keedex/releases/download/v0.0.5/Keedex-0.0.5-arm64.dmg)
-  (release [v0.0.5](https://github.com/shingrus/keedex/releases/tag/v0.0.5)), or see
+- Download: [Keedex-0.0.6-arm64.dmg](https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg)
+  (release [v0.0.6](https://github.com/shingrus/keedex/releases/tag/v0.0.6)), or see
   <https://keedex.app/download/>.
 
 The command-line tool works but is not released yet. Build it from source.
 
-### What works in 0.0.5
+### What works in 0.0.6
 
 - Create a database with a password. Open one with a password, a key file or both.
 - Open KDBX 3.0, 3.1 and 4.x. Saving always writes KDBX 4.1, which needs KeePass 2.48 or later, or another app that reads KDBX 4.1.
 - Groups and tags. Add, rename, move and delete groups in the sidebar, and restore a deleted one from the Recycle Bin.
 - Search across the whole database (except the Recycle Bin). Return copies the password of the top match, and double-clicking an entry copies its password.
 - A Mac menu bar, and the arrow keys move through the sidebar and the list.
+- Open another database, or save the open one as a new file, with Open… and Save As… in the File menu.
 - Add, edit and delete entries. Deleted entries go to the Recycle Bin, if the database has it turned on; the app asks before it moves one there.
+- Undo the last move of an entry or a group to the Recycle Bin, with Undo in the notice or Cmd+Z, for a few seconds after the move.
 - File attachments.
 - One-time codes (TOTP), also live in the entry form.
 - Password generator, with a length and character types you choose: from the main window, to copy a password, or in the entry form, for the password or a custom field.
