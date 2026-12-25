@@ -29,6 +29,7 @@ The command-line tool works but is not released yet. Build it from source.
 - Search across the whole database (except the Recycle Bin). Return copies the password of the top match, and double-clicking an entry copies its password.
 - A Mac menu bar, and the arrow keys move through the sidebar and the list.
 - Open another database, or save the open one as a new file, with Open… and Save As… in the File menu.
+- Change the master password with Change master password… in the File menu. A key file, if the database has one, stays the same.
 - Add, edit and delete entries. Deleted entries go to the Recycle Bin, if the database has it turned on; the app asks before it moves one there.
 - Undo the last move of an entry or a group to the Recycle Bin, with Undo in the notice or Cmd+Z, for a few seconds after the move.
 - File attachments.

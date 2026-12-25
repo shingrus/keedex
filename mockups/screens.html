@@ -1023,6 +1023,44 @@ button.sq.off{color:var(--tm)}
 <div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
 <div class="it q" style="margin-top:14px"><svg class="i"><use href="#i-trash"/></svg>Recycle Bin<span class="n">3</span></div>
 <div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>Saved<span class="dice"><svg class="i"><use href="#i-dice"/></svg></span><span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div><div class="pane" style="display:flex;flex-direction:column;height:520px"><div style="flex:1;overflow:hidden;position:relative"><div class="ef "><div class="g"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><input type="text" value="Production database" aria-label="Title" style="font-size:15px;font-weight:500;min-width:0"><span class="selw" style="width:120px;flex:none"><select aria-label="Group"><option selected>Servers</option><option>Clients</option><option>Personal</option></select><svg class="i"><use href="#i-chevron-down"/></svg></span></div><label>Username</label><input type="text" value="admin" class="mono" aria-label="Username"><label>Password</label><div class="g"><input type="text" value="••••••••••••••••••••" class="mono" aria-label="Password"><button class="sq" aria-label="Show the password"><svg class="i"><use href="#i-eye"/></svg></button><button class="sq" aria-label="Password generator"><svg class="i"><use href="#i-dice"/></svg></button></div><div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong</span></div><label>URL</label><input type="text" value="db.example.com:5432" class="mono" aria-label="URL"><label>One-time code</label><div class="g"><span class="mono" style="flex:1">482 913 <span class="small" style="color:var(--tm);font-family:inherit">· set up</span></span><span class="muted"><svg class="i" style="font-size:16px;vertical-align:-3px;margin-right:4px"><use href="#i-qrcode"/></svg>Replace</span></div><label>Notes</label><textarea rows="2" aria-label="Notes">Rotate every 90 days.</textarea></div><div style="position:absolute;right:3px;top:6px;width:6px;height:210px;border-radius:3px;background:var(--tm);opacity:.5"></div></div><div style="height:64px;border-top:1px solid var(--b);display:flex;align-items:center;justify-content:center"><div style="width:404px;display:flex;gap:8px;justify-content:flex-end"><button>Cancel</button><button class="primary">Save</button></div></div></div></div></div></div>
+
+<h2 id="change-password">16. Change master password</h2>
+<p class="note">File menu, “Change master password…”, between “Save As…” and “Lock” with a separator on each side, no shortcut; on only while an unlocked database is browsed, with no entry form and no other dialog open. A dialog over the main window like the Settings sheet (13): the file name and that the password cannot be recovered, then the current password, the new one and the new one again. The strength line is the create screen’s (7). The show-password eye is in “New password” only and shows both new fields; the current password is always masked. None of the three can be copied or cut. Keyboard badge and Caps Lock icon and line as on screen 7. Focus starts in “Current password”, Tab goes top to bottom and stays in the card, Enter submits, Esc cancels. While the file is saved the fields and buttons wait. A refusal is one line under the last field and what was typed stays. When it works the dialog closes and a toast says “Master password changed”. A lock, a quit or a question closes the dialog and drops what was typed. The key file, if there is one, stays the same; the backup file still opens with the old password.</p>
+<h3 class="st"><b>16a</b>The File menu</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg" style="width:260px;padding:6px 12px" role="menu" aria-label="File"><div role="menuitem">Open…</div><div style="border-top:1px solid var(--b);margin:4px 0"></div><div role="menuitem" style="color:var(--ts)">Save</div><div role="menuitem">Save As…</div><div style="border-top:1px solid var(--b);margin:4px 0"></div><div role="menuitem">Change master password…</div><div style="border-top:1px solid var(--b);margin:4px 0"></div><div role="menuitem">Lock</div><div role="menuitem">Close Window</div></div></div>
+<h3 class="st"><b>16b</b>Filled in</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4 style="margin-bottom:4px">Change master password</h4><p>Work.kdbx · It cannot be recovered.</p><div class="ef" style="padding:0;max-width:none">
+    <label>Current password</label>
+    <div class="pf"><input class="dots" type="text" value="●●●●●●●●●●●●" aria-label="Current password"></div>
+    <label>New password</label>
+    <div class="pf e"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>New password, again</label>
+    <div class="pf"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password, again"></div>
+    
+  </div><div class="bt" style="padding-top:14px"><button>Cancel</button><button class="primary">Change</button></div></div></div>
+<h3 class="st"><b>16c</b>The current password is wrong</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4 style="margin-bottom:4px">Change master password</h4><p>Work.kdbx · It cannot be recovered.</p><div class="ef" style="padding:0;max-width:none">
+    <label>Current password</label>
+    <div class="pf"><input class="dots inv" type="text" value="●●●●●●●●●●●●" aria-label="Current password"></div>
+    <label>New password</label>
+    <div class="pf e"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>New password, again</label>
+    <div class="pf"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password, again"></div>
+    <div class="prob">Wrong current password. Try again.</div>
+  </div><div class="bt" style="padding-top:14px"><button>Cancel</button><button class="primary">Change</button></div></div></div>
+<h3 class="st"><b>16d</b>Busy: the file is being saved, everything waits</h3>
+<div class="dim" style="padding:28px 16px"><div class="dlg"><h4 style="margin-bottom:4px">Change master password</h4><p>Work.kdbx · It cannot be recovered.</p><div class="ef" style="padding:0;max-width:none">
+    <label>Current password</label>
+    <div class="pf"><input class="dots" type="text" value="●●●●●●●●●●●●" aria-label="Current password"></div>
+    <label>New password</label>
+    <div class="pf e"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <div class="strength"><div class="bar4"><i style="width:100%;background:var(--okfill)"></i></div><span class="small" style="color:var(--ok)">Strong · 19 characters</span></div>
+    <label>New password, again</label>
+    <div class="pf"><input class="dots" type="text" value="●●●●●●●●●●●●●●●●●●●" aria-label="New password, again"></div>
+    
+  </div><div class="bt" style="padding-top:14px"><span class="spin"></span><button class="dis">Cancel</button><button class="primary dis">Change</button></div></div></div>
 </main>
 </body>
 </html>

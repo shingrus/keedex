@@ -1,19 +1,5 @@
 import { Theme } from "theme.slint";
-import { Btn, CapsLockLine, Column, Field, FitLabel, Snap, Spin, StrengthLine } from "components.slint";
-
-/// The caption over a field (the mockup's `.ef label`: 12 px, muted, 16.8 px high).
-component Caption inherits Snap {
-    in property <string> text;
-    height: Theme.small-line;
-    FitLabel {
-        y: -Theme.lift-small;
-        width: parent.width;
-        text: root.text;
-        font-size: Theme.text-small;
-        color: Theme.text-2;
-        line-ratio: Theme.line-ratio;
-    }
-}
+import { Btn, Caption, CapsLockLine, Column, Field, FitLabel, Snap, Spin, StrengthLine } from "components.slint";
 
 /// Screen 7: create a database. A place and a master password, twice, with how strong the
 /// password looks under the first.

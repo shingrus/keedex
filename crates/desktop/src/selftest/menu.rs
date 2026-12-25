@@ -16,6 +16,7 @@ const LEAVES: &[&str] = &[
     "File/Open…",
     "File/Save",
     "File/Save As…",
+    "File/Change master password…",
     "File/Lock",
     "File/Close Window",
     "Edit/Cut",
@@ -36,6 +37,8 @@ const STRUCTURE: &[(&str, &[&str])] = &[
             "-",
             "Save ⌘S",
             "Save As… ⇧⌘S",
+            "-",
+            "Change master password…",
             "-",
             "Lock ⌘L",
             "Close Window ⌘W",
@@ -401,7 +404,13 @@ impl Runner {
                 ALWAYS,
                 OPEN,
                 EDIT_KEYS,
-                &["File/Save As…", "File/Lock", "Edit/Find", "Window/Zoom"],
+                &[
+                    "File/Save As…",
+                    "File/Change master password…",
+                    "File/Lock",
+                    "Edit/Find",
+                    "Window/Zoom",
+                ],
             ]),
         )
         .await;
@@ -534,6 +543,21 @@ impl Runner {
         self.settle().await;
         self.menu_state("the settings sheet is up", on(&[ALWAYS, &["Window/Zoom"]]))
             .await;
+        self.press(Key::Escape);
+        self.settle().await;
+        // The change of the master password: its fields take keys, and Lock stays on.
+        self.check(
+            "File > Change master password… opens its dialog",
+            self.click_until("File/Change master password…", || {
+                ui.get_has_password_change()
+            })
+            .await,
+        );
+        self.menu_state(
+            "the change of the master password is up",
+            on(&[ALWAYS, EDIT_KEYS, &["File/Lock", "Window/Zoom"]]),
+        )
+        .await;
         self.press(Key::Escape);
         self.settle().await;
 

@@ -4,11 +4,11 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ConfirmDialog, GeneratorDialog, SettingsDialog } from "overlays.slint";
+import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog } from "overlays.slint";
 import { AreaProbe, Label, SelectProbe } from "components.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
-export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SelectProbe, SideRow, Theme }
+export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, PasswordChangeFields, RecentItem, SelectProbe, SideRow, Theme }
 
 /// Which screen is shown.
 export enum Screen {
@@ -53,7 +53,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Settings…";
                 role: preferences;
-                enabled: root.screen == Screen.main || root.screen == Screen.unlock;
+                enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
                 activated => {
                     root.open-settings();
                 }
@@ -99,9 +99,19 @@ export component MainWindow inherits Window {
             }
             MenuSeparator {}
             MenuItem {
+                title: "Change master password…";
+                enabled: root.browsing && !root.editing;
+                activated => {
+                    root.activity();
+                    root.menu-change-password();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: "Lock";
                 shortcut: @keys(Control + L);
-                enabled: root.browsing;
+                // (Also with the change of the master password open: a lock drops what is typed.)
+                enabled: root.browsing || root.has-password-change;
                 activated => {
                     root.activity();
                     root.lock();
@@ -265,6 +275,17 @@ export component MainWindow inherits Window {
     in property <bool> bin-has-entries;
     in property <bool> has-confirm;
     in property <ConfirmData> confirm;
+    // the change of the master password
+    in property <bool> has-password-change;
+    in property <bool> password-change-busy;
+    in property <string> password-change-error;
+    /// The field the error is about: 1 current, 2 new, 3 the repeat.
+    in property <int> password-change-error-field;
+    in property <int> password-change-focus-ticket;
+    in property <int> password-change-strength-level;
+    in property <string> password-change-strength-text;
+    /// Whether the dialog shows the new password it is typed.
+    out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
     in property <[string]> idle-labels;
@@ -283,8 +304,8 @@ export component MainWindow inherits Window {
     out property <bool> create-revealed;
     out property <bool> create-revealed-both;
     /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
-    /// settings or password generator over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open;
+    /// settings, password generator or change of the master password over it.
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open && !root.has-password-change;
     /// A screen with a field to type in, and nothing in the way.
     property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// For the self-test, which sets the light or dark look by hand.
@@ -328,6 +349,10 @@ export component MainWindow inherits Window {
     callback menu-open;
     callback menu-save;
     callback menu-save-as;
+    callback menu-change-password;
+    callback password-change-submit(current: string, new: string, again: string);
+    callback password-change-edited(text: string);
+    callback password-change-cancel;
     callback menu-close-window;
     callback menu-find;
     callback menu-edit(which: int);
@@ -414,6 +439,11 @@ export component MainWindow inherits Window {
         if (root.screen != Screen.create) {
             root.create-revealed = false;
             root.create-revealed-both = false;
+        }
+    }
+    changed has-password-change => {
+        if (!root.has-password-change) {
+            root.password-change-revealed = false;
         }
     }
     changed width => {
@@ -544,7 +574,7 @@ export component MainWindow inherits Window {
             form-focus-ticket: root.form-focus-ticket;
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
-            has-confirm: root.has-confirm || root.has-settings || root.generator.open;
+            has-confirm: root.has-confirm || root.has-settings || root.generator.open || root.has-password-change;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
@@ -729,6 +759,37 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.generator-close();
+            }
+        }
+
+        if root.has-password-change: ChangePasswordDialog {
+            init => {
+                self.focus-first();
+            }
+            file-name: root.file-name;
+            busy: root.password-change-busy;
+            error: root.password-change-error;
+            error-field: root.password-change-error-field;
+            focus-ticket: root.password-change-focus-ticket;
+            keyboard-badge: root.keyboard-badge;
+            caps-lock: root.caps-lock;
+            strength-level: root.password-change-strength-level;
+            strength-text: root.password-change-strength-text;
+            hide-reveal-ticket: root.hide-reveal-ticket;
+            reveal-changed(shown) => {
+                root.password-change-revealed = shown;
+            }
+            submit(current, new, again) => {
+                root.password-change-submit(current, new, again);
+            }
+            new-edited(text) => {
+                root.password-change-edited(text);
+            }
+            cancel => {
+                root.password-change-cancel();
+            }
+            lock => {
+                root.lock();
             }
         }
 

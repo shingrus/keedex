@@ -1046,6 +1046,85 @@ impl Vault {
         Ok(())
     }
 
+    /// Whether `typed` is the master password the vault has now (the one its next save writes).
+    /// For a database that a key file alone protects it is the empty text that matches. The
+    /// password itself stays in the vault; a shell uses this to ask for the current one before it
+    /// lets the person change it. Costs no key derivation.
+    pub fn password_matches(&self, typed: &str) -> bool {
+        self.credentials.password_is(typed)
+    }
+
+    /// Give the database the master password `new` and save it, keeping the key file (if there is
+    /// one) as it is: [`Vault::change_password_with`] with [`Vault::save`].
+    pub fn change_password(&mut self, new: &str) -> Result<SaveOutcome> {
+        self.change_password_with(new, Vault::save)?
+    }
+
+    /// Change the master password only, and save with `save`, which is the shell's way to the
+    /// ordinary safe save ([`Vault::save`] or a loop round it: never an overwriting save, so that
+    /// a file whose key another program changed stays as it is). **A change that is not saved is
+    /// not made**: when `save` fails, the old password and the time the master key was changed
+    /// come back, and the next save writes with the old password.
+    ///
+    /// A file that another program changed is merged first ([`Vault::merge_from_file`], with the
+    /// old password and the vault as dirty as it is), unless merging is off
+    /// ([`SaveOptions::merge`]). `save` is called with [`Vault::last_merge`] still saying what
+    /// that brought. The vault's unsaved changes are saved along.
+    ///
+    /// After a failed `save` they are unsaved as before. If `save` merged the file into memory
+    /// (it changed again meanwhile, however often `save` tried), the merge stays, as after any
+    /// failed save, and the vault stays dirty. If that file was one that only the new password
+    /// opens (changed elsewhere to the very same one), the vault does not count it as the file it
+    /// knows: the next save with the old password is refused with [`Error::DiskKeyChanged`].
+    ///
+    /// The outer error is a refusal with the password unchanged: [`Error::EmptyPassword`], what
+    /// [`Vault::set_credentials`] refuses, or what [`Vault::merge_from_file`] does (the vault is
+    /// then as it was). The inner result is that of `save`.
+    ///
+    /// The backup that the save makes, if one is due (see [`SaveOptions::backup`]), and older
+    /// ones still open with the old password.
+    pub fn change_password_with<T, E>(
+        &mut self,
+        new: &str,
+        save: impl FnOnce(&mut Vault) -> std::result::Result<T, E>,
+    ) -> Result<std::result::Result<T, E>> {
+        if new.is_empty() {
+            return Err(Error::EmptyPassword);
+        }
+        // Refused now, not after a merge.
+        kdbx::validate_for_new_key(&self.credentials.clone().with_password(new))?;
+        self.save.last_merge = None;
+        if self.save.options.merge && self.path.is_some() {
+            self.merge_from_file()?;
+        }
+        let old = self.credentials.clone();
+        let before = self.rekey_state();
+        // What the vault knows of its file, which a merge replaces.
+        let fingerprint = self.save.fingerprint.clone();
+        let file_credentials = self.save.file_credentials.clone();
+        let base = self.save.base.clone();
+        self.set_credentials(old.clone().with_password(new))?;
+        let result = save(self);
+        if result.is_err() {
+            self.credentials = old;
+            let merged = self.save.fingerprint != fingerprint;
+            let same_key = match (&self.save.file_credentials, &file_credentials) {
+                (Some(now), Some(then)) => now.is_same_as(then),
+                (now, then) => now.is_none() && then.is_none(),
+            };
+            if merged && !same_key {
+                // Merged with the new password, which is not the vault's after all: forget that
+                // the file was read, so that no save writes the old key over it.
+                self.save.fingerprint = fingerprint;
+                self.save.file_credentials = file_credentials;
+                self.save.base = base;
+            }
+            let unsaved = merged || self.has_versions_owed_to_the_file();
+            self.restore_rekey_state(before, unsaved);
+        }
+        Ok(result)
+    }
+
     /// What protects the database now (after [`Vault::set_credentials`], what will protect it
     /// once saved).
     pub fn credentials_summary(&self) -> CredentialsSummary {

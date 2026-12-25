@@ -1,7 +1,7 @@
 //! What the master password fields show about the keyboard (see `crate::keyboard`): the badge of
 //! the layout in use and Caps Lock. The unlock and create screens read them from the window's
-//! `keyboard-badge` and `caps-lock`; they are brought up to date when the keyboard module says
-//! something changed, and when one of those screens is shown.
+//! `keyboard-badge` and `caps-lock`, as does the change of the master password; they are brought
+//! up to date when the keyboard module says something changed, and when one of them is shown.
 
 use super::*;
 use crate::keyboard::{self, Keyboard};

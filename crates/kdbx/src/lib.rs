@@ -64,6 +64,24 @@ impl Credentials {
             && self.key_file.as_deref() == other.key_file.as_deref()
     }
 
+    /// Whether `typed` is the password held here. With no password at all (a key file alone) it is
+    /// the empty text that matches, as an empty password next to a key file counts as no password
+    /// (see [`Credentials::without_empty_password`]). Every byte is compared, so that the time does
+    /// not tell how much of a wrong one was right.
+    pub fn password_is(&self, typed: &str) -> bool {
+        let Some(password) = &self.password else {
+            return self.has_key_file() && typed.is_empty();
+        };
+        let (held, typed) = (password.as_bytes(), typed.as_bytes());
+        let mut differs = held.len() ^ typed.len();
+        for i in 0..held.len().max(typed.len()) {
+            let a = held.get(i).copied().unwrap_or(0);
+            let b = typed.get(i).copied().unwrap_or(0);
+            differs |= usize::from(a ^ b);
+        }
+        std::hint::black_box(differs) == 0
+    }
+
     /// Whether there is a password (an empty string counts).
     pub fn has_password(&self) -> bool {
         self.password.is_some()

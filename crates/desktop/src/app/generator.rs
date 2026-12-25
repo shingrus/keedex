@@ -44,6 +44,7 @@ impl App {
             || ui.get_generator().open
             || ui.get_has_settings()
             || ui.get_has_confirm()
+            || ui.get_has_password_change()
             || (for_form && (!self.form_is_open() || ui.get_form_busy()))
         {
             return;

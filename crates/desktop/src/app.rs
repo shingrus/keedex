@@ -32,6 +32,7 @@ mod generator;
 mod grouping;
 mod keyboarding;
 mod menubar;
+mod password_change;
 pub use keyboarding::keyboard_notice;
 mod preferences;
 
@@ -251,7 +252,9 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Copied { .. }
         | Event::CopyFailed(_)
         | Event::FileState(_)
-        | Event::SavedAs { .. } => matches!(phase, Phase::Open),
+        | Event::SavedAs { .. }
+        | Event::PasswordChanged
+        | Event::PasswordNotChanged(_) => matches!(phase, Phase::Open),
     }
 }
 
@@ -649,6 +652,18 @@ impl App {
         ui.on_create_password_edited({
             let app = app.clone();
             move |text| app.create_password_edited(&text)
+        });
+        ui.on_password_change_submit({
+            let app = app.clone();
+            move |current, new, again| app.submit_password_change(&current, &new, &again)
+        });
+        ui.on_password_change_edited({
+            let app = app.clone();
+            move |text| app.password_change_edited(&text)
+        });
+        ui.on_password_change_cancel({
+            let app = app.clone();
+            move || app.cancel_password_change()
         });
         ui.on_back({
             let app = app.clone();
@@ -1445,6 +1460,7 @@ impl App {
         self.toast_timer.stop();
         self.auto_closed();
         self.close_settings_quietly(ui);
+        self.close_password_change_quietly(ui);
         self.reset_editing(ui);
         self.clear_group_name(ui);
         ui.set_group_editing(false);
@@ -1816,6 +1832,7 @@ impl App {
             || ui.get_has_settings()
             || ui.get_has_confirm()
             || ui.get_generator().open
+            || ui.get_has_password_change()
         {
             return;
         }
@@ -2060,6 +2077,8 @@ impl App {
                 file_name,
                 recovered,
             } => self.apply_saved_as(&ui, path, file_name, recovered),
+            Event::PasswordChanged => self.apply_password_changed(&ui),
+            Event::PasswordNotChanged(why) => self.apply_password_not_changed(&ui, why),
             other => self.apply_editing(&ui, other),
         }
     }
@@ -3478,6 +3497,8 @@ mod tests {
                     result: Err("no".into()),
                 },
                 Event::DiskKeyChanged,
+                Event::PasswordChanged,
+                Event::PasswordNotChanged(worker::PasswordRefusal::WrongPassword),
                 Event::FormChecked {
                     serial: 1,
                     stale: Some(worker::Stale::Deleted),
