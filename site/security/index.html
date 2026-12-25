@@ -73,7 +73,7 @@
 <p>The backup is protected by the credentials that were current when the file was written. If you change your master password because the old one leaked, delete the backup too.</p>
 
 <h2>What Keedex stores besides your database</h2>
-<p>Keedex remembers the paths of the last ten databases you opened, in a small file in <code>~/Library/Application Support/Keedex</code>, so that it can list them. The file holds a path and a time per line, readable by you only. It holds no password, no key file content and no key file path. A second small file holds the idle time for auto-lock.</p>
+<p>Keedex remembers the paths of the last ten databases you opened or saved as, in a small file in <code>~/Library/Application Support/Keedex</code>, so that it can list them. The file holds a path and a time per line, readable by you only. It holds no password, no key file content and no key file path. A second small file holds the idle time for auto-lock.</p>
 
 <h2>Opening files from other people</h2>
 <p>Keedex checks what an unknown file asks for before it does the costly work of opening it: the memory and time of the key derivation, the size of the data after decompression and how deeply groups are nested. A file that asks for more than the limits allow is refused, or Keedex asks whether you want to go on, instead of freezing your computer.</p>

@@ -1,7 +1,7 @@
 # Keedex
 
 Keedex is a free, open source password manager for KeePass databases, written in Rust. It's built to
-be fast and light. The Mac app is a download of @@DMG_MB@@ MB, it doesn't use a web view or Electron, and search
+be fast and light. The Mac app is a download of 13.4 MB, it doesn't use a web view or Electron, and search
 runs in memory. Your passwords stay in one KDBX file that you own. Keep it on your disk or in any
 synced folder, and open the same file in KeePass, KeePassXC or any other KeePass app.
 
@@ -30,7 +30,7 @@ The command-line tool works but is not released yet. Build it from source.
 - A Mac menu bar, and the arrow keys move through the sidebar and the list.
 - Open another database, or save the open one as a new file, with Open… and Save As… in the File menu.
 - Add, edit and delete entries. Deleted entries go to the Recycle Bin, if the database has it turned on; the app asks before it moves one there.
-- Undo the last move of an entry or a group to the Recycle Bin, with Undo in the notice or Cmd+Z, while the notice shows.
+- Undo the last move of an entry or a group to the Recycle Bin, with Undo in the notice or Cmd+Z, for a few seconds after the move.
 - File attachments.
 - One-time codes (TOTP), also live in the entry form.
 - Password generator, with a length and character types you choose: from the main window, to copy a password, or in the entry form, for the password or a custom field.
