@@ -5,6 +5,9 @@
 //! See the module docs of `worker` for how the vault is owned, `shutdown` for the ways out, and
 //! `selftest` (a build with the `selftest` feature only) for the scripted test mode.
 
+// No console window behind the app on Windows. A debug build keeps it, for its messages.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod autolock;
 mod clipboard;
@@ -64,21 +67,27 @@ fn main() -> ExitCode {
         watch_system();
     }
 
-    // The frames that end a cloak of the window (Windows only, see `window_mode`). A window has one
-    // notifier: a build with the self-test sets its own later, if it is asked for, and that one
-    // tells the app too. A renderer without notifiers leaves it to the time limit of the cloak.
+    #[cfg(feature = "selftest")]
+    let counts_frames = selftest.is_some() || std::env::var_os("KEEDEX_DESKTOP_TIMINGS").is_some();
+    #[cfg(all(windows, not(feature = "selftest")))]
+    let counts_frames = false;
+    // The frames that end a cloak of the window (Windows only, see `window_mode`). A window takes
+    // one notifier: the self-test's, where there is one, tells the app too. A renderer without
+    // notifiers leaves it to the time limit of the cloak.
     #[cfg(windows)]
-    let _ = ui.window().set_rendering_notifier(|state, _| {
-        if matches!(state, slint::RenderingState::AfterRendering)
-            && let Some(app) = app::current()
-        {
-            app.frame_drawn();
-        }
-    });
+    if !counts_frames {
+        let _ = ui.window().set_rendering_notifier(|state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering)
+                && let Some(app) = app::current()
+            {
+                app.frame_drawn();
+            }
+        });
+    }
 
     #[cfg(feature = "selftest")]
     let outcome = {
-        if selftest.is_some() || std::env::var_os("KEEDEX_DESKTOP_TIMINGS").is_some() {
+        if counts_frames {
             selftest::report_first_frame(&ui, started);
         }
         selftest.map(|plan| selftest::start(&ui, &app, plan, started))

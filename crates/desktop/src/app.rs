@@ -1113,6 +1113,7 @@ impl App {
 
     /// The window has drawn a frame. The first one with the screen that it was cloaked for puts it
     /// back, a turn of the event loop later: the frame is handed to the system after this.
+    #[cfg_attr(not(any(windows, feature = "selftest")), allow(dead_code))]
     pub fn frame_drawn(&self) {
         let drawn = self
             .ui
@@ -1411,9 +1412,11 @@ impl App {
         if matches!(*self.phase.borrow(), Phase::Opening { .. } | Phase::Open) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(database_picker(), &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.open_path(file.path().to_path_buf());
             }
         });
@@ -1426,9 +1429,13 @@ impl App {
         // The dialog does not block the window on every system: the answer belongs to the
         // database that was shown when it was opened, and only to it.
         let target = self.path.borrow().clone();
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(
+            rfd::AsyncFileDialog::new().set_title("Choose a key file"),
+            &ui,
+        );
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a key file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.key_file_chosen(target, file.path().to_path_buf());
             }
@@ -1467,12 +1474,14 @@ impl App {
         if !matches!(*self.phase.borrow(), Phase::Closed) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Create a database")
+            .set_file_name("Passwords.kdbx")
+            .add_filter("KeePass database", &["kdbx"]);
+        let dialog = over_window(dialog, &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Create a database")
-                .set_file_name("Passwords.kdbx")
-                .add_filter("KeePass database", &["kdbx"]);
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()
                 && ui.get_screen() == Screen::Create
@@ -3210,6 +3219,26 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
 }
 
 /// The dialog that chooses a database to open.
+/// The file dialog as one of the window's own (Windows): it stays in front of the window, which
+/// takes no keys or clicks until it is closed. On macOS the panel is the application's modal one.
+fn over_window(dialog: rfd::AsyncFileDialog, ui: &MainWindow) -> rfd::AsyncFileDialog {
+    #[cfg(all(windows, feature = "winit-hooks"))]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let mut dialog = Some(dialog);
+        let owned = ui
+            .window()
+            .with_winit_window(|w| dialog.take().map(|d| d.set_parent(w)))
+            .flatten();
+        owned.or(dialog).expect("the dialog is in one of the two")
+    }
+    #[cfg(not(all(windows, feature = "winit-hooks")))]
+    {
+        let _ = ui;
+        dialog
+    }
+}
+
 fn database_picker() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
         .set_title("Choose a database")

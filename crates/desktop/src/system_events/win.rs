@@ -134,10 +134,11 @@ unsafe extern "system" fn window_proc(
     // Nothing may unwind into the system.
     let _ = catch_unwind(AssertUnwindSafe(|| match message {
         // SAFETY: the parameters are those of this message, as the system sent it.
-        WM_POWERBROADCAST => match unsafe { power_reason(wparam, lparam) } {
-            Some(reason) => tell(reason),
-            None => {}
-        },
+        WM_POWERBROADCAST => {
+            if let Some(reason) = unsafe { power_reason(wparam, lparam) } {
+                tell(reason);
+            }
+        }
         WM_WTSSESSION_CHANGE => {
             if let Some(reason) = session_reason(wparam) {
                 tell(reason);

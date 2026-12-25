@@ -1615,6 +1615,7 @@ export component PointMenu inherits Rectangle {
     out property <bool> is-open: popup.is-open;
     /// A row was chosen; the menu is closed.
     callback chosen(index: int);
+    in property <length> menu-width: 180px;
     property <[string]> items;
     property <length> at-x;
     property <length> at-y;
@@ -1640,7 +1641,7 @@ export component PointMenu inherits Rectangle {
     popup := PopupWindow {
         x: root.at-x;
         y: root.at-y;
-        width: 180px;
+        width: root.menu-width;
         height: root.items.length * Theme.choice-row + 2 * Theme.choice-padding;
         close-policy: close-on-click-outside;
         forward-focus: keys;

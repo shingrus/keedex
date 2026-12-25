@@ -1542,9 +1542,10 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(rfd::AsyncFileDialog::new().set_title("Attach a file"), &ui);
         let serial = self.editing.borrow().serial;
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Attach a file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 // For the form that was open when the dialog was asked for.
                 app.attachment_chosen_for(serial, file.path().to_path_buf());

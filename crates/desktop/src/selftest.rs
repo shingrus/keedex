@@ -47,6 +47,8 @@ mod password_change;
 mod passwordview;
 mod recent;
 mod settings;
+#[cfg(windows)]
+mod window_menu;
 
 use crate::app::{App, Observed};
 use crate::system_events;
@@ -98,6 +100,7 @@ impl Plan {
                     | "password-change"
                     | "overlayview"
                     | "recent"
+                    | "window-menu"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -606,6 +609,11 @@ impl Runner {
         }
         if scenario == "menu" {
             self.menu_scenario().await;
+            return;
+        }
+        #[cfg(windows)]
+        if scenario == "window-menu" {
+            self.window_menu_scenario().await;
             return;
         }
         if scenario == "recent" {

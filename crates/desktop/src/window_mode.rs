@@ -219,15 +219,16 @@ static SKIP_SWITCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn skip_switch(ui: &MainWindow, skip: bool) {
     SKIP_SWITCH.store(skip, std::sync::atomic::Ordering::SeqCst);
     // The limits the `.slint` file declares would resize the window a turn later: hold it at
-    // the size it has, as a window system that refuses every resize would.
+    // the size it has, as a window system that refuses every resize would. The hold ends with the
+    // next switch, not here: with the main screen in the small window those limits would make it
+    // the smallest main window, a size that the app would then remember as the person's.
+    if !skip {
+        return;
+    }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let compact =
         f64::from(size.width) < f64::from(ui.global::<crate::Theme>().get_compact_limit());
-    ui.set_pinned_size(match (skip, compact) {
-        (false, _) => 0,
-        (true, true) => 1,
-        (true, false) => 2,
-    });
+    ui.set_pinned_size(if compact { 1 } else { 2 });
 }
 
 /// Take the window off the screen, or put it back, without anything else noticing: a cloaked
@@ -271,6 +272,8 @@ pub fn switch(ui: &MainWindow, to: Mode, main: (f64, f64)) {
     if SKIP_SWITCH.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    #[cfg(feature = "selftest")]
+    ui.set_pinned_size(0);
     let window = ui.window();
     // A maximised window has no size of its own to change. (Full screen is left first, and
     // waited for, by the caller.)
