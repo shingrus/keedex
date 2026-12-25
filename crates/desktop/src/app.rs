@@ -4222,13 +4222,18 @@ mod tests {
 
     #[test]
     fn a_typed_path_for_a_new_database_is_absolute_and_gets_its_extension() {
+        let home = Path::new(if cfg!(windows) {
+            r"C:\Users\ann"
+        } else {
+            "/home/ann"
+        });
         assert_eq!(
-            new_database_path("  /home/ann/Passwords  ").unwrap(),
-            PathBuf::from("/home/ann/Passwords.kdbx")
+            new_database_path(&format!("  {}  ", home.join("Passwords").display())).unwrap(),
+            home.join("Passwords.kdbx")
         );
         assert_eq!(
-            new_database_path("/home/ann/Work.kdbx").unwrap(),
-            PathBuf::from("/home/ann/Work.kdbx")
+            new_database_path(home.join("Work.kdbx").to_str().unwrap()).unwrap(),
+            home.join("Work.kdbx")
         );
         for refused in [
             "Passwords",
@@ -4238,6 +4243,8 @@ mod tests {
             "~/x",
             "",
             "/",
+            r"C:\",
+            "C:x.kdbx",
         ] {
             assert!(
                 new_database_path(refused)
