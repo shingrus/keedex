@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"What is a .kdbx file?","item":"https://keedex.app/guides/what-is-a-kdbx-file/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"What is a .kdbx file?","description":"A .kdbx file is a KeePass password database. See what is inside it, how it is encrypted, what the KDBX versions mean, and which apps can open it.","datePublished":"2026-12-21","dateModified":"2026-12-23","mainEntityOfPage":"https://keedex.app/guides/what-is-a-kdbx-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"What is a .kdbx file?","description":"A .kdbx file is a KeePass password database. See what is inside it, how it is encrypted, what the KDBX versions mean, and which apps can open it.","datePublished":"2026-12-21","dateModified":"2026-12-25","mainEntityOfPage":"https://keedex.app/guides/what-is-a-kdbx-file/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"What is a .kdbx file?","acceptedAnswer":{"@type":"Answer","text":"A .kdbx file is a KeePass password database. It is one encrypted file that holds your groups, entries, history and attachments, and it is opened with a master password, a key file or both."}},{"@type":"Question","name":"Is a .kdbx file safe?","acceptedAnswer":{"@type":"Answer","text":"The file is encrypted with a 256-bit cipher (usually AES-256 or ChaCha20) and protected by a slow key derivation function, so a strong master password makes it very hard to break. Its safety depends mostly on that password, and on keeping your copies backed up."}},{"@type":"Question","name":"Which version of KDBX should I use?","acceptedAnswer":{"@type":"Answer","text":"KDBX 4 is the current format and supports Argon2 key derivation. Use it unless you need to open the file in an app that only reads KDBX 3.1. Most current apps read KDBX 4."}},{"@type":"Question","name":"Can I convert a .kdbx file to a different format?","acceptedAnswer":{"@type":"Answer","text":"You can export a database to CSV or XML from most apps, but that file is not encrypted, so delete it as soon as you are done. To change the KDBX version, change the encryption settings in an app that offers them and save; the KDBX 4 vs KDBX 3 guide explains how."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>What is a .kdbx file?</h1>
 <p class="lead">A <code>.kdbx</code> file is a KeePass database: one encrypted file that holds all of your passwords, notes and attachments. It is the file format of KeePass 2, KeePassXC and many other apps, and it is open and documented.</p>
-<p class="note">Updated <time datetime="2026-12-23">23 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-25">25 December 2026</time></p>
 </div>
 <div class="prose">
 <p>"KDBX" is the format, and <code>.kdbx</code> is the file extension. If you have a file with this extension, it came from a KeePass-compatible app, and a copy of it is the whole of someone's password vault. This guide explains what it contains, how it is protected, and how the versions differ. To open one, read <a href="/guides/open-kdbx-file/">how to open a .kdbx file</a>.</p>
@@ -85,7 +85,7 @@
 <p>That is also why a clean sync matters. You are free to edit the file in any app, so two apps on two devices can edit it at once. See the <a href="/guides/keepass-dropbox-conflicted-copy/">guide to conflicted copies</a> for what happens then.</p>
 
 <h2>How Keedex uses .kdbx</h2>
-<p>Keedex 0.0.5 opens KDBX 3.0, 3.1 and 4.x with a password, a key file or both, and saves KDBX 4.1. It writes the new file in one step. When it replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Details are on the <a href="/features/kdbx/">KDBX compatibility page</a>.</p>
+<p>Keedex 0.0.6 opens KDBX 3.0, 3.1 and 4.x with a password, a key file or both, and saves KDBX 4.1. It writes the new file in one step. When it replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Details are on the <a href="/features/kdbx/">KDBX compatibility page</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>What is a .kdbx file?</h3>
@@ -103,7 +103,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Open any .kdbx file in Keedex</h2>
-      <p>Keedex 0.0.5 is a free KeePass client for Macs with Apple silicon. It opens KDBX 3 and 4 and saves KDBX 4.1. No account.</p>
+      <p>Keedex 0.0.6 is a free KeePass client for Macs with Apple silicon. It opens KDBX 3 and 4 and saves KDBX 4.1. No account.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>

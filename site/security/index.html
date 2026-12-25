@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Is Keedex safe? What the code does with your passwords</title>
-<meta name="description" content="What Keedex 0.0.5 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta name="description" content="What Keedex 0.0.6 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Is Keedex safe? What the code does with your passwords">
-<meta property="og:description" content="What Keedex 0.0.5 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
+<meta property="og:description" content="What Keedex 0.0.6 does to protect your passwords, what it writes to disk, what it does not send over the network and what it cannot protect. No audit yet.">
 <meta property="og:url" content="https://keedex.app/security/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -41,7 +41,7 @@
 </div>
 
 <div class="prose">
-<p>Is Keedex safe? This page gives facts you can check in the <a href="https://github.com/shingrus/keedex">source code</a>: where your data lives, how Keedex handles it while the app runs, and what it cannot protect you from. Keedex is a KeePass-compatible password manager, so your database is an ordinary encrypted <code>.kdbx</code> file that you own and can open in other apps. Version 0.0.5 is early software, and it has not had an independent security audit.</p>
+<p>Is Keedex safe? This page gives facts you can check in the <a href="https://github.com/shingrus/keedex">source code</a>: where your data lives, how Keedex handles it while the app runs, and what it cannot protect you from. Keedex is a KeePass-compatible password manager, so your database is an ordinary encrypted <code>.kdbx</code> file that you own and can open in other apps. Version 0.0.6 is early software, and it has not had an independent security audit.</p>
 
 <h2>No account, no server, no network use</h2>
 <p>Keedex has no account and no server of its own. Your passwords are in a file on your computer, in a folder you choose. If you put that file in Dropbox or iCloud Drive, that company holds an encrypted file it cannot read, and only you hold the key to it.</p>
@@ -100,7 +100,7 @@
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Does Keedex send my passwords anywhere?</h3>
-<p>No. Your database is a file on your computer. The Keedex 0.0.5 app makes no network connections of its own. If you click an entry&#8217;s web address, it asks macOS to open that address in your browser.</p>
+<p>No. Your database is a file on your computer. The Keedex 0.0.6 app makes no network connections of its own. If you click an entry&#8217;s web address, it asks macOS to open that address in your browser.</p>
 <h3>Can Keedex recover a lost master password?</h3>
 <p>No. Nothing is stored anywhere that could reset it: there is no Keedex account and no Keedex server. Without the password, and the key file if the database uses one, the file cannot be opened. Write the password down and keep it somewhere safe, and back up the file.</p>
 </div>
@@ -110,7 +110,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Read the code, then try it</h2>
-      <p>Keedex is open source. Download version 0.0.5 for Macs with Apple silicon and open a copy of your database.</p>
+      <p>Keedex is open source. Download version 0.0.6 for Macs with Apple silicon and open a copy of your database.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
