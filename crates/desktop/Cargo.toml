@@ -65,6 +65,11 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession"] }
 
+[target.'cfg(windows)'.dependencies]
+# Sleep, screen lock and display notices (see `system_events/win.rs`). Already in the tree, through
+# winit and others.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_System_Power", "Win32_System_RemoteDesktop", "Win32_System_SystemServices", "Win32_UI_WindowsAndMessaging"] }
+
 [target.'cfg(unix)'.dependencies]
 # Quit signals (TERM, INT, HUP) run the same shutdown as closing the window: see `shutdown.rs`.
 signal-hook = "0.3"

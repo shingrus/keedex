@@ -24,16 +24,33 @@
 //!
 //! The observers stay for as long as the process runs. The callback is called on the main thread.
 //! It may take a while: for a sleep, the shell does not answer the notice before the vault is
-//! gone (see `App::system_notice`), and the notice is answered when the callback returns. Other
-//! systems have no such watch yet: [`watch`] does nothing there, and [`session_state`] says
+//! gone (see `App::system_notice`), and the notice is answered when the callback returns.
+//!
+//! On Windows (see `win`) the same things are watched, with messages to a hidden window:
+//!
+//! - `WM_POWERBROADCAST`: the computer is about to sleep, or the display of the session went off.
+//!   The system waits about two seconds for the answer to a sleep, and then sleeps anyway. A
+//!   computer with Modern Standby turns its display off first, which locks already.
+//! - `WM_WTSSESSION_CHANGE`: the session was locked, or went to the background (another user, a
+//!   remote desktop that was disconnected).
+//! - `WM_ACTIVATEAPP`: another program came forward (for [`watch_resign`]).
+//!
+//! There, [`session_state`] says whether the session is locked or the screen saver runs; the start
+//! of the screen saver has no message of its own, so it is found only this way, on the next tick.
+//!
+//! Other systems have no such watch yet: [`watch`] does nothing there, and [`session_state`] says
 //! nothing.
 
 use crate::autolock::Reason;
 
+#[cfg(windows)]
+mod win;
+
 /// The names of the distributed notifications. The system's, except in the self-test, which uses
 /// names of its own so that posting them does not tell every other program on the machine that
-/// the screen was locked.
+/// the screen was locked. Only macOS has them.
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub struct Names {
     pub screen_locked: &'static str,
     pub screensaver_started: &'static str,
@@ -56,7 +73,12 @@ pub fn watch_with(names: Names, on_event: impl Fn(Reason) + Send + Sync + 'stati
     mac::watch(names, std::sync::Arc::new(on_event));
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn watch_with(_names: Names, on_event: impl Fn(Reason) + Send + Sync + 'static) {
+    win::watch(on_event);
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn watch_with(_names: Names, _on_event: impl Fn(Reason) + Send + Sync + 'static) {}
 
 /// Tell `on_resign` when the application stops being the active one (another program came
@@ -67,7 +89,12 @@ pub fn watch_resign(on_resign: impl Fn() + 'static) {
     mac::watch_resign(on_resign);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn watch_resign(on_resign: impl Fn() + 'static) {
+    win::watch_resign(on_resign);
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn watch_resign(_on_resign: impl Fn() + 'static) {}
 
 /// Whether the screen of the session is locked right now: the reason to lock, if there is one.
@@ -86,7 +113,12 @@ fn real_session_state() -> Option<Reason> {
     mac::session_state()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn real_session_state() -> Option<Reason> {
+    win::session_state()
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn real_session_state() -> Option<Reason> {
     None
 }
@@ -282,7 +314,7 @@ mod mac {
 }
 
 /// What the self-test can have posted (see [`post_for_test`]).
-#[cfg(feature = "selftest")]
+#[cfg(any(feature = "selftest", all(test, windows)))]
 #[derive(Debug, Clone, Copy)]
 pub enum Posted {
     WillSleep,
@@ -291,6 +323,7 @@ pub enum Posted {
     /// The application stopped being the active one.
     AppResigned,
     ScreenLocked,
+    #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     ScreensaverStarted,
 }
 
@@ -303,7 +336,12 @@ pub fn post_for_test(what: Posted, names: Names) {
     mac::post_for_test(what, names);
 }
 
-#[cfg(all(feature = "selftest", not(target_os = "macos")))]
+#[cfg(all(feature = "selftest", windows))]
+pub fn post_for_test(what: Posted, _names: Names) {
+    win::post_for_test(what);
+}
+
+#[cfg(all(feature = "selftest", not(any(target_os = "macos", windows))))]
 pub fn post_for_test(_what: Posted, _names: Names) {}
 
 /// While a database is open, the idle lock must come when it is due. macOS slows the timers of a
@@ -376,7 +414,7 @@ pub fn stay_awake_for_selftest() {
 #[cfg(all(feature = "selftest", not(target_os = "macos")))]
 pub fn stay_awake_for_selftest() {}
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", windows)))]
 mod tests {
     #[test]
     fn the_session_can_be_asked_without_harm() {
