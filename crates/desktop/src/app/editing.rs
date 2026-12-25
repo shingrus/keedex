@@ -1015,6 +1015,8 @@ impl App {
             e.pending_unprotect = None;
         }
         self.shut_form_generator(ui);
+        // A field of this form must not take the keys in a later one.
+        ui.set_refocus_target(-1);
         self.form_reveal_timer.stop();
         self.stop_form_code(ui);
         ui.set_editing(false);

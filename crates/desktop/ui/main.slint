@@ -238,6 +238,8 @@ export component MainWindow inherits Window {
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
+    /// The form's field the next refocus goes to (see `FormView.refocus-target`).
+    in-out property <int> refocus-target: -1;
     /// How many characters the unlock field holds; for the self-test.
     out property <int> unlock-typed;
     /// Whether the unlock screen shows the password it is typed (for the self-test).
@@ -505,6 +507,7 @@ export component MainWindow inherits Window {
             form-focus-ticket: root.form-focus-ticket;
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
+            refocus-target <=> root.refocus-target;
             has-confirm: root.has-confirm || root.has-settings || root.generator.open;
             banner: root.banner;
             save-text: root.save-text;

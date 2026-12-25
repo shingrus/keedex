@@ -101,11 +101,17 @@ impl App {
         self.generator_close();
     }
 
-    /// The person closed the dialog: the keys go back to the screen.
+    /// The person closed the dialog: the keys go back to the screen, or to the field of the form's
+    /// dice that opened it. Only this sets the window's `refocus-target`.
     pub(super) fn generator_close(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        if ui.get_generator().open {
+        let shown = ui.get_generator();
+        if shown.open {
             self.shut_generator(&ui);
+            // After `shut_generator`, which clears it.
+            if shown.target != SIDEBAR {
+                ui.set_refocus_target(shown.target);
+            }
             bump_refocus(&ui);
         }
     }
@@ -114,6 +120,7 @@ impl App {
     /// question or another screen may be on its way.
     pub(super) fn shut_generator(&self, ui: &MainWindow) {
         ui.set_generator(GeneratorData::default());
+        ui.set_refocus_target(-1);
     }
 
     /// The form is going: a generator opened from one of its fields has nowhere to put its

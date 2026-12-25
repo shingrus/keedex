@@ -61,6 +61,8 @@ export component BrowserView inherits Rectangle {
     in property <string> form-code-text;
     /// Changed by the owner to put the focus back (after a question, or when the form closes).
     in property <int> refocus-ticket;
+    /// The form's field the next refocus goes to (see `FormView.refocus-target`).
+    in-out property <int> refocus-target: -1;
     /// A question or a dialog is up: the focus is its own, and is not taken from it.
     in property <bool> has-confirm;
     in property <BannerData> banner;
@@ -834,6 +836,7 @@ export component BrowserView inherits Rectangle {
                 data <=> root.form;
                 busy: root.form-busy;
                 focus-ticket: root.form-focus-ticket + root.refocus-ticket;
+                refocus-target <=> root.refocus-target;
                 code-text: root.form-code-text;
                 save => {
                     root.form-save();
