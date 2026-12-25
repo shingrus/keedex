@@ -26,8 +26,16 @@
 //! are one, since they do not tell one keyboard from another. See [`layout_count`].
 //!
 //! The Text Input Sources calls are made on the main thread only (the system insists on it): the
-//! observers run there, and so does whoever calls [`current`]. Other systems have nothing to show:
-//! [`current`] is empty there and [`watch`] does nothing.
+//! observers run there, and so does whoever calls [`current`].
+//!
+//! On Windows (see `win`) it is the layout of the main thread, the list of the loaded layouts and the
+//! state of the Caps Lock key, read again when the layout changes, when Caps Lock is pressed and
+//! when the window comes forward.
+//!
+//! Other systems have nothing to show: [`current`] is empty there and [`watch`] does nothing.
+
+#[cfg(windows)]
+mod win;
 
 /// What the password fields show.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -40,7 +48,7 @@ pub struct Keyboard {
 /// The two letters for a layout: the first language that it lists, cut to its first two letters
 /// and put in upper case ("en" is "EN", "zh-Hans" is "ZH"). Nothing if the list is empty or the
 /// language does not begin with two letters.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn badge_from_languages<S: AsRef<str>>(languages: &[S]) -> Option<String> {
     let first = languages.iter().map(S::as_ref).find(|l| !l.is_empty())?;
     let letters: String = first
@@ -52,7 +60,7 @@ pub fn badge_from_languages<S: AsRef<str>>(languages: &[S]) -> Option<String> {
 }
 
 /// An enabled input source, as far as counting the layouts goes.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct InputSource {
     /// The source's own id ("com.apple.keylayout.US").
@@ -65,7 +73,7 @@ pub struct InputSource {
 
 /// How many keyboard layouts the person can tell apart: a plain layout counts by its id, an input
 /// mode by its input method and its primary language (the first it lists).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn layout_count(sources: &[InputSource]) -> usize {
     let mut seen = std::collections::HashSet::new();
     for source in sources {
@@ -83,7 +91,7 @@ pub fn layout_count(sources: &[InputSource]) -> usize {
 
 /// The badge to show: the layout's two letters, but only when more than one layout is enabled.
 /// Empty otherwise.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
 pub fn badge_to_show<S: AsRef<str>>(languages: &[S], enabled_layouts: usize) -> String {
     if enabled_layouts < 2 {
         return String::new();
@@ -118,7 +126,12 @@ pub fn watch(on_change: impl Fn(Keyboard) + 'static) {
 pub fn watch_with(names: Names, on_change: impl Fn(Keyboard) + 'static) {
     #[cfg(target_os = "macos")]
     mac::watch(names, std::rc::Rc::new(on_change));
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    {
+        let _ = names;
+        win::watch(std::rc::Rc::new(on_change));
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
     let _ = (names, on_change);
 }
 
@@ -146,7 +159,12 @@ fn real(caps_lock: Option<bool>) -> Keyboard {
     mac::read(caps_lock)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn real(caps_lock: Option<bool>) -> Keyboard {
+    win::read(caps_lock)
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 fn real(_caps_lock: Option<bool>) -> Keyboard {
     Keyboard::default()
 }
@@ -166,8 +184,9 @@ pub fn set_fake(state: Keyboard) {
 }
 
 /// What the self-test can have happen (see [`post_for_test`]).
-#[cfg(feature = "selftest")]
+#[cfg(any(feature = "selftest", all(test, windows)))]
 #[derive(Debug, Clone, Copy)]
+#[cfg_attr(not(feature = "selftest"), allow(dead_code))]
 pub enum Posted {
     SelectedChanged,
     EnabledChanged,
@@ -184,7 +203,19 @@ pub fn post_for_test(what: Posted, names: Names) {
     mac::post_for_test(what, names);
 }
 
-#[cfg(all(feature = "selftest", not(target_os = "macos")))]
+/// (The key message of Windows does not say whether Caps Lock is on, the keyboard does: here the
+/// self-test's own.)
+#[cfg(all(feature = "selftest", windows))]
+pub fn post_for_test(what: Posted, _names: Names) {
+    if let Posted::CapsLock(on) = what
+        && let Ok(mut fake) = FAKE.lock()
+    {
+        fake.caps_lock = on;
+    }
+    win::post_for_test(&what);
+}
+
+#[cfg(all(feature = "selftest", not(any(target_os = "macos", windows))))]
 pub fn post_for_test(_what: Posted, _names: Names) {}
 
 #[cfg(target_os = "macos")]

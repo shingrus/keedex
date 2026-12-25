@@ -82,7 +82,9 @@ fn is_dirty_follows_changes() {
     let path = samples().join("keepassxc/xml-rich.kdbx");
     let mut vault = Vault::open(&path, &credentials(&path)).unwrap();
     assert!(!vault.is_dirty());
-    assert_eq!(vault.path(), Some(path.as_path()));
+    // Made absolute, which on Windows also takes the `..` out of the samples' path.
+    let absolute = std::path::absolute(&path).unwrap();
+    assert_eq!(vault.path(), Some(absolute.as_path()));
 
     // Reading and serialising leave it alone.
     vault.groups();

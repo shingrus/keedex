@@ -4223,6 +4223,7 @@ mod tests {
         );
     }
 
+    /// Make a folder one that cannot be written into (`on`), or writable again.
     #[cfg(unix)]
     fn read_only(dir: &Path, on: bool) {
         use std::os::unix::fs::PermissionsExt;
@@ -4231,7 +4232,30 @@ mod tests {
             .unwrap_or_else(|e| panic!("cannot set {mode:o} on {}: {e}", dir.display()));
     }
 
-    #[cfg(unix)]
+    /// The same with an entry in the folder's ACL that denies Everyone (`*S-1-1-0`, its id in any
+    /// language of the system) adding files and folders: Windows has no permission bits, and the
+    /// read-only attribute of a folder does not stop writing into it. The entry is not inherited
+    /// and does not deny deleting, so the test's folder can still be removed.
+    #[cfg(windows)]
+    fn read_only(dir: &Path, on: bool) {
+        let change = if on {
+            ["/deny", "*S-1-1-0:(WD,AD)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        };
+        let output = std::process::Command::new("icacls")
+            .arg(dir)
+            .args(change)
+            .output()
+            .unwrap_or_else(|e| panic!("cannot run icacls: {e}"));
+        assert!(
+            output.status.success(),
+            "icacls {change:?} on {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn a_save_that_fails_stays_failed_until_retry_and_is_not_tried_by_every_batch() {
         let dir = temp_dir("save-fail");
@@ -4704,7 +4728,6 @@ mod tests {
         assert!(open.vault.is_dirty());
     }
 
-    #[cfg(unix)]
     #[test]
     fn lock_and_quit_save_first_and_when_that_fails_the_vault_stays_open() {
         let dir = temp_dir("close");
@@ -5113,7 +5136,6 @@ mod tests {
         assert!(found.iter().any(|r| r.name == name && r.beside));
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_copy_that_cannot_go_beside_the_file_goes_to_the_app_folder_and_says_so() {
         let dir = temp_dir("auto-lock-copy-far");
@@ -5752,7 +5774,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_draft_whose_save_fails_is_in_the_copy_and_never_only_in_memory() {
         let dir = temp_dir("draft-copy");
@@ -6951,7 +6972,6 @@ mod tests {
         let saved = reopened(&f.path);
         assert_eq!(saved.entry(f.wiki).unwrap().summary.title, "Mine");
         assert_eq!(saved.count(&vault::Filter::All), 6);
-        #[cfg(unix)]
         assert!(recovered_copies(&dir_b).is_empty(), "no copy was needed");
     }
 
@@ -7219,7 +7239,6 @@ mod tests {
             .collect()
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_way_out_saves_after_an_earlier_failure_of_another_kind() {
         let dir = temp_dir("way-out-other");
@@ -7270,7 +7289,6 @@ mod tests {
             .unwrap_or_else(|e| panic!("cannot open {} with the new key: {e}", path.display()))
     }
 
-    #[cfg(unix)]
     #[test]
     fn the_way_out_never_overwrites_a_file_whose_key_changed_and_keeps_a_copy_next_to_it() {
         let dir = temp_dir("way-out-key");
@@ -7780,7 +7798,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_copy_that_cannot_go_beside_the_database_goes_to_the_apps_folder() {
         let dir = temp_dir("recovery-fallback");

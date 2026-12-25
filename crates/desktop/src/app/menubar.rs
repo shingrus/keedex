@@ -1,5 +1,6 @@
 //! What the menu bar (macOS; see the `MenuBar` in `ui/main.slint`) does that the window has no
-//! callback for. Lock calls the callback that the window's own Lock calls and is not here.
+//! callback for. Elsewhere the main screen has a menu button with Open, Save As and Change master
+//! password, and the keys of the first two (`ui/browser.slint`, `ui/main.slint`). Lock calls the callback that the window's own Lock calls and is not here.
 //!
 //! * **Open…** shows the unlock screen's file picker. With a database open, a picked file locks
 //!   it (the way Lock does, questions and all) and its unlock screen follows.
@@ -230,8 +231,9 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let picker = over_window(database_picker(), &ui);
         let _ = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (picker.pick_file().await, weak.upgrade()) {
                 app.open_picked(file.path().to_path_buf());
             }
         });
@@ -283,15 +285,16 @@ impl App {
         let Some(from) = self.path.borrow().clone() else {
             return;
         };
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save the database as")
+            .set_file_name(file_name_of(&from))
+            .add_filter("KeePass database", &["kdbx"]);
+        if let Some(folder) = from.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let dialog = over_window(dialog, &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let mut dialog = rfd::AsyncFileDialog::new()
-                .set_title("Save the database as")
-                .set_file_name(file_name_of(&from))
-                .add_filter("KeePass database", &["kdbx"]);
-            if let Some(folder) = from.parent() {
-                dialog = dialog.set_directory(folder);
-            }
             // The answer is for the database the dialog was opened for, if it is still open.
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()

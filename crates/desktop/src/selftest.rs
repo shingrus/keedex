@@ -47,6 +47,8 @@ mod password_change;
 mod passwordview;
 mod recent;
 mod settings;
+#[cfg(windows)]
+mod window_menu;
 
 use crate::app::{App, Observed};
 use crate::system_events;
@@ -98,6 +100,7 @@ impl Plan {
                     | "password-change"
                     | "overlayview"
                     | "recent"
+                    | "window-menu"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -138,6 +141,10 @@ pub fn report_first_frame(ui: &MainWindow, started: Instant) {
     let weak = ui.as_weak();
     let result = ui.window().set_rendering_notifier(move |state, _| {
         if matches!(state, slint::RenderingState::AfterRendering) {
+            // (The window takes one notifier: this one does the work of the app's too.)
+            if let Some(app) = crate::app::current() {
+                app.frame_drawn();
+            }
             if let Some(ui) = weak.upgrade() {
                 let size = ui.window().size().to_logical(ui.window().scale_factor());
                 let size = (size.width.round() as i32, size.height.round() as i32);
@@ -602,6 +609,11 @@ impl Runner {
         }
         if scenario == "menu" {
             self.menu_scenario().await;
+            return;
+        }
+        #[cfg(windows)]
+        if scenario == "window-menu" {
+            self.window_menu_scenario().await;
             return;
         }
         if scenario == "recent" {
@@ -2437,10 +2449,14 @@ impl Runner {
         // A compact screen, in a window that stays big.
         let opened = self.unlock_now().await;
         self.settle().await;
-        self.check(
-            "unlocking again gives the main size",
-            opened && self.window_is(main).await,
-        );
+        let grown = self.window_is(main).await;
+        if !grown {
+            eprintln!(
+                "selftest: opened: {opened}, the window is {:?}, wanted {main:?}",
+                self.window_size()
+            );
+        }
+        self.check("unlocking again gives the main size", opened && grown);
         window_mode::skip_switch(&ui, true);
         self.chord("l");
         let _ = self

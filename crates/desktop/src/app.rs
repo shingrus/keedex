@@ -72,6 +72,8 @@ fn toast_for() -> Duration {
     }
     TOAST_FOR
 }
+/// The longest the window stays cloaked while it changes its size (see `window_mode`).
+const CLOAK_WAIT: Duration = Duration::from_millis(600);
 /// How long the screens wait for the window to get the size a switch asked for (see
 /// `window_mode`) before they are drawn at whatever size it has.
 const SWITCH_WAIT: Duration = Duration::from_millis(300);
@@ -430,6 +432,9 @@ pub struct App {
     observer: RefCell<Option<Observer>>,
     switch_timer: Timer,
     deferred_timer: Timer,
+    /// The window is cloaked while it changes its size (Windows, see `window_mode`).
+    cloaked: Cell<bool>,
+    cloak_timer: Timer,
     reveal_timer: Timer,
     form_reveal_timer: Timer,
     /// The entry form, the save state and the questions (see `editing`).
@@ -565,6 +570,8 @@ impl App {
             observer: RefCell::default(),
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
+            cloaked: Cell::new(false),
+            cloak_timer: Timer::default(),
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
@@ -1015,6 +1022,7 @@ impl App {
             } else {
                 self.deferred_switch.set(None);
                 self.deferred_timer.stop();
+                self.cloak(ui);
                 window_mode::switch(ui, mode, self.main_size.get());
             }
         }
@@ -1074,7 +1082,50 @@ impl App {
         self.deferred_switch.set(None);
         self.deferred_timer.stop();
         self.begin_switching(&ui);
+        self.cloak(&ui);
         window_mode::switch(&ui, mode, self.main_size.get());
+    }
+
+    /// Take the window off the screen until the screen it changes to is drawn (Windows only, see
+    /// `window_mode`). It comes back after [`CLOAK_WAIT`] whatever happens: a window that is
+    /// minimised, for one, draws nothing.
+    fn cloak(&self, ui: &MainWindow) {
+        if !window_mode::set_cloaked(ui, true) {
+            return;
+        }
+        self.cloaked.set(true);
+        self.cloak_timer
+            .start(TimerMode::SingleShot, CLOAK_WAIT, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+    }
+
+    fn uncloak(&self) {
+        self.cloak_timer.stop();
+        if self.cloaked.replace(false)
+            && let Some(ui) = self.ui.upgrade()
+        {
+            window_mode::set_cloaked(&ui, false);
+        }
+    }
+
+    /// The window has drawn a frame. The first one with the screen that it was cloaked for puts it
+    /// back, a turn of the event loop later: the frame is handed to the system after this.
+    #[cfg_attr(not(any(windows, feature = "selftest")), allow(dead_code))]
+    pub fn frame_drawn(&self) {
+        let drawn = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| !ui.get_switching() && ui.get_content_visible());
+        if self.cloaked.get() && drawn {
+            Timer::single_shot(Duration::ZERO, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+        }
     }
 
     /// The screen to be on when no database was named: the unlock screen of the most recent
@@ -1361,9 +1412,11 @@ impl App {
         if matches!(*self.phase.borrow(), Phase::Opening { .. } | Phase::Open) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(database_picker(), &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.open_path(file.path().to_path_buf());
             }
         });
@@ -1376,9 +1429,13 @@ impl App {
         // The dialog does not block the window on every system: the answer belongs to the
         // database that was shown when it was opened, and only to it.
         let target = self.path.borrow().clone();
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(
+            rfd::AsyncFileDialog::new().set_title("Choose a key file"),
+            &ui,
+        );
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a key file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.key_file_chosen(target, file.path().to_path_buf());
             }
@@ -1417,12 +1474,14 @@ impl App {
         if !matches!(*self.phase.borrow(), Phase::Closed) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Create a database")
+            .set_file_name("Passwords.kdbx")
+            .add_filter("KeePass database", &["kdbx"]);
+        let dialog = over_window(dialog, &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Create a database")
-                .set_file_name("Passwords.kdbx")
-                .add_filter("KeePass database", &["kdbx"]);
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()
                 && ui.get_screen() == Screen::Create
@@ -3160,6 +3219,26 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
 }
 
 /// The dialog that chooses a database to open.
+/// The file dialog as one of the window's own (Windows): it stays in front of the window, which
+/// takes no keys or clicks until it is closed. On macOS the panel is the application's modal one.
+fn over_window(dialog: rfd::AsyncFileDialog, ui: &MainWindow) -> rfd::AsyncFileDialog {
+    #[cfg(all(windows, feature = "winit-hooks"))]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let mut dialog = Some(dialog);
+        let owned = ui
+            .window()
+            .with_winit_window(|w| dialog.take().map(|d| d.set_parent(w)))
+            .flatten();
+        owned.or(dialog).expect("the dialog is in one of the two")
+    }
+    #[cfg(not(all(windows, feature = "winit-hooks")))]
+    {
+        let _ = ui;
+        dialog
+    }
+}
+
 fn database_picker() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
         .set_title("Choose a database")
@@ -4222,13 +4301,18 @@ mod tests {
 
     #[test]
     fn a_typed_path_for_a_new_database_is_absolute_and_gets_its_extension() {
+        let home = Path::new(if cfg!(windows) {
+            r"C:\Users\ann"
+        } else {
+            "/home/ann"
+        });
         assert_eq!(
-            new_database_path("  /home/ann/Passwords  ").unwrap(),
-            PathBuf::from("/home/ann/Passwords.kdbx")
+            new_database_path(&format!("  {}  ", home.join("Passwords").display())).unwrap(),
+            home.join("Passwords.kdbx")
         );
         assert_eq!(
-            new_database_path("/home/ann/Work.kdbx").unwrap(),
-            PathBuf::from("/home/ann/Work.kdbx")
+            new_database_path(home.join("Work.kdbx").to_str().unwrap()).unwrap(),
+            home.join("Work.kdbx")
         );
         for refused in [
             "Passwords",
@@ -4238,6 +4322,8 @@ mod tests {
             "~/x",
             "",
             "/",
+            r"C:\",
+            "C:x.kdbx",
         ] {
             assert!(
                 new_database_path(refused)

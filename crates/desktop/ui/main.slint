@@ -71,7 +71,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Open…";
                 shortcut: @keys(Control + O);
-                enabled: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
+                enabled: root.can-open;
                 activated => {
                     root.activity();
                     root.menu-open();
@@ -308,6 +308,8 @@ export component MainWindow inherits Window {
     /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
     /// settings, password generator or change of the master password over it.
     property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open && !root.has-password-change;
+    /// Another database may be opened now.
+    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
     /// A screen with a field to type in, and nothing in the way.
     property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// For the self-test, which sets the light or dark look by hand.
@@ -344,7 +346,8 @@ export component MainWindow inherits Window {
     callback quit-requested;
     /// Open the settings (Cmd+, or Ctrl+, in the window, the app menu, the sidebar's gear).
     callback open-settings;
-    /// From the menu bar (macOS), what the window has no callback for: its Close (the red
+    /// From the menu bar (macOS) or the main screen's menu button (elsewhere: Open, Save As and
+    /// the password only), what the window has no callback for: its Close (the red
     /// button), Find (Cmd+F: the search field), an Edit item (0 Cut, 1 Copy, 2 Paste, 3 Select
     /// All: the key that the platform has for it, sent to the field in focus), and a Window item
     /// (0 Minimize, 1 Zoom).
@@ -474,6 +477,21 @@ export component MainWindow inherits Window {
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.repeat && event.text == ",") {
                 root.open-settings();
                 return accept;
+            }
+            // Open and Save As, whose keys the menu bar has on macOS (with its conditions).
+            if (Platform.os != OperatingSystemType.macos && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                if (!event.modifiers.shift && event.text == "o" && root.can-open) {
+                    if (!event.repeat) {
+                        root.menu-open();
+                    }
+                    return accept;
+                }
+                if (event.modifiers.shift && (event.text == "s" || event.text == "S") && root.browsing && !root.editing) {
+                    if (!event.repeat) {
+                        root.menu-save-as();
+                    }
+                    return accept;
+                }
             }
             return reject;
         }
@@ -612,6 +630,15 @@ export component MainWindow inherits Window {
             }
             generator-open(target) => {
                 root.generator-open(target);
+            }
+            window-menu-chosen(what) => {
+                if (what == 0) {
+                    root.menu-open();
+                } else if (what == 1) {
+                    root.menu-save-as();
+                } else if (what == 2) {
+                    root.menu-change-password();
+                }
             }
             new-entry => {
                 root.new-entry();

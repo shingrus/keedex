@@ -212,9 +212,24 @@ impl Runner {
     }
 
     /// Copy and Cut, by the menu and by the typed key, leave the clipboard as it was and the text
-    /// in the field: the master password fields do not copy or cut.
+    /// in the field: the master password fields do not copy or cut. (Without a menu bar, only by
+    /// the key.)
     pub(super) async fn password_field_keeps_clipboard(&self, what: &str, kept: impl Fn() -> bool) {
         for (name, path, letter) in [("Copy", "Edit/Copy", 'c'), ("Cut", "Edit/Cut", 'x')] {
+            if !cfg!(target_os = "macos") {
+                self.clipboard_set("before the key");
+                self.chord("a");
+                self.chord(&letter.to_string());
+                self.settle().await;
+                self.check(
+                    &format!(
+                        "{what}: the typed Ctrl+{} leaves the clipboard and the text as they were",
+                        letter.to_ascii_uppercase()
+                    ),
+                    clipboard_text().as_deref() == Some("before the key") && kept(),
+                );
+                continue;
+            }
             self.clipboard_set("before the menu");
             self.click("Edit/Select All");
             self.settle().await;

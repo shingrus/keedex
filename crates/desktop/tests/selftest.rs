@@ -414,6 +414,41 @@ fn the_lock_closes_the_main_screens_generator() {
     assert!(log.contains("selftest: PASSED"), "{log}");
 }
 
+/// The main screen's menu button, where there is no menu bar: its rows, the file dialogs that they
+/// and their keys bring up (nothing is chosen in them), and the focus afterwards.
+#[test]
+#[ignore = "needs a display"]
+#[cfg(windows)]
+fn the_menu_button_opens_the_file_dialogs_and_the_password_dialog() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("window-menu");
+    let path = dir.join("window-menu.kdbx");
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Menu").unwrap();
+    let root = vault.groups().root.id;
+    vault
+        .add_entry(root, NewEntry::new("Mailbox").with_password("x"))
+        .unwrap();
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "window-menu")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+}
+
 /// The settings sheet in the real window: the keyboard, a choice that is applied and written to
 /// the settings file, the moments it does not open, the lock that closes it, and a file that
 /// cannot be written.
@@ -874,7 +909,7 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
 /// opens with the new password and not with the old one.
 #[test]
 #[ignore = "needs a display; overwrites the system clipboard"]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn the_window_changes_the_master_password() {
     let _turn = GuiTurn::wait();
     let dir = TestDir::new("password-change");

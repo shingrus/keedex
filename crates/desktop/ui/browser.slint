@@ -107,6 +107,11 @@ export component BrowserView inherits Rectangle {
     /// The pinned row of the top group was clicked: move there.
     callback group-move-to-top;
 
+    /// The menu button beside Lock, where there is no menu bar (everywhere but macOS), and a row
+    /// of its menu: 0 Open, 1 Save As, 2 Change master password.
+    property <bool> has-menu-button: Platform.os != OperatingSystemType.macos;
+    callback window-menu-chosen(what: int);
+
     /// The gear at the bottom of the sidebar.
     callback open-settings;
     callback new-entry;
@@ -204,15 +209,18 @@ export component BrowserView inherits Rectangle {
     // A menu does not stay over a lock, a quit, a question, a dialog or the form.
     changed form-busy => {
         if (root.form-busy) {
+            window-menu-popup.close();
             group-menu-popup.close();
         }
     }
     changed has-confirm => {
         if (root.has-confirm) {
+            window-menu-popup.close();
             group-menu-popup.close();
         }
     }
     changed editing => {
+        window-menu-popup.close();
         group-menu-popup.close();
     }
 
@@ -254,7 +262,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing && !group-menu-popup.is-open;
+        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing && !group-menu-popup.is-open && !window-menu-popup.is-open;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -267,6 +275,15 @@ export component BrowserView inherits Rectangle {
                 root.refocus-pending = false;
                 root.refocus-tries = 0;
             }
+        }
+    }
+
+    window-menu-popup := PointMenu {
+        x: 0px;
+        y: 0px;
+        menu-width: 210px;
+        chosen(what) => {
+            root.window-menu-chosen(what);
         }
     }
 
@@ -387,7 +404,7 @@ export component BrowserView inherits Rectangle {
                     return accept;
                 }
             }
-            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window).
+            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window, or `main.slint` does).
             if (event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "o" || event.text == "O")) {
                 root.open-url();
                 return accept;
@@ -502,7 +519,7 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - (root.has-menu-button ? 32px : 0px);
                             height: parent.height;
                             text: root.file-name;
                             font-weight: 500;
@@ -512,7 +529,21 @@ export component BrowserView inherits Rectangle {
                             overflow: elide;
                         }
 
-                        IconBtn {
+                        // (Not while the form is open: Save As and the password wait for it.)
+                        if root.has-menu-button: IconBtn {
+                            x: side-lock.x - 4px - self.width;
+                            y: side-lock.y;
+                            source: @image-url("icons/dots.svg");
+                            tint: self.enabled ? Theme.text : Theme.text-3;
+                            label: "Menu";
+                            enabled: !root.editing && !root.form-busy && !root.has-confirm;
+                            tab-stop: true;
+                            clicked => {
+                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…"]);
+                            }
+                        }
+
+                        side-lock := IconBtn {
                             // The 16 px icon ends 8 px from the row's edge; the button is 28 px.
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2 - Theme.side-lock-lift;

@@ -289,7 +289,13 @@ export global Theme {
     /// font at its text size (looser, with tracking); Slint sets the same face at its display size,
     /// which is about 9 % narrower at 12 to 13 px and 5 % at 16 px. The numbers were measured on
     /// the same strings in both (see the fidelity notes).
+    ///
+    /// None on Windows: its system font (Segoe UI) has no display size of its own, so Slint sets it
+    /// with the spacing it has in a browser and in every other program.
     pure public function tracking(size: length) -> length {
+        if (Platform.os == OperatingSystemType.windows) {
+            return 0px;
+        }
         if (size <= 0px) {
             return 0.6px;
         }
