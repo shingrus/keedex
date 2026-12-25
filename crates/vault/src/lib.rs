@@ -23,6 +23,7 @@ pub mod secret;
 mod settings;
 mod text;
 pub mod totp;
+mod urlmatch;
 mod vault;
 
 pub use edit::{
@@ -51,4 +52,5 @@ pub use text::{TextInput, strip_unstorable};
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,
 };
+pub use urlmatch::{LoginMatch, LoginPassword, MatchKind};
 pub use vault::Vault;

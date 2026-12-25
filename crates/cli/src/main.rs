@@ -1,6 +1,7 @@
 //! `keedex`: a thin command-line shell over `vault`. It parses arguments and prints; every
 //! decision about the data is the vault's.
 
+mod matching;
 mod out;
 mod secrets;
 mod sharing;
@@ -379,6 +380,17 @@ enum Command {
     /// server; only a loopback host is accepted, so no secret can be sent anywhere else
     /// through it.
     Share(sharing::ShareArgs),
+
+    /// List the entries that belong to a web page's address: title, user name, `exact` or
+    /// `site`, and ID.
+    ///
+    /// `exact` is an entry whose URL (or `KP2A_URL` field) has the page's host, `site` one with
+    /// another host of the same registrable domain (`login.github.com` and `github.com`); a
+    /// look-alike domain matches neither. An `http` page gets exact matches only and no `https`
+    /// entry, and the recycle bin is left out. Exact matches come first, one per line, columns separated by
+    /// tabs and escaped as `list` escapes them. No match, also for an address that is not
+    /// `http` or `https`, prints nothing and exits with code 0. No password is ever printed.
+    Match(matching::MatchArgs),
 }
 
 #[derive(Args, Debug, Default, PartialEq, Eq)]
@@ -621,6 +633,7 @@ fn run(cli: Cli) -> Result<(), Failure> {
         Command::Mv(args) => writing::mv(args),
         Command::Passwd(args) => writing::passwd(args),
         Command::Share(args) => sharing::share(args),
+        Command::Match(args) => matching::matching(args),
     }
 }
 
