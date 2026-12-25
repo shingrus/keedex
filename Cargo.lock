@@ -2793,7 +2793,7 @@ dependencies = [
 
 [[package]]
 name = "kdbx"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chrono",
  "keepass",
@@ -2804,7 +2804,7 @@ dependencies = [
 
 [[package]]
 name = "keedex-cli"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chrono",
  "clap",
@@ -2819,7 +2819,7 @@ dependencies = [
 
 [[package]]
 name = "keedex-desktop"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -4700,7 +4700,7 @@ dependencies = [
 
 [[package]]
 name = "share"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "aes-gcm",
  "base64 0.23.1",
@@ -5671,7 +5671,7 @@ dependencies = [
 
 [[package]]
 name = "vault"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "chrono",
  "getrandom 0.4.4",

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop"]
 
 [workspace.package]
-version = "0.0.6"
+version = "0.0.7"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
