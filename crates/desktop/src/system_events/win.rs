@@ -21,12 +21,13 @@ use windows_sys::Win32::System::RemoteDesktop::{
     NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTSFreeMemory, WTSINFOEXW,
     WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
 };
+use windows_sys::Win32::System::Shutdown::ShutdownBlockReasonCreate;
 use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, PBT_APMSUSPEND,
-    PBT_POWERSETTINGCHANGE, RegisterClassW, SPI_GETSCREENSAVERRUNNING, SystemParametersInfoW,
-    WM_ACTIVATEAPP, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WNDCLASSW, WS_OVERLAPPED,
-    WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
+    CreateWindowExW, DEVICE_NOTIFY_WINDOW_HANDLE, DefWindowProcW, ENDSESSION_CLOSEAPP,
+    PBT_APMSUSPEND, PBT_POWERSETTINGCHANGE, RegisterClassW, SPI_GETSCREENSAVERRUNNING,
+    SystemParametersInfoW, WM_ACTIVATEAPP, WM_ENDSESSION, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
+    WNDCLASSW, WS_OVERLAPPED, WTS_CONSOLE_DISCONNECT, WTS_REMOTE_DISCONNECT, WTS_SESSION_LOCK,
 };
 use windows_sys::core::{GUID, w};
 
@@ -146,10 +147,33 @@ unsafe extern "system" fn window_proc(
         }
         // `wparam` is false when the window of another program was made the active one.
         WM_ACTIVATEAPP if wparam == 0 => tell_resigned(),
+        WM_ENDSESSION if session_ends(wparam, lparam) => leave(window),
         _ => {}
     }));
     // SAFETY: the message as it came. (For `WM_POWERBROADCAST` this answers TRUE.)
     unsafe { DefWindowProcW(window, message, wparam, lparam) }
+}
+
+/// Whether a `WM_ENDSESSION` says that the person is signed out (or the computer shut down) now.
+/// It is false when that was called off. An installer that needs the program closed sends the
+/// message too, with `ENDSESSION_CLOSEAPP`, and closes the window after it: that is left to the
+/// window, which can still ask about a form.
+fn session_ends(wparam: WPARAM, lparam: LPARAM) -> bool {
+    wparam != 0 && lparam as u32 & ENDSESSION_CLOSEAPP == 0
+}
+
+/// The session ends: do what the quit signals do on other systems (see `shutdown`), and exit. The
+/// system ends the process as soon as every window has answered, and an answer that takes longer
+/// than about five seconds is not waited for, unless the person is told why: hence the reason. It
+/// goes with the window. Nothing can be asked now, so a form that is open is not kept.
+fn leave(window: HWND) -> ! {
+    // SAFETY: our own window, on its thread, and a static string.
+    unsafe { ShutdownBlockReasonCreate(window, w!("Saving your passwords")) };
+    let finished = catch_unwind(crate::shutdown::now).unwrap_or(false);
+    if !finished {
+        eprintln!("the worker did not finish in time");
+    }
+    std::process::exit(if finished { 0 } else { 1 });
 }
 
 /// Call the callbacks. The list is not borrowed meanwhile: a callback may run for long, and
@@ -325,6 +349,22 @@ mod tests {
         post_for_test(Posted::AppResigned);
         assert_eq!(resigned.get(), 1);
         assert!(told.borrow().is_empty());
+    }
+
+    #[test]
+    fn only_a_session_that_really_ends_is_the_end() {
+        const LOGOFF: LPARAM = 0x8000_0000;
+        const CRITICAL: LPARAM = 0x4000_0000;
+        const CLOSE_APP: LPARAM = ENDSESSION_CLOSEAPP as LPARAM;
+        // A shutdown, a sign-out, and one that cannot be refused. The system may extend the sign.
+        for lparam in [0, LOGOFF, LOGOFF | CRITICAL, i32::MIN as LPARAM] {
+            assert!(session_ends(1, lparam), "{lparam:x}");
+            assert!(!session_ends(0, lparam), "called off: {lparam:x}");
+        }
+        assert!(
+            !session_ends(1, CLOSE_APP),
+            "an installer closes the window"
+        );
     }
 
     #[test]
