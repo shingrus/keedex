@@ -2,7 +2,8 @@
 
 Fills logins from the Keedex app on this computer.
 
-- It stores no passwords. It asks the running app for the logins of the site in the address bar.
+- It stores no passwords. It asks the running app for the logins of the site in the address bar;
+  only the site's address, without path or query, is sent to Keedex.
 - It fills only when you ask (toolbar button or shortcut), never when a page loads, and never submits.
 - A login saved for another host of the same site is filled only when you pick it.
 - No network requests, no remote code, no analytics. The only thing it keeps is a random key that pairs it with the app.

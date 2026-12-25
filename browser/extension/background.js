@@ -10,6 +10,7 @@ import {
   bytesToBase64,
   createSession,
   isUnsupportedUrl,
+  pageAddress,
   sameOrigin,
   viewFromLogins,
 } from "./lib.js";
@@ -57,7 +58,8 @@ async function ask(message) {
   }
 }
 
-const askLogins = async (url) => ask({ type: "logins", key: await getKey(), url });
+const askLogins = async (url) =>
+  ask({ type: "logins", key: await getKey(), url: pageAddress(url) });
 
 // The view for a response that is not the one hoped for.
 function otherView(response) {
@@ -103,7 +105,7 @@ async function fillEntry(tabId, entry, picked) {
 
   const url = await tabUrl(tabId); // read again, immediately before asking
   if (isUnsupportedUrl(url)) return { state: "unsupported" };
-  const response = await ask({ type: "login", key: await getKey(), url, entry });
+  const response = await ask({ type: "login", key: await getKey(), url: pageAddress(url), entry });
   if (response.type === "not_paired") return beginPairing(tabId);
   if (response.type !== "login") return otherView(response);
   if (!picked && response.kind !== "exact") return { state: "error" };

@@ -20,6 +20,18 @@ export function isUnsupportedUrl(url) {
   return /\.pdf$/i.test(u.pathname);
 }
 
+// The only form of a page's address that is sent to the app: its origin. Path, query,
+// fragment and user-info stay in the browser. null for anything but http and https.
+export function pageAddress(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  return u.protocol === "http:" || u.protocol === "https:" ? `${u.origin}/` : null;
+}
+
 export function sameOrigin(a, b) {
   try {
     return new URL(a).origin === new URL(b).origin;
@@ -34,10 +46,9 @@ export function bytesToBase64(bytes) {
   return btoa(binary);
 }
 
-// The entry to fill without asking: the only exact match. Never a same-site one.
+// The entry to fill without asking: the only match there is, and only if it is exact.
 export function autoFillEntry(matches) {
-  const exact = matches.filter((m) => m.kind === "exact");
-  return exact.length === 1 ? exact[0].entry : null;
+  return matches.length === 1 && matches[0].kind === "exact" ? matches[0].entry : null;
 }
 
 // What to do with a `logins` response: {state: "fill"|"list"|"none", ...}.

@@ -7,6 +7,7 @@ import {
   bytesToBase64,
   createSession,
   isUnsupportedUrl,
+  pageAddress,
   sameOrigin,
   viewFromLogins,
 } from "../lib.js";
@@ -30,6 +31,16 @@ test("unsupported addresses", () => {
   }
 });
 
+test("only the origin of a page is sent to the app", () => {
+  assert.equal(pageAddress("https://a.com/login/x?token=1#frag"), "https://a.com/");
+  assert.equal(pageAddress("https://me:secret@a.com/x"), "https://a.com/");
+  assert.equal(pageAddress("http://localhost:8080/x"), "http://localhost:8080/");
+  assert.equal(pageAddress(`https://a.com/?q=${"x".repeat(5000)}`), "https://a.com/");
+  for (const url of [undefined, "", "file:///tmp/a", "chrome://extensions", "about:blank", "ftp://a.com/"]) {
+    assert.equal(pageAddress(url), null, String(url));
+  }
+});
+
 test("same origin", () => {
   assert.equal(sameOrigin("https://a.com/x", "https://a.com/y?z"), true);
   assert.equal(sameOrigin("https://a.com/", "http://a.com/"), false);
@@ -46,9 +57,9 @@ test("the key is 44 characters of standard base64", () => {
 const exact = (entry) => ({ entry, title: "t", user: "u", kind: "exact" });
 const site = (entry) => ({ entry, title: "t", user: "u", kind: "site" });
 
-test("one exact match is filled, a same-site one never", () => {
+test("only a single exact match is filled", () => {
   assert.equal(autoFillEntry([exact("a")]), "a");
-  assert.equal(autoFillEntry([exact("a"), site("b")]), "a");
+  assert.equal(autoFillEntry([exact("a"), site("b")]), null); // one exact plus one site
   assert.equal(autoFillEntry([site("b")]), null);
   assert.equal(autoFillEntry([exact("a"), exact("c")]), null);
   assert.equal(autoFillEntry([]), null);
@@ -61,6 +72,9 @@ test("view from a logins response", () => {
   assert.deepEqual(viewFromLogins({ ...base, matches: [exact("a")] }, url), { state: "fill", entry: "a" });
   const list = viewFromLogins({ ...base, matches: [{ ...site("b"), password: "x" }] }, url);
   assert.equal(list.state, "list");
+  const mixed = viewFromLogins({ ...base, matches: [exact("a"), site("b")] }, url);
+  assert.equal(mixed.state, "list");
+  assert.deepEqual(mixed.matches, [exact("a"), site("b")]);
   assert.equal(list.site, "github.com");
   assert.equal(list.origin, "https://login.github.com");
   assert.deepEqual(list.matches, [site("b")]);
