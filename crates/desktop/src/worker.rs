@@ -40,9 +40,9 @@ pub use draft::{
     refusals_left_for_selftest, refuse_next_drafts_for_selftest, refuse_save_copy_for_selftest,
 };
 pub use edit::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin, Rejection, SaveEvent, SaveFailure,
-    Stale, Submit, SubmitField, TotpEdit, capitalised,
+    BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
+    FormTarget, GroupAction, GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin,
+    Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
 pub use recovery::Recovered;
@@ -239,6 +239,12 @@ pub enum Command {
         /// The [`FormSeed::revision`] the form started from.
         revision: Option<u64>,
     },
+    /// Write the database to `path` and go on in that file; the old one is left as it is.
+    /// Answered by [`Event::SavedAs`], or by [`Event::Notice`] with the database still in the old
+    /// file. The vault's own path is an ordinary save.
+    SaveAs {
+        path: PathBuf,
+    },
     /// Try the save again after it failed.
     Retry,
     /// Keep what is unsaved in a copy of its own, next to the database (the answer to a save that
@@ -277,6 +283,16 @@ pub enum Event {
     FileState(FileState),
     /// The vault was dropped.
     Locked,
+    /// [`Command::SaveAs`] worked: the database is in this file now.
+    SavedAs {
+        path: PathBuf,
+        file_name: String,
+        /// As [`Unlocked::recovered`], for the new file.
+        recovered: Vec<Recovered>,
+    },
+    /// After [`Event::SavedAs`]: the new file lacks what another program wrote to the old one.
+    /// To stay on the screen until it is dismissed.
+    LeftBehind(String),
     // ---- editing and saving
     /// What the entry form starts from.
     FormOpened {
@@ -306,6 +322,8 @@ pub enum Event {
     Mutated {
         sidebar: Sidebar,
         notice: Option<String>,
+        /// What it moved into or out of the Recycle Bin.
+        bin: Option<BinMove>,
     },
     /// A group was added: as [`Event::Mutated`], and the new one is to be selected.
     GroupAdded {
@@ -684,6 +702,8 @@ struct Open {
     /// How the file looked when merging it was refused and the person was told: not read again
     /// and not told again while it looks the same.
     merge_refused: Option<Stamp>,
+    /// Whether that refusal was for a changed master key.
+    refused_for_key: bool,
     /// The person changed something (a form's Save, an entry action) that no save has written
     /// yet. A vault that is unsaved without this holds only versions a merge owes to the file.
     own_edits: bool,
@@ -695,6 +715,9 @@ struct Open {
     /// How many times a merge from the file was really tried (a test counts them).
     #[cfg(test)]
     merge_tries: u32,
+    /// What a test does between the two times "Save As…" reads a file that cannot be read.
+    #[cfg(test)]
+    before_retry: Option<Box<dyn FnOnce() + Send>>,
 }
 
 /// Where the file is and how it looked when the database was opened: what a file check needs,
@@ -854,7 +877,7 @@ impl Session {
                     {
                         if !open.vault.is_dirty() {
                             // Nothing unsaved: the file is merged in, and the person is told.
-                            if open.merge_from_disk(emit) {
+                            if open.merge_from_disk(emit) == edit::DiskMerge::Done {
                                 state = FileState::Same;
                             }
                         } else if open.failure.is_none() {
@@ -885,6 +908,7 @@ impl Session {
                 entry,
                 revision,
             } => self.check_form(serial, entry, revision, emit),
+            Command::SaveAs { path } => self.save_as(&path, emit),
             Command::Retry => self.retry_save(emit),
             Command::SaveCopy { then } => self.save_copy(then, emit),
             Command::Shutdown => {
@@ -1033,10 +1057,13 @@ impl Session {
             stamp,
             created_stamp: created.then_some(stamp).flatten(),
             merge_refused: None,
+            refused_for_key: false,
             own_edits: false,
             last_save: None,
             #[cfg(test)]
             merge_tries: 0,
+            #[cfg(test)]
+            before_retry: None,
             vault,
         };
         let sidebar = open.sidebar();
@@ -1562,6 +1589,7 @@ fn changes_vault(command: &Command) -> bool {
             | Command::Action(_)
             | Command::Group(_)
             | Command::FileChecked { .. }
+            | Command::SaveAs { .. }
     )
 }
 
@@ -3384,7 +3412,7 @@ mod tests {
 
         let events = run(&mut session, rename(added, "Hosts"));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: None, sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: None, sidebar, .. }]
                 if sidebar.groups.iter().any(|g| g.id == added && g.name == "Hosts")),
             "{events:?}"
         );
@@ -3437,7 +3465,7 @@ mod tests {
             run(&mut session, command)
         };
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "“Work” moved to the Recycle Bin"
                     && sidebar.groups.iter().all(|g| g.id != f.work && g.id != f.deep)),
             "{events:?}"
@@ -3639,7 +3667,7 @@ mod tests {
         let events = run(&mut session, move_to(f.deep, f.root));
         let notice = format!("“Deep” moved to {top}");
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if *n == notice && sidebar.groups.iter().any(|g| g.id == f.deep && g.depth == 0)),
             "{events:?}"
         );
@@ -3790,7 +3818,7 @@ mod tests {
         }
         let events = run(&mut session, restore(f.deep));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "“Deep” restored to Work" && sidebar.bin_groups.is_empty()),
             "{events:?}"
         );
@@ -3894,7 +3922,7 @@ mod tests {
         run(&mut session, command);
         let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
         assert!(
-            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar }]
+            matches!(&events[..], [Event::Mutated { notice: Some(n), sidebar, .. }]
                 if n == "The Recycle Bin was emptied" && sidebar.bin_groups.is_empty()),
             "{events:?}"
         );
@@ -3993,13 +4021,143 @@ mod tests {
         assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
     }
 
+    /// What the answer to an action says about the Recycle Bin (`None` too for a refusal).
+    fn bin_move(events: &[Event]) -> Option<BinMove> {
+        events.iter().find_map(|event| match event {
+            Event::Mutated { bin, .. } => *bin,
+            _ => None,
+        })
+    }
+
+    /// Undo is the restore of what the delete said it moved to the bin.
+    fn undo(offered: Option<BinMove>) -> Command {
+        match offered {
+            Some(BinMove::In(BinItem::Entry(id))) => Command::Action(EntryAction::Restore(id)),
+            Some(BinMove::In(BinItem::Group(group))) => restore(group),
+            other => panic!("nothing to undo: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_deleted_entry_can_be_undone() {
+        let dir = temp_dir("undo-entry");
+        let (mut session, _, f) = unlocked(&dir);
+        let offered = bin_move(&run(
+            &mut session,
+            Command::Action(EntryAction::Delete(f.wiki)),
+        ));
+        assert_eq!(offered, Some(BinMove::In(BinItem::Entry(f.wiki))));
+        flushed(&mut session);
+        let events = run(&mut session, undo(offered));
+        assert_eq!(
+            bin_move(&events),
+            Some(BinMove::Out {
+                item: BinItem::Entry(f.wiki),
+                to: f.work
+            })
+        );
+        flushed(&mut session);
+        let vault = reopened(&f.path);
+        assert_eq!(vault.entry(f.wiki).unwrap().summary.group, f.work);
+        assert!(!vault.is_in_recycle_bin(f.wiki).unwrap());
+        // It is not in the bin any more: a second undo is refused.
+        let events = run(&mut session, undo(offered));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not in the recycle bin")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_deleted_group_can_be_undone_with_its_entries() {
+        let dir = temp_dir("undo-group");
+        let (mut session, _, f) = unlocked(&dir);
+        let command = delete_in(&session, f.work, GroupDeleteWhy::ToBin);
+        let offered = bin_move(&run(&mut session, command));
+        assert_eq!(offered, Some(BinMove::In(BinItem::Group(f.work))));
+        flushed(&mut session);
+        let events = run(&mut session, undo(offered));
+        assert_eq!(
+            bin_move(&events),
+            Some(BinMove::Out {
+                item: BinItem::Group(f.work),
+                to: f.root
+            })
+        );
+        flushed(&mut session);
+        let vault = reopened(&f.path);
+        for (entry, group) in [(f.wiki, f.work), (f.mail, f.deep)] {
+            assert_eq!(vault.entry(entry).unwrap().summary.group, group);
+            assert!(!vault.is_in_recycle_bin(entry).unwrap());
+        }
+        let events = run(&mut session, undo(offered));
+        assert!(
+            matches!(&events[..], [Event::EditFailed(m)] if m.contains("not in the Recycle Bin")),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_delete_for_good_offers_no_undo() {
+        let dir = temp_dir("undo-for-good");
+        let (mut session, _, f) = unlocked(&dir);
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.wiki,
+                why: ForeverWhy::InBin,
+            }),
+        );
+        assert!(matches!(&events[..], [Event::Mutated { bin: None, .. }]));
+        // Without a Recycle Bin, for an entry and for a group.
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_recycle_bin_enabled(false);
+        let events = run(
+            &mut session,
+            Command::Action(EntryAction::DeleteForever {
+                entry: f.mail,
+                why: ForeverWhy::NoBin,
+            }),
+        );
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+        let command = delete_in(&session, f.work, GroupDeleteWhy::NoBin);
+        let events = run(&mut session, command);
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn deleting_what_is_in_the_bin_or_emptying_it_offers_no_undo() {
+        let dir = temp_dir("undo-bin");
+        let (mut session, _, f) = unlocked(&dir);
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        // In the bin already: nothing moves.
+        let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
+        assert!(
+            matches!(&events[..], [Event::Mutated { bin: None, .. }]),
+            "{events:?}"
+        );
+    }
+
     #[test]
     fn entry_actions_move_to_the_bin_restore_and_delete_for_good() {
         let dir = temp_dir("actions");
         let (mut session, _, f) = unlocked(&dir);
         let events = run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
         assert!(
-            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("Recycle Bin") && sidebar.bin.unwrap().1 == 2)
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar, .. } if n.contains("Recycle Bin") && sidebar.bin.unwrap().1 == 2)
         );
         flushed(&mut session);
         let events = run(&mut session, Command::Select(Some(f.wiki)));
@@ -4031,7 +4189,7 @@ mod tests {
         assert!(reopened(&f.path).entry(f.wiki).is_err());
         let events = run(&mut session, Command::Action(EntryAction::EmptyBin));
         assert!(
-            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar } if n.contains("deleted for good") && sidebar.bin.unwrap().1 == 0),
+            matches!(&events[0], Event::Mutated { notice: Some(n), sidebar, .. } if n.contains("deleted for good") && sidebar.bin.unwrap().1 == 0),
             "{events:?}"
         );
         // An entry that is not in the bin is not restored.
@@ -8330,5 +8488,369 @@ mod tests {
         };
         assert!(!copy.beside, "{copy:?}");
         assert!(spare.join(&copy.name).exists());
+    }
+
+    fn delete_entry(session: &mut Session, entry: EntryId) {
+        run(session, Command::Action(EntryAction::Delete(entry)));
+        session.flush(&mut |_| {});
+    }
+
+    fn is_deleted(path: &Path, entry: EntryId) -> bool {
+        let vault = Vault::open(path, &Credentials::password(PASSWORD)).unwrap();
+        vault.is_in_recycle_bin(entry).unwrap()
+    }
+
+    #[test]
+    fn save_as_moves_to_the_new_file_and_leaves_the_old_one() {
+        let dir = temp_dir("save-as");
+        let (mut session, _board, f) = unlocked(&dir);
+        let old = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::SavedAs {
+                path, file_name, ..
+            },
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(path, &new);
+        assert_eq!(file_name, "copy.kdbx");
+        let probe = session.file_probe().unwrap();
+        assert_eq!(probe.path, new);
+        assert_eq!(probe.state(), FileState::Same);
+
+        // Later saves go to the new file.
+        delete_entry(&mut session, f.wiki);
+        assert!(is_deleted(&new, f.wiki));
+        assert_eq!(std::fs::read(&f.path).unwrap(), old);
+    }
+
+    #[test]
+    fn save_as_that_fails_stays_on_the_old_file() {
+        let dir = temp_dir("save-as-fails");
+        let (mut session, _board, f) = unlocked(&dir);
+        let old = std::fs::read(&f.path).unwrap();
+        let new = dir.join("no-such-folder").join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::Notice(message),
+            Event::Save(SaveEvent::Abandoned),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert!(message.starts_with("Cannot save as copy.kdbx"), "{message}");
+        assert!(
+            message.ends_with("Still working in test.kdbx."),
+            "{message}"
+        );
+        assert_eq!(session.file_probe().unwrap().path, f.path);
+        assert!(!session.has_unsaved());
+        assert_eq!(std::fs::read(&f.path).unwrap(), old);
+        assert!(!new.exists());
+
+        delete_entry(&mut session, f.wiki);
+        assert!(is_deleted(&f.path, f.wiki));
+    }
+
+    #[test]
+    fn save_as_onto_the_own_file_does_not_overwrite_a_changed_master_key() {
+        let dir = temp_dir("save-as-own");
+        let (mut session, _board, f) = unlocked(&dir);
+        // Another program changes the master key.
+        let mut other = Vault::open(&f.path, &Credentials::password(PASSWORD)).unwrap();
+        other
+            .set_credentials(Credentials::password("another key"))
+            .unwrap();
+        other.save().unwrap();
+        let theirs = std::fs::read(&f.path).unwrap();
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: f.path.clone(),
+            },
+        );
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::Save(SaveEvent::Failed(failure)) if failure.kind == FailureKind::KeyChanged
+            )),
+            "{events:?}"
+        );
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    /// Another program adds an entry to the file.
+    fn add_elsewhere(path: &Path, title: &str) {
+        let mut other = Vault::open(path, &Credentials::password(PASSWORD)).unwrap();
+        let root = other.groups().root.id;
+        other.add_entry(root, vault::NewEntry::new(title)).unwrap();
+        other.save().unwrap();
+    }
+
+    fn has_entry(path: &Path, title: &str) -> bool {
+        let (mut session, _board) = session();
+        run(&mut session, Command::Unlock(request(path, PASSWORD)));
+        let listing = list(run(&mut session, view(Scope::All, "")));
+        titles(&listing).contains(&title)
+    }
+
+    #[test]
+    fn save_as_over_another_file_keeps_it_as_the_backup() {
+        let dir = temp_dir("save-as-over");
+        let (mut session, _board, f) = unlocked(&dir);
+        let other = dir.join("other.kdbx");
+        Vault::create(&Credentials::password("unrelated"), "Other")
+            .unwrap()
+            .save_as(&other)
+            .unwrap();
+        let replaced = std::fs::read(&other).unwrap();
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: other.clone(),
+            },
+        );
+        assert!(matches!(events[1], Event::SavedAs { .. }), "{events:?}");
+        assert_eq!(std::fs::read(dir.join("other.kdbx.bak")).unwrap(), replaced);
+        assert_ne!(std::fs::read(&other).unwrap(), replaced);
+        Vault::open(&other, &Credentials::password(PASSWORD)).unwrap();
+        assert_eq!(session.file_probe().unwrap().path, other);
+        assert!(f.path.exists());
+    }
+
+    #[test]
+    fn save_as_takes_along_what_another_program_wrote_to_the_old_file() {
+        let dir = temp_dir("save-as-merge");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let theirs = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        assert!(has_entry(&new, "Added elsewhere"));
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    #[test]
+    fn save_as_works_when_the_old_files_master_key_was_changed() {
+        let dir = temp_dir("save-as-new-key");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mut other = Vault::open(&f.path, &Credentials::password(PASSWORD)).unwrap();
+        other
+            .set_credentials(Credentials::password("another key"))
+            .unwrap();
+        other.save().unwrap();
+        let theirs = std::fs::read(&f.path).unwrap();
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        // The banner about the master key is taken back by `Same`; the lasting message follows.
+        let [
+            ..,
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+            Event::LeftBehind(message),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            message,
+            "Changes another program made to test.kdbx are not in copy.kdbx: its master key \
+             was changed."
+        );
+        Vault::open(&new, &Credentials::password(PASSWORD)).unwrap();
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+    }
+
+    /// The old file was overwritten with what cannot be read: saving elsewhere is the way to
+    /// rescue the open database, and the person is told what is not in the new file.
+    #[test]
+    fn save_as_goes_on_when_the_changed_old_file_cannot_be_read() {
+        let dir = temp_dir("save-as-unreadable");
+        let (mut session, _board, f) = unlocked(&dir);
+        std::fs::write(&f.path, b"garbage").unwrap();
+        let new = dir.join("copy.kdbx");
+
+        // A first try that fails remembers the refusal of the file; the next reads it again.
+        run(
+            &mut session,
+            Command::SaveAs {
+                path: dir.join("no-such-folder").join("copy.kdbx"),
+            },
+        );
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 4);
+        // The message is last, after the database has moved, and no toast goes with it.
+        let [
+            Event::Save(SaveEvent::Saving),
+            Event::SavedAs { .. },
+            Event::Save(SaveEvent::Saved { .. }),
+            Event::FileState(FileState::Same),
+            Event::LeftBehind(message),
+        ] = &events[..]
+        else {
+            panic!("{events:?}");
+        };
+        assert_eq!(
+            message,
+            "Changes another program made to test.kdbx are not in copy.kdbx: test.kdbx could \
+             not be merged."
+        );
+        assert_eq!(session.file_probe().unwrap().path, new);
+        assert!(has_entry(&new, "Wiki"));
+        assert_eq!(std::fs::read(&f.path).unwrap(), b"garbage");
+    }
+
+    #[test]
+    fn save_as_takes_along_a_file_that_can_be_read_the_second_time() {
+        let dir = temp_dir("save-as-second-try");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let whole = std::fs::read(&f.path).unwrap();
+        // Half written when it is read first.
+        std::fs::write(&f.path, &whole[..whole.len() / 2]).unwrap();
+        let path = f.path.clone();
+        session.open.as_mut().unwrap().before_retry = Some(Box::new(move || {
+            std::fs::write(path, whole).unwrap();
+        }));
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(e, Event::SavedAs { .. })),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::LeftBehind(_) | Event::Notice(_))),
+            "{events:?}"
+        );
+        assert_eq!(session.open.as_ref().unwrap().merge_tries, 2);
+        assert!(has_entry(&new, "Added elsewhere"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_as_reads_again_a_file_that_was_refused_and_looks_the_same() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("save-as-permissions");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        let mode = |mode| {
+            std::fs::set_permissions(&f.path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        file_checked(&mut session, &f.path);
+        assert!(session.open.as_ref().unwrap().merge_refused.is_some());
+        mode(0o600);
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::LeftBehind(_))),
+            "{events:?}"
+        );
+        assert!(has_entry(&new, "Added elsewhere"));
+    }
+
+    #[test]
+    fn save_as_stops_while_another_program_is_saving_the_old_file() {
+        let dir = temp_dir("save-as-busy");
+        let (mut session, _board, f) = unlocked(&dir);
+        add_elsewhere(&f.path, "Added elsewhere");
+        // The other program holds the lock of a save.
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.join(".test.kdbx.lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let vault = &mut session.open.as_mut().unwrap().vault;
+        let mut options = vault.save_options().clone();
+        options.lock_timeout = std::time::Duration::ZERO;
+        vault.set_save_options(options);
+        let new = dir.join("copy.kdbx");
+
+        let events = run(&mut session, Command::SaveAs { path: new.clone() });
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::Notice(message) if message
+                    == "Cannot save as copy.kdbx: the file is being changed by another program. \
+                        Still working in test.kdbx."
+            )),
+            "{events:?}"
+        );
+        assert_eq!(
+            saves(&events),
+            [SaveEvent::Saving, SaveEvent::Abandoned],
+            "{events:?}"
+        );
+        assert!(!new.exists());
+        assert_eq!(session.file_probe().unwrap().path, f.path);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_save_as_keeps_the_unsaved_changes_for_the_old_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("save-as-dirty");
+        let (mut session, _board, f) = unlocked(&dir);
+        let mode = |mode| {
+            std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o555);
+        delete_entry(&mut session, f.wiki);
+        assert!(session.has_unsaved());
+
+        let events = run(
+            &mut session,
+            Command::SaveAs {
+                path: dir.join("copy.kdbx"),
+            },
+        );
+        // The failure that was showing is what shows again, not "Saving…".
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Notice(_),
+                    Event::Save(SaveEvent::Failed(_)),
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(session.has_unsaved());
+
+        mode(0o755);
+        run(&mut session, Command::Retry);
+        assert!(!session.has_unsaved());
+        assert!(is_deleted(&f.path, f.wiki));
+        assert!(!dir.join("copy.kdbx").exists());
     }
 }

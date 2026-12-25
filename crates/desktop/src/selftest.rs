@@ -44,6 +44,7 @@ mod minsize;
 mod nativemenu;
 mod overlayview;
 mod passwordview;
+mod recent;
 mod settings;
 
 use crate::app::{App, Observed};
@@ -94,6 +95,7 @@ impl Plan {
                     | "formview"
                     | "passwordview"
                     | "overlayview"
+                    | "recent"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -594,6 +596,10 @@ impl Runner {
         }
         if scenario == "menu" {
             self.menu_scenario().await;
+            return;
+        }
+        if scenario == "recent" {
+            self.recent_scenario().await;
             return;
         }
         if scenario == "mainview" {

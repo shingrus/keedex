@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KeePass for Mac: Keedex 0.0.4 for Apple silicon</title>
-<meta name="description" content="Keedex 0.0.4 is a free KeePass client for Macs with Apple silicon. It opens your .kdbx file and merges a changed file on save. No Touch ID or browser fill.">
+<title>KeePass for Mac: Keedex 0.0.6 for Apple silicon</title>
+<meta name="description" content="Keedex 0.0.6 is a free KeePass client for Macs with Apple silicon. It opens your .kdbx file and merges a changed file on save. No Touch ID or browser fill.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
-<meta property="og:title" content="KeePass for Mac: Keedex 0.0.4 for Apple silicon">
-<meta property="og:description" content="Keedex 0.0.4 is a free KeePass client for Macs with Apple silicon. It opens your .kdbx file and merges a changed file on save. No Touch ID or browser fill.">
+<meta property="og:title" content="KeePass for Mac: Keedex 0.0.6 for Apple silicon">
+<meta property="og:description" content="Keedex 0.0.6 is a free KeePass client for Macs with Apple silicon. It opens your .kdbx file and merges a changed file on save. No Touch ID or browser fill.">
 <meta property="og:url" content="https://keedex.app/mac/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -37,26 +37,29 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Mac</li></ol></nav>
 <div class="page-head">
 <h1>KeePass for Mac</h1>
-<p class="lead">Keedex is a free KeePass client for Macs with Apple silicon. Version 0.0.4 opens the .kdbx file you already have and merges a file that another program or device changed when it saves.</p>
+<p class="lead">Keedex is a free KeePass client for Macs with Apple silicon. Version 0.0.6 opens the .kdbx file you already have and merges a file that another program or device changed when it saves.</p>
 </div>
 
 <div class="prose">
-<p>KeePass itself is Windows-first, so for KeePass on a Mac you use an app that reads and writes the same <code>.kdbx</code> file. Keedex is one of those apps. It is free and open source. Version 0.0.4 is early software: keep a backup of your database.</p>
+<p>KeePass itself is Windows-first, so for KeePass on a Mac you use an app that reads and writes the same <code>.kdbx</code> file. Keedex is one of those apps. It is free and open source. Version 0.0.6 is early software: keep a backup of your database.</p>
 
 <h2>What the Mac app does today</h2>
 <ul>
 <li>Creates databases (with a master password) and opens KDBX files protected by a password, a key file or both.</li>
-<li>Browses entries by group and tag, and searches the whole database (except the Recycle Bin). Return copies the password of the top match.</li>
+<li>Browses entries by group and tag, and searches the whole database (except the Recycle Bin). Return copies the password of the top match, and double-clicking an entry in the list copies its password.</li>
+<li>Adds, renames, moves and deletes groups from the sidebar, and restores a deleted group from the Recycle Bin.</li>
 <li>Adds, edits and deletes entries. Deleted entries go to a Recycle Bin first, and Keedex asks before it moves one there. Entries can have custom fields and attached files.</li>
+<li>Undoes the last move of an entry or a group to the Recycle Bin, with <em>Undo</em> in the notice or Cmd+Z, for a few seconds after the move.</li>
 <li>Shows one-time codes (TOTP) next to an entry and live in the form where you edit it. Lets you set them up.</li>
+<li>Opens another database, or saves the open one as a new file, with <em>Open…</em> and <em>Save As…</em> in the File menu.</li>
 <li>Has a Mac menu bar, and can be worked from the keyboard: the arrow keys move through the sidebar and the list.</li>
 <li>Generates passwords, with a length and the character types you choose: from the main window, to copy one, or in the entry form, for the password or a custom field.</li>
 <li>Rates a password as Weak, Fair, Good or Strong: the master password while you create a database, and the password in the entry form. For a stored password it shows only the rating, not its length.</li>
-<li>Copies a password, user name or code to the clipboard and clears it after 30 seconds, if it is still there.</li>
+<li>Copies a password, user name or code to the clipboard and clears it after 30 seconds (or 10, 60 or 90, as set in Settings), if it is still there.</li>
 <li>Locks itself after idle time (5 minutes unless you change it), when the Mac sleeps and when the screen locks.</li>
 <li>Helps with master password fields: a two-letter badge for the keyboard layout (when your Mac has more than one) and a warning when Caps Lock is on. A master password you chose to show is hidden again when you leave the app or the Mac locks.</li>
 <li>Merges, entry by entry, a file that another program or device changed.</li>
-<li>Is fast and light: written in Rust, a download of 13.3 MB, no web view or Electron, and search runs in memory.</li>
+<li>Is fast and light: written in Rust, a download of 13.4 MB, no web view or Electron, and search runs in memory.</li>
 </ul>
 <p>The main window has three panes on a wide screen: a sidebar with groups and tags, a list of entries with search at the top, and the details of the selected entry. The picture on the <a href="/">home page</a> is a design mockup, not a screenshot, and the released app may look different. See all <a href="/features/">features</a>.</p>
 
@@ -76,7 +79,7 @@
 <ul>
 <li><strong>Touch ID.</strong> You unlock with your master password.</li>
 <li><strong>Browser fill.</strong> There is no browser extension yet. It is planned through the KeePassXC browser extension. For now, copy a password and paste it.</li>
-<li><strong>Intel Macs.</strong> Keedex 0.0.4 runs on Apple silicon only.</li>
+<li><strong>Intel Macs.</strong> Keedex 0.0.6 runs on Apple silicon only.</li>
 <li><strong>Quick search from a global hotkey.</strong> The search box is inside the Keedex window.</li>
 <li><strong>Sharing as a one-time link.</strong> The Mac app cannot do it yet.</li>
 <li><strong>Old versions of an entry.</strong> The file keeps them, but the app cannot open or restore them yet.</li>
@@ -96,9 +99,9 @@
 <h3>Can I use my KeePassXC database in Keedex on a Mac?</h3>
 <p>Yes. A KeePassXC database is a <code>.kdbx</code> file, and Keedex opens it with the same master password and key file. The same goes for standard .kdbx files from KeePass 2, Strongbox and any other app that writes standard KDBX. Open a copy first if you want to try it.</p>
 <h3>Does Keedex run on Intel Macs?</h3>
-<p>Not yet. Intel Macs are planned for desktop version 1. Keedex 0.0.4 is built for Apple silicon only and needs macOS 11 or later.</p>
+<p>Not yet. Intel Macs are planned for desktop version 1. Keedex 0.0.6 is built for Apple silicon only and needs macOS 11 or later.</p>
 <h3>Can I unlock Keedex with Touch ID on my Mac?</h3>
-<p>No, not in 0.0.4. Touch ID unlock is planned for desktop version 1. Until then you unlock with your master password, plus the key file if the database has one.</p>
+<p>No, not in 0.0.6. Touch ID unlock is planned for desktop version 1. Until then you unlock with your master password, plus the key file if the database has one.</p>
 <h3>Do I have to pay for Keedex on a Mac?</h3>
 <p>No. The download costs nothing, the code is open source (GPL-3.0-only), and there is no account to create.</p>
 <h3>Does Keedex work with iCloud Drive?</h3>
@@ -131,5 +134,6 @@
   <p>Keedex is a working name and may change.</p>
   </div>
 </footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

@@ -31,6 +31,7 @@
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use vault::{
     EntryChanges, EntryId, Error, FieldRef, GroupChanges, GroupId, NewEntry, NewField, NewGroup,
@@ -283,6 +284,9 @@ pub enum SaveEvent {
         without_backup: bool,
     },
     Failed(SaveFailure),
+    /// The save that was said to have started did not take place, and no save had failed
+    /// before it: what was shown before it holds.
+    Abandoned,
 }
 
 /// What to do after the vault is saved, when the user asked to leave.
@@ -341,6 +345,9 @@ pub enum LockForm {
 /// changed again during the save is merged again by the next try; a program that rewrites it all
 /// the time is not waited for for ever.
 const SAVE_TRIES: usize = 4;
+
+/// How long "Save As…" waits before it reads once more a file that could not be read.
+const SAVE_AS_RETRY_AFTER: Duration = Duration::from_millis(500);
 
 /// What a save did: whether it worked, and what it merged from the file on the way (also when it
 /// did not work: the merge stays in memory).
@@ -442,7 +449,45 @@ const KEY_CHANGED_OWED: &str = "The master key of this database was changed by a
                                 so the versions of entries from this device that the file lacks \
                                 cannot be saved in it. Keedex does not overwrite it.";
 
+/// What a look at a changed file came to (see [`Open::merge_from_disk`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiskMerge {
+    /// Merged, or never different.
+    Done,
+    /// The file is not there.
+    Gone,
+    /// Refused: another program changed the master key.
+    KeyChanged,
+    /// Not merged for now: another Keedex is saving it.
+    Busy,
+    /// Not merged: it cannot be read (damaged, or not accessible).
+    Unreadable,
+}
+
+/// Why "Save As…" left behind what another program had written to the old file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftWhy {
+    Unreadable,
+    KeyChanged,
+}
+
+/// What stays on the screen after such a "Save As…".
+fn left_behind_message(old: &str, new: &str, why: LeftWhy) -> String {
+    let why = match why {
+        LeftWhy::Unreadable => format!("{old} could not be merged"),
+        LeftWhy::KeyChanged => "its master key was changed".to_owned(),
+    };
+    format!("Changes another program made to {old} are not in {new}: {why}.")
+}
+
 impl Open {
+    /// Whether the file does not look as it did when it was last read or written.
+    fn probe_changed(&self) -> bool {
+        self.vault
+            .path()
+            .is_some_and(|path| stamp_of(path) != self.stamp)
+    }
+
     /// Save what is unsaved, telling the shell. Returns whether the vault is saved now.
     pub(super) fn save(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
         emit(Event::Save(SaveEvent::Saving));
@@ -484,22 +529,34 @@ impl Open {
         }
     }
 
+    /// After [`SaveEvent::Saving`] for a save that was not made: say again how things stand.
+    fn save_not_made(&self, emit: &mut dyn FnMut(Event)) {
+        emit(Event::Save(match &self.failure {
+            Some(failure) => SaveEvent::Failed(failure.clone()),
+            None => SaveEvent::Abandoned,
+        }));
+    }
+
     /// The file on disk was changed by another program and nothing here is unsaved: merge it into
     /// the vault, and say what it brought. Whatever the merge left that the file lacks (a version
-    /// of this vault's own that lost) is saved by the batch's flush. Returns whether the file is
-    /// merged (or was never different), so that it is not a change any more.
+    /// of this vault's own that lost) is saved by the batch's flush. [`DiskMerge::Done`]: the file
+    /// is merged (or was never different), so that it is not a change any more.
     ///
     /// A file that was refused (its master key was changed) is not read again while it looks as
     /// it did then: the merge costs a full read and a key derivation, and nothing new could come
     /// of it. It is "changed, and the person was told". A file that changes again is tried once.
-    pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> bool {
+    pub(super) fn merge_from_disk(&mut self, emit: &mut dyn FnMut(Event)) -> DiskMerge {
         let Some(path) = self.vault.path().map(Path::to_path_buf) else {
-            return false;
+            return DiskMerge::Gone;
         };
         // Taken before the file is read: a change in between is then seen as one.
         let seen = stamp_of(&path);
         if seen.is_some() && seen == self.merge_refused {
-            return false;
+            return if self.refused_for_key {
+                DiskMerge::KeyChanged
+            } else {
+                DiskMerge::Unreadable
+            };
         }
         #[cfg(test)]
         {
@@ -531,14 +588,20 @@ impl Open {
                         self.wants_save = true;
                     }
                 }
-                seen.is_some()
+                if seen.is_some() {
+                    DiskMerge::Done
+                } else {
+                    DiskMerge::Gone
+                }
             }
             // Another Keedex is saving just now: the next look finds the file again.
-            Err(Error::Busy) => false,
+            Err(Error::Busy) => DiskMerge::Busy,
             Err(error) => {
+                let key_changed = matches!(error, Error::DiskKeyChanged);
                 // Said once for a file, not at every look.
                 if self.merge_refused != seen || seen.is_none() {
                     self.merge_refused = seen;
+                    self.refused_for_key = key_changed;
                     emit(match error {
                         Error::DiskKeyChanged => Event::DiskKeyChanged,
                         other => Event::Notice(format!(
@@ -547,9 +610,42 @@ impl Open {
                         )),
                     });
                 }
-                false
+                if key_changed {
+                    DiskMerge::KeyChanged
+                } else {
+                    DiskMerge::Unreadable
+                }
             }
         }
+    }
+}
+
+impl Open {
+    /// The merge that "Save As…" makes before it leaves the old file behind. The file is read
+    /// even if it was refused before: what stood in the way may be gone without the file looking
+    /// any different (permissions, a cloud file that is back). A file that cannot be read is
+    /// given a moment and tried once more (a sync program may be half way through writing it).
+    /// The toast of a refusal is not passed on: the answer to "Save As…" says what became of it.
+    fn merge_for_save_as(&mut self, emit: &mut dyn FnMut(Event)) -> DiskMerge {
+        let mut told = Vec::new();
+        self.merge_refused = None;
+        let mut result = self.merge_from_disk(&mut |event| told.push(event));
+        if result == DiskMerge::Unreadable {
+            #[cfg(test)]
+            if let Some(meanwhile) = self.before_retry.take() {
+                meanwhile();
+            }
+            std::thread::sleep(SAVE_AS_RETRY_AFTER);
+            told.clear();
+            self.merge_refused = None;
+            result = self.merge_from_disk(&mut |event| told.push(event));
+        }
+        for event in told {
+            if !matches!(event, Event::Notice(_)) {
+                emit(event);
+            }
+        }
+        result
     }
 }
 
@@ -567,6 +663,91 @@ impl Session {
             return;
         }
         open.save(emit);
+    }
+
+    /// "Save As…" (see [`Command::SaveAs`]). A file that is already there was confirmed in the
+    /// system's dialog; the vault keeps it as `.bak`.
+    pub(super) fn save_as(&mut self, path: &Path, emit: &mut dyn FnMut(Event)) {
+        let Some(open) = self.open.as_mut() else {
+            return;
+        };
+        // The file the database is in: the ordinary save, which merges what another program
+        // wrote and never overwrites a changed master key. "Save as, overwriting" would not.
+        if open.vault.is_own_file(path) {
+            open.save(emit);
+            return;
+        }
+        let file_name = |path: &Path| {
+            path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        // What another program wrote to the old file goes along into the new one. While it is
+        // being saved, this stops (it can be tried again). A file that cannot be read, or whose
+        // master key was changed, cannot be merged, and saving elsewhere is the way out.
+        let mut left_behind = None;
+        emit(Event::Save(SaveEvent::Saving));
+        if open.probe_changed() {
+            match open.merge_for_save_as(emit) {
+                DiskMerge::Busy => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    emit(Event::Notice(format!(
+                        "Cannot save as {}: the file is being changed by another program. \
+                         Still working in {old}.",
+                        file_name(path)
+                    )));
+                    open.save_not_made(emit);
+                    return;
+                }
+                DiskMerge::Unreadable => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    left_behind = Some((old, LeftWhy::Unreadable));
+                }
+                DiskMerge::KeyChanged => {
+                    let old = open.vault.path().map(file_name).unwrap_or_default();
+                    left_behind = Some((old, LeftWhy::KeyChanged));
+                }
+                DiskMerge::Done | DiskMerge::Gone => {}
+            }
+        }
+        match open.vault.save_as_overwriting(path) {
+            Ok(outcome) => {
+                let path = open
+                    .vault
+                    .path()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| path.to_path_buf());
+                open.failure = None;
+                open.merge_refused = None;
+                open.own_edits = false;
+                open.wants_save = false;
+                open.created_stamp = None;
+                open.stamp = stamp_of(&path);
+                let new_name = file_name(&path);
+                emit(Event::SavedAs {
+                    file_name: new_name.clone(),
+                    recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
+                    path,
+                });
+                emit(Event::Save(SaveEvent::Saved {
+                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
+                }));
+                emit(Event::FileState(super::FileState::Same));
+                // After the database has moved: it is about the new file.
+                if let Some((old, why)) = left_behind {
+                    emit(Event::LeftBehind(left_behind_message(&old, &new_name, why)));
+                }
+            }
+            Err(error) => {
+                let old = open.vault.path().map(file_name).unwrap_or_default();
+                emit(Event::Notice(format!(
+                    "Cannot save as {}: {}. Still working in {old}.",
+                    file_name(path),
+                    plain_message(&error).trim_end_matches('.')
+                )));
+                open.save_not_made(emit);
+            }
+        }
     }
 
     /// "Retry" on a failed save.
@@ -921,12 +1102,13 @@ impl Session {
             return;
         };
         match open.run_action(action) {
-            Ok(Outcome::Done(notice)) => {
+            Ok(Outcome::Done(notice, bin)) => {
                 open.wants_save = true;
                 open.own_edits = true;
                 emit(Event::Mutated {
                     sidebar: open.sidebar(),
                     notice,
+                    bin,
                 });
             }
             // Already where it was asked to be (a second press of the same key): nothing to do.
@@ -953,8 +1135,8 @@ impl Session {
             Ok(GroupOutcome::Added(_)
                 | GroupOutcome::Renamed
                 | GroupOutcome::Moved(_)
-                | GroupOutcome::Deleted(_)
-                | GroupOutcome::Restored(_))
+                | GroupOutcome::Deleted(..)
+                | GroupOutcome::Restored(..))
         ) {
             open.wants_save = true;
             open.own_edits = true;
@@ -967,15 +1149,20 @@ impl Session {
             Ok(GroupOutcome::Renamed) => emit(Event::Mutated {
                 sidebar: open.sidebar(),
                 notice: None,
+                bin: None,
             }),
-            Ok(
-                GroupOutcome::Moved(notice)
-                | GroupOutcome::Deleted(notice)
-                | GroupOutcome::Restored(notice),
-            ) => emit(Event::Mutated {
+            Ok(GroupOutcome::Moved(notice)) => emit(Event::Mutated {
                 sidebar: open.sidebar(),
                 notice: Some(notice),
+                bin: None,
             }),
+            Ok(GroupOutcome::Deleted(notice, bin) | GroupOutcome::Restored(notice, bin)) => {
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: Some(notice),
+                    bin,
+                })
+            }
             Ok(GroupOutcome::Nothing) => emit(Event::ActionDone),
             Err(message) => emit(Event::EditFailed(message)),
         }
@@ -1008,6 +1195,23 @@ impl Session {
             Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
         }
     }
+}
+
+/// An entry or a group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinItem {
+    Entry(EntryId),
+    Group(GroupId),
+}
+
+/// What a change did with the Recycle Bin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinMove {
+    /// Moved into the bin: the window may offer to undo it (by restoring it). A delete for good
+    /// is not one.
+    In(BinItem),
+    /// Restored from the bin, into (for an entry) or below (for a group) the group `to`.
+    Out { item: BinItem, to: GroupId },
 }
 
 /// What the entry view's buttons ask for.
@@ -1104,9 +1308,9 @@ enum GroupOutcome {
     /// It is below another group now; the notice is for the person.
     Moved(String),
     /// It is gone from where it was; the notice is for the person.
-    Deleted(String),
+    Deleted(String, Option<BinMove>),
     /// It is out of the recycle bin; the notice is for the person.
-    Restored(String),
+    Restored(String, Option<BinMove>),
     /// Nothing was changed (a blank name, or the name the group has).
     Nothing,
 }
@@ -1114,7 +1318,7 @@ enum GroupOutcome {
 /// What an entry action did.
 enum Outcome {
     /// It was done; the notice is for the person.
-    Done(Option<String>),
+    Done(Option<String>, Option<BinMove>),
     /// Nothing was changed (it was already so).
     Nothing,
     /// Nothing was deleted: the question the person answered is about a state that is gone.
@@ -1156,17 +1360,24 @@ impl Open {
                 }
                 let title = self.title_of(id);
                 match self.vault.delete_entry(id).map_err(say)? {
-                    vault::Deletion::Recycled => Ok(Outcome::Done(Some(format!(
-                        "“{title}” moved to the Recycle Bin"
-                    )))),
-                    _ => Ok(Outcome::Done(Some(format!("“{title}” deleted")))),
+                    vault::Deletion::Recycled => Ok(Outcome::Done(
+                        Some(format!("“{title}” moved to the Recycle Bin")),
+                        Some(BinMove::In(BinItem::Entry(id))),
+                    )),
+                    _ => Ok(Outcome::Done(Some(format!("“{title}” deleted")), None)),
                 }
             }
             EntryAction::Restore(id) => {
                 let title = self.title_of(id);
                 let group = self.vault.restore_entry(id).map_err(say)?;
                 let name = self.vault.group(group).map(|g| g.name).unwrap_or_default();
-                Ok(Outcome::Done(Some(format!("“{title}” restored to {name}"))))
+                Ok(Outcome::Done(
+                    Some(format!("“{title}” restored to {name}")),
+                    Some(BinMove::Out {
+                        item: BinItem::Entry(id),
+                        to: group,
+                    }),
+                ))
             }
             EntryAction::DeleteForever { entry: id, why } => {
                 let in_bin = self.vault.is_in_recycle_bin(id).map_err(say)?;
@@ -1179,7 +1390,10 @@ impl Open {
                 }
                 let title = self.title_of(id);
                 self.vault.delete_entry_permanently(id).map_err(say)?;
-                Ok(Outcome::Done(Some(format!("“{title}” deleted for good"))))
+                Ok(Outcome::Done(
+                    Some(format!("“{title}” deleted for good")),
+                    None,
+                ))
             }
             EntryAction::EmptyBin => {
                 // Groups in the bin are emptied too, and not counted: say so.
@@ -1188,12 +1402,13 @@ impl Open {
                         .is_some_and(|b| !b.children.is_empty())
                 });
                 let count = self.vault.empty_recycle_bin();
-                Ok(Outcome::Done(Some(match count {
+                let notice = match count {
                     _ if had_groups => "The Recycle Bin was emptied".to_owned(),
                     0 => "The Recycle Bin is empty".to_owned(),
                     1 => "1 entry deleted for good".to_owned(),
                     n => format!("{n} entries deleted for good"),
-                })))
+                };
+                Ok(Outcome::Done(Some(notice), None))
             }
         }
     }
@@ -1330,9 +1545,13 @@ impl Open {
                 error => capitalised(&error.to_string()),
             })?;
         let parent = self.vault.group(below).map(|g| g.name).unwrap_or_default();
-        Ok(GroupOutcome::Restored(format!(
-            "{name} restored to {parent}"
-        )))
+        Ok(GroupOutcome::Restored(
+            format!("{name} restored to {parent}"),
+            Some(BinMove::Out {
+                item: BinItem::Group(group),
+                to: below,
+            }),
+        ))
     }
 
     /// Delete a group, only if that still does what the person was told it would: the vault's
@@ -1384,10 +1603,14 @@ impl Open {
         }
         let name = quoted_group(&node.name);
         match self.vault.delete_group(group).map_err(say)? {
-            vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(format!(
-                "{name} moved to the Recycle Bin"
-            ))),
-            _ => Ok(GroupOutcome::Deleted(format!("{name} deleted for good"))),
+            vault::Deletion::Recycled => Ok(GroupOutcome::Deleted(
+                format!("{name} moved to the Recycle Bin"),
+                Some(BinMove::In(BinItem::Group(group))),
+            )),
+            _ => Ok(GroupOutcome::Deleted(
+                format!("{name} deleted for good"),
+                None,
+            )),
         }
     }
 

@@ -27,8 +27,9 @@ use crate::worker::{
     AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
 };
 use crate::worker::{
-    EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot, FormTarget, GroupAction,
-    GroupDeleteWhy, Intent, Kept, Rejection, SaveEvent, SaveFailure, Stale,
+    BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
+    FormTarget, GroupAction, GroupDeleteWhy, Intent, Kept, Rejection, SaveEvent, SaveFailure,
+    Stale,
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
@@ -108,6 +109,11 @@ fn not_saved(owed_only: bool) -> &'static str {
     } else {
         "Your changes are not saved."
     }
+}
+
+/// Whether the settings or the generator are over the window.
+fn dialog_open(ui: &MainWindow) -> bool {
+    ui.get_has_settings() || ui.get_generator().open
 }
 
 /// The title and the text of the question when a lock or quit could not save first. The reason
@@ -275,6 +281,7 @@ enum BannerAct {
     ShowConflicts,
     DismissMerge,
     DismissRecovered,
+    DismissLeftBehind,
     /// Go to the draft that the automatic lock made.
     ShowDraft,
     DismissDraft,
@@ -323,11 +330,16 @@ pub(super) struct Editing {
     /// A protected field that is to become plain when its value arrives.
     pending_unprotect: Option<String>,
     save: SaveStatus,
+    /// What `save` was when the last save started: it comes back if that save is not made.
+    before_saving: SaveStatus,
     /// What merging a file that another program changed told that stays on the screen: entries
     /// changed on both sides, times that were not believed. Until it is dismissed.
     merge: Option<MergeNotice>,
     /// Which of its conflicts "Show" went to last.
     merge_cursor: usize,
+    /// What "Save As…" could not take along from the old file. Said in a banner until it is
+    /// dismissed (or the database is closed).
+    left_behind: Option<String>,
     /// What merges told while a lock or quit was under way: kept until it is known whether the
     /// vault closes (then it does not matter) or is blocked (then the person is told).
     held_merge: Option<MergeNotice>,
@@ -788,6 +800,7 @@ impl App {
             return;
         }
         self.forget_revealed();
+        self.drop_undo();
         // A new entry arrives with a password made by the generator (with its default settings,
         // whatever the dialog was last set to): masked, and part of what the form
         // starts from, so an untouched form is not a change. The person can clear it or make
@@ -1970,6 +1983,31 @@ impl App {
         }
     }
 
+    /// The Undo button of the notice, or Cmd+Z while it shows: restore what the last delete
+    /// moved to the Recycle Bin. The worker looks whether it is still there.
+    pub(super) fn undo_delete(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if self.is_busy() || self.form_is_open() || dialog_open(&ui) {
+            return;
+        }
+        let Some(item) = self.undo.get() else { return };
+        self.drop_undo();
+        self.toast_timer.stop();
+        ui.set_toast(SharedString::new());
+        self.undoing.set(Some((item, self.browsing.borrow().picks)));
+        match item {
+            BinItem::Entry(id) => self.send_action(EntryAction::Restore(id)),
+            BinItem::Group(group) => self.send_group_action(GroupAction::Restore { group }),
+        }
+    }
+
+    /// Whether the notice of a delete may get its Undo now: not on the way out, nor under a
+    /// form, a question or a dialog, nor while a group is being named or moved.
+    fn can_offer_undo(&self, ui: &MainWindow) -> bool {
+        let b = self.browsing.borrow();
+        self.can_ask() && !dialog_open(ui) && b.group_edit.is_none() && b.moving.is_none()
+    }
+
     pub(super) fn delete_forever(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
         if self.is_busy() || self.form_is_open() || !ui.get_has_detail() || !ui.get_detail().in_bin
@@ -2060,15 +2098,23 @@ impl App {
     // ---- saving: the line, the banner ----------------------------------------------------------
 
     fn apply_save(&self, event: SaveEvent) {
+        let restored = event == SaveEvent::Abandoned;
         let status = match event {
-            SaveEvent::Saving => SaveStatus::Saving,
+            SaveEvent::Saving => {
+                let mut e = self.editing.borrow_mut();
+                e.before_saving = e.save.clone();
+                SaveStatus::Saving
+            }
+            SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
             SaveEvent::Saved { without_backup } => {
                 self.editing.borrow_mut().lock_blocked = false;
                 SaveStatus::Saved { without_backup }
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
+        // What an abandoned save brings back is not news.
         let observed = match &status {
+            _ if restored => None,
             SaveStatus::Saved { .. } => Some(Observed::Saved),
             SaveStatus::Failed(f) => Some(Observed::SaveFailed {
                 key_changed: f.kind == FailureKind::KeyChanged,
@@ -2162,6 +2208,14 @@ impl App {
         if e.disk_key_changed {
             return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
         }
+        if let Some(message) = &e.left_behind {
+            return plan(
+                1,
+                message,
+                Some(("Dismiss", BannerAct::DismissLeftBehind)),
+                None,
+            );
+        }
         if let Some(notice) = e.drafts.first() {
             let more = e.drafts.len() - 1;
             let mut message = draft_message(notice);
@@ -2226,7 +2280,8 @@ impl App {
                 self.editing.borrow_mut().copying = true;
                 self.worker.send(Command::SaveCopy { then: None });
             }
-            Some(BannerAct::Lock) => self.leave(Intent::Lock),
+            // As Lock: a file picked by File, Open… is for the lock it asked for, not this one.
+            Some(BannerAct::Lock) => self.lock(),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -2234,6 +2289,10 @@ impl App {
                     e.merge = None;
                     e.merge_cursor = 0;
                 }
+                self.refresh_chrome();
+            }
+            Some(BannerAct::DismissLeftBehind) => {
+                self.editing.borrow_mut().left_behind = None;
                 self.refresh_chrome();
             }
             Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
@@ -2416,6 +2475,7 @@ impl App {
     pub(super) fn ask(&self, what: Confirm) {
         let Some(ui) = self.ui.upgrade() else { return };
         self.drop_move();
+        self.drop_undo();
         // A question is asked of the person alone: the settings sheet and the generator go.
         self.close_settings_quietly(&ui);
         self.shut_generator(&ui);
@@ -2573,6 +2633,7 @@ impl App {
         bump_refocus(&ui);
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
+            self.open_after_lock.borrow_mut().take();
             return;
         }
         // A lock or quit that is on its way already (an automatic one came while this was up):
@@ -2645,6 +2706,8 @@ impl App {
     pub(super) fn leave(&self, intent: Intent) {
         // A half-typed group name is not a change to ask about: it is dropped.
         self.drop_group_edit();
+        // A lock or a quit ends what can be undone.
+        self.drop_undo();
         if let Some(ui) = self.ui.upgrade() {
             self.shut_generator(&ui);
         }
@@ -2738,6 +2801,10 @@ impl App {
         };
         match origin.intent {
             Intent::Lock => {
+                // The file picked by File, Open… (not for a lock by itself: nobody is there).
+                // Taken before `close_main`, which forgets it.
+                let picked = self.open_after_lock.borrow_mut().take();
+                let picked = picked.filter(|_| done.reason.is_none());
                 // A lock by itself says why, on the unlock screen, until the next unlock.
                 // What a merge told while the lock was on its way is not shown on the unlock
                 // screen (nothing about entries stays on view), except what was decided for the
@@ -2754,7 +2821,7 @@ impl App {
                 });
                 self.close_main(ui);
                 super::autolocking::show_lock_note(ui, note.unwrap_or_default().as_str());
-                let path = self.path.borrow().clone();
+                let path = picked.or_else(|| self.path.borrow().clone());
                 match path {
                     Some(path) => self.show_unlock(path),
                     None => self.show_home(),
@@ -2847,9 +2914,50 @@ impl App {
             Event::EntryRejected { request, rejection } => {
                 self.apply_entry_rejected(ui, request, rejection);
             }
-            Event::Mutated { sidebar, notice } => {
+            Event::Mutated {
+                sidebar,
+                notice,
+                bin,
+            } => {
                 self.action_answered();
+                let offer = match bin {
+                    Some(BinMove::In(item)) => notice.clone().map(|notice| (notice, item)),
+                    _ => None,
+                };
                 self.apply_mutated(sidebar, notice);
+                if let Some((notice, item)) = offer
+                    && self.can_offer_undo(ui)
+                {
+                    self.show_toast(&notice, Some(item));
+                }
+                if let Some(BinMove::Out { item, to }) = bin
+                    && let Some((undone, picks)) = self.undoing.get()
+                    && undone == item
+                {
+                    self.undoing.set(None);
+                    // Not if the person picked something else since Undo was pressed.
+                    let now = self.browsing.borrow().picks;
+                    if picks == now && !self.closing() {
+                        match item {
+                            BinItem::Group(group) => self.show_group(group),
+                            // Selected when the list that was just asked for arrives.
+                            BinItem::Entry(entry) => self.reselect.set(Some(Reselect {
+                                entry,
+                                group: Some(to),
+                                seq: self.list_sync.borrow().asked(),
+                                picks: now,
+                            })),
+                        }
+                    }
+                }
+                // A restored group that is the one selected has moved in the sidebar.
+                if let Some(BinMove::Out {
+                    item: BinItem::Group(group),
+                    ..
+                }) = bin
+                {
+                    self.reveal_selected_group(ui, group);
+                }
             }
             Event::GroupAdded { group, sidebar } => {
                 self.action_answered();
@@ -2857,8 +2965,20 @@ impl App {
             }
             Event::Merged { sidebar, notice } => self.apply_merged(sidebar, notice),
             Event::Notice(message) => self.toast(&message),
+            Event::LeftBehind(message) => {
+                {
+                    let mut e = self.editing.borrow_mut();
+                    // One that is still up stays said: it is about another file.
+                    match &mut e.left_behind {
+                        Some(shown) => *shown = format!("{shown} {message}"),
+                        None => e.left_behind = Some(message),
+                    }
+                }
+                self.refresh_chrome();
+            }
             Event::CopySaved { then, result } => self.apply_copy_saved(ui, then, result),
             Event::EditFailed(message) => {
+                self.undoing.set(None);
                 self.action_answered();
                 self.toast(&message);
             }
@@ -2894,6 +3014,7 @@ impl App {
             // The lock behind answers next, and its answer is the end of it.
             Blocked::Hold => self.observe(Observed::CloseBlockedHeld),
             Blocked::Auto { reason, then } => {
+                self.open_after_lock.borrow_mut().take();
                 ui.set_form_busy(self.closing());
                 {
                     let mut e = self.editing.borrow_mut();
@@ -2978,6 +3099,7 @@ impl App {
         close_form: bool,
     ) -> bool {
         let mut quit_dismissed = false;
+        self.drop_undo();
         if plan.drop_form_request {
             self.editing.borrow_mut().opening = None;
         }
@@ -3164,6 +3286,9 @@ impl App {
                 }
             }
             Err(why) => {
+                if then.is_some() {
+                    self.open_after_lock.borrow_mut().take();
+                }
                 // The close that waited for the copy is off (an automatic close behind it, if
                 // there is one, is still on its way and answers for itself): what merges told
                 // meanwhile is said now, unless that one is going to close the vault.
@@ -3301,6 +3426,7 @@ impl App {
             let mut e = self.editing.borrow_mut();
             e.save = SaveStatus::Idle;
             e.merge = None;
+            e.left_behind = None;
             e.disk_key_changed = false;
             e.recovered.clear();
             e.drafts.clear();

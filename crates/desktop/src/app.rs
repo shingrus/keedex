@@ -46,7 +46,7 @@ use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
 use crate::window_mode::{self, Mode};
 use crate::worker::{
-    self, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState,
+    self, BinItem, CodeLine, Command, CreateRequest, Detail, DetailField, Event, Field, FileState,
     GroupItem, Intent, Listing, Scope, Sidebar, UnlockRequest, Unlocked, View, Worker,
 };
 use crate::{
@@ -56,6 +56,8 @@ use crate::{
 
 /// How long a notice ("Copied") stays.
 const TOAST_FOR: Duration = Duration::from_secs(3);
+/// A notice with an Undo button stays this many times as long (6 s).
+const UNDO_TOAST_TIMES: u32 = 2;
 
 /// How long a notice stays. A self-test build lets `KEEDEX_DESKTOP_TOAST_SECS` make it longer,
 /// because the self-test takes its snapshots slowly.
@@ -236,6 +238,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::DraftFound { .. }
         | Event::DiskKeyChanged
         | Event::Notice(_)
+        | Event::LeftBehind(_)
         | Event::CopySaved { .. }
         | Event::EditFailed(_)
         | Event::ActionDone
@@ -247,7 +250,8 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         | Event::Code(_)
         | Event::Copied { .. }
         | Event::CopyFailed(_)
-        | Event::FileState(_) => matches!(phase, Phase::Open),
+        | Event::FileState(_)
+        | Event::SavedAs { .. } => matches!(phase, Phase::Open),
     }
 }
 
@@ -403,6 +407,9 @@ pub struct App {
     next_attempt: Cell<u64>,
     /// The database the unlock screen is for.
     path: RefCell<Option<PathBuf>>,
+    /// The file picked by File, Open… while a database was open: the lock that it asked for ends
+    /// on its unlock screen. Gone when that lock is called off.
+    open_after_lock: RefCell<Option<PathBuf>>,
     /// The database the app was started with, if any.
     #[cfg_attr(not(feature = "selftest"), allow(dead_code))]
     launch_path: RefCell<Option<PathBuf>>,
@@ -427,6 +434,15 @@ pub struct App {
     /// The password generator's settings, for the whole run (see `generator`).
     generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
+    /// What the Undo button of the notice on screen restores: the last move to the Recycle Bin,
+    /// for as long as its notice shows.
+    undo: Cell<Option<BinItem>>,
+    /// The restore that Undo asked for and that is not answered yet: what it brings back is
+    /// selected, unless the person has picked something else meanwhile (`Browsing::picks` as it
+    /// was when the restore was sent).
+    undoing: Cell<Option<(BinItem, u64)>>,
+    /// An entry that Undo brought back, to select in the list that is on its way.
+    reselect: Cell<Option<Reselect>>,
     code_timer: Timer,
     /// Asks for the one-time code of the entry the open form edits, as long as the form is open.
     form_code_timer: Timer,
@@ -532,6 +548,7 @@ impl App {
             deferred_polls: Cell::new(0),
             next_attempt: Cell::new(1),
             path: RefCell::new(None),
+            open_after_lock: RefCell::new(None),
             launch_path: RefCell::new(path.clone()),
             key_file: RefCell::new(None),
             pending_kdf: Cell::new(None),
@@ -550,6 +567,9 @@ impl App {
             editing: RefCell::default(),
             generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
+            undo: Cell::new(None),
+            undoing: Cell::new(None),
+            reselect: Cell::new(None),
             code_timer: Timer::default(),
             form_code_timer: Timer::default(),
             form_code_expiry: Timer::default(),
@@ -770,6 +790,7 @@ impl App {
         wire!(on_edit_entry, edit_entry);
         wire!(on_delete_entry, delete_entry);
         wire!(on_restore_entry, restore_entry);
+        wire!(on_undo_delete, undo_delete);
         wire!(on_delete_forever, delete_forever);
         wire!(on_empty_bin, empty_bin);
         wire!(on_banner_action, banner_action, 1);
@@ -1327,10 +1348,7 @@ impl App {
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Choose a database")
-                .add_filter("KeePass database", &["kdbx"]);
-            if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
                 app.open_path(file.path().to_path_buf());
             }
         });
@@ -1408,12 +1426,14 @@ impl App {
         }
         // The worker saves what is unsaved first, drops the vault, and says so (`Event::Closed`);
         // the screen follows then. A save that does not work asks the person (see `editing`).
+        self.open_after_lock.borrow_mut().take();
         self.leave(Intent::Lock);
     }
 
     /// Forget everything about the open database on this side.
     fn close_main(&self, ui: &MainWindow) {
         *self.phase.borrow_mut() = Phase::Closed;
+        self.open_after_lock.borrow_mut().take();
         self.rows.clear();
         self.side.set_vec(Vec::new());
         *self.browsing.borrow_mut() = Browsing::default();
@@ -1428,10 +1448,14 @@ impl App {
         self.reset_editing(ui);
         self.clear_group_name(ui);
         ui.set_group_editing(false);
+        ui.set_reveal_side_row(-1);
         ui.set_group_move_title(SharedString::new());
         ui.set_group_move_top(SharedString::new());
         self.shut_generator(ui);
         ui.set_toast(SharedString::new());
+        self.drop_undo();
+        self.undoing.set(None);
+        self.reselect.set(None);
         ui.set_has_detail(false);
         ui.set_detail(DetailData::default());
         ui.set_current_row(-1);
@@ -1465,6 +1489,35 @@ impl App {
     fn select_target(&self, target: Target) {
         self.drop_group_edit();
         self.show_target(target);
+    }
+
+    /// Select a group of the "Groups" tree, opening the groups that hold it; "All entries" if
+    /// it has no row.
+    fn show_group(&self, group: GroupId) {
+        let mut opened = Vec::new();
+        let target = {
+            let b = &mut *self.browsing.borrow_mut();
+            match b.sidebar.groups.iter().position(|g| g.id == group) {
+                Some(index) => {
+                    for at in ancestors(&b.sidebar.groups, index) {
+                        if let Some(open) = b.expanded.get_mut(at)
+                            && !std::mem::replace(open, true)
+                        {
+                            opened.push(b.sidebar.groups[at].id);
+                        }
+                    }
+                    Target::Group { index }
+                }
+                None => Target::All,
+            }
+        };
+        for group in opened {
+            self.worker.send(Command::SetExpanded {
+                group,
+                expanded: true,
+            });
+        }
+        self.select_target(target);
     }
 
     /// As [`App::select_target`], without giving up a move.
@@ -1546,6 +1599,10 @@ impl App {
     }
 
     fn query_edited(&self, query: &str) {
+        // The person is typing: Cmd+Z is the search box's own undo again.
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_undo_key(false);
+        }
         self.drop_move();
         {
             let mut b = self.browsing.borrow_mut();
@@ -1857,15 +1914,41 @@ impl App {
     }
 
     fn toast(&self, text: &str) {
+        self.show_toast(text, None);
+    }
+
+    /// Show a notice; with `undo` it has the Undo button and stays longer. Any notice replaces
+    /// the one before, and its Undo with it.
+    fn show_toast(&self, text: &str, undo: Option<BinItem>) {
         let Some(ui) = self.ui.upgrade() else { return };
         ui.set_toast(text.into());
+        self.undo.set(undo);
+        ui.set_toast_undo(undo.is_some());
+        // Cmd+Z is the delete's until the search text is edited (see `query_edited`).
+        ui.set_undo_key(undo.is_some());
+        let times = if undo.is_some() { UNDO_TOAST_TIMES } else { 1 };
         let weak = self.ui.clone();
         self.toast_timer
-            .start(TimerMode::SingleShot, toast_for(), move || {
+            .start(TimerMode::SingleShot, toast_for() * times, move || {
                 if let Some(ui) = weak.upgrade() {
                     ui.set_toast(SharedString::new());
+                    ui.set_toast_undo(false);
+                    ui.set_undo_key(false);
+                }
+                if let Some(app) = current() {
+                    app.undo.set(None);
                 }
             });
+    }
+
+    /// The pending undo is given up; the text of its notice stays until its time is over.
+    fn drop_undo(&self) {
+        if self.undo.take().is_some()
+            && let Some(ui) = self.ui.upgrade()
+        {
+            ui.set_toast_undo(false);
+            ui.set_undo_key(false);
+        }
     }
 
     // ---- what the worker says ----------------------------------------------------------
@@ -1972,6 +2055,11 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
+            Event::SavedAs {
+                path,
+                file_name,
+                recovered,
+            } => self.apply_saved_as(&ui, path, file_name, recovered),
             other => self.apply_editing(&ui, other),
         }
     }
@@ -2118,6 +2206,8 @@ impl App {
         };
         self.side.set_vec(rows);
         if let Some(ui) = self.ui.upgrade() {
+            // A row to scroll to was a row of the lines before these.
+            ui.set_reveal_side_row(-1);
             if lost {
                 self.clear_group_name(&ui);
             }
@@ -2165,6 +2255,28 @@ impl App {
                     ui.set_has_detail(false);
                     self.code_timer.stop();
                 }
+            }
+        }
+        // An entry that Undo brought back is selected, where it can be seen.
+        if let Some(wanted) = self.reselect.take()
+            && !closing
+        {
+            let picks = self.browsing.borrow().picks;
+            let row = self.rows.position_of(wanted.entry);
+            match reselect_step(wanted, seq, picks, row) {
+                ReselectStep::Wait => self.reselect.set(Some(wanted)),
+                ReselectStep::Select(row) => self.highlight_row(ui, row),
+                // Not in what is listed here: go to the group it is back in.
+                ReselectStep::GoTo(group) => {
+                    self.show_group(group);
+                    self.reselect.set(Some(Reselect {
+                        group: None,
+                        seq: self.list_sync.borrow().asked(),
+                        picks: self.browsing.borrow().picks,
+                        ..wanted
+                    }));
+                }
+                ReselectStep::Drop => {}
             }
         }
         // A copy key that was waiting for this list runs on the row that is highlighted now,
@@ -2807,6 +2919,40 @@ fn edit_survives(edit: GroupEdit, sidebar: &Sidebar) -> bool {
     }
 }
 
+/// An entry to select once a list that has it can be there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Reselect {
+    entry: EntryId,
+    /// The group to go to if the list does not have it (`None`: gone there already).
+    group: Option<GroupId>,
+    /// The number of the list request that was made for it: older lists are not looked at.
+    seq: u64,
+    /// `Browsing::picks` then: what the person picks later comes first.
+    picks: u64,
+}
+
+/// What a list does about a [`Reselect`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReselectStep {
+    Wait,
+    Select(usize),
+    GoTo(GroupId),
+    Drop,
+}
+
+/// `row`: where the list numbered `seq` has the entry, if it has.
+fn reselect_step(wanted: Reselect, seq: u64, picks: u64, row: Option<usize>) -> ReselectStep {
+    if picks != wanted.picks {
+        ReselectStep::Drop
+    } else if seq < wanted.seq {
+        ReselectStep::Wait
+    } else if let Some(row) = row {
+        ReselectStep::Select(row)
+    } else {
+        wanted.group.map_or(ReselectStep::Drop, ReselectStep::GoTo)
+    }
+}
+
 /// Whether a new group that has arrived is gone to: only if the person has picked and typed
 /// nothing since it was sent.
 fn follows_new_group(sent_at: Option<u64>, picks: u64) -> bool {
@@ -2994,6 +3140,13 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
     }
 }
 
+/// The dialog that chooses a database to open.
+fn database_picker() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new()
+        .set_title("Choose a database")
+        .add_filter("KeePass database", &["kdbx"])
+}
+
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -3040,6 +3193,28 @@ mod tests {
             path: PathBuf::from(path),
             last_opened,
         }
+    }
+
+    #[test]
+    fn an_undone_entry_is_selected_unless_the_person_moved_on() {
+        let group = gid(1);
+        let wanted = Reselect {
+            entry: EntryId::from_uuid(uuid::Uuid::from_bytes([2; 16])),
+            group: Some(group),
+            seq: 5,
+            picks: 3,
+        };
+        let step = |seq, picks, row| reselect_step(wanted, seq, picks, row);
+        // A list asked before the restore is not looked at.
+        assert_eq!(step(4, 3, None), ReselectStep::Wait);
+        assert_eq!(step(5, 3, Some(2)), ReselectStep::Select(2));
+        assert_eq!(step(6, 3, None), ReselectStep::GoTo(group));
+        assert_eq!(step(5, 4, Some(2)), ReselectStep::Drop);
+        let gone_there = Reselect {
+            group: None,
+            ..wanted
+        };
+        assert_eq!(reselect_step(gone_there, 5, 3, None), ReselectStep::Drop);
     }
 
     #[test]
@@ -3100,6 +3275,24 @@ mod tests {
 
     fn gid(i: u8) -> GroupId {
         GroupId::from_uuid(uuid::Uuid::from_bytes([i; 16]))
+    }
+
+    #[test]
+    fn only_the_selected_group_has_a_sidebar_line_to_scroll_to() {
+        let s = sidebar();
+        let lines = side_lines(&s, &[true, true, false, false], None);
+        let db = Target::Group { index: 1 };
+        let line = grouping::selected_group_line(&lines, &s, Some(&db), gid(2));
+        assert_eq!(
+            line.and_then(|line| lines[line].target.clone()),
+            Some(db.clone())
+        );
+        for (selected, group) in [(Some(&db), 4), (Some(&Target::All), 2), (None, 2)] {
+            assert_eq!(
+                grouping::selected_group_line(&lines, &s, selected, gid(group)),
+                None
+            );
+        }
     }
 
     fn sidebar() -> Sidebar {

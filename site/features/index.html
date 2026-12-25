@@ -3,12 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Keedex features: what version 0.0.4 for Mac does</title>
-<meta name="description" content="What Keedex 0.0.4 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
+<title>Keedex features: what version 0.0.6 for Mac does</title>
+<meta name="description" content="What Keedex 0.0.6 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
-<meta property="og:title" content="Keedex features: what version 0.0.4 for Mac does">
-<meta property="og:description" content="What Keedex 0.0.4 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
+<meta property="og:title" content="Keedex features: what version 0.0.6 for Mac does">
+<meta property="og:description" content="What Keedex 0.0.6 for Mac does today (open, edit and search KeePass files, one-time codes, auto-lock, merge on save) and what it does not do yet.">
 <meta property="og:url" content="https://keedex.app/features/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -37,7 +37,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Features</li></ol></nav>
 <div class="page-head">
 <h1>Keedex features</h1>
-<p class="lead">What Keedex 0.0.4 for Mac does today, and what it does not do yet. Keedex reads and writes ordinary KeePass files, so none of this locks you in.</p>
+<p class="lead">What Keedex 0.0.6 for Mac does today, and what it does not do yet. Keedex reads and writes ordinary KeePass files, so none of this locks you in.</p>
 </div>
 <div class="hub-block">
 <ul class="hub" role="list">
@@ -47,23 +47,26 @@
 </ul>
 </div>
 <div class="prose">
-<h2>What Keedex 0.0.4 does</h2>
+<h2>What Keedex 0.0.6 does</h2>
 <ul>
 <li>Creates databases with a master password, and opens KDBX 3.0, 3.1 and 4.x files protected by a password, a key file or both. Saves KDBX 4.1.</li>
-<li>Browses entries by group and tag, and searches the whole database (except the Recycle Bin). Return copies the password of the top match.</li>
+<li>Browses entries by group and tag, and searches the whole database (except the Recycle Bin). Return copies the password of the top match, and double-clicking an entry in the list copies its password.</li>
+<li>Adds, renames, moves and deletes groups from the sidebar, and restores a deleted group from the Recycle Bin.</li>
 <li>Adds, edits and deletes entries. Deleted entries go to a Recycle Bin, and Keedex asks before it moves one there. Entries can have custom fields and attached files.</li>
+<li>Undoes the last move of an entry or a group to the Recycle Bin, with <em>Undo</em> in the notice or Cmd+Z, for a few seconds after the move.</li>
 <li>Shows one-time codes (TOTP), also live in the form where you edit the entry. Lets you set them up.</li>
+<li>Opens another database, or saves the open one as a new file, with <em>Open…</em> and <em>Save As…</em> in the File menu.</li>
 <li>Has a Mac menu bar, and can be worked from the keyboard: the arrow keys move through the sidebar and the list.</li>
 <li>Generates passwords, with a length and the character types you choose: from the main window, to copy one, or in the entry form, for the password or a custom field.</li>
 <li>Rates a password as Weak, Fair, Good or Strong: the master password while you create a database, and the password in the entry form. For a stored password it shows only the rating, not its length.</li>
-<li>Copies to the clipboard and clears it after 30 seconds, if it is still there.</li>
+<li>Copies to the clipboard and clears it after 30 seconds (or 10, 60 or 90, as set in Settings), if it is still there.</li>
 <li>Locks after idle time, when the Mac sleeps and when the screen locks.</li>
 <li>Helps with master password fields: a two-letter badge for the keyboard layout (when your Mac has more than one) and a warning when Caps Lock is on. A master password you chose to show is hidden again when you leave the app or the Mac locks.</li>
 <li>Merges, entry by entry, a file that another program or device changed. A conflicted copy that a sync service has already made is not merged yet.</li>
 <li>Saves safely: it checks the new file, writes it in one step and keeps a <code>.bak</code> backup when it replaces a file it did not write itself.</li>
-<li>Is fast and light: written in Rust, a download of 13.3 MB, no web view or Electron, and search runs in memory.</li>
+<li>Is fast and light: written in Rust, a download of 13.4 MB, no web view or Electron, and search runs in memory.</li>
 </ul>
-<p>Keedex 0.0.4 is for Macs with Apple silicon, macOS 11 or later. See <a href="/download/">the download page</a> and <a href="/mac/">Keedex for Mac</a>.</p>
+<p>Keedex 0.0.6 is for Macs with Apple silicon, macOS 11 or later. See <a href="/download/">the download page</a> and <a href="/mac/">Keedex for Mac</a>.</p>
 
 <h2>Not yet</h2>
 <p>Planned for desktop version 1, with no dates:</p>
@@ -84,7 +87,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.4 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.6 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/mac/">Keedex for Mac</a></div>
     </div>
@@ -104,5 +107,6 @@
   <p>Keedex is a working name and may change.</p>
   </div>
 </footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

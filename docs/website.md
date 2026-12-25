@@ -1,7 +1,8 @@
 # Keedex website
 
-The site lives in `site/`: a static site in plain HTML and CSS, one `index.html` per page. No build step, no
-JavaScript, no Worker script, and no third-party requests of any kind. It is deployed as a
+The site lives in `site/`: a static site in plain HTML and CSS, one `index.html` per page. No build step and
+no Worker script. The Cloudflare Web Analytics snippet is the only JavaScript and the only third-party
+request (see "Web Analytics" below). It is deployed as a
 Cloudflare Worker with static assets only (config in `wrangler.jsonc` at the repo root). This
 note is in `docs/` on purpose, so that it is not published with the site.
 
@@ -19,7 +20,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.4, Apple silicon, signed and
+The site states that the macOS desktop app is released (version 0.0.6, Apple silicon, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -49,7 +50,7 @@ from the app) do not exist on the site. Add one only when the feature ships.
 
 The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.4/Keedex-0.0.4-arm64.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.6/Keedex-0.0.6-arm64.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
@@ -173,6 +174,25 @@ In the Cloudflare dashboard, for the `keedex.app` zone, open **SSL/TLS → Edge 
 turn on **Always Use HTTPS**. Without it, `http://keedex.app/` serves the page with a 200 instead
 of redirecting to HTTPS. It is on for the current setup.
 
+## Web Analytics
+
+Every HTML page, the 404 page included, has the Cloudflare Web Analytics snippet on its own line just
+before `</body>`. The skeleton at the end of this file shows it.
+
+- It counts page views and visits. See them in the Cloudflare dashboard under **Web Analytics**.
+- The site sends `Referrer-Policy: strict-origin-when-cross-origin`, because Web Analytics needs the
+  referrer to tell a new visit from a click inside the site. Other sites see only `https://keedex.app/`.
+  Do not set it back to `no-referrer` while the counter is in use.
+- Keep the dashboard on the manual JS snippet option. Automatic injection would report to the site's own
+  address, which the policy blocks.
+- The token in the snippet is public by design.
+- The Content-Security-Policy allows exactly two hosts: `static.cloudflareinsights.com` for the script
+  (`script-src`) and `cloudflareinsights.com` for the reports (`connect-src`).
+- Ad blockers block it, so the counts run low.
+- To remove it, delete the line from every page and from the skeleton, and set both `script-src` and
+  `connect-src` in `site/_headers` back to `'none'`. The `Referrer-Policy` header can then go back to
+  `no-referrer`.
+
 ## After a deploy
 
 - Plain HTTP redirects: `curl -sI http://keedex.app/` answers with a 301 to `https://keedex.app/`.
@@ -199,10 +219,11 @@ footer).
 
 ### Content rules
 
-- **No JavaScript.** The security policy has `script-src 'none'`. The only `<script>` allowed is
-  `<script type="application/ld+json">`, which is data, not code. No third-party requests, no
-  external fonts or images, no inline `style` attributes (the policy allows styles from
-  `/styles.css` only).
+- **No JavaScript, except Web Analytics.** The Cloudflare Web Analytics snippet is the only JavaScript
+  and the only third-party request allowed (see "Web Analytics" above). Everything else stays banned:
+  no other scripts, no inline scripts, no other third-party requests, no external fonts or images, no
+  inline `style` attributes (the policy allows styles from `/styles.css` only). The only other
+  `<script>` allowed is `<script type="application/ld+json">`, which is data, not code.
 - **Write only what the released version does.** Say "not yet" for what it does not do, and do not
   link to a page for a feature that has not shipped. Keedex is free. Do not invent file names,
   version numbers, OS minimums, file sizes, ratings, user counts, audits or awards. Check every
@@ -224,7 +245,7 @@ footer).
 - **Links:** every page links to at least two related pages and ends with the download
   call-to-action. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
 - **Add each new page** to `site/sitemap.xml`, to the hub page of its section, and, if it is listed
-  there, to the footer.
+  there, to the footer. It must have the Web Analytics snippet just before `</body>`, once.
 
 ### Head
 
@@ -310,7 +331,7 @@ Compare. The link whose URL is the current page carries `aria-current="page"` (`
 Compare for `/compare/…`. Every other page (the home page, `/security/`, `/faq/`,
 `/offline-password-manager/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
 `aria-current="page"`. On a narrow screen the nav wraps onto a second row; there is no menu and no
-script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
+menu script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
 page, the home page and the 404 page included.
 
 ### Skeleton
@@ -367,7 +388,7 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.4 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.6 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
@@ -382,6 +403,7 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
   </div>
   </div>
 </footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
 ```

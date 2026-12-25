@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Fix a conflicted copy","item":"https://keedex.app/guides/keepass-dropbox-conflicted-copy/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Fix a KeePass Dropbox conflicted copy","description":"Dropbox made a conflicted copy of your KeePass database? Back up both files, merge them in KeePass 2 or KeePassXC, check nothing is lost, and stop it recurring.","datePublished":"2026-12-21","dateModified":"2026-12-23","mainEntityOfPage":"https://keedex.app/guides/keepass-dropbox-conflicted-copy/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"Fix a KeePass Dropbox conflicted copy","description":"Dropbox made a conflicted copy of your KeePass database? Back up both files, merge them in KeePass 2 or KeePassXC, check nothing is lost, and stop it recurring.","datePublished":"2026-12-21","dateModified":"2026-12-25","mainEntityOfPage":"https://keedex.app/guides/keepass-dropbox-conflicted-copy/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Can I just delete the conflicted copy?","acceptedAnswer":{"@type":"Answer","text":"Only after you have merged it or checked that it has nothing you need. The conflicted copy often holds your most recent changes. Back up both files first, merge, check the result, and then delete the extra file."}},{"@type":"Question","name":"Will merging overwrite my entries?","acceptedAnswer":{"@type":"Answer","text":"No. When an entry was changed in both files, the newer version becomes current and the older one is kept in the entry's history. Entries that exist in only one file are added. KeePass 2 does write the merged result to both files, which is why you back them up first."}},{"@type":"Question","name":"Which file should I open first?","acceptedAnswer":{"@type":"Answer","text":"Open the file that kept the original name, then merge the conflicted copy into it. The merge works in both directions, so the choice does not decide which changes survive. What matters is that you back up both files before you start."}},{"@type":"Question","name":"Does this only happen with Dropbox?","acceptedAnswer":{"@type":"Answer","text":"No. OneDrive, Syncthing, iCloud Drive and Google Drive can all leave a second copy when the same file is changed on two devices. Each service names the extra file differently, but the merge steps are the same."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>Fix a KeePass Dropbox conflicted copy</h1>
 <p class="lead">A KeePass Dropbox conflicted copy is a second <code>.kdbx</code> file that Dropbox creates when two devices changed your database before they synced. Do not delete either file yet. You can merge them and keep every entry.</p>
-<p class="note">Updated <time datetime="2026-12-23">23 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-25">25 December 2026</time></p>
 </div>
 <div class="prose">
 <p>The file in your Dropbox folder might now look like <code>Passwords (Anna's conflicted copy 2026-12-14).kdbx</code> next to <code>Passwords.kdbx</code>. Each file holds changes the other does not. This guide shows how to combine them safely with KeePass 2 or KeePassXC, how to check the result, and how to keep it from happening again.</p>
@@ -107,7 +107,7 @@
 <p>The <a href="/guides/sync-keepass-between-devices/">guide to syncing KeePass between devices</a> covers the other services and the rules in more detail.</p>
 
 <h2>How Keedex handles this</h2>
-<p>Keedex 0.0.4 does not merge or remove a conflicted copy that Dropbox has already made. Merge that one by hand, as described above. What Keedex does is help to avoid new ones: when it saves and finds that the file on disk has changed since it opened it, it compares the two versions entry by entry and combines them, instead of overwriting what your sync tool delivered. A sync tool can still make a conflicted copy if two devices save while they are offline from each other. When Keedex replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Read how it works on the <a href="/features/sync/">merge page</a>. Keedex opens the same files as KeePass 2 and KeePassXC; see <a href="/features/kdbx/">KDBX compatibility</a>.</p>
+<p>Keedex 0.0.6 does not merge or remove a conflicted copy that Dropbox has already made. Merge that one by hand, as described above. What Keedex does is help to avoid new ones: when it saves and finds that the file on disk has changed since it opened it, it compares the two versions entry by entry and combines them, instead of overwriting what your sync tool delivered. A sync tool can still make a conflicted copy if two devices save while they are offline from each other. When Keedex replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. Read how it works on the <a href="/features/sync/">merge page</a>. Keedex opens the same files as KeePass 2 and KeePassXC; see <a href="/features/kdbx/">KDBX compatibility</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Can I just delete the conflicted copy?</h3>
@@ -125,7 +125,7 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Merge on save, in Keedex</h2>
-      <p>Keedex 0.0.4 merges a changed file when it saves, which avoids many conflicted copies. It does not merge ones a sync tool has already made. For Macs with Apple silicon.</p>
+      <p>Keedex 0.0.6 merges a changed file when it saves, which avoids many conflicted copies. It does not merge ones a sync tool has already made. For Macs with Apple silicon.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/sync/">How the merge works</a></div>
     </div>
   </div>
@@ -144,5 +144,6 @@
   <p>Keedex is a working name and may change.</p>
   </div>
 </footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>

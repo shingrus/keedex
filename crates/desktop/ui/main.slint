@@ -69,6 +69,36 @@ export component MainWindow inherits Window {
         Menu {
             title: "File";
             MenuItem {
+                title: "Open…";
+                shortcut: @keys(Control + O);
+                enabled: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
+                activated => {
+                    root.activity();
+                    root.menu-open();
+                }
+            }
+            MenuSeparator {}
+            // Every change is saved as it is made: only the entry form has something to save.
+            MenuItem {
+                title: "Save";
+                shortcut: @keys(Control + S);
+                enabled: root.browsing && root.editing && !root.form-busy;
+                activated => {
+                    root.activity();
+                    root.menu-save();
+                }
+            }
+            MenuItem {
+                title: "Save As…";
+                shortcut: @keys(Control + Shift + S);
+                enabled: root.browsing && !root.editing;
+                activated => {
+                    root.activity();
+                    root.menu-save-as();
+                }
+            }
+            MenuSeparator {}
+            MenuItem {
                 title: "Lock";
                 shortcut: @keys(Control + L);
                 enabled: root.browsing;
@@ -176,6 +206,11 @@ export component MainWindow inherits Window {
     in property <string> error;
     in property <bool> kdf-prompt;
     in property <string> toast;
+    /// The notice has an Undo button (the last move to the Recycle Bin).
+    in property <bool> toast-undo;
+    /// Cmd+Z undoes that delete (not once the search text has been edited since).
+    in property <bool> undo-key;
+    callback undo-delete;
     // unlock
     in property <string> file-name;
     in property <string> where-line;
@@ -214,6 +249,7 @@ export component MainWindow inherits Window {
     in property <int> clear-search-ticket;
     in property <int> focus-search-ticket;
     in property <int> reveal-row-ticket;
+    in-out property <int> reveal-side-row: -1;
     in-out property <int> current-row: -1;
     // editing and saving
     in property <bool> editing;
@@ -291,6 +327,9 @@ export component MainWindow inherits Window {
     /// button), Find (Cmd+F: the search field), an Edit item (0 Cut, 1 Copy, 2 Paste, 3 Select
     /// All: the key that the platform has for it, sent to the field in focus), and a Window item
     /// (0 Minimize, 1 Zoom).
+    callback menu-open;
+    callback menu-save;
+    callback menu-save-as;
     callback menu-close-window;
     callback menu-find;
     callback menu-edit(which: int);
@@ -556,6 +595,10 @@ export component MainWindow inherits Window {
             delete-entry => {
                 root.delete-entry();
             }
+            undo-key: root.undo-key;
+            undo-delete => {
+                root.undo-delete();
+            }
             restore-entry => {
                 root.restore-entry();
             }
@@ -619,6 +662,7 @@ export component MainWindow inherits Window {
             clear-search-ticket: root.clear-search-ticket;
             focus-search-ticket: root.focus-search-ticket;
             reveal-row-ticket: root.reveal-row-ticket;
+            reveal-side-row <=> root.reveal-side-row;
             lock => {
                 root.lock();
             }
@@ -712,13 +756,17 @@ export component MainWindow inherits Window {
         }
     }
 
-    // A short notice at the bottom, over everything; over the form's bar of Save and Cancel, not
-    // on them.
+    // A short notice in the middle of the window, over everything. Only its Undo button takes
+    // the pointer; a press on the rest of the pill goes to what is under it.
     if root.toast != "": Rectangle {
-        y: parent.height - self.height - 18px - (root.editing ? Theme.form-bar : 0px);
-        x: (parent.width - self.width) / 2;
         // The text's width is that of its letters, each followed by the letter spacing, the last too.
-        width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast) + 32px;
+        property <length> text-width: toast-text.preferred-width - Theme.tracking-for(Theme.text-small, root.toast);
+        // With Undo: 10px between text and button, the button, 5px after it. A long notice is
+        // cut short, so that it (and the button) stays in the window.
+        property <length> undo-room: root.toast-undo ? undo-text.preferred-width + 39px : 16px;
+        y: (parent.height - self.height) / 2;
+        x: (parent.width - self.width) / 2;
+        width: min(self.text-width + 16px + self.undo-room, parent.width - 16px);
         height: 34px;
         border-radius: 17px;
         background: Theme.primary;
@@ -727,11 +775,50 @@ export component MainWindow inherits Window {
         toast-text := Label {
             x: 16px;
             y: (parent.height - self.height) / 2 - Theme.lift-small;
+            // (The letter spacing after the last letter has room too, or the text would be cut.)
+            width: parent.width - 16px - parent.undo-room + Theme.tracking-for(Theme.text-small, root.toast) + 1px;
             text: root.toast;
             color: Theme.on-primary;
             font-size: Theme.text-small;
-            horizontal-alignment: center;
             vertical-alignment: center;
+            overflow: elide;
+        }
+        undo-text := Label {
+            visible: false;
+            text: "Undo";
+            font-size: Theme.text-small;
+        }
+        if root.toast-undo: Rectangle {
+            x: parent.width - self.width - 5px;
+            y: (parent.height - self.height) / 2;
+            width: undo-text.preferred-width + 24px;
+            height: 24px;
+            border-radius: 12px;
+            border-width: 1px;
+            border-color: Theme.on-primary;
+            accessible-role: button;
+            accessible-label: "Undo";
+            accessible-action-default => {
+                root.activity();
+                root.undo-delete();
+            }
+            Label {
+                width: parent.width;
+                height: parent.height;
+                y: -Theme.lift-small;
+                text: "Undo";
+                color: Theme.on-primary;
+                font-size: Theme.text-small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.activity();
+                    root.undo-delete();
+                }
+            }
         }
     }
 }

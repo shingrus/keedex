@@ -51,6 +51,8 @@ export component BrowserView inherits Rectangle {
     in property <int> focus-search-ticket;
     /// Changed by the owner after it chose a row itself: scroll to the current row.
     in property <int> reveal-row-ticket;
+    /// Set by the owner to the sidebar row to scroll into view; back to -1 when that is done.
+    in-out property <int> reveal-side-row: -1;
 
     /// The entry form is open: it takes the place of the list and the entry.
     in property <bool> editing;
@@ -110,6 +112,11 @@ export component BrowserView inherits Rectangle {
     callback new-entry;
     callback edit-entry;
     callback delete-entry;
+    /// Cmd+Z undoes the last delete (the window's notice of it has its Undo button).
+    in property <bool> undo-key;
+    /// The press of Cmd+Z that undid it is still held: its repeats are not the search box's.
+    property <bool> undo-key-held: false;
+    callback undo-delete;
     callback restore-entry;
     callback delete-forever;
     callback empty-bin;
@@ -279,6 +286,12 @@ export component BrowserView inherits Rectangle {
         capture-key-pressed(event) => {
             // A key got here: something has the focus.
             root.refocus-pending = false;
+            if (event.text == "z") {
+                if (event.repeat && root.undo-key-held) {
+                    return accept;
+                }
+                root.undo-key-held = false;
+            }
             if (root.group-moving && event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                 root.group-move-cancelled();
                 return accept;
@@ -320,6 +333,15 @@ export component BrowserView inherits Rectangle {
                 return reject;
             }
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt) {
+                // While the notice of a delete has Undo, Cmd+Z undoes the delete (the last thing
+                // done), until the search text is edited: then it is the box's own undo again.
+                if (event.text == "z" && root.undo-key) {
+                    if (!event.repeat) {
+                        root.undo-key-held = true;
+                        root.undo-delete();
+                    }
+                    return accept;
+                }
                 if (event.text == "n") {
                     if (!event.repeat) {
                         root.new-entry();
@@ -364,10 +386,11 @@ export component BrowserView inherits Rectangle {
                     root.list-copy(2, false);
                     return accept;
                 }
-                if (event.text == "o") {
-                    root.open-url();
-                    return accept;
-                }
+            }
+            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window).
+            if (event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "o" || event.text == "O")) {
+                root.open-url();
+                return accept;
             }
             if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
                 return reject;
@@ -605,6 +628,20 @@ export component BrowserView inherits Rectangle {
                             spacing: 0px;
                             for row[i] in root.side: line := Rectangle {
                                 height: row.kind == 0 ? (row.label == "" ? Theme.side-bin-gap : Theme.side-caption) : Theme.side-row;
+                                // One turn later, when the rows have their places.
+                                Timer {
+                                    interval: 30ms;
+                                    running: root.reveal-side-row == i;
+                                    triggered => {
+                                        root.reveal-side-row = -1;
+                                        // Into view (the content's y is zero or less).
+                                        if (line.y + side-list.content-y < 0px) {
+                                            side-list.content-y = -line.y;
+                                        } else if (line.y + line.height + side-list.content-y > side-list.height) {
+                                            side-list.content-y = side-list.height - line.y - line.height;
+                                        }
+                                    }
+                                }
                                 if row.kind == 0 && row.label != "": Label {
                                     x: Theme.side-pad-x + Theme.side-inset;
                                     width: parent.width - self.x - Theme.side-pad-x;

@@ -89,7 +89,7 @@
 <li><strong>Dropbox or OneDrive</strong> on Mac, Windows and phones.</li>
 <li><strong>Syncthing</strong>, which copies files between your own devices with no outside server.</li>
 </ul>
-<p>The file is encrypted before it reaches any of them, so the sync service sees only a locked file. The weak point is a second copy: if you save on two devices before they have synced, many sync tools keep both files as &#8220;conflicted copies&#8221;. Keedex 0.0.4 helps with that case: when it saves a file that changed on disk, it merges the two versions entry by entry. It does not merge conflicted copies that a sync tool has already made. See <a href="/features/sync/">how Keedex merges a changed file</a>, the <a href="/guides/sync-keepass-between-devices/">guide to syncing between devices</a> and <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a>. And back up the file: see <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</p>
+<p>The file is encrypted before it reaches any of them, so the sync service sees only a locked file. The weak point is a second copy: if you save on two devices before they have synced, many sync tools keep both files as &#8220;conflicted copies&#8221;. Keedex 0.0.6 helps with that case: when it saves a file that changed on disk, it merges the two versions entry by entry. It does not merge conflicted copies that a sync tool has already made. See <a href="/features/sync/">how Keedex merges a changed file</a>, the <a href="/guides/sync-keepass-between-devices/">guide to syncing between devices</a> and <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a>. And back up the file: see <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</p>
 
 <h2>Why the file format matters: no lock-in</h2>
 <p>With a cloud manager, leaving means exporting your data and hoping the export is complete. With a KeePass-format file, there is nothing to export. The file you have is the file the next app opens. Strongbox, for example, says its databases work with any KeePass-compatible client. That makes the app a choice you can change later and not a commitment. If you want to look inside the format, read <a href="/guides/what-is-a-kdbx-file/">what a .kdbx file is</a> and <a href="/features/kdbx/">how Keedex handles KDBX</a>.</p>
@@ -104,7 +104,7 @@
 <p>It suits you less if you want a phone app that syncs by itself with no setup, or if you want to share vaults with a whole family or team and have an admin manage them.</p>
 
 <h2>Keedex as an offline password manager</h2>
-<p>Keedex is a free, open source KeePass client. Version 0.0.4 is out for Macs with Apple silicon. Your database is a <code>.kdbx</code> file on your computer. Keedex has no account, no server of its own and no sync service, and it does not hold your data. It opens the file you already have, unlocks with your master password and key file, and merges changes when the file was edited elsewhere. The Mac app makes no network connections of its own.</p>
+<p>Keedex is a free, open source KeePass client. Version 0.0.6 is out for Macs with Apple silicon. Your database is a <code>.kdbx</code> file on your computer. Keedex has no account, no server of its own and no sync service, and it does not hold your data. It opens the file you already have, unlocks with your master password and key file, and merges changes when the file was edited elsewhere. The Mac app makes no network connections of its own.</p>
 <p>Sharing as a one-time link through 1time.io is not in the Mac app yet; the developer command-line tool can do it for one field. There is no browser fill, no Touch ID unlock and no Keedex app for Android or iPhone yet. Browser fill and Touch ID are planned for desktop version 1; Android and iOS come later. On an iPhone you can open the same file in Strongbox or KeePassium today. See <a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a> and the <a href="/compare/best-keepass-client-mac/">best KeePass client for Mac</a> to see the options.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
@@ -117,14 +117,14 @@
 <h3>Can I use a password manager without an account?</h3>
 <p>Yes. Apps that use the KeePass file format, including Keedex, need no account. You create or open a .kdbx file and protect it with a master password.</p>
 <h3>Does Keedex work completely offline?</h3>
-<p>Yes. The Mac app 0.0.4 makes no network connections of its own: it stores and uses your passwords from the file on your computer.</p>
+<p>Yes. The Mac app 0.0.6 makes no network connections of its own: it stores and uses your passwords from the file on your computer.</p>
 </div>
 </div>
 
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.4 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.6 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
@@ -144,5 +144,6 @@
   <p>Keedex is a working name and may change.</p>
   </div>
 </footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
 </body>
 </html>
