@@ -34,6 +34,8 @@
 //! - `WM_WTSSESSION_CHANGE`: the session was locked, or went to the background (another user, a
 //!   remote desktop that was disconnected).
 //! - `WM_ACTIVATEAPP`: another program came forward (for [`watch_resign`]).
+//! - `WM_ENDSESSION`: the person signs out or the computer shuts down. That locks nothing: the app
+//!   leaves (see `shutdown`).
 //!
 //! There, [`session_state`] says whether the session is locked or the screen saver runs; the start
 //! of the screen saver has no message of its own, so it is found only this way, on the next tick.
