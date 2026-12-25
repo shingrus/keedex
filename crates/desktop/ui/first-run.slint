@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { Column, DashedFrame, Icon, FitLabel, WholeStack } from "components.slint";
+import { Column, DashedFrame, Frame, Icon, FitLabel, WholeStack } from "components.slint";
 
 /// A card of the first-run screen: an icon, what it does, and a line about it (two side by side,
 /// as in the mockup).
@@ -15,15 +15,18 @@ component ActionRow inherits Rectangle {
     property <bool> keyboard-ring: false;
     callback clicked;
     forward-focus: key-focus;
-    border-width: key-focus.has-focus && root.keyboard-ring ? 2px : 1px;
-    border-color: key-focus.has-focus && root.keyboard-ring ? Theme.accent : Theme.line-strong;
-    border-radius: Theme.radius-large;
-    background: touch.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: root.title;
     accessible-action-default => {
         root.clicked();
     }
+    Frame {
+        radius: Theme.radius-large;
+        line: key-focus.has-focus && root.keyboard-ring ? 2px : 1px;
+        line-color: key-focus.has-focus && root.keyboard-ring ? Theme.accent : Theme.line-strong;
+        fill: touch.has-hover ? Theme.hover : transparent;
+    }
+
     VerticalLayout {
         // The mockup's padding (12 and 14 px) inside its 1 px border.
         padding-left: 15px;
