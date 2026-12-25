@@ -160,14 +160,8 @@ impl Runner {
             .expect("the database has a folder")
     }
 
-    #[cfg(unix)]
     fn make_read_only(&self, on: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if on { 0o555 } else { 0o755 };
-        let _ = std::fs::set_permissions(
-            self.dir_of_database(),
-            std::fs::Permissions::from_mode(mode),
-        );
+        set_writable(&self.dir_of_database(), !on);
     }
 
     /// Another program changes the file: a second vault (opened with `password`) is changed by
@@ -791,16 +785,10 @@ impl Runner {
         self.typing_checks().await;
 
         // ---- saving that fails -------------------------------------------------------------------------
-        #[cfg(unix)]
-        {
-            self.save_failure_checks().await;
-        }
+        self.save_failure_checks().await;
         self.file_changed_checks().await;
         self.no_recycle_bin_checks().await;
-        #[cfg(unix)]
-        {
-            self.close_blocked_checks().await;
-        }
+        self.close_blocked_checks().await;
         self.recovery_notice_checks().await;
         self.lock_now().await;
     }
@@ -822,6 +810,11 @@ impl Runner {
     fn keys_until(&self, key: Key, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
         for n in 1..=60 {
             self.press(key);
+            // Outside macOS Tab selects the text of the field it reaches, and the probe would
+            // take its place. The right arrow drops the selection (End would move the group list).
+            if !cfg!(target_os = "macos") {
+                self.press(Key::RightArrow);
+            }
             self.type_text(&Self::PROBE.to_string());
             let found = lands(&self.form());
             self.press(Key::Backspace);
@@ -916,11 +909,16 @@ impl Runner {
             self.back_tab_until(|d| d.otp_text.contains(Self::PROBE))
                 .is_some(),
         );
+        self.check(
+            "and the code that was typed is still there",
+            self.form().otp_text == "JBSWY3DPEHPK3PXP",
+        );
         // Forward again: Tab from the code's field reaches the notes and then the tag box.
         self.check(
             "Tab from the one-time code's field goes on to the tag box",
             self.tab_until(|d| d.tag_draft.contains(Self::PROBE))
-                .is_some(),
+                .is_some()
+                && self.form().tag_draft == "unconfirmed",
         );
         ui.invoke_form_add_field();
         ui.invoke_form_add_field();
@@ -1077,7 +1075,6 @@ impl Runner {
         .await
     }
 
-    #[cfg(unix)]
     async fn save_failure_checks(self: &Rc<Self>) {
         let ui = self.ui();
         self.make_read_only(true);
@@ -1807,7 +1804,6 @@ impl Runner {
         );
     }
 
-    #[cfg(unix)]
     async fn close_blocked_checks(self: &Rc<Self>) {
         let ui = self.ui();
         self.make_read_only(true);
