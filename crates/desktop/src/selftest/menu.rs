@@ -213,7 +213,7 @@ impl Runner {
 
     /// Copy and Cut, by the menu and by the typed key, leave the clipboard as it was and the text
     /// in the field: the master password fields do not copy or cut.
-    async fn password_field_keeps_clipboard(&self, what: &str, kept: impl Fn() -> bool) {
+    pub(super) async fn password_field_keeps_clipboard(&self, what: &str, kept: impl Fn() -> bool) {
         for (name, path, letter) in [("Copy", "Edit/Copy", 'c'), ("Cut", "Edit/Cut", 'x')] {
             self.clipboard_set("before the menu");
             self.click("Edit/Select All");
