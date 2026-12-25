@@ -52,5 +52,5 @@ pub use text::{TextInput, strip_unstorable};
 pub use totp::{
     Algorithm as TotpAlgorithm, Encoding as TotpEncoding, TotpCode, TotpConfig, TotpError,
 };
-pub use urlmatch::{LoginMatch, LoginPassword, MatchKind};
+pub use urlmatch::{LoginMatch, LoginPassword, MatchKind, PageSite, page_site};
 pub use vault::Vault;

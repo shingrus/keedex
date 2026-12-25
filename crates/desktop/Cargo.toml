@@ -42,6 +42,9 @@ dirs = "7"
 open = "5"
 sha2.workspace = true
 getrandom.workspace = true
+keedex-browser-proto.workspace = true
+# The native messaging manifests (see `src/browser/manifest.rs`).
+serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Skia on OpenGL is the renderer on macOS (see `select_backend` in `src/main.rs`); femtovg above
@@ -68,7 +71,7 @@ objc2-core-graphics = { version = "0.3", default-features = false, features = ["
 [target.'cfg(unix)'.dependencies]
 # Quit signals (TERM, INT, HUP) run the same shutdown as closing the window: see `shutdown.rs`.
 signal-hook = "0.3"
-# O_NOFOLLOW for the settings file's temporary file.
+# O_NOFOLLOW for the settings file's temporary file; the browser socket (peer user id, poll).
 libc = "0.2"
 
 [build-dependencies]

@@ -7,6 +7,9 @@
 
 mod app;
 mod autolock;
+// Wired in by the app: until then nothing calls its API.
+#[allow(dead_code)]
+mod browser;
 mod clipboard;
 mod form;
 mod keyboard;
