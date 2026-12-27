@@ -26,13 +26,28 @@ struct FirstRunView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
+            PrivacyLink()
         }
         .padding(24)
+        .scrollingWhenTooTall()
         .databasePicker(isPresented: $picking, model: model)
     }
 }
 
 extension View {
+    /// The screen gets the whole height, so that a `Spacer` still works. When it needs more (large
+    /// text, a small iPhone with the keyboard open) it scrolls instead of running off both ends.
+    func scrollingWhenTooTall() -> some View {
+        GeometryReader { visible in
+            ScrollView {
+                self.frame(minHeight: visible.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            // A drag must not take the keyboard away.
+            .scrollDismissesKeyboard(.never)
+        }
+    }
+
     /// The system file picker. Any file can be chosen: other apps declare their own types for
     /// `.kdbx`, and a file that is no database is refused when it is opened.
     func databasePicker(isPresented: Binding<Bool>, model: AppModel) -> some View {
