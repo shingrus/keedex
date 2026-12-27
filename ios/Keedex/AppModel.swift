@@ -188,7 +188,6 @@ final class AppModel {
         switch error {
         case .WrongPassword: "Wrong password"
         case .NotADatabase: "This is not a KeePass database"
-        case .TooExpensive: "This database needs more than this app allows"
         default: "The database cannot be opened"
         }
     }
