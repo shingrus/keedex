@@ -47,6 +47,11 @@ text on the home page, and the pages listed under "What to update for a release"
 Pages for features that are not released (Windows, Touch ID, Windows Hello, browser fill, sharing
 from the app) do not exist on the site. Add one only when the feature ships.
 
+The iPhone app is not released. These pages say it is coming to the App Store or label it "Coming
+soon"; change them all when it is released: `/`, `/faq/` (and its JSON-LD), `/features/`, `/mac/`,
+`/download/`, `/offline-password-manager/`, the three pages under `/compare/` (not the `/compare/`
+index), `/guides/open-kdbx-file/` and `site/llms.txt`.
+
 ## Privacy policy
 
 - `/privacy/` is the one page besides the 404 page without the download call-to-action: it is a policy.
