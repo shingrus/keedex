@@ -8,8 +8,8 @@
 //! path and no rename (a mobile document provider, an iOS coordinated write) drives these two.
 //!
 //! **The file driver** ([`Vault::save`] and its relatives) does the same on a path, and adds
-//! locking and an atomic replace. The whole save runs inside an advisory lock on a sibling
-//! lock file, and goes like this:
+//! locking and an atomic replace. The whole save runs inside an advisory lock (below), and goes
+//! like this:
 //!
 //! 1. Resolve the target: a symlink is followed, so the file it points to is written and the
 //!    link stays a link. Take the lock (below) on the resolved target.
@@ -29,9 +29,9 @@
 //!    options and compare the shape (groups, entries, history versions, attachments). A file
 //!    that cannot be reopened never reaches the disk ([`Error::SaveVerification`]). This costs one
 //!    more key derivation, so a save takes about twice as long as [`Vault::to_bytes`] alone.
-//! 5. **Write the temporary file** `.keedex-<16 hex>.tmp` in the target's directory (unpredictable
-//!    name, created exclusively and owner-only, never through an existing link), `write_all`,
-//!    `sync_all`.
+//! 5. **Write the temporary file** `.keedex-<16 hex>-<16 hex>.tmp` in the target's directory (a
+//!    hash of the target's file name, then random; created exclusively and owner-only, never
+//!    through an existing link), `write_all`, `sync_all`.
 //! 6. **Re-inspect** the target: it must still be what was judged.
 //! 7. **Commit**: rename the temporary file over the target, then fsync the directory (unix).
 //!
@@ -44,32 +44,51 @@
 //! [`Vault::save_as_overwriting`]) loses it. A save that merges it first keeps what the merge
 //! rules keep (below), in the new file.
 //!
+//! # Nothing is left behind
+//!
+//! Every file Keedex writes besides the database is temporary, and nobody is told about it:
+//! either the database is not updated yet, or no other file is left. After a save that wrote the
+//! file ([`SaveOutcome::Saved`]), still under the lock, what earlier saves left beside it is
+//! removed, silently and as far as it can be: the lock files that versions up to 0.0.8 made
+//! there (only empty ones that nobody holds), and temporary files older than a day (see
+//! `leftovers.rs`). A crash in the middle of a save leaves such a temporary file until then.
+//!
+//! What cannot be saved where it belongs waits in Keedex's own folder ([`Vault::keep_waiting_copy`],
+//! in `waiting.rs`) and is taken into the database when it is opened again.
+//!
 //! # The lock
 //!
 //! A save is a read-judge-write sequence; without a lock two programs that both judge the file
 //! unchanged both write, and the second silently destroys the first one's work. So the whole
 //! save runs while holding an exclusive advisory lock (`File::try_lock`: `flock` on unix,
-//! `LockFileEx` on Windows) on a hidden sibling file `.<name>.lock` (or
-//! `.keedex-<16 hex of a hash of the name>.lock` when that name would be too long for the
-//! filesystem), created if missing and **never deleted**: deleting a lock file races with
-//! whoever is about to lock it. The lock file is empty and gets the permission bits of the
-//! database file (at least `0600` for the owner; `0600` when there is no database yet), so that
-//! the users of a shared folder can all lock it. A lock file name that is a symbolic link is
-//! refused. A second saver waits for the lock (retrying every 10 to 100 ms, up to
-//! [`SaveOptions::lock_timeout`], then [`Error::Busy`]), then finds a changed file and merges it.
+//! `LockFileEx` on Windows) on a file in Keedex's own folder ([`SaveOptions::own_folder`]):
+//! `locks/<2 hex>.lock`, one of 64 slots, chosen by a hash of the resolved path of the target.
+//! The names tell nothing about the databases. Two databases may share a slot: they only wait
+//! for each other. A thread never holds two of these locks (a shared slot would deadlock it).
+//! The files are empty, owner-only and **never deleted**: deleting a lock file races with
+//! whoever is about to lock it. A lock file name that is a symbolic link is refused. A second
+//! saver waits for the lock (retrying every 10 to 100 ms, up to [`SaveOptions::lock_timeout`],
+//! then [`Error::Busy`]), then finds a changed file and merges it.
 //!
 //! The lock belongs to the open file, and the operating system drops it when the process dies,
 //! however it dies: **a stale lock cannot exist**, and a lock file that is left over from a crash
 //! means nothing.
 //!
-//! **What the lock protects against.** Other Keedex processes on the same machine: two of them
-//! cannot both judge and replace the same file. It does nothing against a program that does not
-//! take this lock (KeePassXC, a sync client): against those, and on another machine that shares
-//! the folder (a NAS, NFS, a cloud-synced folder), and where the filesystem does not support
-//! locks at all (`File::try_lock` answers `Unsupported`: then the save goes on without the lock),
-//! the only protection is the re-inspection of the file just before the rename. That leaves a
-//! short window, between the re-inspection and the rename, in which two savers can both succeed;
-//! the later one wins, and the earlier saver's version is lost.
+//! **A save goes on without the lock** when there is no own folder (a shell that gives none), when
+//! the folder or the lock file cannot be made or opened (a read-only home, a full disk, a file of
+//! another user: the own folder has nothing to do with the database, and refusing would make a
+//! database that cannot be saved), and on a filesystem without locks (`File::try_lock` answers
+//! `Unsupported`).
+//!
+//! **What the lock protects against.** Other Keedex processes of the same user on the same
+//! machine: two of them cannot both judge and replace the same file. It does nothing against a
+//! program that does not take this lock (KeePassXC, a sync client, a Keedex up to 0.0.8, which
+//! locks a file beside the database), another user of the machine (each has a folder of their
+//! own), another machine that shares the folder (a NAS, NFS, a cloud-synced folder), or a saver
+//! that goes on without the lock: against those the only protection is the re-inspection of the
+//! file just before the rename. That leaves a short window, between the re-inspection and the
+//! rename, in which two savers can both succeed; the later one wins, and the earlier saver's
+//! version is lost.
 //!
 //! # Merging a changed file
 //!
@@ -157,21 +176,19 @@
 //!
 //! # Known limitations
 //!
-//! * A file reachable under two names by a hard link is locked per name (the lock file is named
-//!   after the path that is saved to), so two savers using different names do not exclude each
-//!   other; only the re-inspection protects them.
+//! * A file reachable under two names by a hard link, or by another spelling of its path on a
+//!   file system that ignores case, can be locked per name, so two savers using different names
+//!   do not exclude each other; only the re-inspection protects them. A copy that waits for one
+//!   name is not found under the other.
+//! * Two users of one computer no longer share a lock (the folder is per user).
+//! * Versions up to 0.0.8 lock another file, so they and this version do not exclude each other.
 //! * The file that a save replaces is gone: there is no backup to go back to.
-//! * A crash in the middle of a save can leave a hidden `.keedex-<16 hex>.tmp` (the new file)
-//!   next to the database. Versions up to 0.0.8 could also leave `.keedex-<16 hex>.bak.tmp` (the
-//!   previous file, which opens with the previous credentials) after a crash. Nothing removes
-//!   either.
 //! * Where the filesystem refuses to sync at all (`Unsupported` or `InvalidInput`, which some
 //!   network and FAT volumes answer on macOS), that refusal is ignored: the file is renamed into
 //!   place without having been fully synced, so a power loss shortly after can lose the save, or
 //!   leave a damaged file with no copy of the previous one.
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, Metadata, TryLockError};
 use std::io::{self, Read, Write};
@@ -186,8 +203,13 @@ use crate::merge::MergeSummary;
 use crate::options::OpenOptions;
 use crate::vault::Vault;
 
-/// The longest file name the filesystems we run on accept, in bytes.
-const NAME_MAX: usize = 255;
+/// The name of Keedex's own folder in the platform's config folder (see
+/// [`SaveOptions::own_folder`]): the same for every shell, so that they lock each other out and
+/// see the same waiting copies.
+pub const OWN_FOLDER_NAME: &str = "Keedex";
+
+/// The number of lock files in the own folder.
+const LOCK_SLOTS: u8 = 64;
 
 /// What a save did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +236,12 @@ pub struct SaveOptions {
     /// [`Error::FileChanged`] and writes nothing, as before there was a merge.
     /// [`Vault::save_overwriting`] discards what is on disk whatever this says.
     pub merge: bool,
+    /// Keedex's own folder ([`OWN_FOLDER_NAME`] in the platform's config folder), given by the
+    /// shell: the locks and the waiting copies are in it. `None` (the default, for a shell
+    /// without such a folder): a save takes no lock, so that the re-inspection of the file just
+    /// before it is replaced is the only protection, and no copy can be kept
+    /// ([`Vault::keep_waiting_copy`]).
+    pub own_folder: Option<PathBuf>,
 }
 
 impl Default for SaveOptions {
@@ -221,6 +249,7 @@ impl Default for SaveOptions {
         Self {
             lock_timeout: Duration::from_secs(30),
             merge: true,
+            own_folder: None,
         }
     }
 }
@@ -237,6 +266,13 @@ impl SaveOptions {
     #[must_use]
     pub fn with_merge(mut self, merge: bool) -> Self {
         self.merge = merge;
+        self
+    }
+
+    /// Set [`SaveOptions::own_folder`].
+    #[must_use]
+    pub fn with_own_folder(mut self, folder: Option<PathBuf>) -> Self {
+        self.own_folder = folder;
         self
     }
 }
@@ -410,6 +446,23 @@ impl Owed {
         Self(owed)
     }
 
+    /// Owe also the versions that are in the histories of `merged` and were not in those of
+    /// `before`: what a merge of a waiting copy filed, from either side. No file is known to
+    /// hold them.
+    pub(crate) fn add_filed(&mut self, before: &kdbx::Database, merged: &kdbx::Database) {
+        let ids: HashSet<_> = kdbx::state_digests(merged).into_keys().collect();
+        let earlier = before.entry_versions(&ids);
+        for (id, now) in merged.entry_versions(&ids) {
+            let Some(earlier) = earlier.get(&id) else {
+                continue;
+            };
+            let filed: Vec<_> = now.history.difference(&earlier.history).copied().collect();
+            if !filed.is_empty() {
+                self.0.entry(id).or_default().extend(filed);
+            }
+        }
+    }
+
     /// How many owed versions the history of `db` (the vault's database) still holds: the ones
     /// that an ordinary edit trimmed are not owed any more.
     pub(crate) fn count_in(&self, db: &kdbx::Database) -> usize {
@@ -534,6 +587,12 @@ pub(crate) struct SaveState {
     pub(crate) base: BaseDigests,
     /// The versions that merges filed and no save has written yet (see [`Owed`]).
     pub(crate) owed: Owed,
+    /// The vault's file with every link followed, as it was when the file was last read or
+    /// written: names the waiting copies also when the file cannot be reached any more.
+    pub(crate) real_path: Option<PathBuf>,
+    /// The waiting copies that were merged into the database and that the vault's own file does
+    /// not hold yet (see `waiting.rs`).
+    pub(crate) taken: Vec<PathBuf>,
     pub(crate) options: SaveOptions,
 }
 
@@ -546,6 +605,8 @@ impl SaveState {
             last_merge: None,
             base: BaseDigests::default(),
             owed: Owed::default(),
+            real_path: None,
+            taken: Vec::new(),
             options: SaveOptions::default(),
         }
     }
@@ -558,6 +619,8 @@ impl SaveState {
             last_merge: None,
             base: BaseDigests::of(db),
             owed: Owed::default(),
+            real_path: None,
+            taken: Vec::new(),
             options: SaveOptions::default(),
         }
     }
@@ -777,7 +840,7 @@ impl Vault {
     pub fn merge_from_file(&mut self) -> Result<Option<MergeSummary>> {
         self.save.last_merge = None;
         let path = self.path.clone().ok_or(Error::NoPath)?;
-        let (target, _lock) = lock_resolved(&path, self.save.options.lock_timeout)?;
+        let (target, _lock) = lock_resolved(&path, &self.save.options)?;
         let Some(current) = read_target(&target, true)? else {
             return Ok(None);
         };
@@ -823,7 +886,7 @@ impl Vault {
     /// whose file is unchanged, or whose changed file held everything it had, returns
     /// [`SaveOutcome::NothingToSave`].
     ///
-    /// The whole save runs inside an advisory lock on a sibling lock file (see the module
+    /// The whole save runs inside an advisory lock on a file in Keedex's own folder (see the module
     /// documentation), waited for up to [`SaveOptions::lock_timeout`] ([`Error::Busy`] after
     /// that). The lock keeps other Keedex processes on the same machine out: of two of them that
     /// save the same file at the same time, the second waits, then finds a changed file and
@@ -1054,7 +1117,7 @@ impl Vault {
     fn write_to(&mut self, requested: &Path, overwrite: bool) -> Result<SaveOutcome> {
         self.save.last_merge = None;
         let requested = absolute(requested)?;
-        let (target, _lock) = lock_resolved(&requested, self.save.options.lock_timeout)?;
+        let (target, _lock) = lock_resolved(&requested, &self.save.options)?;
         let own = self
             .path
             .as_deref()
@@ -1067,9 +1130,14 @@ impl Vault {
         let current = read_target(&target, own)?;
         if own {
             // A file that is gone leaves nothing newer to destroy: overwriting writes it again.
-            let overwrite = overwrite && current.is_some();
-            let judgement = self.judge(current.as_ref().map(OnDisk::bytes), overwrite)?;
+            let replace = overwrite && current.is_some();
+            let judgement = self.judge(current.as_ref().map(OnDisk::bytes), replace)?;
             if judgement == Judgement::NothingToSave {
+                // The file was looked at and lacks nothing: it holds the copies that were taken
+                // in. A save that overwrites does not look.
+                if !overwrite {
+                    self.delete_taken_copies();
+                }
                 return Ok(SaveOutcome::NothingToSave);
             }
         } else if current.is_some() && !overwrite {
@@ -1094,6 +1162,15 @@ impl Vault {
 
         self.record_saved(&prepared);
         self.path = Some(requested);
+        if own {
+            self.delete_taken_copies();
+        } else {
+            // The file the database was in still lacks what they hold: they stay.
+            self.save.taken.clear();
+        }
+        // Still under the lock.
+        crate::leftovers::remove(&target, self.save.options.own_folder.as_deref());
+        self.save.real_path = Some(target);
         Ok(SaveOutcome::Saved)
     }
 }
@@ -1157,7 +1234,7 @@ fn absolute(path: &Path) -> Result<PathBuf> {
 
 /// The real file for `path`: every symlink followed, also a dangling one (its target is then
 /// created) and also when the file itself does not exist yet (its directory is resolved).
-fn resolve_target(path: &Path) -> Result<PathBuf> {
+pub(crate) fn resolve_target(path: &Path) -> Result<PathBuf> {
     let io = |source: io::Error| Error::Io {
         path: path.to_path_buf(),
         source,
@@ -1197,39 +1274,57 @@ fn resolve_target(path: &Path) -> Result<PathBuf> {
     Ok(fs::canonicalize(parent).map_err(io)?.join(name))
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A fresh name next to `target`: `.keedex-<16 hex digits>.tmp`. Fixed length, whatever the
-/// name of the database, so that it can never exceed the limit of the filesystem.
-fn sibling(target: &Path) -> io::Result<PathBuf> {
+/// 16 random hex digits, for a file name.
+pub(crate) fn random_hex() -> io::Result<String> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(target.with_file_name(format!(".keedex-{}.tmp", hex(&random))))
+    Ok(hex(&random))
+}
+
+/// 16 hex digits of a hash of the file name of `target`, not of its path: a folder that is
+/// synced is at another path on another computer.
+pub(crate) fn name_hash(target: &Path) -> String {
+    let name = target.file_name().unwrap_or_default();
+    hex(&Sha256::digest(name.as_encoded_bytes())[..8])
+}
+
+/// A fresh name next to `target`: `.keedex-<hash of its name>-<random>.tmp`. Fixed length,
+/// whatever the name of the database, so that it can never exceed the limit of the filesystem.
+fn sibling(target: &Path) -> io::Result<PathBuf> {
+    let name = format!(".keedex-{}-{}.tmp", name_hash(target), random_hex()?);
+    Ok(target.with_file_name(name))
+}
+
+/// Make the folder at `path`, and what is missing above it, for the owner only.
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
 
 // ---- the lock ----------------------------------------------------------------------------------
 
-/// The lock file for `target`: `.<name>.lock`, or, when that would be too long a name,
-/// `.keedex-<16 hex digits of a hash of the name>.lock`.
-fn lock_path(target: &Path) -> PathBuf {
-    let name = target.file_name().unwrap_or_default();
-    let mut long = OsString::from(".");
-    long.push(name);
-    long.push(".lock");
-    if long.len() <= NAME_MAX {
-        return target.with_file_name(long);
-    }
-    let digest = Sha256::digest(name.as_encoded_bytes());
-    target.with_file_name(format!(".keedex-{}.lock", hex(&digest[..8])))
+/// The lock file for `target` in the own folder `own`: one of [`LOCK_SLOTS`] names.
+fn lock_path(own: &Path, target: &Path) -> PathBuf {
+    let digest = Sha256::digest(target.as_os_str().as_encoded_bytes());
+    let slot = digest[0] % LOCK_SLOTS;
+    own.join("locks").join(format!("{slot:02x}.lock"))
 }
 
-/// An exclusive advisory lock, held until dropped. Holds nothing locked when the filesystem does
-/// not support locks (see [`acquire_lock`]).
+/// An exclusive advisory lock, held until dropped. Holds nothing when there is nothing to lock
+/// or the filesystem does not support locks (see [`acquire_lock`]).
 #[derive(Debug)]
 struct TargetLock {
-    _file: File,
+    _file: Option<File>,
 }
 
 /// How long to sleep before the next attempt at a lock that is taken: from this, doubling, up to
@@ -1245,7 +1340,7 @@ thread_local! {
 }
 
 /// One attempt at the exclusive lock on `file`.
-fn try_lock_file(file: &File) -> std::result::Result<(), TryLockError> {
+pub(crate) fn try_lock_file(file: &File) -> std::result::Result<(), TryLockError> {
     #[cfg(test)]
     if let Some(kind) = INJECTED_LOCK_ERROR.with(|injected| injected.get()) {
         return Err(TryLockError::Error(io::Error::from(kind)));
@@ -1253,19 +1348,30 @@ fn try_lock_file(file: &File) -> std::result::Result<(), TryLockError> {
     file.try_lock()
 }
 
-/// Lock the sibling lock file of `target`, waiting up to `timeout` for whoever holds it
-/// ([`Error::Busy`] after that). The lock file is created if it is missing and never removed.
+/// Lock the lock file of `target` in the own folder, waiting up to `timeout` for whoever holds
+/// it ([`Error::Busy`] after that). The file is created if it is missing and never removed.
 ///
-/// Where the filesystem does not support locks (`Unsupported`, as on some NFS, WebDAV and FUSE
-/// volumes) the save goes on without one: the re-inspection before the rename is then the only
-/// protection (see the module documentation). Every other error is an error.
-fn acquire_lock(target: &Path, timeout: Duration) -> Result<TargetLock> {
-    let path = lock_path(target);
+/// Without an own folder, when the lock file cannot be made or opened, and where the filesystem
+/// does not support locks (`Unsupported`, as on some NFS, WebDAV and FUSE volumes) the save goes
+/// on without a lock: the re-inspection before the rename is then the only protection (see the
+/// module documentation). A link at the name and every other error of the lock are errors.
+fn acquire_lock(own: Option<&Path>, target: &Path, timeout: Duration) -> Result<TargetLock> {
+    let unlocked = TargetLock { _file: None };
+    let Some(own) = own else {
+        return Ok(unlocked);
+    };
+    let path = lock_path(own, target);
     let io = |source: io::Error| Error::Io {
         path: path.clone(),
         source,
     };
-    let file = open_lock_file(&path, target).map_err(io)?;
+    if let Some(folder) = path.parent() {
+        // A folder that cannot be made shows when the file is opened.
+        let _ = create_private_dir(folder);
+    }
+    let Some(file) = open_lock_file(&path).map_err(io)? else {
+        return Ok(unlocked);
+    };
     // A timeout too long to add to the clock is no timeout.
     let deadline = Instant::now().checked_add(timeout);
     let mut pause = LOCK_RETRY_START;
@@ -1290,14 +1396,13 @@ fn acquire_lock(target: &Path, timeout: Duration) -> Result<TargetLock> {
             }
         }
     }
-    Ok(TargetLock { _file: file })
+    Ok(TargetLock { _file: Some(file) })
 }
 
-/// Open the lock file at `path`, creating it when it is missing. It is never a symbolic link
-/// (nothing is created and nothing is followed), and it gets the permission bits of the database
-/// `target` when that exists (`0600` when there is none), so that every user of a shared folder
-/// can lock it.
-fn open_lock_file(path: &Path, target: &Path) -> io::Result<File> {
+/// Open the lock file at `path`, creating it (owner-only) when it is missing; `None` when it can
+/// be neither. It is never a symbolic link: nothing is created and nothing is followed, and a
+/// link at the name is an error.
+fn open_lock_file(path: &Path) -> io::Result<Option<File>> {
     let taken_by_link = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -1305,9 +1410,6 @@ fn open_lock_file(path: &Path, target: &Path) -> io::Result<File> {
         )
     };
     let is_link = || fs::symlink_metadata(path).map(|m| m.file_type().is_symlink());
-    #[cfg(not(unix))]
-    let _ = target;
-    let mut cannot_create = None;
     for _ in 0..4 {
         if is_link().unwrap_or(false) {
             return Err(taken_by_link());
@@ -1318,64 +1420,45 @@ fn open_lock_file(path: &Path, target: &Path) -> io::Result<File> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
-            create.mode(lock_mode(target));
+            create.mode(0o600);
         }
-        match create.open(path) {
+        let exists = match create.open(path) {
             Ok(file) => {
-                // The umask may have taken bits away; the permissions of the database are what
-                // the other users of the folder need. Best effort: a lock file with fewer bits
-                // still locks for its owner.
+                // The umask may have taken bits away.
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    let _ = file.set_permissions(fs::Permissions::from_mode(lock_mode(target)));
+                    let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
                 }
-                return Ok(file);
+                return Ok(Some(file));
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            // A directory we cannot write into may still hold a lock file we can open.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => cannot_create = Some(e),
-            Err(e) => return Err(e),
-        }
-        // It exists: open it, as it is.
+            Err(e) => e.kind() == io::ErrorKind::AlreadyExists,
+        };
+        // It may exist: open it, as it is.
         let mut open = fs::OpenOptions::new();
         open.read(true).write(true);
         let file = match open.open(path) {
             Ok(file) => file,
-            // Somebody else's lock file that we may read but not write: a lock needs neither.
-            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => match File::open(path) {
+            // Removed in the meantime: start again.
+            Err(e) if exists && e.kind() == io::ErrorKind::NotFound => continue,
+            // A file that we may read but not write: a lock needs neither.
+            Err(_) => match File::open(path) {
                 Ok(file) => file,
-                Err(_) => return Err(e),
+                Err(_) => return Ok(None),
             },
-            // Removed in the meantime: start again (unless it was never there).
-            Err(e) if e.kind() == io::ErrorKind::NotFound => match cannot_create.take() {
-                Some(refused) => return Err(refused),
-                None => continue,
-            },
-            Err(e) => return Err(e),
         };
         // Whatever was opened is the file at the name, not something a link was swapped in for.
         if !is_same_file_as_name(&file, path) {
             return Err(taken_by_link());
         }
-        return Ok(file);
+        return Ok(Some(file));
     }
-    Err(io::Error::other("the lock file keeps disappearing"))
-}
-
-/// The permission bits for a new lock file: those of the database at `target` without the execute
-/// bits, and at least read and write for the owner; `0600` when there is no database.
-#[cfg(unix)]
-fn lock_mode(target: &Path) -> u32 {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(target)
-        .map(|m| (m.permissions().mode() & 0o666) | 0o600)
-        .unwrap_or(0o600)
+    Ok(None)
 }
 
 /// Whether `file`, just opened by `path`, is what `path` names now and not a symbolic link
 /// (checked by device and inode; always true off unix).
-fn is_same_file_as_name(file: &File, path: &Path) -> bool {
+pub(crate) fn is_same_file_as_name(file: &File, path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1397,10 +1480,10 @@ fn is_same_file_as_name(file: &File, path: &Path) -> bool {
 
 /// Resolve `requested` to the real file and lock it. The link is resolved again under the lock,
 /// in case it was moved while waiting; the lock is for the file that is written.
-fn lock_resolved(requested: &Path, timeout: Duration) -> Result<(PathBuf, TargetLock)> {
+fn lock_resolved(requested: &Path, options: &SaveOptions) -> Result<(PathBuf, TargetLock)> {
     for _ in 0..8 {
         let target = resolve_target(requested)?;
-        let lock = acquire_lock(&target, timeout)?;
+        let lock = acquire_lock(options.own_folder.as_deref(), &target, options.lock_timeout)?;
         if resolve_target(requested)? == target {
             return Ok((target, lock));
         }
@@ -1511,10 +1594,10 @@ fn inspect_fingerprint(path: &Path) -> Result<Option<Fingerprint>> {
 // ---- writing -----------------------------------------------------------------------------------
 
 /// Removes a file when dropped, unless it was given away with [`Cleanup::disarm`].
-struct Cleanup(Option<PathBuf>);
+pub(crate) struct Cleanup(pub(crate) Option<PathBuf>);
 
 impl Cleanup {
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }
@@ -1529,7 +1612,7 @@ impl Drop for Cleanup {
 
 /// Create a file exclusively (an existing file, or link, of that name is an error, never
 /// followed), owner-only on unix.
-fn create_exclusive(path: &Path) -> io::Result<File> {
+pub(crate) fn create_exclusive(path: &Path) -> io::Result<File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -1576,7 +1659,7 @@ fn sync_unsupported(error: &io::Error) -> bool {
 }
 
 /// `sync_all`, except that a filesystem that cannot sync at all is not an error.
-fn sync_file(file: &File) -> io::Result<()> {
+pub(crate) fn sync_file(file: &File) -> io::Result<()> {
     match file.sync_all() {
         Err(e) if sync_unsupported(&e) => Ok(()),
         other => other,
@@ -1642,7 +1725,7 @@ fn commit(
 
 /// Make the rename durable. Best effort: the file itself is already synced, and some
 /// filesystems cannot sync a directory.
-fn sync_directory(target: &Path) {
+pub(crate) fn sync_directory(target: &Path) {
     #[cfg(unix)]
     if let Some(parent) = target.parent()
         && let Ok(directory) = File::open(parent)
@@ -1887,40 +1970,38 @@ mod tests {
     }
 
     #[test]
-    fn lock_names_are_hidden_siblings_and_fit_the_filesystem() {
-        let target = Path::new("/some/dir/passwords.kdbx");
-        assert_eq!(
-            lock_path(target),
-            Path::new("/some/dir/.passwords.kdbx.lock")
-        );
-        // Too long for `.<name>.lock`: a fixed-length name from a hash of the file name.
-        let long = format!("/some/dir/{}", "n".repeat(250));
-        let lock = lock_path(Path::new(&long));
-        let name = lock.file_name().unwrap().to_str().unwrap();
-        assert!(
-            name.starts_with(".keedex-") && name.ends_with(".lock"),
-            "{name}"
-        );
-        assert_eq!(name.len(), ".keedex-".len() + 16 + ".lock".len());
-        assert_eq!(lock.parent(), Some(Path::new("/some/dir")));
-        // The same name gives the same lock, another name another.
-        assert_eq!(lock, lock_path(Path::new(&long)));
-        let other = format!("/some/dir/{}", "m".repeat(250));
-        assert_ne!(lock, lock_path(Path::new(&other)));
-        // At the very limit the readable name is still used.
-        let edge = format!("/d/{}", "e".repeat(NAME_MAX - ".lock".len() - 1));
-        let name = lock_path(Path::new(&edge));
-        assert_eq!(name.file_name().unwrap().len(), NAME_MAX);
+    fn lock_names_are_of_a_fixed_set_and_name_no_database() {
+        let own = Path::new("/own");
+        let mut seen = HashSet::new();
+        for n in 0..1000 {
+            let target = PathBuf::from(format!("/some/dir/passwords-{n}.kdbx"));
+            let lock = lock_path(own, &target);
+            assert_eq!(lock.parent(), Some(Path::new("/own/locks")));
+            let name = lock.file_name().unwrap().to_str().unwrap().to_string();
+            let slot = name.strip_suffix(".lock").unwrap();
+            assert_eq!(slot.len(), 2, "{name}");
+            assert!(u8::from_str_radix(slot, 16).unwrap() < LOCK_SLOTS, "{name}");
+            assert_eq!(lock, lock_path(own, &target), "the same every time");
+            seen.insert(name);
+        }
+        assert!(seen.len() > 32 && seen.len() <= 64, "{}", seen.len());
     }
 
     #[test]
-    fn temporary_names_have_a_fixed_length() {
+    fn temporary_names_have_a_fixed_length_and_tell_the_file_name() {
         let target = PathBuf::from(format!("/d/{}", "x".repeat(240)));
         let name = sibling(&target).unwrap();
         let name = name.file_name().unwrap().to_str().unwrap().to_string();
-        assert_eq!(name.len(), ".keedex-".len() + 16 + ".tmp".len());
-        assert!(name.starts_with(".keedex-") && name.ends_with(".tmp"));
+        assert_eq!(name.len(), ".keedex-".len() + 16 + 1 + 16 + ".tmp".len());
+        let prefix = format!(".keedex-{}-", name_hash(&target));
+        assert!(
+            name.starts_with(&prefix) && name.ends_with(".tmp"),
+            "{name}"
+        );
         assert_ne!(sibling(&target).unwrap(), sibling(&target).unwrap());
+        // By the name, not by the folder.
+        let elsewhere = Path::new("/elsewhere").join("x".repeat(240));
+        assert_eq!(name_hash(&target), name_hash(&elsewhere));
     }
 
     #[test]
@@ -2009,12 +2090,14 @@ mod tests {
         let dir = Dir::new("no-locks");
         let target = dir.0.join("db.kdbx");
         let _unsupported = InjectedLockError::new(io::ErrorKind::Unsupported);
+        let own = dir.0.join("own");
         // The acquisition itself goes on without the lock.
-        acquire_lock(&target, Duration::ZERO).unwrap();
+        acquire_lock(Some(&own), &target, Duration::ZERO).unwrap();
 
         // And so does a whole save: a new file, then a replacement of it, then a save as.
         let credentials = Credentials::password(PASSWORD);
         let mut vault = Vault::create(&credentials, "No locks").unwrap();
+        vault.set_save_options(SaveOptions::default().with_own_folder(Some(own)));
         assert_eq!(vault.save_as(&target).unwrap(), SaveOutcome::Saved);
         vault.add_test_entry("one", "u", "p");
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
@@ -2026,17 +2109,19 @@ mod tests {
     fn every_other_lock_error_stays_an_error() {
         let dir = Dir::new("lock-errors");
         let target = dir.0.join("db.kdbx");
+        let own = dir.0.join("own");
         for kind in [
             io::ErrorKind::PermissionDenied,
             io::ErrorKind::InvalidInput,
             io::ErrorKind::Other,
         ] {
             let _injected = InjectedLockError::new(kind);
-            match acquire_lock(&target, Duration::ZERO) {
+            match acquire_lock(Some(&own), &target, Duration::ZERO) {
                 Err(Error::Io { source, .. }) => assert_eq!(source.kind(), kind),
                 other => panic!("{kind:?}: {other:?}"),
             }
             let mut vault = Vault::create(&Credentials::password(PASSWORD), "E").unwrap();
+            vault.set_save_options(SaveOptions::default().with_own_folder(Some(own.clone())));
             assert!(matches!(vault.save_as(&target), Err(Error::Io { .. })));
             assert!(!target.exists());
             assert!(vault.is_dirty());
@@ -2047,22 +2132,23 @@ mod tests {
     fn a_lock_that_is_taken_is_waited_for_up_to_the_timeout() {
         let dir = Dir::new("lock-timeout");
         let target = dir.0.join("db.kdbx");
-        let held = acquire_lock(&target, Duration::ZERO).unwrap();
+        let own = dir.0.join("own");
+        let lock = |timeout| acquire_lock(Some(&own), &target, timeout);
+        let held = lock(Duration::ZERO).unwrap();
 
         let start = Instant::now();
-        let result = acquire_lock(&target, Duration::from_millis(250));
+        let result = lock(Duration::from_millis(250));
         let waited = start.elapsed();
         assert!(matches!(result, Err(Error::Busy)));
         assert!(waited >= Duration::from_millis(250), "{waited:?}");
         assert!(waited < Duration::from_secs(10), "{waited:?}");
         // A zero timeout does not wait at all.
-        assert!(matches!(
-            acquire_lock(&target, Duration::ZERO),
-            Err(Error::Busy)
-        ));
+        assert!(matches!(lock(Duration::ZERO), Err(Error::Busy)));
+        // Without an own folder there is nothing to wait for.
+        acquire_lock(None, &target, Duration::ZERO).unwrap();
         // Once released, the lock can be had again.
         drop(held);
-        acquire_lock(&target, Duration::ZERO).unwrap();
+        lock(Duration::ZERO).unwrap();
     }
 
     #[test]
@@ -2070,7 +2156,7 @@ mod tests {
         let dir = Dir::new("lock-forever");
         let target = dir.0.join("db.kdbx");
         // Must not panic on `Instant + Duration::MAX`; the lock is free, so it is had at once.
-        acquire_lock(&target, Duration::MAX).unwrap();
+        acquire_lock(Some(&dir.0.join("own")), &target, Duration::MAX).unwrap();
     }
 
     #[test]

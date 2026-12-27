@@ -91,6 +91,7 @@ impl Vault {
         let absolute = std::path::absolute(path).map_err(io)?;
         let data = crate::save::read_regular_file(path)?;
         let mut vault = Self::from_bytes_with(&data, credentials, options)?;
+        vault.save.real_path = std::fs::canonicalize(&absolute).ok();
         vault.path = Some(absolute);
         Ok(vault)
     }
@@ -173,11 +174,13 @@ impl Vault {
         let data = crate::save::read_regular_file(&path)?;
         let fresh = Self::from_bytes_with(&data, &self.credentials, &self.options)?;
         let save_options = self.save.options.clone();
+        let real_path = std::fs::canonicalize(&path).ok();
         *self = Self {
             path: Some(path),
             ..fresh
         };
         self.save.options = save_options;
+        self.save.real_path = real_path;
         Ok(())
     }
 
