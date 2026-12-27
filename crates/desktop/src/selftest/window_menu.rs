@@ -34,7 +34,7 @@ impl Runner {
     async fn click_menu_button(&self) {
         let ui = self.ui();
         // The middle of the button: 28 points, 4 before the lock's, in the sidebar's first row.
-        let position = LogicalPosition::new(167.0, 23.0);
+        let position = LogicalPosition::new(ui.get_sidebar_shown() - 57.0, 23.0);
         ui.window()
             .dispatch_event(WindowEvent::PointerMoved { position });
         ui.window().dispatch_event(WindowEvent::PointerPressed {

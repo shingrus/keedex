@@ -14,6 +14,8 @@
 //!   `winit-hooks` feature; see `App::apply_native_theme`). While it is forced the window system
 //!   may not say that the system's look changed, so choosing System asks for it again and keeps
 //!   the answer in `system-scheme`.
+//! - The sidebar's width is not on the sheet: it is read with the theme, and written when a drag
+//!   of the sidebar's edge ends (or a double click puts the start width back).
 //! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
 //!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
@@ -34,6 +36,7 @@ use super::editing::bump_refocus;
 use super::*;
 use crate::autolock::FormStatus;
 use crate::settings::{self, Settings};
+use crate::sidebar;
 
 /// Where the settings are written, and the thread that writes them.
 pub(super) struct SettingsWriter {
@@ -46,6 +49,7 @@ enum Change {
     Idle(Option<Duration>),
     Clipboard(Duration),
     Theme(settings::Theme),
+    Sidebar(u32),
 }
 
 impl SettingsWriter {
@@ -60,6 +64,7 @@ impl SettingsWriter {
                             Change::Idle(idle) => settings::save_idle(&dir, idle),
                             Change::Clipboard(time) => settings::save_clipboard(&dir, time),
                             Change::Theme(theme) => settings::save_theme(&dir, theme),
+                            Change::Sidebar(width) => settings::save_sidebar(&dir, width),
                         }
                         .map_err(|e| e.to_string()),
                         None => Err("there is no folder for the settings".to_owned()),
@@ -226,6 +231,32 @@ impl App {
         ui.set_theme_selected(index);
         self.set_theme(choice);
         self.write_setting(Change::Theme(choice));
+    }
+
+    /// The width the file has for the sidebar, given to the window.
+    pub(super) fn set_sidebar(&self, width: u32) {
+        self.sidebar_saved.set(width);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_sidebar_wished(width as f32);
+        }
+    }
+
+    /// The sidebar may have a new width: write it if it is not the one in the file.
+    pub(super) fn sidebar_resized(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let width = sidebar::within(ui.get_sidebar_wished().round() as u32);
+        if width == self.sidebar_saved.get() {
+            return;
+        }
+        self.sidebar_saved.set(width);
+        self.write_setting(Change::Sidebar(width));
+    }
+
+    /// Put the start width back.
+    pub(super) fn reset_sidebar(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        ui.set_sidebar_wished(sidebar::DEFAULT as f32);
+        self.sidebar_resized();
     }
 
     pub(super) fn set_theme(&self, theme: settings::Theme) {

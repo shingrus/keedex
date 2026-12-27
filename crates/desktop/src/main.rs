@@ -21,6 +21,7 @@ mod rows;
 mod selftest;
 mod settings;
 mod shutdown;
+mod sidebar;
 mod system_events;
 mod window_mode;
 mod worker;
