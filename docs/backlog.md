@@ -120,8 +120,21 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       only, the key file stays). In local master (`bb0564c`). Checked in a window by its own
       self-test (75 checks).
 - [ ] Change the key file from the window (add, replace, remove; the CLI has it).
-- [ ] Decide: after a password change the `.bak` backup still opens with the old password
-      until the first save after the next unlock.
+- [x] `.bak` files are gone completely (`ba49c70`, pushed): no silent copy of the database is
+      left beside it. Decided by the owner on 2026-12-27. The site's sentences about `.bak`
+      change with the release that has it.
+- [ ] Recovery copies (`.recovered-…`, written when a save fails and the app locks or quits): at
+      the next unlock merge the changes back, save and delete the copy, all without a message
+      (today's banner goes). The copy is deleted only after the merged database is saved.
+      Decided by the owner on 2026-12-27: "all backup files should work behind the scene".
+      Not started yet (branch `feature/temporary-files`). The rule for every helper file, in the owner's
+      words: "really temporary": either the main file is not updated yet, or no other file is
+      left. So: the copy goes to Keedex's own folder, never beside the database; a copy that the
+      current master password cannot open (changed on another device in between) is deleted
+      silently once the database is unlocked. Same step: the `.<name>.lock` file beside the
+      database and temporary files left by a crash must not stay either.
+- [x] `.bak` files that earlier versions already left on disk: Keedex leaves them alone (decided
+      by the owner on 2026-12-27).
 - [ ] Decide: a database protected by a key file alone gets a password by leaving "Current
       password" empty.
 - [x] Windows: Open, Save As and Change master password are in a menu button (`64532f1`).
