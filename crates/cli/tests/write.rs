@@ -184,11 +184,18 @@ fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
-fn backup_of(database: &Path) -> PathBuf {
-    let mut name = database.file_name().unwrap().to_os_string();
-    name.push(".bak");
-    database.with_file_name(name)
+/// Every name in the scratch directory, hidden ones too, sorted.
+fn names(scratch: &Scratch) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
+
+/// What a database called `db.kdbx` and nothing else looks like.
+const ONLY: [&str; 2] = [".db.kdbx.lock", "db.kdbx"];
 
 // ---- add -----------------------------------------------------------------------------------
 
@@ -262,8 +269,9 @@ fn add_makes_the_entry_with_everything_given_and_prints_its_id() {
     // Two groups were made, and saying so does not print a secret.
     let err = text(&output.stderr);
     assert!(err.contains("made the group `Work/Sub`"), "{err}");
-    // The file it replaced was kept.
-    assert_eq!(bytes(&backup_of(&database)), before);
+    // No copy of the file it replaced was kept.
+    assert_ne!(bytes(&database), before);
+    assert_eq!(names(&scratch), ONLY);
 }
 
 #[test]
@@ -344,7 +352,6 @@ fn add_without_any_source_for_the_password_is_a_usage_error_and_writes_nothing()
         "{err}"
     );
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // A protected field with nothing to read it from is the same.
     let err = failed(
         &run(
@@ -576,28 +583,8 @@ fn text_a_database_cannot_hold_is_refused_naming_the_input() {
 }
 
 #[test]
-fn no_backup_keeps_the_old_file_out_of_the_way_and_the_default_keeps_it() {
-    let scratch = Scratch::new("backup");
-    let database = scratch.empty_database();
-    let before = bytes(&database);
-    ok(&run(
-        "add",
-        &database,
-        &["One", "--empty-password", "--no-backup"],
-        &[],
-    ));
-    assert!(!backup_of(&database).exists());
-    // Without the option the first save of a command that opened the file keeps it.
-    let second = bytes(&database);
-    ok(&run("add", &database, &["Two", "--empty-password"], &[]));
-    assert_eq!(bytes(&backup_of(&database)), second);
-    assert_ne!(second, before);
-}
-
-#[test]
-fn a_backup_that_cannot_be_made_is_a_warning_and_the_save_still_happens() {
+fn a_database_with_a_very_long_name_saves() {
     let scratch = Scratch::new("long-name");
-    // The file's name fits the file system, `<name>.bak` does not.
     let long = format!("{}.kdbx", "a".repeat(248));
     let path = scratch.path(&long);
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Long").unwrap();
@@ -605,13 +592,29 @@ fn a_backup_that_cannot_be_made_is_a_warning_and_the_save_still_happens() {
     let before = bytes(&path);
     let output = run("add", &path, &["Mail", "--empty-password"], &[]);
     let id: EntryId = ok(&output).trim_end().parse().unwrap();
-    let err = text(&output.stderr);
-    assert!(
-        err.contains("keedex: warning: the database was saved, but the backup"),
-        "{err}"
-    );
+    assert_eq!(text(&output.stderr), "");
     assert_ne!(bytes(&path), before);
     assert!(open(&path).entry(id).is_ok());
+    // The database and a lock file: nothing else.
+    let names = names(&scratch);
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(names.contains(&long));
+}
+
+#[test]
+fn the_backup_options_are_gone() {
+    let scratch = Scratch::new("removed-options");
+    let database = scratch.empty_database();
+    let before = bytes(&database);
+    for (command, args) in [
+        ("add", &["Mail", "--empty-password", "--no-backup"][..]),
+        ("passwd", &["--no-backup"][..]),
+        ("passwd", &["--delete-backup"][..]),
+    ] {
+        let output = run(command, &database, args, &[("KEEDEX_NEW_PASSWORD", "x")]);
+        failed(&output, 2);
+        assert_eq!(bytes(&database), before, "{command} {args:?}");
+    }
 }
 
 #[test]
@@ -755,7 +758,6 @@ fn edit_that_changes_nothing_says_so_and_does_not_save() {
     );
     assert_eq!(ok(&output), "nothing changed; the database was not saved\n");
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // An invocation with no option at all is a mistake, not a no-op.
     let err = failed(&run("edit", &database, &["Work/Mail"], &[]), 2);
     assert!(err.contains("nothing to change"), "{err}");
@@ -1162,17 +1164,16 @@ fn passwd_changes_the_master_password_and_the_old_one_is_refused() {
     );
     assert_eq!(ok(&output), "the master password was changed\n");
     assert_clean(&output, &["new-master-Zq8", PASSWORD]);
-    // The warning names what still opens with the old password, and where the backup is.
+    // The warning names what still opens with the old password.
     let err = text(&output.stderr);
-    let backup = backup_of(&database);
     assert!(err.contains("keedex: warning:"), "{err}");
     assert!(err.contains("still open older copies"), "{err}");
-    assert!(err.contains(&backup.display().to_string()), "{err}");
     assert!(
         err.contains("version history of any cloud or sync service"),
         "{err}"
     );
-    assert_eq!(bytes(&backup), before, "the backup is the file as it was");
+    assert_ne!(bytes(&database), before);
+    assert_eq!(names(&scratch), ONLY, "no copy under the old password");
 
     // The new password opens it, and the old one is refused, by the vault and by the binary.
     let vault = Vault::open(&database, &Credentials::password("new-master-Zq8")).unwrap();
@@ -1186,21 +1187,13 @@ fn passwd_changes_the_master_password_and_the_old_one_is_refused() {
     let mut cmd = keedex(&["list", db(&database)]);
     cmd.env("KEEDEX_PASSWORD", "new-master-Zq8");
     assert_eq!(code(&cmd.output().unwrap()), 0);
-    // The backup still opens with the old password; that is what the warning is about.
-    Vault::open(&backup, &Credentials::password(PASSWORD)).unwrap();
 }
 
 #[test]
 fn passwd_reads_the_new_password_from_standard_input() {
     let scratch = Scratch::new("passwd-stdin");
     let database = scratch.empty_database();
-    let output = run_piped(
-        "passwd",
-        &database,
-        &["--no-backup"],
-        &[],
-        "piped-master-Zq9\n",
-    );
+    let output = run_piped("passwd", &database, &[], &[], "piped-master-Zq9\n");
     ok(&output);
     assert_clean(&output, &["piped-master-Zq9"]);
     Vault::open(&database, &Credentials::password("piped-master-Zq9")).unwrap();
@@ -1229,12 +1222,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--keep-password",
-            "--new-key-file",
-            db(&key1),
-            "--no-backup",
-        ],
+        &["--keep-password", "--new-key-file", db(&key1)],
         &[],
     );
     assert_eq!(ok(&output), "the key file was added\n");
@@ -1249,7 +1237,6 @@ fn passwd_adds_changes_and_removes_a_key_file() {
         db(&key1),
         "--new-key-file",
         db(&key2),
-        "--no-backup",
     ]);
     cmd.env("KEEDEX_NEW_PASSWORD", "second-Zq0");
     assert_eq!(
@@ -1259,7 +1246,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
     Vault::open(&database, &both(&key2, "second-Zq0")).unwrap();
 
     // The key file stays when it is not mentioned: it is the one the database was opened with.
-    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2), "--no-backup"]);
+    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2)]);
     cmd.env("KEEDEX_PASSWORD", "second-Zq0");
     cmd.env("KEEDEX_NEW_PASSWORD", "third-Zq0");
     ok(&cmd.output().unwrap());
@@ -1273,7 +1260,6 @@ fn passwd_adds_changes_and_removes_a_key_file() {
         db(&key2),
         "--remove-key-file",
         "--keep-password",
-        "--no-backup",
     ]);
     cmd.env("KEEDEX_PASSWORD", "third-Zq0");
     assert_eq!(ok(&cmd.output().unwrap()), "the key file was removed\n");
@@ -1302,7 +1288,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
 }
 
 #[test]
-fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
+fn passwd_can_make_a_key_file_only_database() {
     let scratch = Scratch::new("passwd-keyonly");
     let database = scratch.empty_database();
     let key = scratch.path("only.key");
@@ -1310,12 +1296,7 @@ fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--no-new-password",
-            "--new-key-file",
-            db(&key),
-            "--delete-backup",
-        ],
+        &["--no-new-password", "--new-key-file", db(&key)],
         &[],
     );
     assert_eq!(
@@ -1323,9 +1304,7 @@ fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
         "the master password was removed and the key file was added; the database is \
          protected by the key file alone\n"
     );
-    let err = text(&output.stderr);
-    assert!(err.contains("deleted the backup"), "{err}");
-    assert!(!backup_of(&database).exists());
+    assert_eq!(names(&scratch), [".db.kdbx.lock", "db.kdbx", "only.key"]);
     // It opens with the key file alone, through the binary as well.
     Vault::open(
         &database,
@@ -2056,31 +2035,25 @@ fn output_within(mut cmd: Command, seconds: u64) -> Output {
 
 #[cfg(unix)]
 #[test]
-fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
+fn a_new_key_file_that_is_the_database_or_its_lock_is_refused() {
     let scratch = Scratch::new("passwd-key-guard");
     let database = scratch.empty_database();
-    // One save makes the backup and the lock file.
+    // A save makes the lock file.
     ok(&run("add", &database, &["One", "--empty-password"], &[]));
-    let backup = backup_of(&database);
     let lock = scratch.path(".db.kdbx.lock");
-    assert!(backup.exists() && lock.exists());
+    assert!(lock.exists());
     let link = scratch.path("link-to-db");
     std::os::unix::fs::symlink(&database, &link).unwrap();
     let hard = scratch.path("hard-link-to-db");
     std::fs::hard_link(&database, &hard).unwrap();
-    let hard_backup = scratch.path("hard-link-to-bak");
-    std::fs::hard_link(&backup, &hard_backup).unwrap();
     let dotted = scratch.path("dir-detour/../db.kdbx");
     std::fs::create_dir(scratch.path("dir-detour")).unwrap();
     let before = bytes(&database);
-    let before_backup = bytes(&backup);
     for (what, key) in [
         ("the database", &database),
         ("a symbolic link to it", &link),
         ("a hard link to it", &hard),
         ("a path with a detour", &dotted),
-        ("the backup", &backup),
-        ("a hard link to the backup", &hard_backup),
         ("the lock file", &lock),
     ] {
         let output = run(
@@ -2093,15 +2066,14 @@ fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
         assert!(err.contains("the new key file"), "{what}: {err}");
         assert!(err.contains("nothing was changed"), "{what}: {err}");
         assert_eq!(bytes(&database), before, "{what}");
-        assert_eq!(bytes(&backup), before_backup, "{what}");
     }
-    // Where the database itself is reached through a symbolic link, the backup and the lock
-    // file that count are next to the real file.
+    // Where the database itself is reached through a symbolic link, the lock file that counts is
+    // next to the real file.
     let real_dir = scratch.path("real");
     std::fs::create_dir(&real_dir).unwrap();
     let real = real_dir.join("db.kdbx");
     std::fs::rename(&database, &real).unwrap();
-    std::fs::rename(&backup, real_dir.join("db.kdbx.bak")).unwrap();
+    std::fs::rename(&lock, real_dir.join(".db.kdbx.lock")).unwrap();
     let via_link = scratch.path("via-link.kdbx");
     std::os::unix::fs::symlink(&real, &via_link).unwrap();
     let err = failed(
@@ -2111,22 +2083,23 @@ fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
             &[
                 "--keep-password",
                 "--new-key-file",
-                db(&real_dir.join("db.kdbx.bak")),
+                db(&real_dir.join(".db.kdbx.lock")),
             ],
             &[],
         ),
         2,
     );
-    assert!(err.contains("the backup of the database"), "{err}");
-    // Another file is fine.
-    let key = scratch.path("fine.key");
+    assert!(err.contains("the lock file of the database"), "{err}");
+    // Another file is fine, also one called `<name>.bak`: a save does not touch it.
+    let key = real_dir.join("db.kdbx.bak");
     std::fs::write(&key, b"an ordinary key file").unwrap();
     ok(&run(
         "passwd",
         &real,
-        &["--keep-password", "--new-key-file", db(&key), "--no-backup"],
+        &["--keep-password", "--new-key-file", db(&key)],
         &[],
     ));
+    assert_eq!(bytes(&key), b"an ordinary key file");
 }
 
 #[cfg(unix)]
@@ -2196,7 +2169,6 @@ fn an_empty_new_master_password_is_refused() {
     let output = run("passwd", &database, &[], &[("KEEDEX_NEW_PASSWORD", "")]);
     failed(&output, 2);
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // With a key file, too: the vault would take an empty password next to a key file for none.
     let key = scratch.path("k.key");
     std::fs::write(&key, b"key bytes").unwrap();
@@ -2214,12 +2186,7 @@ fn an_empty_new_master_password_is_refused() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--no-new-password",
-            "--new-key-file",
-            db(&key),
-            "--no-backup",
-        ],
+        &["--no-new-password", "--new-key-file", db(&key)],
         &[],
     );
     assert_eq!(
@@ -2243,7 +2210,7 @@ fn passwd_tells_what_it_did_in_every_combination() {
     std::fs::write(&key1, b"key one").unwrap();
     std::fs::write(&key2, b"key two").unwrap();
     let step = |args: &[&str], password: &str, new: Option<&str>| -> String {
-        let mut all = vec!["passwd", db(&database), "--no-backup"];
+        let mut all = vec!["passwd", db(&database)];
         all.extend_from_slice(args);
         let mut cmd = keedex(&all);
         cmd.env("KEEDEX_PASSWORD", password);
@@ -2283,14 +2250,7 @@ fn passwd_tells_what_it_did_in_every_combination() {
         "the master password was removed; the database is protected by the key file alone\n"
     );
     // Opened by the key file alone: a password is now set, not changed.
-    let mut cmd = keedex(&[
-        "passwd",
-        db(&database),
-        "--no-backup",
-        "-k",
-        db(&key2),
-        "--no-password",
-    ]);
+    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2), "--no-password"]);
     cmd.env("KEEDEX_NEW_PASSWORD", "p3");
     assert_eq!(ok(&cmd.output().unwrap()), "the master password was set\n");
     assert_eq!(

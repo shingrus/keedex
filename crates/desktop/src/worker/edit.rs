@@ -279,10 +279,7 @@ pub struct SaveFailure {
 pub enum SaveEvent {
     /// A save has started.
     Saving,
-    Saved {
-        /// The file was written but no new `.bak` could be made.
-        without_backup: bool,
-    },
+    Saved,
     Failed(SaveFailure),
     /// The save that was said to have started did not take place, and no save had failed
     /// before it: what was shown before it holds.
@@ -514,7 +511,7 @@ impl Open {
             });
         }
         match result.outcome {
-            Ok(outcome) => {
+            Ok(_) => {
                 self.failure = None;
                 self.merge_refused = None;
                 self.own_edits = false;
@@ -522,9 +519,7 @@ impl Open {
                 if let Some(path) = self.vault.path() {
                     self.stamp = stamp_of(path);
                 }
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
-                }));
+                emit(Event::Save(SaveEvent::Saved));
                 true
             }
             Err(mut failure) => {
@@ -676,7 +671,7 @@ impl Session {
     }
 
     /// "Save As…" (see [`Command::SaveAs`]). A file that is already there was confirmed in the
-    /// system's dialog; the vault keeps it as `.bak`.
+    /// system's dialog; the vault replaces it.
     pub(super) fn save_as(&mut self, path: &Path, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -721,7 +716,7 @@ impl Session {
             }
         }
         match open.vault.save_as_overwriting(path) {
-            Ok(outcome) => {
+            Ok(_) => {
                 let path = open
                     .vault
                     .path()
@@ -739,9 +734,7 @@ impl Session {
                     recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
                     path,
                 });
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
-                }));
+                emit(Event::Save(SaveEvent::Saved));
                 emit(Event::FileState(super::FileState::Same));
                 // After the database has moved: it is about the new file.
                 if let Some((old, why)) = left_behind {
@@ -769,9 +762,7 @@ impl Session {
                 // Nothing left to save (it was dealt with meanwhile): the failure is over.
                 open.failure = None;
                 open.own_edits = false;
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: false,
-                }));
+                emit(Event::Save(SaveEvent::Saved));
             }
         }
     }

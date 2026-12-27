@@ -502,7 +502,6 @@ impl Vault {
         let conflicts: Vec<_> = summary.conflicts.iter().map(|id| id.to_kdbx()).collect();
         summary.owed_in_conflicts = owed.count_in_entries(self.db(), &conflicts);
         self.save.owed = owed;
-        self.save.ours = false;
         self.save.file_credentials = Some(resolved);
         self.save.last_merge = Some(summary.clone());
         Ok(summary)

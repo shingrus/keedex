@@ -8,8 +8,8 @@
 //! path and no rename (a mobile document provider, an iOS coordinated write) drives these two.
 //!
 //! **The file driver** ([`Vault::save`] and its relatives) does the same on a path, and adds
-//! locking, an atomic replace and the backup. The whole save runs inside an advisory lock on a
-//! sibling lock file, and goes like this:
+//! locking and an atomic replace. The whole save runs inside an advisory lock on a sibling
+//! lock file, and goes like this:
 //!
 //! 1. Resolve the target: a symlink is followed, so the file it points to is written and the
 //!    link stays a link. Take the lock (below) on the resolved target.
@@ -22,7 +22,7 @@
 //!    one the vault knew. Only if the caller turned merging off ([`SaveOptions::merge`]) does it
 //!    stop with [`Error::FileChanged`]; [`Vault::save_overwriting`] discards what is on disk.
 //!    The merge is handed the very bytes that were judged, so the file that is merged is the file
-//!    that steps 6 and 7 compare with. A file that changes AGAIN during the save is not merged
+//!    that step 6 compares with. A file that changes AGAIN during the save is not merged
 //!    again: step 6 gives [`Error::FileChanged`] (the merge that was made stays in memory, and
 //!    the next save merges the newer file).
 //! 4. **Serialise** and **verify**: parse the bytes again with the vault's own credentials and
@@ -33,17 +33,16 @@
 //!    name, created exclusively and owner-only, never through an existing link), `write_all`,
 //!    `sync_all`.
 //! 6. **Re-inspect** the target: it must still be what was judged.
-//! 7. **Stage the backup**, if one is due (see [`SaveOptions::backup`]): a hard link to the old
-//!    file under `.keedex-<16 hex>.bak.tmp`, or a copy where hard links do not work. The staged
-//!    file is fingerprinted and must be the bytes that were judged.
-//! 8. **Commit**: rename the temporary file over the target, then fsync the directory (unix).
-//! 9. Rename the staged file to `<name>.bak`. Only now does the previous `.bak` go.
+//! 7. **Commit**: rename the temporary file over the target, then fsync the directory (unix).
 //!
-//! Only after step 8 does the vault count as saved (not dirty, new fingerprint, new path), and
-//! the lock is released after that bookkeeping. Whatever fails before step 8 completes, the file
-//! under the real name is the old complete file, the previous `.bak` is untouched, and the
-//! temporary and staged files are removed. A failure in step 9 leaves a saved database without
-//! a new backup ([`SaveOutcome::SavedWithoutBackup`]).
+//! Only after step 7 does the vault count as saved (not dirty, new fingerprint, new path), and
+//! the lock is released after that bookkeeping. Whatever fails before step 7 completes, the file
+//! under the real name is the old complete file, and the temporary file is removed.
+//!
+//! **No copy of the replaced file is kept.** After step 7 it is gone: a save makes no backup.
+//! Whoever overwrites a version that somebody else wrote ([`Vault::save_overwriting`],
+//! [`Vault::save_as_overwriting`]) loses it. A save that merges it first keeps what the merge
+//! rules keep (below), in the new file.
 //!
 //! # The lock
 //!
@@ -70,8 +69,7 @@
 //! locks at all (`File::try_lock` answers `Unsupported`: then the save goes on without the lock),
 //! the only protection is the re-inspection of the file just before the rename. That leaves a
 //! short window, between the re-inspection and the rename, in which two savers can both succeed;
-//! the later one wins, and the earlier saver's version is lost unless it is the one that ends up
-//! in `.bak`.
+//! the later one wins, and the earlier saver's version is lost.
 //!
 //! # Merging a changed file
 //!
@@ -127,8 +125,7 @@
 //! * Everything is merged into a copy and swapped in on success: a refused merge changes nothing,
 //!   not even the dirty flag (except that [`Vault::last_merge`] is cleared). After a merge the
 //!   vault remembers the merged file's bytes as the file it knows, so the next save does not
-//!   merge the same file again, and the file that is replaced counts as written by somebody else
-//!   (a backup is due). A save that fails after the merge (the disk is read-only, the file
+//!   merge the same file again. A save that fails after the merge (the disk is read-only, the file
 //!   changed again) leaves the merge in memory; the next save merges what is newer.
 //! * What is not carried over from objects that come from the file: only what the format layer
 //!   (`keepass`) keeps, which is also what a plain open and save keeps. XML elements it does not
@@ -163,12 +160,15 @@
 //! * A file reachable under two names by a hard link is locked per name (the lock file is named
 //!   after the path that is saved to), so two savers using different names do not exclude each
 //!   other; only the re-inspection protects them.
-//! * A crash in the middle of a save can leave a hidden `.keedex-<16 hex>.tmp` (the new file) or
-//!   `.keedex-<16 hex>.bak.tmp` (the previous file, readable with the PREVIOUS credentials) next
-//!   to the database. Nothing removes them yet.
+//! * The file that a save replaces is gone: there is no backup to go back to.
+//! * A crash in the middle of a save can leave a hidden `.keedex-<16 hex>.tmp` (the new file)
+//!   next to the database. Versions up to 0.0.8 could also leave `.keedex-<16 hex>.bak.tmp` (the
+//!   previous file, which opens with the previous credentials) after a crash. Nothing removes
+//!   either.
 //! * Where the filesystem refuses to sync at all (`Unsupported` or `InvalidInput`, which some
 //!   network and FAT volumes answer on macOS), that refusal is ignored: the file is renamed into
-//!   place without having been fully synced, so a power loss shortly after can lose the save.
+//!   place without having been fully synced, so a power loss shortly after can lose the save, or
+//!   leave a damaged file with no copy of the previous one.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
@@ -193,14 +193,8 @@ const NAME_MAX: usize = 255;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SaveOutcome {
-    /// The database was written to disk, and the backup (if one was due) was made.
+    /// The database was written to disk.
     Saved,
-    /// The database was written to disk, but the backup that was due could not be made: the
-    /// name `<name>.bak` would be too long for the filesystem, or putting the staged copy in
-    /// place failed after the new file was already in place. The previous `.bak` (if any) is
-    /// untouched; the copy that could not be put in place is removed. The save itself succeeded:
-    /// the vault is clean. A shell can tell the user that there is no new backup.
-    SavedWithoutBackup,
     /// Nothing was written: the vault has no unsaved changes (and, for [`Vault::save`], the
     /// file on disk is the one it read or wrote last).
     NothingToSave,
@@ -210,37 +204,9 @@ pub enum SaveOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SaveOptions {
-    /// Keep the file that is replaced as `<name>.bak` next to it. Default `true`.
-    ///
-    /// **When a backup is made.** `.bak` holds the last version that somebody else wrote: a
-    /// previous session, another program, another client. So a backup is made only when the file
-    /// that is about to be replaced is *not* the file this vault itself wrote last: on the
-    /// first save after opening, and whenever a version written by someone else is replaced
-    /// ([`Vault::save_overwriting`], [`Vault::save_as_overwriting`], or a save to a path where
-    /// another file exists). The vault's own consecutive saves do not touch `.bak`, so the
-    /// version from before the session, or the other writer's version that was overwritten, is
-    /// not pushed out by the next ordinary save. The backup is of exactly the bytes that were
-    /// judged and replaced, and the old `.bak` is replaced atomically by rename; if no backup is
-    /// due, or this is off, `.bak` is left as it is. A vault that is saved with this off and
-    /// later with it on makes no backup of its own earlier writes.
-    ///
-    /// **Only one backup, and a name that fits.** There is one `.bak`: the next replacement of a
-    /// version written by someone else replaces it. No backup is made when `<name>.bak` would be
-    /// too long a file name for the filesystem ([`SaveOutcome::SavedWithoutBackup`]).
-    ///
-    /// **Any file named `<name>.bak` next to the database counts as the backup**, whoever made it
-    /// and whatever it holds: a backing-up save replaces it (atomically, by rename) and
-    /// [`Vault::remove_backup`] deletes it.
-    ///
-    /// **The backup is a copy under the OLD credentials.** After
-    /// [`Vault::set_credentials`], `.bak` (and any version history the user's cloud keeps) can
-    /// still be opened with the previous password or key file. A shell that changes credentials
-    /// because the old ones leaked should offer [`Vault::remove_backup`] after the save has
-    /// succeeded, and tell the user about the cloud copies.
-    pub backup: bool,
-    /// How long a save (and [`Vault::remove_backup`]) waits for another program that holds the
-    /// lock on the database (see the module documentation) before giving up with
-    /// [`Error::Busy`]. Default 30 seconds. A zero duration tries once and does not wait.
+    /// How long a save waits for another program that holds the lock on the database (see the
+    /// module documentation) before giving up with [`Error::Busy`]. Default 30 seconds. A zero
+    /// duration tries once and does not wait.
     pub lock_timeout: Duration,
     /// What a save does when the file on disk is not the one this vault read or wrote last:
     /// `true` (the default) merges the file into the database and goes on saving the result (see
@@ -253,7 +219,6 @@ pub struct SaveOptions {
 impl Default for SaveOptions {
     fn default() -> Self {
         Self {
-            backup: true,
             lock_timeout: Duration::from_secs(30),
             merge: true,
         }
@@ -261,13 +226,6 @@ impl Default for SaveOptions {
 }
 
 impl SaveOptions {
-    /// Set [`SaveOptions::backup`].
-    #[must_use]
-    pub fn with_backup(mut self, backup: bool) -> Self {
-        self.backup = backup;
-        self
-    }
-
     /// Set [`SaveOptions::lock_timeout`].
     #[must_use]
     pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
@@ -564,8 +522,6 @@ impl fmt::Debug for BaseDigests {
 pub(crate) struct SaveState {
     /// The file as the vault read or wrote it last. `None` when the vault has no file.
     pub(crate) fingerprint: Option<Fingerprint>,
-    /// The remembered file is one this vault wrote itself (not one it was opened from).
-    pub(crate) ours: bool,
     /// What the remembered file is protected with: the credentials it was read with, or the ones
     /// it was written with. They stay what they were when [`Vault::set_credentials`] changes the
     /// vault's own, so that a changed file can still be opened to merge it. `None` when the vault
@@ -586,7 +542,6 @@ impl SaveState {
     pub(crate) fn new() -> Self {
         Self {
             fingerprint: None,
-            ours: false,
             file_credentials: None,
             last_merge: None,
             base: BaseDigests::default(),
@@ -599,7 +554,6 @@ impl SaveState {
     pub(crate) fn read_from(data: &[u8], credentials: &Credentials, db: &kdbx::Database) -> Self {
         Self {
             fingerprint: Some(Fingerprint::of(data)),
-            ours: false,
             file_credentials: Some(credentials.clone()),
             last_merge: None,
             base: BaseDigests::of(db),
@@ -717,8 +671,7 @@ impl Vault {
     ///   and returned. Nothing about the vault changes yet: it is still dirty and remembers the old
     ///   file.
     ///
-    /// After storing exactly [`PreparedSave::bytes`], call [`Vault::commit_saved`]. No backup is
-    /// made: that is the shell's file, not ours.
+    /// After storing exactly [`PreparedSave::bytes`], call [`Vault::commit_saved`].
     pub fn prepare_save(&mut self, current: Option<&[u8]>) -> Result<Option<PreparedSave>> {
         self.save.last_merge = None;
         match self.judge(current, false)? {
@@ -730,9 +683,9 @@ impl Vault {
     /// Like [`Vault::prepare_save`], but does not look at the stored file: for "overwrite
     /// anyway". `Ok(None)` when the vault has no unsaved changes, whatever is stored.
     ///
-    /// **The core makes no backup.** The stored file that the shell overwrites with these bytes
-    /// is gone; a bytes-only shell that wants to keep the replaced version (the other writer's
-    /// work) must keep those bytes itself before it stores the new ones.
+    /// The stored file that the shell overwrites with these bytes is gone; a bytes-only shell
+    /// that wants to keep the replaced version (the other writer's work) must keep those bytes
+    /// itself before it stores the new ones.
     pub fn prepare_save_overwriting(&mut self) -> Result<Option<PreparedSave>> {
         self.save.last_merge = None;
         match self.judge(None, true)? {
@@ -761,7 +714,6 @@ impl Vault {
     /// What the vault remembers once `prepared` (its own) is stored.
     fn record_saved(&mut self, prepared: &PreparedSave) {
         self.save.fingerprint = Some(prepared.fingerprint.clone());
-        self.save.ours = true;
         self.save.file_credentials = Some(prepared.credentials.clone());
         self.save.base = prepared.base.clone();
         self.save.owed.settle(&prepared.settles);
@@ -880,20 +832,20 @@ impl Vault {
     /// the folder (NAS, NFS, a cloud-synced folder), or any saver where the filesystem does not
     /// support locks: those are covered only by the check of the file just before it is replaced,
     /// which leaves a short window in which two savers can both succeed, and the later one wins.
-    /// The earlier saver's version is then lost unless it is the one kept in `.bak`. The bytes are
-    /// verified before the disk is touched (see [`Error::SaveVerification`]). The file that is
-    /// replaced is kept as `<name>.bak` when [`SaveOptions::backup`] says so (see there for when
-    /// a backup is made). If the path is a symlink, the file it points to is written. On unix the permissions of the existing file are kept (a new file is `0600`); a
-    /// file without any write permission is refused. Owner, group, extended attributes and ACLs
-    /// of the existing file are not carried over to the new file.
+    /// The earlier saver's version is then lost. The bytes are verified before the disk is touched
+    /// (see [`Error::SaveVerification`]). The file that is replaced is gone: no copy of it is kept.
+    /// If the path is a symlink, the file it points to is written. On unix the permissions of the
+    /// existing file are kept (a new file is `0600`); a file without any write permission is
+    /// refused. Owner, group, extended attributes and ACLs of the existing file are not carried
+    /// over to the new file.
     ///
     /// Durability: the new file is `fsync`ed before it replaces the old one. Where the
     /// filesystem cannot sync at all (macOS asks for a full flush, which some filesystems
     /// refuse; the error kind is `Unsupported` or `InvalidInput`), that single failure is
     /// ignored and the save goes on; any other error from syncing stops the save.
     ///
-    /// On any failure before the new file is in place the original file and the previous `.bak`
-    /// are intact and no temporary file is left behind.
+    /// On any failure before the new file is in place the original file is intact and no
+    /// temporary file is left behind.
     ///
     /// **Characters a file cannot hold.** XML 1.0 cannot hold most control characters, so the
     /// written file leaves them out of unprotected text (protected values keep them): a database
@@ -908,11 +860,8 @@ impl Vault {
     }
 
     /// Like [`Vault::save`], but does not stop at a file that changed on disk: it replaces it.
-    /// The version that is replaced is the one found under the lock; it is kept as `<name>.bak`
-    /// only if [`SaveOptions::backup`] is on and `<name>.bak` is not too long a file name
-    /// (otherwise the result is [`SaveOutcome::SavedWithoutBackup`] or no backup at all), and the
-    /// next replacement of a version written by someone else replaces that backup in turn. For a
-    /// shell's "overwrite anyway".
+    /// The version that is replaced is gone, and with it whatever somebody else wrote there.
+    /// For a shell's "overwrite anyway".
     ///
     /// A vault without unsaved changes never replaces a file that exists: this returns
     /// [`SaveOutcome::NothingToSave`] whatever is on disk, because all it could do is replace a
@@ -936,9 +885,8 @@ impl Vault {
         self.write_to(path.as_ref(), false)
     }
 
-    /// Like [`Vault::save_as`], but replaces a file that exists at `path`, keeping it as
-    /// `<name>.bak` only if [`SaveOptions::backup`] is on and `<name>.bak` is not too long a file
-    /// name; the next replacement of a foreign file at that path replaces that backup in turn.
+    /// Like [`Vault::save_as`], but replaces a file that exists at `path`. The replaced file is
+    /// gone.
     /// Onto the vault's own path it behaves like [`Vault::save_overwriting`], including that it
     /// writes nothing over an existing file when the vault is clean.
     pub fn save_as_overwriting(&mut self, path: impl AsRef<Path>) -> Result<SaveOutcome> {
@@ -981,39 +929,6 @@ impl Vault {
         &self.save.options
     }
 
-    /// Where the backup of the vault's file is, or would be: `<name>.bak` next to the real file
-    /// (the target of a symlink, not the link). `None` when the vault has no path, the path
-    /// cannot be resolved, or `<name>.bak` would be too long a file name.
-    pub fn backup_path(&self) -> Option<PathBuf> {
-        let target = resolve_target(self.path.as_deref()?).ok()?;
-        backup_path_of(&target)
-    }
-
-    /// Delete the backup of the vault's file ([`Vault::backup_path`]). `Ok(true)` if there was
-    /// one and it is gone, `Ok(false)` if there was none. [`Error::NoPath`] if the vault has no
-    /// file. Takes the same lock as a save (waiting up to [`SaveOptions::lock_timeout`], then
-    /// [`Error::Busy`]). Any file named `<name>.bak` counts as the backup, whoever made it.
-    ///
-    /// For a shell to offer after a successful save that changed the credentials: the backup
-    /// is the previous file, readable with the OLD password and key file. (Copies in a cloud
-    /// service's version history are not reachable from here.) The next ordinary save does not
-    /// make a new backup, since the file on disk is the vault's own.
-    pub fn remove_backup(&mut self) -> Result<bool> {
-        let path = self.path.clone().ok_or(Error::NoPath)?;
-        let (target, _lock) = lock_resolved(&path, self.save.options.lock_timeout)?;
-        let Some(backup) = backup_path_of(&target) else {
-            return Ok(false);
-        };
-        match fs::remove_file(&backup) {
-            Ok(()) => Ok(true),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(source) => Err(Error::Io {
-                path: backup,
-                source,
-            }),
-        }
-    }
-
     /// Change the master password and/or key file the next save uses. The vault becomes dirty,
     /// and the database's "master key changed" time is set to now, as KeePass does.
     ///
@@ -1027,10 +942,9 @@ impl Vault {
     /// The key derivation settings (rounds, memory, cipher) are not changed: the new key is
     /// derived with the settings the file has, which may be weak if another program chose them.
     ///
-    /// **The old credentials keep working on old copies.** The `<name>.bak` file next to the
-    /// database, and any version history of a cloud service that syncs the folder, still open
-    /// with the previous password or key file. A shell should say so, and can offer
-    /// [`Vault::remove_backup`] once the save has succeeded.
+    /// **The old credentials keep working on old copies.** Any version history of a cloud
+    /// service that syncs the folder, the user's own copies, and a `.bak` made by an older
+    /// version still open with the previous password or key file. A shell should say so.
     ///
     /// **A newly generated key file must be stored safely before saving with it.** Once saved,
     /// the database cannot be opened without that key file; a shell that generates one has to
@@ -1081,8 +995,8 @@ impl Vault {
     /// [`Vault::set_credentials`] refuses, or what [`Vault::merge_from_file`] does (the vault is
     /// then as it was). The inner result is that of `save`.
     ///
-    /// The backup that the save makes, if one is due (see [`SaveOptions::backup`]), and older
-    /// ones still open with the old password.
+    /// Older copies of the database (see [`Vault::set_credentials`]) still open with the old
+    /// password.
     pub fn change_password_with<T, E>(
         &mut self,
         new: &str,
@@ -1173,17 +1087,14 @@ impl Vault {
         // Serialise and verify.
         let prepared = self.serialise_verified()?;
 
-        // A backup is due when a file is about to be replaced that this vault did not write.
         let judged = current.as_ref().map(|c| &c.fingerprint);
-        let ours_on_disk = own && self.save.ours && judged == self.save.fingerprint.as_ref();
-        let backup = self.save.options.backup && current.is_some() && !ours_on_disk;
         let permissions = current.as_ref().map(|c| c.metadata.permissions());
 
-        let outcome = commit(&target, prepared.bytes(), permissions, judged, backup, own)?;
+        commit(&target, prepared.bytes(), permissions, judged, own)?;
 
         self.record_saved(&prepared);
         self.path = Some(requested);
-        Ok(outcome)
+        Ok(SaveOutcome::Saved)
     }
 }
 
@@ -1286,23 +1197,16 @@ fn resolve_target(path: &Path) -> Result<PathBuf> {
     Ok(fs::canonicalize(parent).map_err(io)?.join(name))
 }
 
-/// `<name>.bak` next to `target`; `None` when that name would be longer than a file name can be.
-fn backup_path_of(target: &Path) -> Option<PathBuf> {
-    let mut name = target.file_name()?.to_owned();
-    name.push(".bak");
-    (name.len() <= NAME_MAX).then(|| target.with_file_name(name))
-}
-
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A fresh name next to `target`: `.keedex-<16 hex digits>.<suffix>`. Fixed length, whatever the
+/// A fresh name next to `target`: `.keedex-<16 hex digits>.tmp`. Fixed length, whatever the
 /// name of the database, so that it can never exceed the limit of the filesystem.
-fn sibling(target: &Path, suffix: &str) -> io::Result<PathBuf> {
+fn sibling(target: &Path) -> io::Result<PathBuf> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|e| io::Error::other(e.to_string()))?;
-    Ok(target.with_file_name(format!(".keedex-{}.{suffix}", hex(&random))))
+    Ok(target.with_file_name(format!(".keedex-{}.tmp", hex(&random))))
 }
 
 // ---- the lock ----------------------------------------------------------------------------------
@@ -1637,10 +1541,10 @@ fn create_exclusive(path: &Path) -> io::Result<File> {
 }
 
 /// A new temporary file next to `target`, with the guard that removes it.
-fn create_temp(target: &Path, suffix: &str) -> Result<(File, PathBuf, Cleanup)> {
+fn create_temp(target: &Path) -> Result<(File, PathBuf, Cleanup)> {
     let mut last = None;
     for _ in 0..16 {
-        let path = sibling(target, suffix).map_err(|source| Error::Io {
+        let path = sibling(target).map_err(|source| Error::Io {
             path: target.to_path_buf(),
             source,
         })?;
@@ -1679,35 +1583,17 @@ fn sync_file(file: &File) -> io::Result<()> {
     }
 }
 
-/// Whether two paths are the same file (same device and inode). Always false off unix.
-fn same_file(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
-            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-            _ => false,
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (a, b);
-        false
-    }
-}
-
-/// Steps 5 to 9 of the module documentation. `judged` is the fingerprint of the file that was
-/// judged (`None`: there was none), which must still be on disk when the new file goes in.
-/// `backup` asks for a backup of that file. `own` is whether the target is the vault's own
-/// file, which decides between [`Error::FileChanged`] and [`Error::FileExists`].
+/// Steps 5 to 7 of the module documentation. `judged` is the fingerprint of the file that was
+/// judged (`None`: there was none), which must still be on disk when the new file goes in. `own` is
+/// whether the target is the vault's own file, which decides between [`Error::FileChanged`] and
+/// [`Error::FileExists`].
 fn commit(
     target: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
     judged: Option<&Fingerprint>,
-    backup: bool,
     own: bool,
-) -> Result<SaveOutcome> {
+) -> Result<()> {
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
@@ -1721,20 +1607,8 @@ fn commit(
     };
     let written = Fingerprint::of(bytes);
 
-    // Where the backup goes, and whether it can be made at all. A directory in the way is
-    // refused now, while the original is still untouched.
-    let backup_path = if backup { backup_path_of(target) } else { None };
-    if let Some(path) = &backup_path
-        && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
-    {
-        return Err(io(path)(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the backup name is taken by a directory",
-        )));
-    }
-
     // 5. The temporary file.
-    let (mut file, temp, mut temp_guard) = create_temp(target, "tmp")?;
+    let (mut file, temp, mut temp_guard) = create_temp(target)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions).map_err(io(&temp))?;
     }
@@ -1747,13 +1621,7 @@ fn commit(
         return Err(changed());
     }
 
-    // 7. Stage the backup: the old file under a temporary name, checked to be what was judged.
-    let staged = match (&backup_path, judged) {
-        (Some(_), Some(judged)) => Some(stage(target, judged)?),
-        _ => None,
-    };
-
-    // 8. Commit. A rename that reports an error may still have happened (a lost reply from a
+    // 7. Commit. A rename that reports an error may still have happened (a lost reply from a
     // network filesystem): if the target is what we wrote, the save happened.
     if let Err(source) = fs::rename(&temp, target) {
         match inspect_fingerprint(target) {
@@ -1769,88 +1637,7 @@ fn commit(
     temp_guard.disarm();
     sync_directory(target);
 
-    // 9. The backup. The save has succeeded whatever happens from here on.
-    if !backup {
-        return Ok(SaveOutcome::Saved);
-    }
-    let (Some(backup_path), Some((staged, staged_guard))) = (backup_path, staged) else {
-        return Ok(SaveOutcome::SavedWithoutBackup);
-    };
-    if put_backup_in_place(&staged, staged_guard, &backup_path) {
-        sync_directory(target);
-        Ok(SaveOutcome::Saved)
-    } else {
-        Ok(SaveOutcome::SavedWithoutBackup)
-    }
-}
-
-/// Make the old file available under a temporary name: a hard link to it (instant, and the old
-/// inode lives on when the new file is renamed over the target, since nothing writes into it in
-/// place), or a copy where hard links do not work (a network or cloud-synced folder, FAT,
-/// permissions). The staged file is fingerprinted: it must be the bytes that were judged, or
-/// the answer is [`Error::FileChanged`] and the staged name is removed.
-fn stage(target: &Path, judged: &Fingerprint) -> Result<(PathBuf, Cleanup)> {
-    let io = |path: &Path| {
-        let path = path.to_path_buf();
-        move |source| Error::Io { path, source }
-    };
-    let mut linked = None;
-    for _ in 0..16 {
-        let candidate = sibling(target, "bak.tmp").map_err(io(target))?;
-        match fs::hard_link(target, &candidate) {
-            Ok(()) => {
-                linked = Some(candidate);
-                break;
-            }
-            // The file went away since it was judged.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Error::FileChanged),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(_) => break,
-        }
-    }
-    let (staged, guard) = match linked {
-        Some(path) => {
-            let guard = Cleanup(Some(path.clone()));
-            (path, guard)
-        }
-        None => {
-            let mut source = match File::open(target) {
-                Ok(source) => source,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Error::FileChanged),
-                Err(e) => return Err(io(target)(e)),
-            };
-            let (mut copy, path, guard) = create_temp(target, "bak.tmp")?;
-            io::copy(&mut source, &mut copy).map_err(io(&path))?;
-            let permissions = source.metadata().map_err(io(target))?.permissions();
-            copy.set_permissions(permissions).map_err(io(&path))?;
-            sync_file(&copy).map_err(io(&path))?;
-            (path, guard)
-        }
-    };
-    if inspect_fingerprint(&staged)?.as_ref() != Some(judged) {
-        return Err(Error::FileChanged);
-    }
-    Ok((staged, guard))
-}
-
-/// Rename the staged file to `backup`. `true` when the backup is in place afterwards; on
-/// failure the staged name is removed (the previous `.bak` is untouched) and the answer is
-/// `false`.
-///
-/// `rename(a, b)` is a silent no-op on POSIX when both names are already the same file: then
-/// the backup already is that file, and the staged name is removed so that no hidden hard link
-/// stays behind.
-fn put_backup_in_place(staged: &Path, mut guard: Cleanup, backup: &Path) -> bool {
-    if same_file(staged, backup) {
-        return true; // the guard removes the staged name
-    }
-    match fs::rename(staged, backup) {
-        Ok(()) => {
-            guard.disarm();
-            true
-        }
-        Err(_) => false,
-    }
+    Ok(())
 }
 
 /// Make the rename durable. Best effort: the file itself is already synced, and some
@@ -2129,22 +1916,11 @@ mod tests {
     #[test]
     fn temporary_names_have_a_fixed_length() {
         let target = PathBuf::from(format!("/d/{}", "x".repeat(240)));
-        for suffix in ["tmp", "bak.tmp"] {
-            let name = sibling(&target, suffix).unwrap();
-            let name = name.file_name().unwrap().to_str().unwrap().to_string();
-            assert_eq!(name.len(), ".keedex-".len() + 16 + 1 + suffix.len());
-            assert!(name.starts_with(".keedex-") && name.ends_with(suffix));
-        }
-        assert_ne!(
-            sibling(&target, "tmp").unwrap(),
-            sibling(&target, "tmp").unwrap()
-        );
-    }
-
-    #[test]
-    fn a_backup_name_that_is_too_long_is_none() {
-        assert!(backup_path_of(Path::new(&format!("/d/{}", "x".repeat(251)))).is_some());
-        assert!(backup_path_of(Path::new(&format!("/d/{}", "x".repeat(252)))).is_none());
+        let name = sibling(&target).unwrap();
+        let name = name.file_name().unwrap().to_str().unwrap().to_string();
+        assert_eq!(name.len(), ".keedex-".len() + 16 + ".tmp".len());
+        assert!(name.starts_with(".keedex-") && name.ends_with(".tmp"));
+        assert_ne!(sibling(&target).unwrap(), sibling(&target).unwrap());
     }
 
     #[test]
@@ -2176,12 +1952,12 @@ mod tests {
         let dir = Dir::new("changed-after-temp");
         let target = dir.0.join("db.kdbx");
         fs::write(&target, b"the file as it was judged").unwrap();
-        fs::write(dir.0.join("db.kdbx.bak"), b"older backup").unwrap();
+        fs::write(dir.0.join("db.kdbx.bak"), b"an older version's backup").unwrap();
         let judged = Fingerprint::of(b"the file as it was judged");
 
         // Somebody changes the file after it was judged.
         fs::write(&target, b"the file after somebody wrote to it").unwrap();
-        let result = commit(&target, b"new bytes", None, Some(&judged), true, true);
+        let result = commit(&target, b"new bytes", None, Some(&judged), true);
         assert!(matches!(result, Err(Error::FileChanged)), "{result:?}");
         assert_eq!(
             fs::read(&target).unwrap(),
@@ -2189,14 +1965,14 @@ mod tests {
         );
         assert_eq!(
             fs::read(dir.0.join("db.kdbx.bak")).unwrap(),
-            b"older backup"
+            b"an older version's backup"
         );
         assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak"]);
 
         // A file that appeared where there was none is `FileExists` for a file that is not ours.
         let other = dir.0.join("other.kdbx");
         fs::write(&other, b"x").unwrap();
-        let result = commit(&other, b"new bytes", None, None, false, false);
+        let result = commit(&other, b"new bytes", None, None, false);
         assert!(matches!(result, Err(Error::FileExists)), "{result:?}");
         assert_eq!(fs::read(&other).unwrap(), b"x");
         assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak", "other.kdbx"]);
@@ -2207,44 +1983,9 @@ mod tests {
         let dir = Dir::new("vanished");
         let target = dir.0.join("db.kdbx");
         let judged = Fingerprint::of(b"judged");
-        let result = commit(&target, b"new bytes", None, Some(&judged), true, true);
+        let result = commit(&target, b"new bytes", None, Some(&judged), true);
         assert!(matches!(result, Err(Error::FileChanged)), "{result:?}");
         assert_eq!(dir.names(), Vec::<String>::new());
-    }
-
-    #[test]
-    fn a_backup_that_cannot_be_put_in_place_leaves_no_staged_file() {
-        let dir = Dir::new("bak-in-the-way");
-        let target = dir.0.join("db.kdbx");
-        fs::write(&target, b"old").unwrap();
-        let staged = dir.0.join(".keedex-0000000000000000.bak.tmp");
-        fs::hard_link(&target, &staged).unwrap();
-        // The backup name is a directory that is not empty: the rename fails.
-        let backup = dir.0.join("db.kdbx.bak");
-        fs::create_dir(&backup).unwrap();
-        fs::write(backup.join("keep"), b"x").unwrap();
-        let placed = put_backup_in_place(&staged, Cleanup(Some(staged.clone())), &backup);
-        assert!(!placed);
-        assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak"]);
-        assert_eq!(fs::read(backup.join("keep")).unwrap(), b"x");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn staging_a_backup_that_is_already_the_backup_leaves_no_hard_link() {
-        let dir = Dir::new("same-inode");
-        let target = dir.0.join("db.kdbx");
-        let backup = dir.0.join("db.kdbx.bak");
-        fs::write(&target, b"old").unwrap();
-        // The backup already is the same file as the target (a hard link made by hand, or by
-        // an older version).
-        fs::hard_link(&target, &backup).unwrap();
-        let judged = Fingerprint::of(b"old");
-        let (staged, guard) = stage(&target, &judged).unwrap();
-        assert!(same_file(&staged, &backup));
-        assert!(put_backup_in_place(&staged, guard, &backup));
-        assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak"]);
-        assert_eq!(fs::read(&backup).unwrap(), b"old");
     }
 
     /// Make the lock attempts of this thread answer `kind`, until dropped.
@@ -2279,7 +2020,6 @@ mod tests {
         assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
         assert!(!vault.is_dirty());
         Vault::open(&target, &credentials).unwrap();
-        assert!(vault.remove_backup().is_ok());
     }
 
     #[test]
@@ -2397,15 +2137,5 @@ mod tests {
         for good in ["/d/x.kdbx", "/d/.hidden", "/d/..x", "/d/x..", "/d/./x.kdbx"] {
             assert!(absolute(Path::new(good)).is_ok(), "{good}");
         }
-    }
-
-    #[test]
-    fn a_staged_file_that_is_not_the_judged_one_is_refused() {
-        let dir = Dir::new("staged-mismatch");
-        let target = dir.0.join("db.kdbx");
-        fs::write(&target, b"changed").unwrap();
-        let result = stage(&target, &Fingerprint::of(b"judged"));
-        assert!(matches!(result, Err(Error::FileChanged)));
-        assert_eq!(dir.names(), ["db.kdbx"], "the staged name is removed");
     }
 }

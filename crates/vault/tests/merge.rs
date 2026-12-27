@@ -2273,13 +2273,12 @@ fn key_changed_by_x() -> (TempDir, std::path::PathBuf, Vault, Vault) {
 
 /// Rule: a file that cannot be opened with the credentials this vault last read the file with
 /// (somebody changed the master key) is refused, and nothing changes: not the vault's content,
-/// not its dirty flag, not its merge record, not the file, no backup.
+/// not its dirty flag, not its merge record, not the file, no new file.
 #[test]
 fn a_file_with_another_master_key_is_refused_and_nothing_changes() {
     let (dir, path, _x, mut y) = key_changed_by_x();
     let file_before = fs::read(&path).unwrap();
     let names_before = dir.names();
-    let backup_before = fs::read(dir.join("db.kdbx.bak")).unwrap();
     let state_before = state(&y);
     assert!(y.is_dirty());
 
@@ -2294,11 +2293,6 @@ fn a_file_with_another_master_key_is_refused_and_nothing_changes() {
     assert!(y.last_merge().is_none());
     assert_eq!(fs::read(&path).unwrap(), file_before, "file untouched");
     assert_eq!(dir.names(), names_before, "no file created");
-    assert_eq!(
-        fs::read(dir.join("db.kdbx.bak")).unwrap(),
-        backup_before,
-        "the backup is untouched"
-    );
 
     // the other ways in say the same
     assert!(matches!(y.merge_from_file(), Err(Error::DiskKeyChanged)));
@@ -2317,7 +2311,7 @@ fn a_file_with_another_master_key_is_refused_and_nothing_changes() {
 }
 
 /// Rule: after the refusal the way out is the explicit overwrite, which writes this vault's
-/// version with its (old) key and keeps the other one's file as the backup.
+/// version with its (old) key over the other one's file.
 #[test]
 fn after_a_key_change_elsewhere_overwriting_is_the_way_out() {
     let (dir, path, _x, mut y) = key_changed_by_x();
@@ -2330,14 +2324,15 @@ fn after_a_key_change_elsewhere_overwriting_is_the_way_out() {
     assert!(!y.is_dirty());
     let back = Vault::open(&path, &creds()).unwrap();
     assert_eq!(all_titles(&back), ["added by y", "one"]);
-    assert_eq!(fs::read(dir.join("db.kdbx.bak")).unwrap(), theirs);
+    assert_ne!(fs::read(&path).unwrap(), theirs);
+    assert_eq!(dir.names(), ["db.kdbx"]);
 }
 
 // ---- 11. this vault changed its master key -----------------------------------------------------
 
 /// Rule: this vault changed its key and the file changed on disk meanwhile: the file is opened
 /// with the credentials it was read with (the old ones), merged, and the result is saved with the
-/// new key. Old credentials no longer open it, and the backup (the other side's file) still does.
+/// new key. Old credentials no longer open it.
 #[test]
 fn a_vault_that_changed_its_key_merges_the_changed_file_and_saves_with_the_new_key() {
     let mut pair = pair(one_entry);
@@ -2364,9 +2359,9 @@ fn a_vault_that_changed_its_key_merges_the_changed_file_and_saves_with_the_new_k
         Vault::open(&pair.path, &creds()),
         Err(Error::WrongCredentials)
     ));
-    // the file that was replaced is the backup, under the old key
-    assert_eq!(fs::read(pair.dir.join("db.kdbx.bak")).unwrap(), theirs);
-    assert!(Vault::open(pair.dir.join("db.kdbx.bak"), &creds()).is_ok());
+    // the file that was replaced is gone, nothing under the old key is left
+    assert_ne!(fs::read(&pair.path).unwrap(), theirs);
+    assert_eq!(pair.dir.names(), ["db.kdbx"]);
     // and the vault goes on with the new key
     at(2002, || {
         pair.a.add_simple("later", "u", "p");
@@ -2547,7 +2542,7 @@ fn assert_refused_and_nothing_changed(
     assert_eq!(&state(&pair.a), before);
     assert!(pair.a.last_merge().is_none());
     assert_eq!(fs::read(&pair.path).unwrap(), file, "the file is untouched");
-    assert_eq!(pair.dir.names(), names, "nothing is created, no backup");
+    assert_eq!(pair.dir.names(), names, "nothing is created");
 }
 
 /// Rule: a damaged file on disk (garbage, or a real file cut short) is `DiskFile`, with nothing
@@ -2680,7 +2675,6 @@ fn the_second_save_after_a_merge_does_not_merge_again() {
     });
     at(SAVE_T + 1, || pair.b.save().unwrap());
     assert!(pair.b.last_merge().is_some());
-    let backup = fs::read(pair.dir.join("db.kdbx.bak")).unwrap();
     at(2002, || {
         pair.b.add_simple("more from b", "u", "p");
     });
@@ -2689,11 +2683,7 @@ fn the_second_save_after_a_merge_does_not_merge_again() {
         SaveOutcome::Saved
     );
     assert!(pair.b.last_merge().is_none());
-    assert_eq!(
-        fs::read(pair.dir.join("db.kdbx.bak")).unwrap(),
-        backup,
-        "its own save is no reason for a new backup"
-    );
+    assert_eq!(pair.dir.names(), ["db.kdbx"]);
 }
 
 /// Rule: a vault that was created (it descends from no file) and a file that exists is still a
@@ -2955,11 +2945,12 @@ fn keepassxc_changed_the_file_and_keedex_saves_a_merge_that_keepassxc_reads() {
     assert_eq!(pair.a.save().unwrap(), SaveOutcome::Saved);
     let merged = pair.a.last_merge().expect("a merge was made");
     assert_eq!(merged.entries_added, 1, "{merged:?}");
-    assert_eq!(
-        fs::read(pair.dir.join("db.kdbx.bak")).unwrap(),
+    assert_ne!(
+        fs::read(&pair.path).unwrap(),
         xc_version,
-        "KeePassXC's version is the backup"
+        "KeePassXC's version is replaced"
     );
+    assert_eq!(pair.dir.names(), ["db.kdbx"]);
 
     // Keedex's own view of the file
     let reopened = Vault::open(&pair.path, &creds()).unwrap();
@@ -3652,11 +3643,12 @@ fn keepassxc_reads_a_merge_with_a_conflict_a_kept_loser_an_attachment_and_adopte
     assert_eq!(a.save().unwrap(), SaveOutcome::Saved);
     let merged = a.last_merge().expect("a merge was made");
     assert_eq!(merged.conflicts, [eid(&a, "doc")], "{merged:?}");
-    assert_eq!(
-        fs::read(dir.join("db.kdbx.bak")).unwrap(),
+    assert_ne!(
+        fs::read(&path).unwrap(),
         xc_version,
-        "KeePassXC's version is the backup"
+        "KeePassXC's version is replaced"
     );
+    assert_eq!(dir.names(), ["db.kdbx"]);
 
     // Keedex's view of the file: KeePassXC's edit is current, the loser is the whole history
     let reopened = Vault::open(&path, &creds()).unwrap();
@@ -4279,7 +4271,7 @@ fn merging_the_same_long_history_again_counts_only_real_changes() {
 
 /// Rule: a save that fails after the merge (here: the file cannot be replaced) leaves the merge in
 /// memory, with its record; the vault is still dirty, and the next save, when the file can be
-/// written, saves the union and keeps the other side's file as the backup.
+/// written, saves the union.
 #[cfg(unix)]
 #[test]
 fn a_save_that_fails_after_the_merge_keeps_the_merge_and_the_next_save_succeeds() {
@@ -4314,7 +4306,7 @@ fn a_save_that_fails_after_the_merge_keeps_the_merge_and_the_next_save_succeeds(
     assert!(p.a.last_merge().is_none(), "that file was merged already");
     let disk = Vault::open(&p.path, &creds()).unwrap();
     assert_eq!(all_titles(&disk), ["from a", "from b", "one"]);
-    assert!(p.dir.join("db.kdbx.bak").exists(), "the backup of B's file");
+    assert_eq!(p.dir.names(), ["db.kdbx"]);
 }
 
 /// Rule: `merge_bytes` clears the record of the last merge at its start, so also when it fails:
@@ -4430,7 +4422,7 @@ fn pair_with_a_shallow_vault(setup: impl FnOnce(&mut Vault)) -> Pair {
 /// Rule: a file that is nested deeper than the vault's `max_group_depth` allows is refused like
 /// any file that asks for more than the vault's options (`DiskFile`, with `TooDeeplyNested` as
 /// the reason), through every way in, and nothing changes: not the content, not the dirty flag, not
-/// the record of the last merge, not the file, no backup.
+/// the record of the last merge, not the file, no new file.
 #[test]
 fn a_file_nested_deeper_than_the_vault_allows_is_refused_and_nothing_changes() {
     let mut pair = pair_with_a_shallow_vault(one_entry);

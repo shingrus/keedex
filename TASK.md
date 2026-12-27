@@ -53,7 +53,7 @@ In:
 - Copy with clipboard auto-clear, password generator, TOTP codes.
 - Auto-lock; unlock with Touch ID or Windows Hello.
 - Share an entry or one field as a 1time link.
-- Safe saving: atomic write, backup of the previous file, merge when the file changed on disk.
+- Safe saving: atomic write, merge when the file changed on disk.
 - Browser fill by speaking the KeePassXC browser-extension protocol.
 
 Next (1.x): public CLI release, Auto-Type, passkeys, hardware keys, entry templates, import from 1Password and Bitwarden.

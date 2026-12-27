@@ -3184,15 +3184,7 @@ mod tests {
         // Nothing is on disk until the batch's flush.
         assert_eq!(reopened(&f.path).count(&vault::Filter::All), 5);
         let events = flushed(&mut session);
-        assert_eq!(
-            saves(&events),
-            [
-                SaveEvent::Saving,
-                SaveEvent::Saved {
-                    without_backup: false
-                }
-            ]
-        );
+        assert_eq!(saves(&events), [SaveEvent::Saving, SaveEvent::Saved]);
         assert!(flushed(&mut session).is_empty(), "nothing more to save");
         let saved = reopened(&f.path);
         let view = saved.entry(entry).unwrap();
@@ -3418,7 +3410,7 @@ mod tests {
         assert!(sidebar.groups.iter().any(|g| g.id == added && g.depth == 1));
         assert!(matches!(
             &saves(&flushed(&mut session))[..],
-            [.., SaveEvent::Saved { .. }]
+            [.., SaveEvent::Saved]
         ));
 
         let events = run(&mut session, add(None, "Top"));
@@ -3495,7 +3487,7 @@ mod tests {
         );
         assert!(matches!(
             &saves(&flushed(&mut session))[..],
-            [.., SaveEvent::Saved { .. }]
+            [.., SaveEvent::Saved]
         ));
         let open = session.open.as_ref().unwrap();
         assert!(!open.vault.is_dirty());
@@ -3629,7 +3621,7 @@ mod tests {
         run(&mut session, command);
         assert!(matches!(
             &saves(&flushed(&mut session))[..],
-            [.., SaveEvent::Saved { .. }]
+            [.., SaveEvent::Saved]
         ));
         let (mut again, _) = self::session();
         run(&mut again, Command::Unlock(request(&f.path, PASSWORD)));
@@ -3696,7 +3688,7 @@ mod tests {
         );
         assert!(matches!(
             &saves(&flushed(&mut session))[..],
-            [.., SaveEvent::Saved { .. }]
+            [.., SaveEvent::Saved]
         ));
         let events = run(&mut session, move_to(f.deep, f.work));
         assert!(
@@ -3847,7 +3839,7 @@ mod tests {
         );
         assert!(matches!(
             &saves(&flushed(&mut session))[..],
-            [.., SaveEvent::Saved { .. }]
+            [.., SaveEvent::Saved]
         ));
         let vault = &session.open.as_ref().unwrap().vault;
         assert!(!vault.is_in_recycle_bin(f.mail).unwrap());
@@ -4289,22 +4281,14 @@ mod tests {
         // The folder works again: Retry saves.
         read_only(&dir, false);
         let events = run(&mut session, Command::Retry);
-        assert_eq!(
-            saves(&events),
-            [
-                SaveEvent::Saving,
-                SaveEvent::Saved {
-                    without_backup: false
-                }
-            ]
-        );
+        assert_eq!(saves(&events), [SaveEvent::Saving, SaveEvent::Saved]);
         assert_eq!(
             reopened(&f.path).entry(f.wiki).unwrap().summary.title,
             "Renamed"
         );
         // A retry with nothing left to save says it is saved.
         let events = run(&mut session, Command::Retry);
-        assert!(matches!(&saves(&events)[..], [SaveEvent::Saved { .. }]));
+        assert!(matches!(&saves(&events)[..], [SaveEvent::Saved]));
     }
 
     /// The file is changed by another program: a second vault saves it.
@@ -4365,12 +4349,7 @@ mod tests {
         // The save is not refused and nobody is asked: it merges, writes, and tells.
         assert_eq!(
             saves(&events),
-            [
-                SaveEvent::Saving,
-                SaveEvent::Saved {
-                    without_backup: false
-                }
-            ],
+            [SaveEvent::Saving, SaveEvent::Saved],
             "{events:?}"
         );
         let [(sidebar, notice)] = &merged(&events)[..] else {
@@ -4412,7 +4391,7 @@ mod tests {
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
         let events = flushed(&mut session);
         assert!(
-            matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
+            matches!(saves(&events).last(), Some(SaveEvent::Saved)),
             "{events:?}"
         );
         let [(_, notice)] = &merged(&events)[..] else {
@@ -4512,12 +4491,7 @@ mod tests {
         );
         assert_eq!(
             saves(&events),
-            [
-                SaveEvent::Saving,
-                SaveEvent::Saved {
-                    without_backup: false
-                }
-            ],
+            [SaveEvent::Saving, SaveEvent::Saved],
             "{events:?}"
         );
         let open = session.open.as_ref().unwrap();
@@ -4554,7 +4528,7 @@ mod tests {
         let mut seen = Vec::new();
         loop {
             let event = next("saved after the merge");
-            let done = matches!(event, Event::Save(SaveEvent::Saved { .. }));
+            let done = matches!(event, Event::Save(SaveEvent::Saved));
             seen.push(event);
             if done {
                 break;
@@ -4566,7 +4540,7 @@ mod tests {
                 Event::Merged { .. } => "merged",
                 Event::FileState(FileState::Same) => "same",
                 Event::Save(SaveEvent::Saving) => "saving",
-                Event::Save(SaveEvent::Saved { .. }) => "saved",
+                Event::Save(SaveEvent::Saved) => "saved",
                 _ => "other",
             })
             .collect();
@@ -4765,10 +4739,7 @@ mod tests {
             &mut session,
             Command::Close(Origin::manual(1, Intent::Quit)),
         );
-        assert!(matches!(
-            saves(&events).last(),
-            Some(SaveEvent::Saved { .. })
-        ));
+        assert!(matches!(saves(&events).last(), Some(SaveEvent::Saved)));
         assert!(matches!(
             events.last(),
             Some(Event::Closed(Origin {
@@ -4807,10 +4778,7 @@ mod tests {
         // Fixed: closing now saves and closes.
         read_only(&dir3, false);
         let events = run(&mut session, Command::Retry);
-        assert!(matches!(
-            saves(&events).last(),
-            Some(SaveEvent::Saved { .. })
-        ));
+        assert!(matches!(saves(&events).last(), Some(SaveEvent::Saved)));
         let events = run(
             &mut session,
             Command::Close(Origin::manual(1, Intent::Lock)),
@@ -4835,7 +4803,7 @@ mod tests {
         );
         assert_eq!(merged(&events).len(), 1, "{events:?}");
         assert!(
-            matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
+            matches!(saves(&events).last(), Some(SaveEvent::Saved)),
             "{events:?}"
         );
         assert!(
@@ -4899,7 +4867,7 @@ mod tests {
                 &events[..],
                 [
                     Event::Save(SaveEvent::Saving),
-                    Event::Save(SaveEvent::Saved { .. }),
+                    Event::Save(SaveEvent::Saved),
                     Event::Locked,
                     Event::Closed(Origin {
                         intent: Intent::Lock,
@@ -4959,14 +4927,14 @@ mod tests {
             "{events:?}"
         );
         // The vault is still there with its change, the file is the other program's, byte for
-        // byte, and nothing else was left in the folder (no backup, no temporary file).
+        // byte, and nothing else was left in the folder (no temporary file).
         assert!(session.is_open());
         assert!(session.open.as_ref().unwrap().vault.is_dirty());
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
         assert_eq!(
             folder(),
             before,
-            "no backup and no temporary file was added"
+            "no temporary file or other copy was added"
         );
         // A lock that could not happen does not leave the secrets on the clipboard: the shell
         // asks for that apart, and nothing else changes.
@@ -5020,7 +4988,7 @@ mod tests {
                 [
                     Event::Save(SaveEvent::Saving),
                     Event::Merged { .. },
-                    Event::Save(SaveEvent::Saved { .. }),
+                    Event::Save(SaveEvent::Saved),
                     Event::Locked,
                     Event::Closed(Origin {
                         intent: Intent::Lock,
@@ -7032,10 +7000,7 @@ mod tests {
         let mut seen = Vec::new();
         loop {
             let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
-            let done = matches!(
-                event,
-                Event::Save(SaveEvent::Saved { .. } | SaveEvent::Failed(_))
-            );
+            let done = matches!(event, Event::Save(SaveEvent::Saved | SaveEvent::Failed(_)));
             seen.push(event);
             if done {
                 break;
@@ -7052,7 +7017,7 @@ mod tests {
             .count();
         let saved = seen
             .iter()
-            .filter(|e| matches!(e, Event::Save(SaveEvent::Saved { .. })))
+            .filter(|e| matches!(e, Event::Save(SaveEvent::Saved)))
             .count();
         let mutated = seen
             .iter()
@@ -7877,7 +7842,7 @@ mod tests {
         loop {
             if matches!(
                 rx.recv_timeout(Duration::from_secs(60)).unwrap(),
-                Event::Save(SaveEvent::Saved { .. })
+                Event::Save(SaveEvent::Saved)
             ) {
                 break;
             }
@@ -7994,7 +7959,7 @@ mod tests {
         );
         let events = flushed(&mut session);
         assert!(
-            matches!(saves(&events).last(), Some(SaveEvent::Saved { .. })),
+            matches!(saves(&events).last(), Some(SaveEvent::Saved)),
             "{events:?}"
         );
         let saved = reopened(&f.path);
@@ -8231,10 +8196,7 @@ mod tests {
         worker.send(Command::CheckFile);
         let mut saved = false;
         while !saved {
-            saved = matches!(
-                next("saved after the merge"),
-                Event::Save(SaveEvent::Saved { .. })
-            );
+            saved = matches!(next("saved after the merge"), Event::Save(SaveEvent::Saved));
         }
         let started = Instant::now();
         while worker.has_unsaved() {
@@ -8585,7 +8547,7 @@ mod tests {
             Event::SavedAs {
                 path, file_name, ..
             },
-            Event::Save(SaveEvent::Saved { .. }),
+            Event::Save(SaveEvent::Saved),
             Event::FileState(FileState::Same),
         ] = &events[..]
         else {
@@ -8686,17 +8648,28 @@ mod tests {
         Vault::open(path, &Credentials::password(password)).is_ok()
     }
 
+    /// Every name in the folder, hidden ones too, sorted.
+    fn folder_names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
     fn a_changed_master_password_is_the_one_every_later_save_and_unlock_uses() {
         let dir = temp_dir("change-password");
         let (mut session, _board, f) = unlocked(&dir);
+        let names = folder_names(&dir);
         let events = change_password(&mut session, PASSWORD, "the new one");
         assert!(
             matches!(
                 events.as_slice(),
                 [
                     Event::Save(SaveEvent::Saving),
-                    Event::Save(SaveEvent::Saved { .. }),
+                    Event::Save(SaveEvent::Saved),
                     Event::PasswordChanged
                 ]
             ),
@@ -8707,8 +8680,18 @@ mod tests {
         assert_eq!(session.file_probe().unwrap().state(), FileState::Same);
         assert!(opens_with(&f.path, "the new one"));
         assert!(!opens_with(&f.path, PASSWORD));
-        let backup = f.path.with_extension("kdbx.bak");
-        assert!(opens_with(&backup, PASSWORD), "the backup is the old file");
+        // No copy of the old file is left: nothing new but the lock, and nothing opens with the
+        // old password.
+        let lock = format!(".{}.lock", f.path.file_name().unwrap().to_str().unwrap());
+        let mut expected = names;
+        if !expected.contains(&lock) {
+            expected.push(lock);
+            expected.sort();
+        }
+        assert_eq!(folder_names(&dir), expected);
+        for name in folder_names(&dir) {
+            assert!(!opens_with(&dir.join(&name), PASSWORD), "{name}");
+        }
 
         // The next ordinary save.
         delete_entry(&mut session, f.wiki);
@@ -8873,7 +8856,7 @@ mod tests {
                 [
                     Event::Save(SaveEvent::Saving),
                     Event::Merged { .. },
-                    Event::Save(SaveEvent::Saved { .. }),
+                    Event::Save(SaveEvent::Saved),
                     Event::PasswordChanged
                 ]
             ),
@@ -8925,7 +8908,7 @@ mod tests {
     }
 
     #[test]
-    fn save_as_over_another_file_keeps_it_as_the_backup() {
+    fn save_as_over_another_file_replaces_it_and_keeps_no_copy() {
         let dir = temp_dir("save-as-over");
         let (mut session, _board, f) = unlocked(&dir);
         let other = dir.join("other.kdbx");
@@ -8934,6 +8917,7 @@ mod tests {
             .save_as(&other)
             .unwrap();
         let replaced = std::fs::read(&other).unwrap();
+        let names = folder_names(&dir);
 
         let events = run(
             &mut session,
@@ -8942,7 +8926,7 @@ mod tests {
             },
         );
         assert!(matches!(events[1], Event::SavedAs { .. }), "{events:?}");
-        assert_eq!(std::fs::read(dir.join("other.kdbx.bak")).unwrap(), replaced);
+        assert_eq!(folder_names(&dir), names, "no copy of the replaced file");
         assert_ne!(std::fs::read(&other).unwrap(), replaced);
         Vault::open(&other, &Credentials::password(PASSWORD)).unwrap();
         assert_eq!(session.file_probe().unwrap().path, other);
@@ -8986,7 +8970,7 @@ mod tests {
         // The banner about the master key is taken back by `Same`; the lasting message follows.
         let [
             ..,
-            Event::Save(SaveEvent::Saved { .. }),
+            Event::Save(SaveEvent::Saved),
             Event::FileState(FileState::Same),
             Event::LeftBehind(message),
         ] = &events[..]
@@ -9025,7 +9009,7 @@ mod tests {
         let [
             Event::Save(SaveEvent::Saving),
             Event::SavedAs { .. },
-            Event::Save(SaveEvent::Saved { .. }),
+            Event::Save(SaveEvent::Saved),
             Event::FileState(FileState::Same),
             Event::LeftBehind(message),
         ] = &events[..]

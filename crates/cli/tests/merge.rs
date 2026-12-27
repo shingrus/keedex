@@ -322,9 +322,13 @@ fn a_run_that_finds_the_file_changed_merges_it_says_so_and_keeps_both_changes() 
         vault.reveal(id, &FieldRef::Password).unwrap().expose(),
         "pw-Slow"
     );
-    // The file that was replaced was another run's: it is kept as the backup.
-    let backup = database.with_file_name("db.kdbx.bak");
-    assert_eq!(titles(&backup), ["Base", "Fast"]);
+    // The file that was replaced was another run's: no copy of it is made.
+    let mut names: Vec<_> = std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, [".db.kdbx.lock", "db.kdbx"]);
 }
 
 /// A time of the file on disk more than a day in the future is not trusted, and the run says

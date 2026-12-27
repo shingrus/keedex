@@ -26,23 +26,10 @@ use crate::{
 
 // ---- arguments -----------------------------------------------------------------------------
 
-/// How a writing command saves.
-#[derive(Args, Default)]
-pub struct SaveArgs {
-    /// Do not keep the file that is replaced as a backup. By default the first save after the
-    /// database was opened keeps the previous file as `<name>.bak` next to it (any older
-    /// backup is replaced; a file named like that counts as the backup, whoever made it).
-    #[arg(long)]
-    pub no_backup: bool,
-}
-
 #[derive(Args)]
 pub struct AddArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// Group path and title of the new entry, as in `Work/Mail/Gmail`.
     pub path: String,
@@ -111,9 +98,6 @@ pub struct AddArgs {
 pub struct EditArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
@@ -193,9 +177,6 @@ pub struct RmArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
 
@@ -208,9 +189,6 @@ pub struct RmArgs {
 pub struct RmdirArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// Path or ID of the group.
     pub group: String,
@@ -225,9 +203,6 @@ pub struct MkdirArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// Path of the new group.
     pub group: String,
 
@@ -240,9 +215,6 @@ pub struct MkdirArgs {
 pub struct MvArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
@@ -260,12 +232,8 @@ pub struct PasswdArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// Use this file as the key file from now on (an existing regular file of up to 16 MiB;
-    /// the database needs it to open). It must not be the database, its backup or its lock
-    /// file.
+    /// the database needs it to open). It must not be the database or its lock file.
     #[arg(long, value_name = "PATH", conflicts_with = "remove_key_file")]
     pub new_key_file: Option<PathBuf>,
 
@@ -281,10 +249,6 @@ pub struct PasswdArgs {
     /// empty new password is refused: this is the way to have none.
     #[arg(long)]
     pub no_new_password: bool,
-
-    /// Delete the backup `<name>.bak` after the save: it opens with the old password.
-    #[arg(long)]
-    pub delete_backup: bool,
 }
 
 /// `NAME=VALUE`, split at the first `=`.
@@ -418,24 +382,16 @@ fn warning_text(message: &str) -> String {
     text
 }
 
-/// Save the vault, which has been changed, and say in plain words what became of the backup.
-fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
-    let options = vault.save_options().clone().with_backup(!args.no_backup);
-    vault.set_save_options(options);
+/// Save the vault, which has been changed.
+fn save(vault: &mut Vault) -> Result<(), Failure> {
     let result = vault.save();
     // The file had been changed by somebody else: say what was taken over from it, also when the
     // save failed after that (the merge stays in memory).
     if let Some(merge) = vault.last_merge().filter(|merge| !merge.is_empty()) {
         note(&merge_line(merge, result.is_ok()));
     }
-    match result.map_err(write_failure)? {
-        SaveOutcome::SavedWithoutBackup => warn(
-            "the database was saved, but the backup of the file it replaced could not be made \
-             (the name of the backup may be too long for the file system, or it could not be \
-             put in place); a backup that was there before is unchanged",
-        ),
-        SaveOutcome::NothingToSave => note("keedex: there was nothing to save\n"),
-        _ => {}
+    if result.map_err(write_failure)? == SaveOutcome::NothingToSave {
+        note("keedex: there was nothing to save\n");
     }
     Ok(())
 }
@@ -927,7 +883,7 @@ pub fn add(args: AddArgs) -> Result<(), Failure> {
     expect_end_of_input()?;
 
     let id = vault.add_entry(group, entry).map_err(write_failure)?;
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for path in &created {
         note(&format!("made the group `{}`\n", neutralize(path)));
     }
@@ -1117,7 +1073,7 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
     if !(updated || moved) {
         return emit("nothing changed; the database was not saved\n", None, false);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for name in &protected_now {
         note(&format!(
             "the field `{}` was not protected; it is protected now\n",
@@ -1211,7 +1167,7 @@ pub fn rm(args: RmArgs) -> Result<(), Failure> {
         }
         deletion
     };
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(deletion_text(deletion), None, true)
 }
 
@@ -1241,7 +1197,7 @@ pub fn rmdir(args: RmdirArgs) -> Result<(), Failure> {
         }
         deletion
     };
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(deletion_text(deletion), None, true)
 }
 
@@ -1285,7 +1241,7 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
         note("keedex: the group exists already; nothing changed, so the database was not saved\n");
         return emit(&format!("{id}\n"), None, false);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for path in &created {
         note(&format!("made the group `{path}`\n"));
     }
@@ -1317,7 +1273,7 @@ pub fn mv(args: MvArgs) -> Result<(), Failure> {
     if !vault.move_entry(id, group).map_err(write_failure)? {
         return emit("nothing changed; the entry is there already\n", None, false);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(
         &format!("moved to `{}`\n", group_text(&vault, group)),
         None,
@@ -1345,10 +1301,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Refuse a new key file that is the database, its backup or its lock file: the save would
-/// replace the key's bytes and lock the user out of the database for good. The names are worked
-/// out from the path as given and from where a symbolic link leads (the backup and the lock file
-/// are next to the real file).
+/// Refuse a new key file that is the database or its lock file: the save would replace the
+/// key's bytes and lock the user out of the database for good. The names are worked out from the
+/// path as given and from where a symbolic link leads (the lock file is next to the real file).
 fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failure> {
     // A key file that cannot be reached is reported by the reading of it.
     let Ok(key_real) = key.canonicalize() else {
@@ -1377,11 +1332,6 @@ fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failur
         let Some(name) = base.file_name() else {
             continue;
         };
-        let mut backup = name.to_os_string();
-        backup.push(".bak");
-        if same_file(&key_real, &base.with_file_name(backup)) {
-            return Err(refuse("the backup of the database"));
-        }
         let mut lock = OsString::from(".");
         lock.push(name);
         lock.push(".lock");
@@ -1522,32 +1472,11 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     vault
         .set_credentials(build_credentials(password, key_file))
         .map_err(write_failure)?;
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
 
     // The old credentials still open the copies that are not this file.
-    let backup = vault.backup_path().filter(|path| path.exists());
     let mut warning =
         String::from("the old password (and key file) still open older copies of this database:");
-    match (&backup, args.delete_backup) {
-        (Some(path), true) => match vault.remove_backup() {
-            Ok(true) => note(&format!(
-                "keedex: deleted the backup {}\n",
-                neutralize(&path.display().to_string())
-            )),
-            Ok(false) => {}
-            Err(error) => {
-                warning.push_str(&format!(
-                    "\nthe backup {} could not be deleted: {error}",
-                    path.display()
-                ));
-            }
-        },
-        (Some(path), false) => warning.push_str(&format!(
-            "\nthe backup {} (--delete-backup removes it)",
-            path.display()
-        )),
-        (None, _) => {}
-    }
     warning.push_str("\nthe version history of any cloud or sync service that holds the file");
     warn(&warning);
     emit(&format!("{what}\n"), None, true)

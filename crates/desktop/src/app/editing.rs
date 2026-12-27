@@ -149,9 +149,7 @@ pub(super) enum SaveStatus {
     #[default]
     Idle,
     Saving,
-    Saved {
-        without_backup: bool,
-    },
+    Saved,
     Failed(SaveFailure),
 }
 
@@ -2132,16 +2130,16 @@ impl App {
                 SaveStatus::Saving
             }
             SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
-            SaveEvent::Saved { without_backup } => {
+            SaveEvent::Saved => {
                 self.editing.borrow_mut().lock_blocked = false;
-                SaveStatus::Saved { without_backup }
+                SaveStatus::Saved
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
         // What an abandoned save brings back is not news.
         let observed = match &status {
             _ if restored => None,
-            SaveStatus::Saved { .. } => Some(Observed::Saved),
+            SaveStatus::Saved => Some(Observed::Saved),
             SaveStatus::Failed(f) => Some(Observed::SaveFailed {
                 key_changed: f.kind == FailureKind::KeyChanged,
             }),
@@ -2164,12 +2162,7 @@ impl App {
         let (text, problem) = match &e.save {
             SaveStatus::Idle => ("", false),
             SaveStatus::Saving => ("Saving…", false),
-            SaveStatus::Saved {
-                without_backup: false,
-            } => ("Saved", false),
-            SaveStatus::Saved {
-                without_backup: true,
-            } => ("Saved · no backup copy", false),
+            SaveStatus::Saved => ("Saved", false),
             SaveStatus::Failed(_) => ("Not saved", true),
         };
         drop(e);
@@ -3480,9 +3473,7 @@ impl App {
             key_changed,
             owed_only,
         };
-        let saved = SaveStatus::Saved {
-            without_backup: false,
-        };
+        let saved = SaveStatus::Saved;
         let Some(ui) = self.ui.upgrade() else { return };
         let title = self.title_of(&ui, id);
         match which {
