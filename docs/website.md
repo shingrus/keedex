@@ -251,7 +251,7 @@ footer).
 - **Public repository:** no marketing, competitor or traffic plans and no goals in
   any file of this repository.
 - **Links:** every page links to at least two related pages and ends with the download
-  call-to-action. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
+  call-to-action, except `/privacy/` and the 404 page. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
 - **Add each new page** to `site/sitemap.xml`, to the hub page of its section, and, if it is listed
   there, to the footer. It must have the Web Analytics snippet just before `</body>`, once.
 
