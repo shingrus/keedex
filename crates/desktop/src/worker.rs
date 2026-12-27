@@ -169,6 +169,9 @@ pub enum Command {
     /// Put a password that the main screen's generator made on the clipboard, as a copied
     /// password is (concealed, cleared later). Nothing is done once the vault is gone.
     CopyGenerated(Secret),
+    /// Put what is selected in the shown entry's notes on the clipboard, as a copy of the whole
+    /// notes is (concealed, cleared later). Nothing is done once the vault is gone.
+    CopySelection(Secret),
     /// Remember in the vault that a group is shown open or closed. Not a change: nothing to save.
     SetExpanded {
         group: GroupId,
@@ -854,6 +857,11 @@ impl Session {
             Command::CopyGenerated(secret) => {
                 if self.open.is_some() {
                     self.put_on_clipboard(&secret, Field::Password, emit);
+                }
+            }
+            Command::CopySelection(secret) => {
+                if self.open.is_some() && !secret.is_empty() {
+                    self.put_on_clipboard(&secret, Field::Notes, emit);
                 }
             }
             Command::RefreshCode(entry) => {
@@ -2438,6 +2446,55 @@ mod tests {
         assert_eq!(board.0.borrow().text, None);
         assert!(run(&mut session, copy()).is_empty());
         assert_eq!(board.0.borrow().text, None);
+    }
+
+    #[test]
+    fn a_selection_of_the_notes_is_copied_like_the_notes_and_not_once_locked() {
+        let dir = temp_dir("selection");
+        let (mut session, board, _f) = unlocked(&dir);
+        let copy = || Command::CopySelection(Secret::from("made-up line\nof a note"));
+        let events = run(&mut session, copy());
+        assert!(matches!(
+            &events[..],
+            [Event::Copied {
+                field: Field::Notes,
+                ..
+            }]
+        ));
+        assert!(!format!("{events:?}").contains("made-up"));
+        assert!(!format!("{:?}", Secret::from("made-up")).contains("made-up"));
+        assert_eq!(
+            board.0.borrow().text.as_deref(),
+            Some("made-up line\nof a note")
+        );
+        assert!(board.0.borrow().concealed);
+
+        let mut ticked = Vec::new();
+        session.tick(Instant::now() + clipboard::CLEAR_AFTER, &mut |e| {
+            ticked.push(e)
+        });
+        assert!(matches!(
+            &ticked[..],
+            [Event::ClipboardCleared(Cleared::Yes)]
+        ));
+        assert_eq!(board.0.borrow().text, None);
+
+        run(&mut session, copy());
+        run(&mut session, Command::Lock);
+        assert_eq!(board.0.borrow().text, None);
+        assert!(run(&mut session, copy()).is_empty());
+        assert_eq!(board.0.borrow().text, None);
+    }
+
+    #[test]
+    fn an_empty_selection_copies_nothing_and_leaves_the_clipboard() {
+        let dir = temp_dir("selection-empty");
+        let (mut session, board, _f) = unlocked(&dir);
+        board.0.borrow_mut().text = Some("somebody else's".into());
+        let empty = || Command::CopySelection(Secret::from(""));
+        assert!(run(&mut session, empty()).is_empty());
+        assert_eq!(board.0.borrow().text.as_deref(), Some("somebody else's"));
+        assert!(session.deadline().is_none());
     }
 
     #[test]

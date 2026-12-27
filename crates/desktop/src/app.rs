@@ -413,6 +413,8 @@ pub struct App {
     browsing: RefCell<Browsing>,
     /// Which entry is chosen and which one the panel shows, and what is revealed on it.
     panel: RefCell<Panel>,
+    /// The number of the last filling of the entry view (see `DetailData.serial`).
+    detail_serial: Cell<i32>,
     /// Which list request the list on screen answers, and the copy key that waits for the newest
     /// one (see `panel::ListSync`).
     list_sync: RefCell<ListSync>,
@@ -500,6 +502,15 @@ pub fn current() -> Option<Rc<App>> {
     APP.with_borrow(|app| app.clone())
 }
 
+/// The part of `text` between two byte offsets, in either order. `None` for nothing selected
+/// and for offsets that are not places in the text.
+fn selected_part(text: &str, anchor: i32, cursor: i32) -> Option<&str> {
+    let anchor = usize::try_from(anchor).ok()?;
+    let cursor = usize::try_from(cursor).ok()?;
+    text.get(anchor.min(cursor)..anchor.max(cursor))
+        .filter(|part| !part.is_empty())
+}
+
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -555,6 +566,7 @@ impl App {
             recents: RefCell::new(Recents::in_memory()),
             browsing: RefCell::default(),
             panel: RefCell::default(),
+            detail_serial: Cell::new(0),
             list_sync: RefCell::default(),
             row_clicks: RefCell::default(),
             observer: RefCell::default(),
@@ -754,6 +766,10 @@ impl App {
         ui.on_copy({
             let app = app.clone();
             move |what| app.copy(what)
+        });
+        ui.on_copy_selection({
+            let app = app.clone();
+            move |text, anchor, cursor| app.copy_selection(&text, anchor, cursor)
         });
         ui.on_row_clicked({
             let app = app.clone();
@@ -1852,6 +1868,19 @@ impl App {
         self.worker.send(Command::Copy { entry, field });
     }
 
+    /// Cmd+C on a selection in the entry view's notes: `text` is what is shown there, and the
+    /// two offsets are the selection's ends in it.
+    fn copy_selection(&self, text: &str, anchor: i32, cursor: i32) {
+        self.list_sync.borrow_mut().drop_pending();
+        if self.shown_entry().is_none() {
+            return;
+        }
+        if let Some(part) = selected_part(text, anchor, cursor) {
+            self.worker
+                .send(Command::CopySelection(vault::Secret::from(part)));
+        }
+    }
+
     /// A copy key of the list (Enter, Shift+Enter and the Cmd+ chords). Unlike the buttons of the
     /// entry view, which act on the entry the panel shows, these act on the row that is
     /// highlighted: that is the entry the person is looking at in the list, it is known at once
@@ -2453,7 +2482,10 @@ impl App {
                 shown: false,
             })
             .collect();
+        self.detail_serial
+            .set(self.detail_serial.get().wrapping_add(1));
         DetailData {
+            serial: self.detail_serial.get(),
             title: title.into(),
             letter: rows::letter_of(title).as_str().into(),
             icon: rows::tile_icon_of(title, &detail.url),
@@ -3289,6 +3321,25 @@ mod tests {
             path: PathBuf::from(path),
             last_opened,
         }
+    }
+
+    #[test]
+    fn a_selection_is_the_part_between_its_two_ends() {
+        let text = "one two";
+        assert_eq!(selected_part(text, 4, 7), Some("two"));
+        assert_eq!(selected_part(text, 7, 4), Some("two"));
+        assert_eq!(selected_part(text, 0, 7), Some(text));
+        assert_eq!(selected_part(text, 3, 3), None);
+        assert_eq!(selected_part(text, 0, 8), None);
+        assert_eq!(selected_part(text, -1, 3), None);
+        assert_eq!(selected_part(text, 3, -1), None);
+        assert_eq!(selected_part("", 0, 0), None);
+        // Offsets count bytes: a Cyrillic letter is two, an emoji four.
+        let text = "да 🔑!";
+        assert_eq!(selected_part(text, 0, 4), Some("да"));
+        assert_eq!(selected_part(text, 9, 5), Some("🔑"));
+        assert_eq!(selected_part(text, 1, 4), None);
+        assert_eq!(selected_part(text, 5, 7), None);
     }
 
     #[test]

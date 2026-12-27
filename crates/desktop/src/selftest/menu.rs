@@ -80,6 +80,61 @@ impl Runner {
         sleep(Duration::from_millis(250)).await;
     }
 
+    /// The notes of the entry view are read-only text: a click in them copies nothing, Cmd+A
+    /// and Cmd+C copy them through the app's own clipboard, and Esc gives the focus back to the
+    /// search box. (The entry `Mailbox 0` has notes, see `tests/selftest.rs`.)
+    async fn notes_are_selected_and_copied(&self) {
+        let ui = self.ui();
+        self.check(
+            "the entry with notes is shown",
+            self.select_title("Mailbox 0").await && ui.get_detail().title == "Mailbox 0",
+        );
+        self.settle().await;
+        // The first line of the notes: the pane starts at x = 534, its content 16 pt further;
+        // above the notes are the header (59 pt from the top) and two rows of 54 pt.
+        let position = slint::LogicalPosition::new(575.0, 202.0);
+        let button = slint::platform::PointerEventButton::Left;
+        self.clipboard_set("before the click");
+        self.forget_seen();
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        let copied = self
+            .observed(Duration::from_secs(1), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "a click in the notes copies nothing",
+            copied.is_none() && clipboard_text().as_deref() == Some("before the click"),
+        );
+        self.chord("a");
+        self.settle().await;
+        self.forget_seen();
+        self.chord("c");
+        let copied = self
+            .observed(Duration::from_secs(8), |o| {
+                matches!(o, Observed::Copied).then_some(())
+            })
+            .await;
+        self.check(
+            "Cmd+A, Cmd+C in the notes copy them",
+            copied.is_some() && clipboard_text().as_deref() == Some("first second third"),
+        );
+        // Esc drops the selection and leaves the notes: typing searches again.
+        self.press(Key::Escape);
+        self.settle().await;
+        self.type_text("5");
+        self.lists().await;
+        self.check(
+            "after Esc in the notes typing goes into the search field",
+            self.app.rows().len() == 1,
+        );
+        self.press(Key::Escape);
+        self.lists().await;
+    }
+
     fn native_on(&self, path: &str) -> bool {
         let parts: Vec<&str> = path.split('/').collect();
         nativemenu::find(&nativemenu::bar(), &parts).is_some_and(|i| i.enabled)
@@ -591,6 +646,8 @@ impl Runner {
             "and again takes it back",
             ui.window().is_maximized() == zoomed_before,
         );
+
+        self.notes_are_selected_and_copied().await;
 
         // Lock: a password is copied first, to see the clipboard cleared by the lock (the
         // existing rule). The typed Cmd+L is taken by the menu, once.
