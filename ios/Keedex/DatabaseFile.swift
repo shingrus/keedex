@@ -1,39 +1,81 @@
 import Foundation
 
-/// The one database the app remembers: a security-scoped bookmark of a file from the Files app,
-/// and the file's name, so that the unlock screen can show it at once. Neither is a secret, so
-/// both are kept in UserDefaults. The file is only ever read.
+/// The one database the app remembers: a file from the Files app, by a security-scoped bookmark,
+/// or the app's own copy of one that was handed over (`Received`). With either goes the file's
+/// name, so that the unlock screen can show it at once. None of this is a secret, so it is kept
+/// in UserDefaults. The file is only ever read.
 ///
 /// `remembered` and `save` only touch UserDefaults. Everything else here asks the app that
 /// provides the file, which can be slow or offline: never call it on the main thread.
 struct DatabaseFile: Sendable, Equatable {
-    let bookmark: Data
+    enum Source: Sendable, Equatable {
+        case original(bookmark: Data)
+        /// The id tells a copy from an earlier one of the same name.
+        case copy(id: String)
+    }
+
+    let source: Source
     let name: String
 
+    /// The name of the file in `Received` that this is, if it is a copy.
+    var copyName: String? {
+        if case .copy = source { name } else { nil }
+    }
+
     private static let bookmarkKey = "databaseBookmark"
+    private static let copyKey = "databaseCopy"
     private static let nameKey = "databaseName"
 
     static func remembered() -> DatabaseFile? {
         let defaults = UserDefaults.standard
+        let name = defaults.string(forKey: nameKey) ?? ""
+        if let id = defaults.string(forKey: copyKey) {
+            return DatabaseFile(source: .copy(id: id), name: name)
+        }
         guard let bookmark = defaults.data(forKey: bookmarkKey) else { return nil }
-        return DatabaseFile(bookmark: bookmark, name: defaults.string(forKey: nameKey) ?? "")
+        return DatabaseFile(source: .original(bookmark: bookmark), name: name)
     }
 
     func save() {
-        UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey)
-        UserDefaults.standard.set(name, forKey: Self.nameKey)
+        let defaults = UserDefaults.standard
+        switch source {
+        case .original(let bookmark):
+            defaults.set(bookmark, forKey: Self.bookmarkKey)
+            defaults.removeObject(forKey: Self.copyKey)
+        case .copy(let id):
+            defaults.set(id, forKey: Self.copyKey)
+            defaults.removeObject(forKey: Self.bookmarkKey)
+        }
+        defaults.set(name, forKey: Self.nameKey)
     }
 
     /// For a file that was just picked. It is remembered by `save`.
     static func make(_ url: URL) throws -> DatabaseFile {
         let bookmark = try withAccess(url) { try url.bookmarkData() }
-        return DatabaseFile(bookmark: bookmark, name: url.lastPathComponent)
+        return DatabaseFile(source: .original(bookmark: bookmark), name: url.lastPathComponent)
+    }
+
+    /// For a file that was handed over as a copy, which is taken into `Received`. It is
+    /// remembered by `save`. Only the app's own container is touched.
+    static func keep(_ copy: URL) -> DatabaseFile? {
+        guard Received.keep(copy) else { return nil }
+        return DatabaseFile(source: .copy(id: UUID().uuidString), name: copy.lastPathComponent)
     }
 
     private func resolve() throws -> (url: URL, isStale: Bool) {
-        var isStale = false
-        let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-        return (url, isStale)
+        switch source {
+        case .original(let bookmark):
+            var isStale = false
+            let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
+            return (url, isStale)
+        case .copy:
+            // A bookmark that resolves leads to a file; a name has to be looked up.
+            let url = Received.url(of: name)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            return (url, false)
+        }
     }
 
     private static func withAccess<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
@@ -67,11 +109,11 @@ struct DatabaseFile: Sendable, Equatable {
     struct Facts: Sendable {
         /// Where the file lives and when it changed, e.g. "iCloud Drive · changed today 09:14".
         let line: String
-        /// The bookmark and name to remember from now on: the file was renamed or moved.
+        /// What to remember from now on: the file may have been renamed or moved.
         let current: DatabaseFile
     }
 
-    /// Nil when the bookmark no longer leads to a file.
+    /// Nil when what is remembered no longer leads to a file.
     func facts() -> Facts? {
         guard let (url, isStale) = try? resolve() else { return nil }
         return Self.withAccess(url) {
@@ -84,11 +126,13 @@ struct DatabaseFile: Sendable, Equatable {
             if let changed = values?.contentModificationDate {
                 parts.append("changed \(Self.describe(changed))")
             }
-            let newBookmark = isStale ? try? url.bookmarkData() : nil
+            var current = source
+            if isStale, let bookmark = try? url.bookmarkData() {
+                current = .original(bookmark: bookmark)
+            }
             return Facts(
                 line: parts.joined(separator: " · "),
-                current: DatabaseFile(
-                    bookmark: newBookmark ?? bookmark, name: url.lastPathComponent))
+                current: DatabaseFile(source: current, name: url.lastPathComponent))
         }
     }
 

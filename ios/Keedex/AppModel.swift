@@ -11,7 +11,7 @@ final class AppModel {
     private var locks = 0
 
     private(set) var database: DatabaseFile?
-    /// The database remembered from before, until its bookmark was seen to lead to a file.
+    /// The database remembered from before, until it was seen to lead to a file.
     private var unchecked: DatabaseFile?
     /// Counts the picks, so that only the last one is kept.
     private var picks = 0
@@ -45,9 +45,13 @@ final class AppModel {
     // MARK: - The database file
 
     init() {
-        Inbox.empty()
         database = DatabaseFile.remembered()
         unchecked = database
+        // What a run that was cut short may have left. With nothing remembered, nothing is
+        // deleted.
+        if let database {
+            Received.prune(keeping: database.copyName)
+        }
     }
 
     /// A file that another app handed over, through the share sheet or "Open in". Whatever was
@@ -57,17 +61,22 @@ final class AppModel {
     func receive(_ url: URL) {
         guard url.isFileURL else { return }
         lock()
-        if Inbox.isCopy(url) {
-            // It also overtakes a file that is still being taken.
-            picks += 1
-            isOpening = false
-            Inbox.discard(url)
-            problem =
-                "Only a copy arrived and was not kept. Save the file to Files from the app it came from, then open it from there."
-            isUnlockProblem = false
-        } else {
+        guard Inbox.isCopy(url) else {
             open(url)
+            return
         }
+        // Moving within the app's own container is quick, so it is done here. It also overtakes
+        // a file that is still being taken.
+        picks += 1
+        isOpening = false
+        if let file = DatabaseFile.keep(url) {
+            remember(file)
+        } else {
+            problem = "The file cannot be read"
+            isUnlockProblem = false
+        }
+        // Still there if it could not be moved.
+        Inbox.discard(url)
     }
 
     func open(_ url: URL) {
@@ -81,16 +90,23 @@ final class AppModel {
             guard pick == picks else { return }
             isOpening = false
             if let file {
-                file.save()
-                database = file
-                unchecked = nil
-                password = ""
-                problem = nil
+                remember(file)
             } else {
                 problem = "The file cannot be read"
                 isUnlockProblem = false
             }
         }
+    }
+
+    /// Remember this database instead of the one before, and only then delete a copy that is no
+    /// longer the remembered one.
+    private func remember(_ file: DatabaseFile) {
+        file.save()
+        Received.prune(keeping: file.copyName)
+        database = file
+        unchecked = nil
+        password = ""
+        problem = nil
     }
 
     /// Asks about the remembered file, off the main thread. Nil when it cannot be told.
@@ -105,7 +121,7 @@ final class AppModel {
                 facts.current.save()
             }
         } else if unchecked == file {
-            // The remembered bookmark leads nowhere any more: the first screen.
+            // What was remembered leads nowhere any more: the first screen.
             database = nil
             // What an arriving or a picked file had to say stays, for the first screen.
             if isUnlockProblem {

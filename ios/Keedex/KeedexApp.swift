@@ -16,6 +16,7 @@ struct KeedexApp: App {
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
                 model.lock()
+                Inbox.empty()
             }
         }
     }
