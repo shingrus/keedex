@@ -19,10 +19,10 @@
 				<string>CA92.1</string>
 			</array>
 		</dict>
-		<!-- When the file the user picked in the file picker changed (3B52.1), shown on the
-		     unlock screen (DDA9.1). And the Rust standard library, which is linked in, calls
-		     fstat for the size of files it reads, among them the app's own executable when a panic
-		     is being described (C617.1). -->
+		<!-- When the file the user picked or handed over changed (3B52.1), or the app's own
+		     kept copy of one (C617.1), shown on the unlock screen (DDA9.1). And the Rust
+		     standard library, which is linked in, calls fstat for the size of files it reads,
+		     among them the app's own executable when a panic is being described (C617.1). -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
