@@ -8,6 +8,15 @@
 //!
 //! Nothing here writes to the database file or changes the database: it is opened from bytes and
 //! has no path.
+//!
+//! # Copies that cannot be wiped
+//!
+//! What crosses to Swift, or to the system, leaves copies in memory that nothing here can
+//! overwrite: the Swift `String`s (the typed master password, a revealed password, a one-time
+//! code), the temporary buffer UniFFI makes when it passes the master password in, the buffers
+//! that return the results of [`VaultSession::reveal_password`] and [`VaultSession::code`], and
+//! the `NSString` handed to the pasteboard. They are freed when dropped, not wiped, and
+//! [`VaultSession::lock`] cannot reach them.
 
 mod pasteboard;
 #[cfg(test)]
@@ -60,16 +69,17 @@ impl From<vault::Error> for VaultError {
     }
 }
 
-/// A row of the entry list.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// A row of the entry list. No `Debug`, like the other records that hold what the database says.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EntryRow {
     pub id: String,
     pub title: String,
     pub username: String,
 }
 
-/// What the entry screen shows. It has no password and no one-time code.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+/// What the entry screen shows. It has no password and no one-time code. No `Debug`: it holds
+/// the user name and the notes.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EntryDetails {
     pub id: String,
     pub title: String,
@@ -114,6 +124,17 @@ impl VaultSession {
             state: Mutex::default(),
             pasteboard,
         }
+    }
+
+    /// Keep the vault of an unlock, unless the app locked since the ticket was taken.
+    fn store(&self, ticket: u64, vault: Vault) -> Result<(), VaultError> {
+        let mut state = self.state();
+        if state.locks != ticket {
+            vault.lock();
+            return Err(VaultError::Locked);
+        }
+        state.vault = Some(vault);
+        Ok(())
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -174,13 +195,7 @@ impl VaultSession {
         }
         // Not held during the key derivation, so that `lock` never waits for it.
         let vault = Vault::from_bytes(&data, &credentials)?;
-        let mut state = self.state();
-        if state.locks != ticket {
-            vault.lock();
-            return Err(VaultError::Locked);
-        }
-        state.vault = Some(vault);
-        Ok(())
+        self.store(ticket, vault)
     }
 
     /// Drop everything that was decrypted. Every call that needs the database fails from now on.

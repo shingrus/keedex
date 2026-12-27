@@ -96,7 +96,7 @@ struct EntryView: View {
             }
         }
         // Leaving the screen drops the revealed password.
-        .onDisappear { model.closeEntry() }
+        .onDisappear { model.closeEntry(id) }
     }
 
     private var title: String {

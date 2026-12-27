@@ -10,11 +10,18 @@ final class AppModel {
     /// Counts the locks, so that the end of an unlock that a lock overtook is ignored.
     private var locks = 0
 
-    private(set) var database: DatabaseFile? = DatabaseFile.remembered()
+    private(set) var database: DatabaseFile?
+    /// The database remembered from before, until its bookmark was seen to lead to a file.
+    private var unchecked: DatabaseFile?
+    /// Counts the picks, so that only the last one is kept.
+    private var picks = 0
+    private var isOpening = false
     private(set) var isUnlocked = false
     private(set) var isUnlocking = false
     /// What is typed into the master password field.
     var password = ""
+    /// The eye of the master password field. Closed again by every lock.
+    var isPasswordShown = false
     /// The line under the password field.
     private(set) var problem: String?
 
@@ -34,26 +41,64 @@ final class AppModel {
 
     // MARK: - The database file
 
+    init() {
+        database = DatabaseFile.remembered()
+        unchecked = database
+    }
+
     func open(_ url: URL) {
-        do {
-            database = try DatabaseFile.remember(url)
-            password = ""
-            problem = nil
-        } catch {
-            problem = "The file cannot be read"
+        picks += 1
+        let pick = picks
+        isOpening = true
+        Task {
+            let file = await Task.detached(priority: .userInitiated) {
+                try? DatabaseFile.make(url)
+            }.value
+            guard pick == picks else { return }
+            isOpening = false
+            if let file {
+                file.save()
+                database = file
+                password = ""
+                problem = nil
+            } else {
+                problem = "The file cannot be read"
+            }
         }
+    }
+
+    /// Asks about the remembered file, off the main thread. Nil when it cannot be told.
+    func databaseFacts() async -> DatabaseFile.Facts? {
+        guard let file = database else { return nil }
+        let facts = await Task.detached(priority: .userInitiated) { file.facts() }.value
+        // Another database may have been picked meanwhile.
+        guard database == file else { return nil }
+        if let facts {
+            unchecked = nil
+            if facts.current != file {
+                facts.current.save()
+            }
+        } else if unchecked == file {
+            // The remembered bookmark leads nowhere any more: the first screen.
+            database = nil
+            problem = nil
+        }
+        return facts
     }
 
     // MARK: - Lock and unlock
 
     func unlock() {
-        guard let database, !isUnlocking else { return }
+        guard let database, !isUnlocking, !isOpening else { return }
         isUnlocking = true
         problem = nil
         // Taken here, on the thread that locks: see `prepareUnlock` in Rust.
         let ticket = session.prepareUnlock()
         let attempt = locks
         let session = session
+        // A lock cannot stop an unlock that is under way: the typed password stays in memory (this
+        // task's copy and the credentials in Rust) until the key derivation ends, even if a lock
+        // overtook it, and the result is then discarded.
         let typed = password
         Task {
             // Reading (which may download) and the key derivation are slow: not on the main thread.
@@ -74,7 +119,13 @@ final class AppModel {
                 }
             }.value
 
-            guard attempt == locks else { return }
+            guard attempt == locks, self.database == database else {
+                if attempt == locks {
+                    isUnlocking = false
+                    session.lock()
+                }
+                return
+            }
             isUnlocking = false
             if let failure {
                 // What was typed stays.
@@ -103,11 +154,12 @@ final class AppModel {
         isUnlocked = false
         isUnlocking = false
         password = ""
+        isPasswordShown = false
         problem = nil
         query = ""
         rows = []
         path = []
-        closeEntry()
+        clearEntry()
         noticeTask?.cancel()
         notice = nil
     }
@@ -123,12 +175,18 @@ final class AppModel {
     }
 
     func showEntry(_ id: String) {
-        closeEntry()
+        clearEntry()
         details = try? session.entry(id: id)
         refreshCode()
     }
 
-    func closeEntry() {
+    /// The screen of this entry was left. The screen of another one may be up already.
+    func closeEntry(_ id: String) {
+        guard details?.id == id else { return }
+        clearEntry()
+    }
+
+    private func clearEntry() {
         details = nil
         revealedPassword = nil
         code = nil

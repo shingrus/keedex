@@ -5,19 +5,26 @@ struct UnlockView: View {
         case hidden, visible
     }
 
+    /// When the file's facts are asked for again.
+    private struct FactsRequest: Equatable {
+        let file: DatabaseFile?
+        let isActive: Bool
+    }
+
     @Environment(AppModel.self) private var model
-    @State private var showPassword = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var picking = false
-    @State private var facts = ""
+    @State private var facts: DatabaseFile.Facts?
     @FocusState private var focus: Field?
 
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 16) {
             VStack(spacing: 4) {
-                Text(model.database?.name ?? "")
+                Text(facts?.current.name ?? model.database?.name ?? "")
                     .font(.title2.bold())
-                Text(facts)
+                // A space holds the line until the facts arrive.
+                Text(facts?.line ?? " ")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -25,7 +32,7 @@ struct UnlockView: View {
 
             HStack {
                 Group {
-                    if showPassword {
+                    if model.isPasswordShown {
                         TextField("Master password", text: $model.password)
                             .focused($focus, equals: .visible)
                     } else {
@@ -40,12 +47,12 @@ struct UnlockView: View {
                 .onSubmit { model.unlock() }
 
                 Button {
-                    showPassword.toggle()
-                    focus = showPassword ? .visible : .hidden
+                    model.isPasswordShown.toggle()
+                    focusPassword()
                 } label: {
-                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                    Image(systemName: model.isPasswordShown ? "eye.slash" : "eye")
                 }
-                .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+                .accessibilityLabel(model.isPasswordShown ? "Hide password" : "Show password")
             }
             .padding(12)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
@@ -83,9 +90,29 @@ struct UnlockView: View {
         }
         .padding(24)
         .databasePicker(isPresented: $picking, model: model)
-        .task(id: model.database?.url) {
-            facts = model.database?.facts ?? ""
-            focus = .hidden
+        .onChange(of: model.database) {
+            facts = nil
         }
+        // At first, for another database, and every time the app is active again.
+        .task(id: FactsRequest(file: model.database, isActive: scenePhase == .active)) {
+            guard scenePhase == .active else { return }
+            if !picking {
+                focusPassword()
+            }
+            let found = await model.databaseFacts()
+            if !Task.isCancelled {
+                facts = found
+            }
+        }
+        // The keyboard's Go key drops the focus; after a failed try it comes back.
+        .onChange(of: model.isUnlocking) { _, isUnlocking in
+            if !isUnlocking {
+                focusPassword()
+            }
+        }
+    }
+
+    private func focusPassword() {
+        focus = model.isPasswordShown ? .visible : .hidden
     }
 }

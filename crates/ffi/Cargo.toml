@@ -24,6 +24,10 @@ vault.workspace = true
 thiserror.workspace = true
 uniffi = "0.33"
 
+[dev-dependencies]
+# Databases with what no sample has: protected user name and address, a broken one-time code.
+kdbx.workspace = true
+
 # The pasteboard (see `src/pasteboard.rs`), so that a copied secret never passes through Swift.
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"

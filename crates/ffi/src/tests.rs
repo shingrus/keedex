@@ -59,7 +59,7 @@ fn the_right_password_opens_and_a_wrong_one_does_not() {
         session.unlock(ticket, sample(RICH), "not it".into()),
         Err(VaultError::WrongPassword)
     );
-    assert_eq!(session.rows(String::new()), Err(VaultError::Locked));
+    assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
     // The same ticket serves a second try: nothing was locked in between.
     session
         .unlock(ticket, sample(RICH), RICH_PASSWORD.into())
@@ -126,9 +126,24 @@ fn the_entry_view_has_the_fields_and_no_password() {
     // The sample protects its notes.
     assert!(details.notes_hidden && details.notes.is_empty());
     assert!(details.has_password && details.has_code);
-    let printed = format!("{details:?}");
-    assert!(!printed.contains("current-password"));
-    assert!(!printed.contains("JBSWY3DPEHPK3PXP"));
+    // Every field by name, so that a new one has to be looked at here.
+    let EntryDetails {
+        id,
+        title,
+        username,
+        username_hidden: _,
+        url,
+        url_hidden: _,
+        web_url,
+        notes,
+        notes_hidden: _,
+        has_password: _,
+        has_code: _,
+    } = details;
+    for text in [id, title, username, url, web_url.unwrap_or_default(), notes] {
+        assert!(!text.contains("current-password"));
+        assert!(!text.contains("JBSWY3DPEHPK3PXP"));
+    }
 }
 
 #[test]
@@ -203,7 +218,7 @@ fn locking_drops_the_data() {
 }
 
 #[test]
-fn a_lock_during_an_unlock_wins() {
+fn a_lock_before_the_key_derivation_wins() {
     let (session, _) = session();
     let ticket = session.prepare_unlock();
     session.lock();
@@ -211,5 +226,87 @@ fn a_lock_during_an_unlock_wins() {
         session.unlock(ticket, sample(RICH), RICH_PASSWORD.into()),
         Err(VaultError::Locked)
     );
-    assert_eq!(session.rows(String::new()), Err(VaultError::Locked));
+    assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
+}
+
+#[test]
+fn a_lock_after_the_key_derivation_wins() {
+    let (session, _) = session();
+    let ticket = session.prepare_unlock();
+    let derived = Vault::from_bytes(&sample(RICH), &Credentials::password(RICH_PASSWORD)).unwrap();
+    session.lock();
+    assert_eq!(session.store(ticket, derived), Err(VaultError::Locked));
+    assert!(session.state().vault.is_none());
+}
+
+/// A database made here, opened in a session, with the id of its one entry.
+fn built(edit: impl FnOnce(&mut kdbx::Database)) -> (VaultSession, Fake, String) {
+    let mut db = kdbx::new_database("Built");
+    edit(&mut db);
+    let bytes = kdbx::save(&db, &kdbx::Credentials::password("built-test")).unwrap();
+    let (session, pasteboard) = session();
+    let ticket = session.prepare_unlock();
+    session.unlock(ticket, bytes, "built-test".into()).unwrap();
+    let id = session.rows(String::new()).unwrap()[0].id.clone();
+    (session, pasteboard, id)
+}
+
+#[test]
+fn a_protected_user_name_and_address_are_not_shown() {
+    let (session, pasteboard, id) = built(|db| {
+        let mut root = db.root_mut();
+        let mut entry = root.add_entry();
+        entry.set_protected("UserName", "hidden.user");
+        entry.set_protected("URL", "https://hidden.example");
+        entry.set_unprotected("Notes", "plain notes\nsecond line");
+    });
+    let details = session.entry(id.clone()).unwrap();
+    assert!(details.username_hidden && details.username.is_empty());
+    assert!(details.url_hidden && details.url.is_empty());
+    assert_eq!(details.web_url, None);
+    assert!(!details.notes_hidden);
+    assert_eq!(details.notes, "plain notes\nsecond line");
+    assert!(!details.has_password && !details.has_code);
+    // It can still be copied.
+    assert_eq!(session.copy_username(id), Ok(30));
+    assert_eq!(pasteboard.last().unwrap().0, "hidden.user");
+}
+
+#[test]
+fn an_address_that_is_not_a_web_address_is_not_opened() {
+    let (session, _, id) = built(|db| {
+        db.root_mut()
+            .add_entry()
+            .set_unprotected("URL", "ssh://host.example");
+    });
+    let details = session.entry(id).unwrap();
+    assert_eq!(details.url, "ssh://host.example");
+    assert_eq!(details.web_url, None);
+}
+
+#[test]
+fn a_one_time_code_that_cannot_be_made_is_an_error() {
+    let (session, pasteboard, id) = built(|db| {
+        db.root_mut()
+            .add_entry()
+            .set_protected("otp", "otpauth://totp/x?secret=1");
+    });
+    assert!(session.entry(id.clone()).unwrap().has_code);
+    assert_eq!(session.code(id.clone()).err(), Some(VaultError::NoCode));
+    assert_eq!(session.copy_code(id), Err(VaultError::NoCode));
+    assert_eq!(pasteboard.last(), None);
+}
+
+#[test]
+fn a_poisoned_mutex_still_answers_and_locks() {
+    let (session, _) = open(RICH, RICH_PASSWORD);
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _held = session.state();
+        panic!("while the state is held");
+    }));
+    assert!(panicked.is_err());
+    assert!(session.state.is_poisoned());
+    assert!(!session.rows(String::new()).unwrap().is_empty());
+    session.lock();
+    assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
 }

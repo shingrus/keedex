@@ -1,32 +1,42 @@
 import Foundation
 
-/// The one database the app remembers: a security-scoped bookmark of a file from the Files app.
-/// A bookmark is not a secret, so it is kept in UserDefaults. The file is only ever read.
-struct DatabaseFile: Sendable {
-    let url: URL
+/// The one database the app remembers: a security-scoped bookmark of a file from the Files app,
+/// and the file's name, so that the unlock screen can show it at once. Neither is a secret, so
+/// both are kept in UserDefaults. The file is only ever read.
+///
+/// `remembered` and `save` only touch UserDefaults. Everything else here asks the app that
+/// provides the file, which can be slow or offline: never call it on the main thread.
+struct DatabaseFile: Sendable, Equatable {
+    let bookmark: Data
+    let name: String
 
-    private static let key = "databaseBookmark"
+    private static let bookmarkKey = "databaseBookmark"
+    private static let nameKey = "databaseName"
 
     static func remembered() -> DatabaseFile? {
-        guard let bookmark = UserDefaults.standard.data(forKey: key) else { return nil }
+        let defaults = UserDefaults.standard
+        guard let bookmark = defaults.data(forKey: bookmarkKey) else { return nil }
+        return DatabaseFile(bookmark: bookmark, name: defaults.string(forKey: nameKey) ?? "")
+    }
+
+    func save() {
+        UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey)
+        UserDefaults.standard.set(name, forKey: Self.nameKey)
+    }
+
+    /// For a file that was just picked. It is remembered by `save`.
+    static func make(_ url: URL) throws -> DatabaseFile {
+        let bookmark = try withAccess(url) { try url.bookmarkData() }
+        return DatabaseFile(bookmark: bookmark, name: url.lastPathComponent)
+    }
+
+    private func resolve() throws -> (url: URL, isStale: Bool) {
         var isStale = false
-        guard
-            let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
-        else { return nil }
-        if isStale {
-            _ = try? remember(url)
-        }
-        return DatabaseFile(url: url)
+        let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale)
+        return (url, isStale)
     }
 
-    static func remember(_ url: URL) throws -> DatabaseFile {
-        let file = DatabaseFile(url: url)
-        let bookmark = try file.withAccess { try url.bookmarkData() }
-        UserDefaults.standard.set(bookmark, forKey: key)
-        return file
-    }
-
-    private func withAccess<T>(_ body: () throws -> T) rethrows -> T {
+    private static func withAccess<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
         let accessing = url.startAccessingSecurityScopedResource()
         defer {
             if accessing {
@@ -39,7 +49,8 @@ struct DatabaseFile: Sendable {
     /// The encrypted bytes of the file, by a coordinated read, so that the app that provides it
     /// brings the current version first.
     func read() throws -> Data {
-        try withAccess {
+        let url = try resolve().url
+        return try Self.withAccess(url) {
             var coordinationError: NSError?
             var result: Result<Data, Error> = .failure(CocoaError(.fileReadUnknown))
             NSFileCoordinator().coordinate(readingItemAt: url, error: &coordinationError) { current in
@@ -52,29 +63,38 @@ struct DatabaseFile: Sendable {
         }
     }
 
-    var name: String {
-        url.lastPathComponent
+    /// What the file is like now.
+    struct Facts: Sendable {
+        /// Where the file lives and when it changed, e.g. "iCloud Drive · changed today 09:14".
+        let line: String
+        /// The bookmark and name to remember from now on: the file was renamed or moved.
+        let current: DatabaseFile
     }
 
-    /// Where the file lives and when it changed, e.g. "iCloud Drive · changed today 09:14".
-    var facts: String {
-        withAccess {
+    /// Nil when the bookmark no longer leads to a file.
+    func facts() -> Facts? {
+        guard let (url, isStale) = try? resolve() else { return nil }
+        return Self.withAccess(url) {
             // A fresh URL value, so that no cached date is shown.
             var fresh = url
             fresh.removeAllCachedResourceValues()
             let values = try? fresh.resourceValues(
                 forKeys: [.contentModificationDateKey, .isUbiquitousItemKey])
-            var parts = [place(isInICloud: values?.isUbiquitousItem == true)]
+            var parts = [Self.place(of: url, isInICloud: values?.isUbiquitousItem == true)]
             if let changed = values?.contentModificationDate {
                 parts.append("changed \(Self.describe(changed))")
             }
-            return parts.joined(separator: " · ")
+            let newBookmark = isStale ? try? url.bookmarkData() : nil
+            return Facts(
+                line: parts.joined(separator: " · "),
+                current: DatabaseFile(
+                    bookmark: newBookmark ?? bookmark, name: url.lastPathComponent))
         }
     }
 
     /// The system does not say which app provides a file; iCloud Drive and Dropbox can be told
     /// apart from the rest, and the rest is "Files".
-    private func place(isInICloud: Bool) -> String {
+    private static func place(of url: URL, isInICloud: Bool) -> String {
         let path = url.path
         if isInICloud || path.contains("com~apple~CloudDocs") {
             return "iCloud Drive"
