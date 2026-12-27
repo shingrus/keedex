@@ -164,7 +164,6 @@ impl Runner {
         for (which, name) in [
             (1, "32-unlock-note-1-line"),
             (2, "32-unlock-note-3-lines-draft"),
-            (3, "32-unlock-note-copy-kept"),
         ] {
             self.app.test_show_lock_note(which);
             sleep(Duration::from_millis(200)).await;

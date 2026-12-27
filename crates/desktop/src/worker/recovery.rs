@@ -1,14 +1,13 @@
-//! The copy of a database that could not be saved where it belongs (the way out of the app with
-//! unsaved changes and a file that cannot be written, or whose master key another program
-//! changed; and "Save a copy…" for the latter while the app stays open).
+//! "Save a copy…": what is unsaved and cannot be saved where it belongs, because another program
+//! changed the master key of the file, is kept in a file of its own that the person is told
+//! about, while the app stays open. (The way out of the app and the automatic lock keep their
+//! copy in Keedex's own folder instead, and say nothing: see `Vault::keep_waiting_copy`.)
 //!
 //! The copy is named `<stem>.recovered-<seconds>.kdbx` and is written next to the database; if
-//! that folder cannot be written, into `recovered/` under the app's own settings folder (the one
-//! `recent` uses). A name that is taken (a second copy in the same second) gets `-2`, `-3`, …
-//! after the seconds: a copy never replaces a copy, and a taken name is not a reason to go to the
-//! other folder. When a database is opened the worker looks for such copies by name, and the
-//! shell says so, so that a person finds out that there is something to look at. Nothing here
-//! ever deletes a file.
+//! that folder cannot be written, into `recovered/` under Keedex's own folder. A name that is
+//! taken (a second copy in the same second) gets `-2`, `-3`, … after the seconds: a copy never
+//! replaces a copy, and a taken name is not a reason to go to the other folder. Nothing here ever
+//! deletes a file.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -26,11 +25,9 @@ pub struct Recovered {
     pub beside: bool,
 }
 
-/// The app's own folder for copies that could not be put next to their database. Not used by
-/// the unit tests, which name a folder of their own (see `Session::with_recovery_folder`).
-#[cfg_attr(test, allow(dead_code))]
-pub fn app_folder() -> Option<PathBuf> {
-    crate::recent::config_dir().map(|dir| dir.join("recovered"))
+/// Where a copy goes that cannot be next to its database, in Keedex's own folder `own`.
+pub fn folder_in(own: &Path) -> PathBuf {
+    own.join("recovered")
 }
 
 fn seconds() -> u64 {
@@ -118,20 +115,6 @@ fn place(
     }
 }
 
-/// Write the vault to a file of its own, beside the database or else in `fallback`. Returns where
-/// it went. The vault's own safe save does the writing (it never replaces an existing file), and
-/// the vault's path is the copy's afterwards: this is for the way out, where the vault is dropped.
-pub fn keep(vault: &mut Vault, fallback: Option<&Path>) -> Result<PathBuf, String> {
-    let path = vault.path().map(Path::to_path_buf).ok_or("no file")?;
-    place(&path, fallback, |to| {
-        vault.save_as(to).map(drop).map_err(|e| match e {
-            vault::Error::FileExists => Refused::Exists,
-            e => Refused::Other(super::edit::plain_message(&e)),
-        })
-    })
-    .map(|(path, _)| path)
-}
-
 /// Keep what is unsaved in a copy of its own, and leave the vault as it is (still open, still
 /// unsaved, still the database's own file). The bytes are the vault's own verified ones (the same
 /// that a save would write), put in a new file that only the owner can read.
@@ -185,43 +168,4 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// The copies of this database that exist, oldest first: by name only, in the database's folder
-/// and in `fallback`.
-pub fn find(database: &Path, fallback: Option<&Path>) -> Vec<Recovered> {
-    let Some(stem) = database
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-    else {
-        return Vec::new();
-    };
-    let prefix = format!("{stem}{MARK}");
-    let mut found: Vec<((u64, u32), Recovered)> = Vec::new();
-    let mut look = |folder: Option<&Path>, beside: bool| {
-        let Some(entries) = folder.and_then(|f| std::fs::read_dir(f).ok()) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(rest) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            let Some(digits) = rest.strip_suffix(".kdbx") else {
-                continue;
-            };
-            // `<seconds>`, or `<seconds>-<n>` for the n-th copy made in that second.
-            let (seconds, n) = match digits.split_once('-') {
-                Some((seconds, n)) => (seconds, n.parse::<u32>().ok()),
-                None => (digits, Some(1)),
-            };
-            if let (Ok(when), Some(n)) = (seconds.parse::<u64>(), n) {
-                found.push(((when, n), Recovered { name, beside }));
-            }
-        }
-    };
-    look(database.parent(), true);
-    look(fallback, false);
-    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    found.into_iter().map(|(_, r)| r).collect()
 }

@@ -664,7 +664,14 @@ impl Session {
         };
         // Only what a command of this batch changed is saved: a save that failed is not tried
         // again by every later batch, but by "Retry" (or by the next change).
-        if !std::mem::take(&mut open.wants_save) || !open.vault.is_dirty() {
+        let wanted = std::mem::take(&mut open.wants_save);
+        if !wanted || !(open.vault.is_dirty() || open.vault.has_waiting_copies_taken()) {
+            return;
+        }
+        // Waiting copies that brought nothing: a save that writes nothing deletes them, and
+        // there is nothing to say.
+        if !open.vault.is_dirty() && !open.probe_changed() {
+            let _ = open.vault.save();
             return;
         }
         open.save(emit);
@@ -731,7 +738,6 @@ impl Session {
                 let new_name = file_name(&path);
                 emit(Event::SavedAs {
                     file_name: new_name.clone(),
-                    recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
                     path,
                 });
                 emit(Event::Save(SaveEvent::Saved));
@@ -835,8 +841,8 @@ impl Session {
     }
 
     /// "Save a copy…" on a save that cannot be made (the master key was changed elsewhere): what
-    /// is unsaved is kept in a file of its own, named and placed as the copy of the way out (see the
-    /// `recovery` module), and the vault stays as it is, open and unsaved. With `then`, the vault is
+    /// is unsaved is kept in a file of its own (see the `recovery` module for its name and place),
+    /// and the vault stays as it is, open and unsaved. With `then`, the vault is
     /// closed afterwards without a save: that is "save a copy and quit".
     pub(super) fn save_copy(&mut self, then: Option<Origin>, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
@@ -854,7 +860,8 @@ impl Session {
             });
             return;
         }
-        match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
+        let fallback = self.own_folder.as_deref().map(recovery::folder_in);
+        match recovery::keep_copy(&mut open.vault, fallback.as_deref()) {
             Ok(copy) => {
                 emit(Event::CopySaved {
                     then,
@@ -897,37 +904,23 @@ impl Session {
         self.clear_clipboard_now(emit);
     }
 
-    /// The automatic lock (see `Command::AutoLock`).
-    pub(super) fn auto_lock(
-        &mut self,
-        origin: Origin,
-        form: LockForm,
-        emit: &mut dyn FnMut(Event),
-    ) {
-        let folder = self.recovery_folder.clone();
-        self.auto_lock_origin(folder.as_deref(), origin, form, emit);
-    }
-
-    /// [`Session::auto_lock_origin`] as the tests ask for it: an automatic lock of a sleep.
+    /// The automatic lock as the tests ask for it: of a sleep.
     #[cfg(test)]
     pub(super) fn auto_lock_with(
         &mut self,
-        fallback: Option<&std::path::Path>,
         form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
         let form = form.map_or(LockForm::None, LockForm::Form);
-        self.auto_lock_origin(
-            fallback,
+        self.auto_lock(
             Origin::automatic(0, crate::autolock::Reason::Sleep),
             form,
             emit,
         );
     }
 
-    /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file. Whatever
-    /// the way it ends (locked, or blocked), whoever waits for the lock is told (see
-    /// [`super::LockSignal`]).
+    /// The automatic lock (see `Command::AutoLock`). Whatever the way it ends (locked, or
+    /// blocked), whoever waits for the lock is told (see [`super::LockSignal`]).
     ///
     /// The form with changes, if there is one, is applied like a Save, or made into a draft entry
     /// when it cannot be (see `draft`): what was typed is in the vault before the save, and so in
@@ -936,20 +929,19 @@ impl Session {
     /// draft and is not applied over it. The save is the ordinary one: a file that another program
     /// changed is merged and written, and the vault is dropped (what the merge told is the
     /// shell's to hold, see `Event::Merged`). Only a save that really fails (a folder that cannot
-    /// be written, a master key that another program changed) keeps a copy; and only when not
-    /// even that works does the vault stay open. A form is never the reason for that: if not even
-    /// the last draft is taken, the lock goes on and the shell is told
-    /// ([`Event::AutoLockFormLost`]).
-    pub(super) fn auto_lock_origin(
+    /// be written, a master key that another program changed) keeps a copy that waits in Keedex's
+    /// own folder, without a word ([`Vault::keep_waiting_copy`]); and only when not even that
+    /// works does the vault stay open. A form is never the reason for that: if not even the last
+    /// draft is taken, the lock goes on and the shell is told ([`Event::AutoLockFormLost`]).
+    pub(super) fn auto_lock(
         &mut self,
-        fallback: Option<&std::path::Path>,
         origin: Origin,
         form: LockForm,
         emit: &mut dyn FnMut(Event),
     ) {
         let had_vault = self.open.is_some();
         let mut finish = super::LockFinish::new(self.lock_signal.clone());
-        self.auto_lock_steps(fallback, origin, form, emit);
+        self.auto_lock_steps(origin, form, emit);
         finish.outcome = if !had_vault {
             super::LockOutcome::NoVault
         } else if self.open.is_none() {
@@ -959,13 +951,7 @@ impl Session {
         };
     }
 
-    fn auto_lock_steps(
-        &mut self,
-        fallback: Option<&std::path::Path>,
-        origin: Origin,
-        form: LockForm,
-        emit: &mut dyn FnMut(Event),
-    ) {
+    fn auto_lock_steps(&mut self, origin: Origin, form: LockForm, emit: &mut dyn FnMut(Event)) {
         // The form's own Save came before this lock: did it take the form?
         let saved = |request: Option<u64>| {
             request.is_some_and(|request| {
@@ -1012,34 +998,16 @@ impl Session {
         if let Some(open) = self.open.as_mut()
             && open.vault.is_dirty()
             && !open.save(emit)
+            && !matches!(open.vault.keep_waiting_copy(), Ok(true))
         {
+            // Not even a copy: the vault stays open and the person is told.
             let failure = open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
                 owed_only: false,
             });
-            let database = open.vault.path().map(std::path::Path::to_path_buf);
-            match recovery::keep(&mut open.vault, fallback) {
-                Ok(copy) => {
-                    let name = copy
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let beside =
-                        database.as_deref().and_then(std::path::Path::parent) == copy.parent();
-                    emit(Event::AutoLockCopy {
-                        origin,
-                        name,
-                        beside,
-                        owed_only: failure.owed_only,
-                    });
-                }
-                Err(_) => {
-                    // Not even a copy: the vault stays open and the person is told.
-                    emit(Event::CloseBlocked { origin, failure });
-                    return;
-                }
-            }
+            emit(Event::CloseBlocked { origin, failure });
+            return;
         }
         self.open = None;
         emit(Event::Locked);
@@ -1244,10 +1212,9 @@ impl Session {
     /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
     /// what is unsaved, even after an earlier failure of another kind. A file that another program
     /// changed is merged and written, like at any save. When the save does not work (the folder
-    /// cannot be written, the master key was changed elsewhere), the database ends up in a copy (see
-    /// the `recovery` module: next to the file, or in the app's own folder), written with the
-    /// vault's own safe save; the path is the only thing said, on stderr. The next time the
-    /// database is opened, the shell says that the copy is there. The file is never overwritten.
+    /// cannot be written, the master key was changed elsewhere), a copy waits in Keedex's own
+    /// folder and is taken into the database when it is opened again; nothing is said, and the
+    /// file is never overwritten. Only a copy that cannot be kept either is said, on stderr.
     pub(super) fn save_on_the_way_out(&mut self) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -1258,9 +1225,8 @@ impl Session {
         if save_current(&mut open.vault).outcome.is_ok() {
             return;
         }
-        match recovery::keep(&mut open.vault, self.recovery_folder.as_deref()) {
-            Ok(copy) => eprintln!("the unsaved changes were kept in {}", copy.display()),
-            Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
+        if let Err(why) = open.vault.keep_waiting_copy() {
+            eprintln!("the unsaved changes could not be kept: {why}");
         }
     }
 }

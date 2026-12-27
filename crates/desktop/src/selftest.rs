@@ -1135,7 +1135,7 @@ impl Runner {
         ui.set_file_name(name);
         ui.set_where_line(place);
         // The note of an automatic lock (the mockup's screen 8): one line; that line and the
-        // draft line; that line and a copy kept beside the database.
+        // draft line.
         self.app.test_show_lock_note(1);
         self.snap("04-unlock-note-1-line").await;
         self.app.test_show_lock_note(2);
@@ -1144,8 +1144,6 @@ impl Runner {
             "the list of databases fits in the window under the longest lock note",
             self.databases_list_fits().await,
         );
-        self.app.test_show_lock_note(3);
-        self.snap("04-unlock-note-copy-kept").await;
         self.app.test_show_lock_note(0);
         self.settle().await;
         // A short name shows in full, with " · remove" after it.

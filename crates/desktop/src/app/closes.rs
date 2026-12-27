@@ -28,8 +28,6 @@ use crate::worker::{Intent, Origin};
 /// What the answers of one automatic close said, for the unlock screen.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Report {
-    /// The copy that kept what could not be saved.
-    pub kept: Option<AutoKept>,
     /// A draft was made of the form.
     pub draft: bool,
     /// What was typed in the form could not be kept.

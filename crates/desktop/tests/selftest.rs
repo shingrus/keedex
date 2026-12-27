@@ -315,13 +315,12 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     let all = saved.entries(Filter::All);
     let has = |title: &str| all.iter().any(|e| e.title == title);
     assert!(has("External one"));
-    assert!(has("Mailbox 1") && has("Mailbox 3 (blocked)"));
+    assert!(has("Mailbox 3 (blocked)"));
     assert!(has("Mailbox 5 (theirs)") && !has("Mailbox 5 (mine)"));
     assert!(has("Mailbox 6 (theirs)") && !has("Mailbox 7"));
     assert!(has("Applied by the lock") && has("Idle with a form"));
     assert!(has("Saved by its own Save") && !has("Lost while blocked"));
     assert!(!has("Mailbox 6 (typed)") && !has("Mailbox 7 (typed)"));
-    assert!(!all.iter().any(|e| e.title.contains("(kept)")));
     assert!(!has("Refused one") && !has("Refused twice") && !has("Half typed"));
     for draft in [
         "Refused one (unsaved draft)",
@@ -355,32 +354,15 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     // group list", less "Mailbox 7", and "Typed while the notice panicked" and "Typed while the
     // state was read-only" (applied by the lock that the fallback sent).
     assert_eq!(all.len(), 12 + 1 + 3 + 5 + 2 + 2 - 1 + 2);
-    // The copy that the lock kept for a changed master key has the change that could not be saved.
-    let copies: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            name.contains(".recovered-") && !name.ends_with(".lock")
-        })
-        .collect();
-    // (One for the idle lock, one for a lock by hand and one for a quit by hand, each followed
-    // by a sleep; one for the quit by hand after a held lock in the same session; one for the
-    // copy that failed, with the sleep's lock behind it; one for the quit whose question a sleep's
-    // lock dismissed.)
-    assert_eq!(copies.len(), 6, "{copies:?}");
-    let has = |title: &str| {
-        copies.iter().any(|path| {
-            Vault::open(path, &Credentials::password(PASSWORD))
-                .unwrap()
-                .entries(Filter::All)
-                .iter()
-                .any(|e| e.title == title)
-        })
-    };
+    // What the lock could not save for a changed master key waited, and was taken into the file
+    // when it was opened again; nothing was put beside the database.
     assert!(has("Mailbox 1 (kept)"));
-    assert!(has("Mailbox 2 (lid)"));
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".recovered-"))
+    );
 }
 
 /// The lock fires while the main screen's password generator is open: a sleep and the idle time

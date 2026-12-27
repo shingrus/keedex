@@ -29,9 +29,9 @@
 //!   written, and the vault is locked; nothing about it stays on the unlock screen except one
 //!   line when entries were changed in both places (counted, with no title). If the changes
 //!   cannot be saved (the folder cannot be written, the master key was changed by another
-//!   program) the worker keeps a copy of them (a draft included) beside the file (or in the app's
-//!   folder), drops the vault all the same, and the unlock screen names the copy in a second
-//!   line; the "kept copy" banner follows at the next unlock. Only if not even the copy can be
+//!   program) the worker keeps a copy of them (a draft included) in Keedex's own folder, drops
+//!   the vault all the same, and says nothing: the next unlock takes the copy into the database
+//!   (see `Vault::take_in_waiting_copies`). Only if not even the copy can be
 //!   written does the vault stay open: the banner says that the database could not be locked and
 //!   why, the secrets are taken off the screen (reveals, the entry view, our clipboard text) and
 //!   the lock is tried again one idle interval later, unless the person comes back first. What
@@ -603,26 +603,15 @@ impl App {
     }
 
     /// Puts a note on the unlock screen to look at, made by the same function as the real ones: 1 =
-    /// the one line of a lock after inactivity, 2 = that line and the draft line, 3 = that line
-    /// and a copy kept beside the database; 0 takes the note away.
+    /// the one line of a lock after inactivity, 2 = that line and the draft line; 0 takes the note
+    /// away.
     #[cfg(feature = "selftest")]
     pub fn test_show_lock_note(&self, which: u8) {
         let Some(ui) = self.ui.upgrade() else { return };
         let reason = Reason::Idle(Duration::from_secs(300));
         let note = match which {
-            1 => lock_note(reason, None, None, false, false),
-            2 => lock_note(reason, None, None, true, false),
-            3 => lock_note(
-                reason,
-                None,
-                Some(AutoKept {
-                    name: "Work.recovered-1797893119.kdbx".into(),
-                    beside: true,
-                    owed_only: false,
-                }),
-                false,
-                false,
-            ),
+            1 => lock_note(reason, None, false, false),
+            2 => lock_note(reason, None, true, false),
             _ => String::new(),
         };
         show_lock_note(&ui, &note);
@@ -648,13 +637,12 @@ pub(super) const DRAFT_LINE: &str = "One entry you were editing could not be sav
 /// The line of the unlock screen when not even a draft of a form could be kept.
 pub(super) const FORM_LOST_LINE: &str = "What you were typing in one entry could not be kept.";
 
-/// What the unlock screen says about a lock that was not asked for. It is made of fixed words, a
-/// count and the name of a file of copies: no title, user name or any other text of the database
-/// goes into it (the unlock screen shows nothing of what is inside).
+/// What the unlock screen says about a lock that was not asked for. It is made of fixed words and
+/// a count: no title, user name or any other text of the database goes into it (the unlock screen
+/// shows nothing of what is inside).
 pub(super) fn lock_note(
     reason: Reason,
     merged: Option<&MergeNotice>,
-    kept: Option<AutoKept>,
     draft: bool,
     form_lost: bool,
 ) -> String {
@@ -662,19 +650,6 @@ pub(super) fn lock_note(
     if let Some(line) = merged.and_then(MergeNotice::lock_note) {
         note.push('\n');
         note.push_str(&line);
-    }
-    if let Some(kept) = kept {
-        let place = if kept.beside {
-            ""
-        } else {
-            " in Keedex's own folder"
-        };
-        let what = if kept.owed_only {
-            "Versions of entries from this device that the file lacks were"
-        } else {
-            "Unsaved changes were"
-        };
-        note.push_str(&format!("\n{what} kept in a copy{place}: {}", kept.name));
     }
     if draft {
         note.push('\n');
@@ -711,35 +686,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_lock_note_is_fixed_words_a_count_and_a_file_name_and_never_a_title() {
+    fn a_lock_note_is_fixed_words_and_a_count_and_never_a_title() {
         // Everything the note is made of is given to it here; titles are not among it. The test
         // makes every part present and says what the whole note is.
         let merged = MergeNotice {
             conflict_ids: vec![vault::EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]))],
             ..MergeNotice::default()
         };
-        let kept = AutoKept {
-            name: "work.recovered-20260101-120000.kdbx".into(),
-            beside: false,
-            owed_only: false,
-        };
-        let note = lock_note(Reason::Sleep, Some(&merged), Some(kept), true, true);
+        let note = lock_note(Reason::Sleep, Some(&merged), true, true);
         assert_eq!(
             note,
             "Locked when the computer went to sleep\n\
              Changes from another program were merged before locking; 1 entry was changed in \
              both places. The newer version was kept; the other is in its history.\n\
-             Unsaved changes were kept in a copy in Keedex's own folder: \
-             work.recovered-20260101-120000.kdbx\n\
              One entry you were editing could not be saved as it was. What you typed was kept \
              as a separate draft entry.\n\
              What you were typing in one entry could not be kept."
         );
         // The draft line is the same whatever the draft was: it has no variable part.
         assert_eq!(
-            lock_note(Reason::Sleep, None, None, true, false)
-                .lines()
-                .count(),
+            lock_note(Reason::Sleep, None, true, false).lines().count(),
             2
         );
     }

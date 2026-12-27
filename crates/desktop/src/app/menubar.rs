@@ -25,7 +25,6 @@
 use slint::platform::{Key, WindowEvent};
 
 use super::*;
-use crate::worker::Recovered;
 
 /// The menu's Edit items, in the order of the `menu-edit` callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -316,18 +315,11 @@ impl App {
     }
 
     /// The database was saved as another file: everything on this side follows it.
-    pub(super) fn apply_saved_as(
-        &self,
-        ui: &MainWindow,
-        path: PathBuf,
-        file_name: String,
-        recovered: Vec<Recovered>,
-    ) {
+    pub(super) fn apply_saved_as(&self, ui: &MainWindow, path: PathBuf, file_name: String) {
         self.remember(&path);
         ui.set_file_name(file_name.as_str().into());
         self.browsing.borrow_mut().file_name = file_name;
         *self.path.borrow_mut() = Some(path);
-        self.set_recovered(recovered);
     }
 
     /// The same event as the red button's: `close_requested` answers it, and hides the window
