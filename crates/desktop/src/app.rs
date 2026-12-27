@@ -498,7 +498,6 @@ pub struct App {
     clipboard_time: Cell<Duration>,
     clipboard_touched: Cell<bool>,
     theme: Cell<crate::settings::Theme>,
-    theme_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -608,7 +607,6 @@ impl App {
             clipboard_time: Cell::new(Settings::default().clipboard),
             clipboard_touched: Cell::new(false),
             theme: Cell::new(Settings::default().theme),
-            theme_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -789,8 +787,9 @@ impl App {
 
         APP.set(Some(app.clone()));
 
-        // The theme is read here and not on a helper thread like the rest (`load_settings`):
-        // the first frame has to have it. The file is small (at most 64 KiB is read of it).
+        // The theme is read here, once, and not on a helper thread like the rest
+        // (`load_settings`): the first frame has to have it, and the look must not change after
+        // it. The file is small (at most 64 KiB is read of it).
         if let Some(dir) = recent::config_dir() {
             app.set_theme(Settings::load(&dir).theme);
         }

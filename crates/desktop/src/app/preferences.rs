@@ -7,8 +7,9 @@
 //! - A choice applies at once (the idle clock takes the new time, counted from the last activity)
 //!   and is written to the settings file right away, on a thread of its own, one write after the
 //!   other. If the write fails a notice says so and the choice stays for this run.
-//! - The theme goes to the window at once. It is also read before the window is first shown (see
-//!   `App::install`), so that the first frame has it.
+//! - The theme goes to the window at once. At the start it is read from the file once, before the
+//!   window is first shown (see `App::install`), so that the first frame has it; the later load of
+//!   the other settings leaves it alone.
 //! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
 //!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
@@ -216,7 +217,6 @@ impl App {
             return;
         }
         ui.set_theme_selected(index);
-        self.theme_touched.set(true);
         self.set_theme(choice);
         self.write_setting(Change::Theme(choice));
     }
@@ -265,9 +265,6 @@ impl App {
         }
         if !self.clipboard_touched.get() {
             self.set_clipboard_time(settings.clipboard);
-        }
-        if !self.theme_touched.get() {
-            self.set_theme(settings.theme);
         }
     }
 }
