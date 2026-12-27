@@ -38,7 +38,7 @@ zeroize.workspace = true
 slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2"] }
 rfd = "0.18"
 arboard = { version = "3.7", default-features = false }
-dirs = "7"
+dirs.workspace = true
 open = "5"
 sha2.workspace = true
 getrandom.workspace = true

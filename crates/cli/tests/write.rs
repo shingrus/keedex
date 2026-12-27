@@ -74,10 +74,23 @@ const VARIABLES: &[&str] = &[
     "KEEDEX_PROTECTED_FIELD_3",
 ];
 
+const SUITE: &str = "write";
+
+/// Point every folder the binary could keep its own files in at a temporary one, so that no test
+/// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
+fn own_folders(command: &mut Command) {
+    let base = std::env::temp_dir().join(format!("keedex-{}-home-{}", SUITE, std::process::id()));
+    command
+        .env("KEEDEX_CONFIG_DIR", base.join("own"))
+        .env("HOME", &base)
+        .env("XDG_CONFIG_HOME", base.join("config"));
+}
+
 /// The binary with the master password in the environment, standard input empty, and nothing
 /// else set.
 fn keedex(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_keedex"));
+    own_folders(&mut command);
     command.args(args);
     for variable in VARIABLES {
         command.env_remove(variable);
@@ -195,7 +208,7 @@ fn names(scratch: &Scratch) -> Vec<String> {
 }
 
 /// What a database called `db.kdbx` and nothing else looks like.
-const ONLY: [&str; 2] = [".db.kdbx.lock", "db.kdbx"];
+const ONLY: [&str; 1] = ["db.kdbx"];
 
 // ---- add -----------------------------------------------------------------------------------
 
@@ -595,10 +608,8 @@ fn a_database_with_a_very_long_name_saves() {
     assert_eq!(text(&output.stderr), "");
     assert_ne!(bytes(&path), before);
     assert!(open(&path).entry(id).is_ok());
-    // The database and a lock file: nothing else.
-    let names = names(&scratch);
-    assert_eq!(names.len(), 2, "{names:?}");
-    assert!(names.contains(&long));
+    // The database and nothing else.
+    assert_eq!(names(&scratch), [long]);
 }
 
 #[test]
@@ -1304,7 +1315,7 @@ fn passwd_can_make_a_key_file_only_database() {
         "the master password was removed and the key file was added; the database is \
          protected by the key file alone\n"
     );
-    assert_eq!(names(&scratch), [".db.kdbx.lock", "db.kdbx", "only.key"]);
+    assert_eq!(names(&scratch), ["db.kdbx", "only.key"]);
     // It opens with the key file alone, through the binary as well.
     Vault::open(
         &database,
@@ -2038,10 +2049,10 @@ fn output_within(mut cmd: Command, seconds: u64) -> Output {
 fn a_new_key_file_that_is_the_database_or_its_lock_is_refused() {
     let scratch = Scratch::new("passwd-key-guard");
     let database = scratch.empty_database();
-    // A save makes the lock file.
     ok(&run("add", &database, &["One", "--empty-password"], &[]));
+    // A lock file as an older version left it.
     let lock = scratch.path(".db.kdbx.lock");
-    assert!(lock.exists());
+    std::fs::write(&lock, b"").unwrap();
     let link = scratch.path("link-to-db");
     std::os::unix::fs::symlink(&database, &link).unwrap();
     let hard = scratch.path("hard-link-to-db");
@@ -2911,6 +2922,7 @@ fn on_a_terminal(args: &[&str], input: &str, env: &[(&str, &str)]) -> Option<Out
         line.extend(args.iter().map(|a| format!("'{a}'")));
         cmd.args(["-qec", &line.join(" "), "/dev/null"]);
     }
+    own_folders(&mut cmd);
     for variable in VARIABLES {
         cmd.env_remove(variable);
     }
@@ -3180,4 +3192,37 @@ fn keepassxc_shows_the_entries_that_add_and_edit_made() {
     let tree = xc("ls", &database, &["-R", "-f"]);
     assert!(tree.lines().any(|l| l == "Recycle Bin/Mail 2"), "{tree}");
     assert!(!tree.lines().any(|l| l == "Work/Mail 2"), "{tree}");
+}
+
+/// The app and the CLI lock each other out: a save of the app's vault makes the lock file of the
+/// database in the own folder, and while this process holds it, the CLI waits.
+#[test]
+fn a_save_waits_for_the_lock_that_the_app_holds() {
+    let scratch = Scratch::new("shared-lock");
+    let own = scratch.path("own");
+    let database = scratch.empty_database();
+    let mut app = open(&database);
+    app.set_save_options(vault::SaveOptions::default().with_own_folder(Some(own.clone())));
+    let root = app.groups().root.id;
+    app.add_entry(root, NewEntry::new("From the app")).unwrap();
+    app.save().unwrap();
+
+    let locks: Vec<_> = std::fs::read_dir(own.join("locks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(locks.len(), 1, "{locks:?}");
+    let held = std::fs::File::open(&locks[0]).unwrap();
+    held.lock().unwrap();
+
+    let before = bytes(&database);
+    let mut command = keedex(&["add", db(&database), "From the CLI", "--empty-password"]);
+    command.env("KEEDEX_CONFIG_DIR", &own);
+    let mut child = command.spawn().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(child.try_wait().unwrap().is_none(), "it waits for the lock");
+    assert_eq!(bytes(&database), before);
+    drop(held);
+    ok(&child.wait_with_output().unwrap());
+    find(&open(&database), &[], "From the CLI");
 }

@@ -57,8 +57,21 @@ impl Drop for Scratch {
     }
 }
 
+const SUITE: &str = "matching";
+
+/// Point every folder the binary could keep its own files in at a temporary one, so that no test
+/// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
+fn own_folders(command: &mut Command) {
+    let base = std::env::temp_dir().join(format!("keedex-{}-home-{}", SUITE, std::process::id()));
+    command
+        .env("KEEDEX_CONFIG_DIR", base.join("own"))
+        .env("HOME", &base)
+        .env("XDG_CONFIG_HOME", base.join("config"));
+}
+
 fn keedex(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_keedex"));
+    own_folders(&mut command);
     command
         .args(args)
         .env_remove("KEEDEX_ENTRY_PASSWORD")

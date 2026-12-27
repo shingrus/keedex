@@ -673,7 +673,29 @@ fn out_failure(error: OutError) -> Failure {
 fn open_vault(open: &Open) -> Result<Vault, Failure> {
     let (options, key_file, password) = prepare_open(open)?;
     let credentials = credentials(key_file, open.no_password, password)?;
-    Ok(Vault::open_with(&open.database, &credentials, &options)?)
+    open_saveable(&open.database, &credentials, &options)
+}
+
+/// Open a database that may be saved: the save takes its lock in Keedex's own folder.
+fn open_saveable(
+    database: &Path,
+    credentials: &Credentials,
+    options: &OpenOptions,
+) -> Result<Vault, Failure> {
+    let mut vault = Vault::open_with(database, credentials, options)?;
+    let save_options = vault.save_options().clone();
+    vault.set_save_options(save_options.with_own_folder(own_folder()));
+    Ok(vault)
+}
+
+/// Keedex's own folder, the same as the app's, so that the two lock each other out.
+fn own_folder() -> Option<PathBuf> {
+    // For the tests, and only in a debug build: a release can not be pointed elsewhere.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("KEEDEX_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    dirs::config_dir().map(|dir| dir.join(vault::OWN_FOLDER_NAME))
 }
 
 /// What opening a database needs besides the password prompt: the options, the bytes of the key

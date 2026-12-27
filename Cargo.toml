@@ -19,6 +19,8 @@ hmac = { version = "0.13", features = ["zeroize"] }
 sha1 = { version = "0.11", features = ["zeroize"] }
 sha2 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1"
+# The platform's config folder, where both shells keep Keedex's own folder.
+dirs = "7"
 
 # Key derivation is unusably slow unoptimised; build dependencies optimised in dev and test.
 [profile.dev.package."*"]
