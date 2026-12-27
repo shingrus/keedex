@@ -4,3 +4,7 @@
 .idea/
 .wrangler/
 /dist
+# Built by scripts/build-ios.sh.
+/ios/Generated/
+# Xcode per-user files.
+xcuserdata/

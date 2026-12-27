@@ -1,0 +1,31 @@
+[package]
+name = "keedex-ffi"
+description = "Swift bindings over the vault (UniFFI), for the iOS app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# `staticlib` is what Xcode links (see `scripts/build-ios.sh`), `lib` is for the tests.
+crate-type = ["lib", "staticlib"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+# The binding generator (`scripts/build-ios.sh`). Not part of the library that the app links.
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+vault.workspace = true
+thiserror.workspace = true
+uniffi = "0.33"
+
+# The pasteboard (see `src/pasteboard.rs`), so that a copied secret never passes through Swift.
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDate", "NSDictionary", "NSObject", "NSString", "NSValue"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIPasteboard"] }
