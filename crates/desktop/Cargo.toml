@@ -90,6 +90,8 @@ uuid.workspace = true
 kdbx.workspace = true
 # Only for `examples/render_icon.rs`. Already built for Slint; no features of its own are switched on.
 resvg = { version = "0.49", default-features = false }
+# The same: for the icon of the iOS app, which must have no alpha channel. Already built for resvg.
+png = "0.18"
 
 [[test]]
 name = "selftest"

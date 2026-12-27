@@ -1,13 +1,18 @@
-//! Renders the project's icon (`site/favicon.svg`) into the PNG files of a macOS `.iconset`, or
-//! into a Windows `.ico` (a name that ends so).
+//! Renders the project's icon (`site/favicon.svg`) into the PNG files of a macOS `.iconset`, into
+//! a Windows `.ico` (a name that ends so), or into the icon of the iOS app (a name that ends in
+//! `.png`).
 //!
 //! `cargo run -p keedex-desktop --example render_icon -- site/favicon.svg out.iconset`
 //! `cargo run -p keedex-desktop --example render_icon -- site/favicon.svg crates/desktop/packaging/windows/Keedex.ico`
+//! `cargo run -p keedex-desktop --example render_icon -- site/favicon.svg ios/Keedex/Assets.xcassets/AppIcon.appiconset/icon-1024.png`
 //!
 //! macOS does not round or pad an app icon for you: the artwork sits on a transparent square
 //! canvas at 824/1024 of its size (Apple's grid), centred, like the icons next to it in the Dock.
 //! Every size is rendered from the SVG itself, not scaled down from the biggest one.
 //! On Windows the artwork fills the canvas, as the icons beside it on the taskbar do.
+//! iOS rounds the corners itself and accepts no transparency: there the tile of the artwork (its
+//! rounded, outlined rectangle) is replaced by a square of the same colour over the whole canvas,
+//! the mark keeps its place and size on it, and the PNG has no alpha channel.
 //! `crates/desktop/packaging/macos/make-icon.sh` runs this and then `iconutil`. It uses `resvg`,
 //! which the window toolkit already pulls in, as a dev-dependency without any of its features.
 
@@ -40,7 +45,7 @@ const ICO_SIDES: [u32; 9] = [16, 20, 24, 32, 40, 48, 64, 128, 256];
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [svg, out] = args.as_slice() else {
-        eprintln!("usage: render_icon <icon.svg> <out.iconset | out.ico>");
+        eprintln!("usage: render_icon <icon.svg> <out.iconset | out.ico | out.png>");
         return ExitCode::FAILURE;
     };
     match run(Path::new(svg), Path::new(out)) {
@@ -58,6 +63,10 @@ fn run(svg: &Path, out: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot parse {}: {e}", svg.display()))?;
     if out.extension().is_some_and(|e| e == "ico") {
         return std::fs::write(out, ico(&tree)?)
+            .map_err(|e| format!("cannot write {}: {e}", out.display()));
+    }
+    if out.extension().is_some_and(|e| e == "png") {
+        return std::fs::write(out, full_bleed(&data)?)
             .map_err(|e| format!("cannot write {}: {e}", out.display()));
     }
     std::fs::create_dir_all(out).map_err(|e| format!("cannot create {}: {e}", out.display()))?;
@@ -81,6 +90,50 @@ fn render(tree: &usvg::Tree, side: u32, share: f32) -> Result<Pixmap, String> {
     let transform = Transform::from_scale(scale, scale).post_translate(offset, offset_y);
     resvg::render(tree, transform, &mut pixmap.as_mut());
     Ok(pixmap)
+}
+
+/// The icon of the iOS app: 1024 pixels square, opaque to every edge, stored as RGB.
+fn full_bleed(svg: &[u8]) -> Result<Vec<u8>, String> {
+    let svg = std::str::from_utf8(svg).map_err(|e| e.to_string())?;
+    let tree = usvg::Tree::from_data(square_tile(svg)?.as_bytes(), &usvg::Options::default())
+        .map_err(|e| format!("cannot parse the squared icon: {e}"))?;
+    let side = 1024;
+    let pixmap = render(&tree, side, 1.0)?;
+    if pixmap.pixels().iter().any(|pixel| pixel.alpha() != 255) {
+        return Err("the iOS icon would not be opaque".into());
+    }
+    let rgb: Vec<u8> = pixmap
+        .pixels()
+        .iter()
+        .flat_map(|pixel| [pixel.red(), pixel.green(), pixel.blue()])
+        .collect();
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, side, side);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&rgb))
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The SVG with its tile (the one `<rect>`) replaced by a plain square over the whole view box,
+/// in the tile's colour.
+fn square_tile(svg: &str) -> Result<String, String> {
+    let missing = "the icon has no tile to square";
+    let start = svg.find("<rect").ok_or(missing)?;
+    let end = start + svg[start..].find("/>").ok_or(missing)? + 2;
+    let fill = svg[start..end]
+        .split_once("fill=\"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .ok_or(missing)?
+        .0;
+    Ok(format!(
+        "{}<rect width=\"100%\" height=\"100%\" fill=\"{fill}\"/>{}",
+        &svg[..start],
+        &svg[end..]
+    ))
 }
 
 /// An `.ico`: a directory of the images and then the images, the biggest as PNG and the others as
