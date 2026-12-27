@@ -35,8 +35,8 @@ there. An upload also needs the app (bundle id `app.keedex.ios`) to exist in App
 
 - `KEEDEX_IOS_TEAM`: the team id. Required, and never committed.
 - `KEEDEX_IOS_BUILD`: the build number, 1 if unset. Raise it for every upload of the same version.
-- The version is `MARKETING_VERSION` in the Xcode project. It does not follow `Cargo.toml` by
-  itself: change both together.
+- The version is `MARKETING_VERSION` in the Xcode project. It is the iOS app's own and does not
+  follow `Cargo.toml`: raise it before every upload.
 
 Export compliance (encryption) is answered in App Store Connect; the app's `Info.plist` says
 nothing about it.
