@@ -5164,6 +5164,35 @@ mod tests {
     }
 
     #[test]
+    fn a_silent_save_after_taking_copies_still_tells_what_it_merged() {
+        let dir = temp_dir("waiting-merged");
+        let app = temp_dir("waiting-merged-app");
+        let (mut session, _, f) = unlocked_with(&dir, &app);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Waited".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        other_program_changes_the_key(&f.path);
+        let theirs = std::fs::read(&f.path).unwrap();
+        run_auto_lock(&mut session);
+        let copies = waiting_copies(&app);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert_ne!(std::fs::read(&copies[0]).unwrap(), theirs);
+        // The file gets what the copy holds, so that the copy brings nothing.
+        std::fs::copy(&copies[0], &f.path).unwrap();
+
+        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+        // A file that is written while the save waits for the lock: the stamp still says that
+        // nothing changed.
+        other_program_adds(&f.path, "Elsewhere");
+        session.open.as_mut().unwrap().stamp = stamp_of(&f.path);
+        let events = flushed(&mut session);
+        assert_eq!(merged(&events).len(), 1, "{events:?}");
+        assert_eq!(saves(&events), [SaveEvent::Saved], "{events:?}");
+        assert!(waiting_copies(&app).is_empty());
+    }
+
+    #[test]
     fn an_automatic_lock_with_nothing_unsaved_is_just_a_lock() {
         let dir = temp_dir("auto-lock-clean");
         let (mut session, _, f) = unlocked(&dir);

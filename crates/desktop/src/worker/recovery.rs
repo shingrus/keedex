@@ -16,7 +16,7 @@ use vault::Vault;
 
 const MARK: &str = ".recovered-";
 
-/// A copy that was found.
+/// A copy that was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovered {
     /// The file's name.

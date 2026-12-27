@@ -12,6 +12,16 @@
 //! A copy is deleted when the vault's own file is known to hold what it holds, when a newer copy
 //! that holds it is safely written, or when the database's password or key file do not open it
 //! any more. A copy that cannot be read or merged for another reason is kept.
+//!
+//! Known limitations:
+//!
+//! - A copy whose 32-byte header HMAC is damaged looks like one with another key, and is deleted
+//!   like that.
+//! - Edits dated more than 24 hours ahead go to the entry's history, by the merge rules.
+//! - A copy that was taken in and then discarded with the session ("discard and lock") stays,
+//!   and comes back at the next unlock.
+//! - A copy that makes the database larger than the size limit (1 GiB by default) makes saves
+//!   fail until the limit is raised.
 
 use std::fs;
 use std::io::{self, Write};
@@ -114,10 +124,13 @@ impl Vault {
     /// What the copies of this database are named by; `None` for a vault without a file.
     fn waiting_key(&self) -> Option<String> {
         let path = self.path.as_deref()?;
-        // The volume may be gone: then what the path led to when the file was last seen.
-        let real = fs::canonicalize(path)
-            .ok()
-            .or_else(|| self.save.real_path.clone())
+        // What the path led to when the file was last read or written: a link may lead to
+        // another database by now, and the volume may be gone.
+        let real = self
+            .save
+            .real_path
+            .clone()
+            .or_else(|| fs::canonicalize(path).ok())
             .or_else(|| resolve_target(path).ok())?;
         let mut hash = Sha256::new();
         hash.update(b"keedex waiting copy\0");

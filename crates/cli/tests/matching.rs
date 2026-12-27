@@ -62,7 +62,8 @@ const SUITE: &str = "matching";
 /// Point every folder the binary could keep its own files in at a temporary one, so that no test
 /// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
 fn own_folders(command: &mut Command) {
-    let base = std::env::temp_dir().join(format!("keedex-{}-home-{}", SUITE, std::process::id()));
+    // Under `target`, one folder per suite, so that nothing piles up in the temp folder.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keedex-home-{SUITE}"));
     command
         .env("KEEDEX_CONFIG_DIR", base.join("own"))
         .env("HOME", &base)

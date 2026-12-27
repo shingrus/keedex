@@ -22,7 +22,7 @@
 //! - **System events** (sleep, screen lock, display sleep, user switching) are due at once and
 //!   stay due until the database is locked: activity does not cancel them, because the person who
 //!   moved the mouse after waking the computer did not ask for the database to stay open.
-//! - **A lock that could not happen** (not even a recovery copy could be kept; the shell reports
+//! - **A lock that could not happen** (not even a waiting copy could be kept; the shell reports
 //!   it with [`AutoLock::blocked`]) is tried again one idle interval later (five minutes when idle
 //!   locking is off), as long as it is still due. A person who comes back (any activity) cancels
 //!   it: they see the banner and decide.

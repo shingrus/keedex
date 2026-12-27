@@ -395,3 +395,52 @@ fn without_an_own_folder_no_copy_is_kept_or_taken() {
     vault.add_simple("x", "u", "p");
     assert!(vault.keep_waiting_copy().is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_elsewhere_by_now_does_not_take_the_copy_with_it() {
+    let dir = TempDir::new("retarget");
+    let own = TempDir::new("retarget-own");
+    let a = dir.join("a.kdbx");
+    let b = dir.join("b.kdbx");
+    make(&a);
+    make(&b);
+    let other = fs::read(&b).unwrap();
+    let link = dir.join("link.kdbx");
+    std::os::unix::fs::symlink(&a, &link).unwrap();
+
+    let mut vault = open(&link, &own);
+    vault.add_simple("unsaved", "u", "p");
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&b, &link).unwrap();
+    // The link leads to another database now: the save fails.
+    assert!(vault.save().is_err());
+    assert!(vault.keep_waiting_copy().unwrap());
+    drop(vault);
+
+    assert!(!open(&b, &own).take_in_waiting_copies());
+    assert_eq!(fs::read(&b).unwrap(), other);
+    assert!(has(&take_and_save(&a, &own), "unsaved"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_of_copies_that_others_can_use_is_tightened() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("tighten");
+    let own = TempDir::new("tighten-own");
+    let path = dir.join("db.kdbx");
+    make(&path);
+    let folder = own.join("unsaved");
+    fs::create_dir_all(&folder).unwrap();
+    let set = |path: &Path, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set(&folder, 0o755);
+    set(&own.join(""), 0o755);
+    keep(&path, &own, "unsaved");
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode(&folder), 0o700);
+    // The own folder itself is left as it is.
+    assert_eq!(mode(&own.join("")), 0o755);
+}

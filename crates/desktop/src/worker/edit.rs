@@ -669,9 +669,13 @@ impl Session {
             return;
         }
         // Waiting copies that brought nothing: a save that writes nothing deletes them, and
-        // there is nothing to say.
+        // there is nothing to say. The file can still have changed while the save waited for
+        // the lock: what that merged, or a failure, is told like after any save.
         if !open.vault.is_dirty() && !open.probe_changed() {
-            let _ = open.vault.save();
+            let result = save_current(&mut open.vault);
+            if result.outcome.is_err() || result.merged.is_some() {
+                open.after_save(result, emit);
+            }
             return;
         }
         open.save(emit);

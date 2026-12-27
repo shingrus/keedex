@@ -54,7 +54,7 @@ pub fn config_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("KEEDEX_DESKTOP_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    dirs::config_dir().map(|dir| dir.join("Keedex"))
+    dirs::config_dir().map(|dir| dir.join(vault::OWN_FOLDER_NAME))
 }
 
 impl Recents {

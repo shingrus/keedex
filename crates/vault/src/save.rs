@@ -1170,7 +1170,8 @@ impl Vault {
         }
         // Still under the lock.
         crate::leftovers::remove(&target, self.save.options.own_folder.as_deref());
-        self.save.real_path = Some(target);
+        // As the file system stores the name.
+        self.save.real_path = Some(fs::canonicalize(&target).unwrap_or(target));
         Ok(SaveOutcome::Saved)
     }
 }
@@ -1299,7 +1300,9 @@ fn sibling(target: &Path) -> io::Result<PathBuf> {
     Ok(target.with_file_name(name))
 }
 
-/// Make the folder at `path`, and what is missing above it, for the owner only.
+/// Make the folder at `path`, and what is missing above it, for the owner only. A folder of
+/// that name that others can use is tightened, as far as that works; what is above it is left as
+/// it is, and so is what a link leads to.
 pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
@@ -1308,7 +1311,17 @@ pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder.create(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if fs::symlink_metadata(path)
+            .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 != 0)
+        {
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+        }
+    }
+    Ok(())
 }
 
 // ---- the lock ----------------------------------------------------------------------------------

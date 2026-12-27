@@ -79,7 +79,8 @@ const SUITE: &str = "write";
 /// Point every folder the binary could keep its own files in at a temporary one, so that no test
 /// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
 fn own_folders(command: &mut Command) {
-    let base = std::env::temp_dir().join(format!("keedex-{}-home-{}", SUITE, std::process::id()));
+    // Under `target`, one folder per suite, so that nothing piles up in the temp folder.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keedex-home-{SUITE}"));
     command
         .env("KEEDEX_CONFIG_DIR", base.join("own"))
         .env("HOME", &base)
@@ -3225,4 +3226,36 @@ fn a_save_waits_for_the_lock_that_the_app_holds() {
     drop(held);
     ok(&child.wait_with_output().unwrap());
     find(&open(&database), &[], "From the CLI");
+}
+
+/// The other direction of the test above. A lock that the CLI holds can not be caught from
+/// outside at a sure moment, so what is tested is what the two lock each other by: for one
+/// database, the CLI and a vault of the app make the same lock file.
+#[test]
+fn the_cli_and_the_app_lock_the_same_file_for_a_database() {
+    let scratch = Scratch::new("same-slot");
+    let database = scratch.empty_database();
+    let locks = |own: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(own.join("locks"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let cli = scratch.path("own-cli");
+    let mut command = keedex(&["add", db(&database), "From the CLI", "--empty-password"]);
+    command.env("KEEDEX_CONFIG_DIR", &cli);
+    ok(&command.output().unwrap());
+
+    let own = scratch.path("own-app");
+    let mut app = open(&database);
+    app.set_save_options(vault::SaveOptions::default().with_own_folder(Some(own.clone())));
+    let root = app.groups().root.id;
+    app.add_entry(root, NewEntry::new("From the app")).unwrap();
+    app.save().unwrap();
+
+    assert_eq!(locks(&cli).len(), 1);
+    assert_eq!(locks(&cli), locks(&own));
 }
