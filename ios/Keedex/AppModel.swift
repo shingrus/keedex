@@ -15,7 +15,8 @@ final class AppModel {
     private var unchecked: DatabaseFile?
     /// Counts the picks, so that only the last one is kept.
     private var picks = 0
-    private var isOpening = false
+    /// A new file is being taken: the one on screen is about to be replaced.
+    private(set) var isOpening = false
     private(set) var isUnlocked = false
     private(set) var isUnlocking = false
     /// What is typed into the master password field.
@@ -24,6 +25,8 @@ final class AppModel {
     var isPasswordShown = false
     /// The line under the password field.
     private(set) var problem: String?
+    /// The line is about an unlock of the database on screen, not about a file that was taken.
+    private var isUnlockProblem = false
 
     private(set) var rows: [EntryRow] = []
     var query = "" {
@@ -59,7 +62,9 @@ final class AppModel {
             picks += 1
             isOpening = false
             Inbox.discard(url)
-            problem = "Only a copy was received. Save it to Files, then open it from there."
+            problem =
+                "Only a copy arrived and was not kept. Save the file to Files from the app it came from, then open it from there."
+            isUnlockProblem = false
         } else {
             open(url)
         }
@@ -83,6 +88,7 @@ final class AppModel {
                 problem = nil
             } else {
                 problem = "The file cannot be read"
+                isUnlockProblem = false
             }
         }
     }
@@ -101,7 +107,10 @@ final class AppModel {
         } else if unchecked == file {
             // The remembered bookmark leads nowhere any more: the first screen.
             database = nil
-            problem = nil
+            // What an arriving or a picked file had to say stays, for the first screen.
+            if isUnlockProblem {
+                problem = nil
+            }
         }
         return facts
     }
@@ -150,6 +159,7 @@ final class AppModel {
             if let failure {
                 // What was typed stays.
                 problem = failure
+                isUnlockProblem = true
             } else {
                 password = ""
                 isUnlocked = true
