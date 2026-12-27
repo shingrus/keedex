@@ -8,6 +8,7 @@
 //! ```text
 //! idle_minutes = 5
 //! clipboard_seconds = 30
+//! theme = system
 //! ```
 //!
 //! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
@@ -18,6 +19,9 @@
 //!
 //! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
 //! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
+//!
+//! `theme` is the look: `system` (follow the operating system), `light` or `dark`. Anything else
+//! (or no such line) gives `system`.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -37,12 +41,44 @@ pub const MAX_IDLE_MINUTES: u64 = 24 * 60;
 /// The times, in seconds, after which the clipboard can be set to be cleared.
 const CLIPBOARD_SECONDS: [u64; 4] = [10, 30, 60, 90];
 
+/// Which look the app has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    /// As the operating system has it.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The word it is written as in the file.
+    fn word(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+
+    /// The value of the window's `force-scheme` property.
+    pub fn force_scheme(self) -> i32 {
+        match self {
+            Theme::System => 0,
+            Theme::Light => 1,
+            Theme::Dark => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// How long without activity locks the database; `None` never.
     pub idle: Option<Duration>,
     /// How long a copied secret stays on the clipboard.
     pub clipboard: Duration,
+    /// The look of the app.
+    pub theme: Theme,
 }
 
 impl Default for Settings {
@@ -50,6 +86,7 @@ impl Default for Settings {
         Self {
             idle: Some(DEFAULT_IDLE),
             clipboard: CLEAR_AFTER,
+            theme: Theme::default(),
         }
     }
 }
@@ -86,6 +123,7 @@ impl Settings {
             match key.trim() {
                 "idle_minutes" => settings.idle = idle_from(value.trim()),
                 "clipboard_seconds" => settings.clipboard = clipboard_from(value.trim()),
+                "theme" => settings.theme = theme_from(value.trim()),
                 _ => {}
             }
         }
@@ -112,7 +150,12 @@ pub fn with_clipboard(old: &[u8], clipboard: Duration) -> Vec<u8> {
     with_line(old, "clipboard_seconds", clipboard.as_secs())
 }
 
-fn with_line(old: &[u8], name: &str, value: u64) -> Vec<u8> {
+/// The same for the theme.
+pub fn with_theme(old: &[u8], theme: Theme) -> Vec<u8> {
+    with_line(old, "theme", theme.word())
+}
+
+fn with_line(old: &[u8], name: &str, value: impl std::fmt::Display) -> Vec<u8> {
     let ours = format!("{name} = {value}");
     let is_ours = |line: &[u8]| {
         std::str::from_utf8(line)
@@ -154,6 +197,11 @@ pub fn save_idle(dir: &Path, idle: Option<Duration>) -> std::io::Result<()> {
 /// The same for the clipboard setting.
 pub fn save_clipboard(dir: &Path, clipboard: Duration) -> std::io::Result<()> {
     save(dir, |old| with_clipboard(old, clipboard))
+}
+
+/// The same for the theme.
+pub fn save_theme(dir: &Path, theme: Theme) -> std::io::Result<()> {
+    save(dir, |old| with_theme(old, theme))
 }
 
 fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
@@ -233,6 +281,29 @@ pub fn clipboard_choices() -> [Duration; 4] {
 /// The words for one of those.
 pub fn clipboard_label(clipboard: Duration) -> String {
     format!("{} seconds", clipboard.as_secs())
+}
+
+/// What the settings screen offers for "theme", in the order shown.
+pub fn theme_choices() -> [Theme; 3] {
+    [Theme::System, Theme::Light, Theme::Dark]
+}
+
+/// The words for one of those.
+pub fn theme_label(theme: Theme) -> &'static str {
+    match theme {
+        Theme::System => "System",
+        Theme::Light => "Light",
+        Theme::Dark => "Dark",
+    }
+}
+
+/// The theme a value stands for: one of the words, as written in the file; anything else is the
+/// default.
+fn theme_from(value: &str) -> Theme {
+    theme_choices()
+        .into_iter()
+        .find(|theme| theme.word() == value)
+        .unwrap_or_default()
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
@@ -481,6 +552,60 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
             "idle_minutes = 0\nclipboard_seconds = 90\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn theme(text: &str) -> Theme {
+        Settings::parse(text.as_bytes()).theme
+    }
+
+    #[test]
+    fn the_theme_is_one_of_the_three_words_or_the_system() {
+        assert_eq!(Settings::default().theme, Theme::System);
+        assert_eq!(theme(""), Theme::System);
+        // A file from before the setting.
+        assert_eq!(theme("idle_minutes = 15\n"), Theme::System);
+        assert_eq!(theme("theme = system"), Theme::System);
+        assert_eq!(theme("theme = light"), Theme::Light);
+        assert_eq!(theme("  theme=dark  \r\n"), Theme::Dark);
+        for bad in ["", "Dark", "LIGHT", "blue", "dark # mine", "1"] {
+            assert_eq!(theme(&format!("theme = {bad}")), Theme::System, "{bad:?}");
+        }
+        assert_eq!(theme("# theme = dark\n"), Theme::System);
+        assert_eq!(theme("theme = light\ntheme = dark\n"), Theme::Dark);
+        assert_eq!(theme("theme = dark\ntheme = x\n"), Theme::System);
+    }
+
+    #[test]
+    fn the_theme_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_theme(b"", Theme::Dark)), "theme = dark\n");
+        assert_eq!(
+            with_theme(
+                b"# theme = x\ntheme = light\n  other =  y \r\n\xff\n",
+                Theme::System
+            ),
+            b"# theme = x\ntheme = system\n  other =  y \r\n\xff\n"
+        );
+    }
+
+    #[test]
+    fn the_theme_is_saved_beside_the_other_settings() {
+        let dir = scratch("theme");
+        save_idle(&dir, minutes(15)).unwrap();
+        save_clipboard(&dir, Duration::from_secs(60)).unwrap();
+        for choice in theme_choices() {
+            save_theme(&dir, choice).unwrap();
+            let read = Settings::load(&dir);
+            assert_eq!(
+                (read.idle, read.clipboard, read.theme),
+                (minutes(15), Duration::from_secs(60), choice)
+            );
+        }
+        save_idle(&dir, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 0\nclipboard_seconds = 60\ntheme = dark\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -8,6 +8,7 @@
 //! the snapshots).
 
 use super::*;
+use crate::Theme;
 
 impl Runner {
     fn settings_file(&self) -> String {
@@ -80,6 +81,9 @@ impl Runner {
                 && ui.get_idle_selected() == 3,
         );
         self.snap("43-settings").await;
+        // The theme select has the opening focus; the idle one is next.
+        self.press(Key::Tab);
+        self.settle().await;
 
         // ---- a choice applies at once and is written ----------------------------------------------
         self.press(Key::Return);
@@ -138,9 +142,49 @@ impl Runner {
                 && self.settings_file() == "# mine\nidle_minutes = 5\n",
         );
 
+        // ---- the theme -------------------------------------------------------------------------------
+        // Nothing was chosen yet (the file has no theme line), so this is the system's look.
+        let system_dark = ui.global::<Theme>().get_dark();
+        self.forget_seen();
+        ui.invoke_choose_theme(2);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "Dark is chosen, applied and written",
+            ui.get_theme_selected() == 2
+                && ui.get_force_scheme() == 2
+                && ui.global::<Theme>().get_dark()
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = dark\n",
+        );
+        self.forget_seen();
+        ui.invoke_choose_theme(1);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "Light is chosen, applied and written",
+            ui.get_theme_selected() == 1
+                && ui.get_force_scheme() == 1
+                && !ui.global::<Theme>().get_dark()
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = light\n",
+        );
+        self.forget_seen();
+        ui.invoke_choose_theme(0);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "System is chosen again, with the system's look",
+            ui.get_theme_selected() == 0
+                && ui.get_force_scheme() == 0
+                && ui.global::<Theme>().get_dark() == system_dark
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = system\n",
+        );
+
         // ---- Tab stays inside the sheet --------------------------------------------------------
-        // Clipboard select, Done, the idle select, the clipboard select, Done.
-        for _ in 0..5 {
+        // Clipboard select, Done, the theme, idle and clipboard selects, Done.
+        for _ in 0..6 {
             self.press(Key::Tab);
         }
         self.press(Key::Return);

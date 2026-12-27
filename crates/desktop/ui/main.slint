@@ -292,6 +292,8 @@ export component MainWindow inherits Window {
     in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
     in-out property <int> clipboard-selected;
+    in property <[string]> theme-labels;
+    in-out property <int> theme-selected;
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
@@ -312,8 +314,10 @@ export component MainWindow inherits Window {
     property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
     /// A screen with a field to type in, and nothing in the way.
     property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
-    /// For the self-test, which sets the light or dark look by hand.
+    /// The light or dark look: the Theme setting's (and the self-test's, for its snapshots).
     in-out property <int> force-scheme <=> Theme.force-scheme;
+    /// The system's look, for the System choice (see `Theme.system-scheme`).
+    in-out property <int> system-scheme <=> Theme.system-scheme;
     /// For the self-test: the busy spinner stands still.
     in-out property <bool> still <=> Theme.still;
 
@@ -365,6 +369,7 @@ export component MainWindow inherits Window {
     callback close-settings;
     callback choose-idle(index: int);
     callback choose-clipboard(index: int);
+    callback choose-theme(index: int);
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -458,9 +463,17 @@ export component MainWindow inherits Window {
         root.window-resized();
     }
 
-    // The native controls (scroll bars) follow the same light or dark look.
+    // The native controls (scroll bars) follow the same light or dark look: the forced one, else
+    // the system's (`unknown`, which leaves it to the system, only while that is not known).
+    function apply-color-scheme() {
+        let wanted = root.force-scheme != 0 ? root.force-scheme : root.system-scheme;
+        Palette.color-scheme = wanted == 2 ? ColorScheme.dark : (wanted == 1 ? ColorScheme.light : ColorScheme.unknown);
+    }
     changed force-scheme => {
-        Palette.color-scheme = root.force-scheme == 2 ? ColorScheme.dark : (root.force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown);
+        root.apply-color-scheme();
+    }
+    changed system-scheme => {
+        root.apply-color-scheme();
     }
 
     // Everything but the notice sits under one focus scope that sees every key before the focused
@@ -827,6 +840,11 @@ export component MainWindow inherits Window {
         if root.has-settings: SettingsDialog {
             init => {
                 self.focus-first();
+            }
+            theme-labels: root.theme-labels;
+            theme-selected <=> root.theme-selected;
+            choose-theme(index) => {
+                root.choose-theme(index);
             }
             idle-labels: root.idle-labels;
             idle-selected <=> root.idle-selected;

@@ -337,6 +337,10 @@ export component SettingsChoice inherits Rectangle {
 /// window under it does not get keys or the mouse while it is up. Sections are added to the card
 /// as `SettingsSection`s with `SettingsChoice`s (or other rows) in them.
 export component SettingsDialog inherits Rectangle {
+    /// The labels of the theme choices, and the one that is chosen now.
+    in property <[string]> theme-labels;
+    in-out property <int> theme-selected;
+    callback choose-theme(index: int);
     /// The labels of the "lock after inactivity" choices, and the one that is chosen now.
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
@@ -354,7 +358,7 @@ export component SettingsDialog inherits Rectangle {
 
     /// The focus goes to the first choice when the dialog appears.
     public function focus-first() {
-        idle.focus();
+        theme.focus();
     }
 
     scope := FocusScope {
@@ -365,10 +369,10 @@ export component SettingsDialog inherits Rectangle {
                 return accept;
             }
             if (event.text == Key.Tab && done.has-focus) {
-                idle.focus();
+                theme.focus();
                 return accept;
             }
-            if (event.text == Key.Backtab && idle.has-focus) {
+            if (event.text == Key.Backtab && theme.has-focus) {
                 done.focus();
                 return accept;
             }
@@ -397,6 +401,18 @@ export component SettingsDialog inherits Rectangle {
                 font-size: Theme.text-title;
                 font-weight: 500;
                 line-ratio: Theme.line-ratio;
+            }
+
+            SettingsSection {
+                title: "Appearance";
+                theme := SettingsChoice {
+                    title: "Theme";
+                    labels: root.theme-labels;
+                    selected <=> root.theme-selected;
+                    choose(index) => {
+                        root.choose-theme(index);
+                    }
+                }
             }
 
             SettingsSection {
