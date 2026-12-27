@@ -42,8 +42,27 @@ final class AppModel {
     // MARK: - The database file
 
     init() {
+        Inbox.empty()
         database = DatabaseFile.remembered()
         unchecked = database
+    }
+
+    /// A file that another app handed over, through the share sheet or "Open in". Whatever was
+    /// open or being opened is dropped first, so that an unlock under way cannot end up under
+    /// this file's name and what was typed for another file is not sent to it. The last file
+    /// wins, also when it is the one already open.
+    func receive(_ url: URL) {
+        guard url.isFileURL else { return }
+        lock()
+        if Inbox.isCopy(url) {
+            // It also overtakes a file that is still being taken.
+            picks += 1
+            isOpening = false
+            Inbox.discard(url)
+            problem = "Only a copy was received. Save it to Files, then open it from there."
+        } else {
+            open(url)
+        }
     }
 
     func open(_ url: URL) {
@@ -59,6 +78,7 @@ final class AppModel {
             if let file {
                 file.save()
                 database = file
+                unchecked = nil
                 password = ""
                 problem = nil
             } else {

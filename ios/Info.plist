@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<!-- Only what INFOPLIST_KEY_ build settings cannot say; Xcode merges the generated keys into
+     this. It is outside the Keedex folder, whose files are all copied into the app. -->
+<dict>
+	<!-- The file is read where it lives, not from a copy. -->
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>KeePass Database</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<!-- It only reads: an app that edits these files stays ahead of it. -->
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<!-- A .kdbx file has no system type. Each app names its own, and a file gets the
+			     one of an app that is installed: the first is imported below, the others are
+			     those that KeePassium's Info.plist lists. -->
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.keepassium.kdbx</string>
+				<string>com.markmcguill.strongbox.kdbx</string>
+				<string>com.jflan.MiniKeePass.kdbx</string>
+				<string>com.kptouch.kdbx</string>
+				<string>com.maxep.mikee.kdbx</string>
+			</array>
+		</dict>
+	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.keepassium.kdbx</string>
+			<key>UTTypeDescription</key>
+			<string>KeePass Database</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>kdbx</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>
