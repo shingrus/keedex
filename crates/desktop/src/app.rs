@@ -497,6 +497,8 @@ pub struct App {
     idle_touched: Cell<bool>,
     clipboard_time: Cell<Duration>,
     clipboard_touched: Cell<bool>,
+    theme: Cell<crate::settings::Theme>,
+    theme_touched: Cell<bool>,
 }
 
 thread_local! {
@@ -605,6 +607,8 @@ impl App {
             idle_touched: Cell::new(false),
             clipboard_time: Cell::new(Settings::default().clipboard),
             clipboard_touched: Cell::new(false),
+            theme: Cell::new(Settings::default().theme),
+            theme_touched: Cell::new(false),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -696,6 +700,10 @@ impl App {
             let app = app.clone();
             move |index| app.choose_clipboard(index)
         });
+        ui.on_choose_theme({
+            let app = app.clone();
+            move |index| app.choose_theme(index)
+        });
         ui.on_activity({
             let app = app.clone();
             move || app.activity()
@@ -780,6 +788,12 @@ impl App {
         Self::wire_menubar(ui, &app);
 
         APP.set(Some(app.clone()));
+
+        // The theme is read here and not on a helper thread like the rest (`load_settings`):
+        // the first frame has to have it. The file is small (at most 64 KiB is read of it).
+        if let Some(dir) = recent::config_dir() {
+            app.set_theme(Settings::load(&dir).theme);
+        }
 
         // The first screen: the unlock screen of the file on the command line at once; otherwise
         // nothing is drawn until the list of recent databases has been read (a moment).

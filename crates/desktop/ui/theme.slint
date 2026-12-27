@@ -10,12 +10,16 @@ export global Theme {
     pure public function phx-round(length: length) -> length {
         return round(length / Theme.phx) * Theme.phx;
     }
-    /// 0 = follow the system, 1 = light, 2 = dark. Only the self-test sets it.
+    /// 0 = follow the system, 1 = light, 2 = dark. The Theme setting sets it (and the self-test,
+    /// for its snapshots).
     in-out property <int> force-scheme: 0;
     /// Only the self-test sets it: the busy spinner holds its arc at the top, so that pictures of it
     /// can be compared.
     in-out property <bool> still: false;
-    out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
+    // Once `Palette.color-scheme` has been set (see `MainWindow`), it no longer follows the
+    // system: set back to `unknown`, only the colours of the palette still do.
+    property <color> system-background: Palette.background;
+    out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && (Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && root.system-background.to-hsv().value < 0.5)));
 
     // surfaces
     out property <color> page: dark ? #0f0f0f : #ececea;

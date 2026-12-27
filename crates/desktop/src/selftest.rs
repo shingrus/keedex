@@ -486,6 +486,8 @@ impl Runner {
             std::env::var_os("KEEDEX_DESKTOP_SNAPSHOT_LIGHT_ONLY").is_some_and(|v| !v.is_empty());
         // A turning spinner would make every picture of it different.
         self.ui().set_still(true);
+        // What the Theme setting has in force: put back afterwards.
+        let chosen = self.ui().get_force_scheme();
         for (look, scheme) in [("light", 1), ("dark", 2)] {
             if light_only && scheme == 2 {
                 continue;
@@ -498,7 +500,7 @@ impl Runner {
                 &format!("{name}-{look}"),
             );
         }
-        self.ui().set_force_scheme(0);
+        self.ui().set_force_scheme(chosen);
         self.ui().set_still(false);
         self.settle().await;
     }
