@@ -45,13 +45,8 @@ final class AppModel {
     // MARK: - The database file
 
     init() {
-        database = DatabaseFile.remembered()
+        database = DatabaseFile.atLaunch()
         unchecked = database
-        // What a run that was cut short may have left. With nothing remembered, nothing is
-        // deleted.
-        if let database {
-            Received.prune(keeping: database.copyName)
-        }
     }
 
     /// A file that another app handed over, through the share sheet or "Open in". Whatever was

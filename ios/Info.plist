@@ -4,7 +4,8 @@
 <!-- Only what INFOPLIST_KEY_ build settings cannot say; Xcode merges the generated keys into
      this. It is outside the Keedex folder, whose files are all copied into the app. -->
 <dict>
-	<!-- The file is read where it lives, not from a copy. -->
+	<!-- A file is read where it lives when the app that hands it over allows that. The share
+	     sheet hands over a copy instead, which the app keeps. -->
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>CFBundleDocumentTypes</key>
