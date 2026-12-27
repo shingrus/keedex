@@ -98,10 +98,24 @@ const VARIABLES: &[&str] = &[
     "KEEDEX_PROTECTED_FIELD_3",
 ];
 
+const SUITE: &str = "merge";
+
+/// Point every folder the binary could keep its own files in at a temporary one, so that no test
+/// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
+fn own_folders(command: &mut Command) {
+    // Under `target`, one folder per suite, so that nothing piles up in the temp folder.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keedex-home-{SUITE}"));
+    command
+        .env("KEEDEX_CONFIG_DIR", base.join("own"))
+        .env("HOME", &base)
+        .env("XDG_CONFIG_HOME", base.join("config"));
+}
+
 /// The binary with the master password in the environment, standard input empty, and nothing
 /// else set.
 fn keedex(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_keedex"));
+    own_folders(&mut command);
     command.args(args);
     for variable in VARIABLES {
         command.env_remove(variable);
@@ -328,7 +342,7 @@ fn a_run_that_finds_the_file_changed_merges_it_says_so_and_keeps_both_changes() 
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, [".db.kdbx.lock", "db.kdbx"]);
+    assert_eq!(names, ["db.kdbx"]);
 }
 
 /// A time of the file on disk more than a day in the future is not trusted, and the run says

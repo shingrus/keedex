@@ -789,7 +789,6 @@ impl Runner {
         self.file_changed_checks().await;
         self.no_recycle_bin_checks().await;
         self.close_blocked_checks().await;
-        self.recovery_notice_checks().await;
         self.lock_now().await;
     }
 
@@ -1761,46 +1760,6 @@ impl Runner {
                 && ui.get_banner().kind == 0
                 && all.iter().any(|e| e.title == "Mailbox 9 (kept)")
                 && all.iter().any(|e| e.title == "Mailbox 10 (after)"),
-        );
-    }
-
-    /// A copy that an earlier session kept is there when the database is opened: the person is told
-    /// once, can dismiss it, and it stays dismissed for the run.
-    async fn recovery_notice_checks(self: &Rc<Self>) {
-        let ui = self.ui();
-        let path = self.app.current_path().expect("a database is open");
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let name = format!("{stem}.recovered-1700000000.kdbx");
-        std::fs::copy(&path, path.with_file_name(&name)).expect("a copy is made");
-        self.lock_now().await;
-        self.check(
-            "unlocks with a kept copy beside the file",
-            self.unlock_now().await,
-        );
-        self.settle().await;
-        let banner = ui.get_banner();
-        self.check(
-            "the person is told about the kept copy, with a Dismiss button",
-            banner.kind == 1
-                && banner.action1 == "Dismiss"
-                && banner.message.contains(&name)
-                && banner.message.contains("next to the database"),
-        );
-        self.snap("51-banner-recovered-copy").await;
-        ui.invoke_banner_action(1);
-        self.settle().await;
-        self.check("Dismiss takes the banner away", ui.get_banner().kind == 0);
-        self.lock_now().await;
-        self.unlock_now().await;
-        self.settle().await;
-        self.check(
-            "and it stays away for the rest of the run",
-            ui.get_banner().kind == 0,
-        );
-        // The copy is not touched, and it is not one of the entries of the test's file.
-        self.check(
-            "the file is still there (nothing deletes it)",
-            path.with_file_name(&name).exists(),
         );
     }
 

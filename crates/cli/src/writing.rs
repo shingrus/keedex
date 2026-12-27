@@ -1423,7 +1423,7 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     let had_password = old_password.is_some();
     let had_key_file = key_file.is_some();
     let current = build_credentials(old_password.clone(), key_file.clone());
-    let mut vault = Vault::open_with(&args.open.database, &current, &options)?;
+    let mut vault = crate::open_saveable(&args.open.database, &current, &options)?;
     drop(current);
 
     let key_file: Option<Zeroizing<Vec<u8>>> = if args.remove_key_file {

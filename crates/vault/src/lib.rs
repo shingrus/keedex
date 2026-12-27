@@ -12,6 +12,7 @@ mod groups;
 mod history;
 mod ids;
 mod issues;
+mod leftovers;
 mod merge;
 mod model;
 mod options;
@@ -25,6 +26,7 @@ mod text;
 pub mod totp;
 mod urlmatch;
 mod vault;
+mod waiting;
 mod weburl;
 
 pub use edit::{
@@ -47,7 +49,7 @@ pub use model::{
 };
 pub use options::{KdfLimit, KdfRequest, OpenOptions, kdf_request, kdf_request_of_file};
 pub use reveal::FieldRef;
-pub use save::{CredentialsSummary, PreparedSave, SaveOptions, SaveOutcome};
+pub use save::{CredentialsSummary, OWN_FOLDER_NAME, PreparedSave, SaveOptions, SaveOutcome};
 pub use secret::{Secret, SecretBytes};
 pub use text::{TextInput, strip_unstorable};
 pub use totp::{

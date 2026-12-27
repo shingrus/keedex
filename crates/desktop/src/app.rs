@@ -223,7 +223,6 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::ClipboardCleared(_) | Event::Locked => true,
         // A save and the closing of the vault matter on any screen where a vault is open.
         Event::Save(_)
-        | Event::AutoLockCopy { .. }
         | Event::AutoLockForm(..)
         | Event::AutoLockFormLost(_)
         | Event::Closed(_)
@@ -314,16 +313,6 @@ pub fn resigned_active() {
 struct PendingDraft {
     path: Option<PathBuf>,
     draft: crate::worker::Draft,
-}
-
-/// A copy that an automatic lock kept of what could not be saved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AutoKept {
-    name: String,
-    /// Beside the database (and not in the app's own folder).
-    beside: bool,
-    /// What was kept is only what a merge left that the file lacks (the person changed nothing).
-    owed_only: bool,
 }
 
 /// What a sidebar row selects.
@@ -2145,11 +2134,7 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
-            Event::SavedAs {
-                path,
-                file_name,
-                recovered,
-            } => self.apply_saved_as(&ui, path, file_name, recovered),
+            Event::SavedAs { path, file_name } => self.apply_saved_as(&ui, path, file_name),
             Event::PasswordChanged => self.apply_password_changed(&ui),
             Event::PasswordNotChanged(why) => self.apply_password_not_changed(&ui, why),
             other => self.apply_editing(&ui, other),
@@ -2188,7 +2173,6 @@ impl App {
         ui.set_status_text("File unchanged".into());
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
-        self.set_recovered(unlocked.recovered);
         // The draft that an automatic lock made, if there is one for this database.
         self.announce_pending_draft();
         self.start_file_timer();

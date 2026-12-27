@@ -34,30 +34,6 @@ use crate::worker::{
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
-/// Copies that were dismissed in this run of the app.
-static DISMISSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// What the banner says about copies that an earlier session kept (the newest is named).
-fn recovery_message(found: &[Recovered]) -> String {
-    let Some(last) = found.last() else {
-        return String::new();
-    };
-    let place = if last.beside {
-        "next to the database"
-    } else {
-        "in Keedex's own folder"
-    };
-    let more = match found.len() {
-        1 => String::new(),
-        n => format!(" ({} more copies were kept earlier)", n - 1),
-    };
-    format!(
-        "Unsaved changes from an earlier session were kept in {}, {place}. The copy opens with \
-         the master key you used then (the old one, if it was changed since).{more}",
-        last.name
-    )
-}
-
 /// What the banner says when the master key of the file was changed by another program and
 /// nothing is unsaved here.
 /// A request for the form's code that has had no answer for this long is asked again.
@@ -279,7 +255,6 @@ enum BannerAct {
     /// Go to an entry that was changed here and in another program.
     ShowConflicts,
     DismissMerge,
-    DismissRecovered,
     DismissLeftBehind,
     /// Go to the draft that the automatic lock made.
     ShowDraft,
@@ -316,8 +291,6 @@ pub(super) struct Editing {
     /// A lock or quit that was asked for while the form's save was on its way: it goes on when
     /// the answer is in (the form is then closed, or shows what was refused).
     leave_after_save: Option<Intent>,
-    /// Copies of this database that an earlier session kept, and that were not dismissed.
-    recovered: Vec<Recovered>,
     reveals: Vec<(Reveal, Instant)>,
     /// When the form's request for the code of the entry it edits was sent, while no answer has
     /// come (see `start_form_code`): there is one such request at a time.
@@ -2172,8 +2145,7 @@ impl App {
     }
 
     /// What the banner says and what its buttons do, from the state: a failed save first (it is
-    /// the one thing that is not all right), then what a merge told, then the copies that an
-    /// earlier session kept.
+    /// the one thing that is not all right), then what a merge told.
     fn banner_plan(&self) -> (BannerData, [Option<BannerAct>; 2]) {
         let e = self.editing.borrow();
         let plan = |kind: i32,
@@ -2271,14 +2243,6 @@ impl App {
                 )
             };
         }
-        if !e.recovered.is_empty() {
-            return plan(
-                1,
-                &recovery_message(&e.recovered),
-                Some(("Dismiss", BannerAct::DismissRecovered)),
-                None,
-            );
-        }
         (BannerData::default(), [None, None])
     }
 
@@ -2314,7 +2278,6 @@ impl App {
                 self.editing.borrow_mut().left_behind = None;
                 self.refresh_chrome();
             }
-            Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
             Some(BannerAct::ShowDraft) => self.show_draft(),
             Some(BannerAct::DismissDraft) => {
                 {
@@ -2460,33 +2423,6 @@ impl App {
         self.rebuild_side();
         self.set_selected(Some(entry));
         self.browse();
-    }
-
-    // ---- copies that an earlier session kept -------------------------------------------------
-
-    /// The copies of this database that an earlier session kept: said in a banner (until it is
-    /// dismissed, which lasts until the app ends; no file is touched).
-    pub(super) fn set_recovered(&self, found: Vec<Recovered>) {
-        let dismissed = DISMISSED.lock().unwrap_or_else(|e| e.into_inner());
-        let shown: Vec<Recovered> = found
-            .into_iter()
-            .filter(|r| !dismissed.contains(&r.name))
-            .collect();
-        drop(dismissed);
-        self.editing.borrow_mut().recovered = shown;
-        self.refresh_chrome();
-    }
-
-    fn dismiss_recovered(&self) {
-        let names: Vec<String> = std::mem::take(&mut self.editing.borrow_mut().recovered)
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
-        DISMISSED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(names);
-        self.refresh_chrome();
     }
 
     // ---- questions ---------------------------------------------------------------------------
@@ -2837,7 +2773,6 @@ impl App {
                     super::autolocking::lock_note(
                         reason,
                         merged.as_ref(),
-                        done.report.kept.clone(),
                         done.report.draft,
                         done.report.form_lost,
                     )
@@ -3014,18 +2949,6 @@ impl App {
                 self.toast(&message);
             }
             Event::Save(event) => self.apply_save(event),
-            Event::AutoLockCopy {
-                origin,
-                name,
-                beside,
-                owed_only,
-            } => self.report_of(origin, |report| {
-                report.kept = Some(AutoKept {
-                    name,
-                    beside,
-                    owed_only,
-                });
-            }),
             Event::AutoLockForm(origin, draft) => self.auto_form_taken(ui, origin, draft),
             Event::AutoLockFormLost(origin) => self.auto_form_lost(origin),
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
@@ -3439,7 +3362,7 @@ impl App {
     /// Put one of the mockups' states of screens 11, 12 and 14 on the window (a question over
     /// it, or a banner at its top), made by the same functions as the real ones, with the words
     /// the mockup has: a save that failed, a master key changed by another program, a merge that
-    /// needs an answer, a copy that an earlier session kept, a draft. Every earlier state is
+    /// needs an answer, a draft. Every earlier state is
     /// taken away first; "none" only does that. The questions are not answered by this.
     #[cfg(feature = "selftest")]
     pub fn test_show_state(&self, which: &str) {
@@ -3464,7 +3387,6 @@ impl App {
             e.merge = None;
             e.left_behind = None;
             e.disk_key_changed = false;
-            e.recovered.clear();
             e.drafts.clear();
             e.lock_blocked = false;
         }
@@ -3514,14 +3436,6 @@ impl App {
                     failed(FailureKind::KeyChanged, key_changed, false);
             }
             "banner-key-changed-clean" => self.editing.borrow_mut().disk_key_changed = true,
-            "banner-recovered" => {
-                let mut e = self.editing.borrow_mut();
-                e.save = saved;
-                e.recovered = vec![Recovered {
-                    name: "Work.recovered-1797893119.kdbx".into(),
-                    beside: true,
-                }];
-            }
             "banner-draft" => {
                 let mut e = self.editing.borrow_mut();
                 e.save = saved;
@@ -3792,20 +3706,6 @@ mod tests {
         assert_eq!(not_saved(false), "Your changes are not saved.");
         assert!(not_saved(true).starts_with("Versions of entries from this device"));
         assert!(!not_saved(true).contains("Your changes"));
-    }
-
-    #[test]
-    fn the_copies_say_which_master_key_opens_them() {
-        let found = [Recovered {
-            name: "a.recovered-1.kdbx".into(),
-            beside: true,
-        }];
-        let text = recovery_message(&found);
-        assert!(
-            text.contains("a.recovered-1.kdbx, next to the database"),
-            "{text}"
-        );
-        assert!(text.contains("the old one"), "{text}");
     }
 
     #[test]

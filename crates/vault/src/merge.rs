@@ -403,6 +403,35 @@ impl Vault {
         self.save.owed.count_in(self.db()) > 0
     }
 
+    /// Merge a waiting copy of this database (see `waiting.rs`) into memory, and say whether that
+    /// changed anything. The copy is not the vault's file: what the vault knows of its file (the
+    /// fingerprint, the credentials, the base, the last merge) stays, and so do the key
+    /// derivation, cipher and compression, which another program may have made stronger in the
+    /// file since the copy was made. A refused merge changes nothing.
+    pub(crate) fn merge_copy(&mut self, copy: &kdbx::Database) -> Result<bool> {
+        if copy.root().id() != self.db().root().id() {
+            return Err(Error::NotTheSameDatabase);
+        }
+        let mut merged = self.db().clone();
+        let options = kdbx::MergeOptions::default().protected_versions(self.save.owed.protected());
+        let log = kdbx::merge(&mut merged, copy, &options)?;
+        // refused when something could not be put where it belongs
+        MergeSummary::from_log(&log)?;
+        if merged.max_group_depth() > self.options.max_group_depth as usize {
+            return Err(Error::TooDeeplyNested {
+                limit: self.options.max_group_depth,
+            });
+        }
+        let changed = merged != *self.db();
+        if changed {
+            let mut owed = self.save.owed.clone();
+            owed.add_filed(self.db(), &merged);
+            self.save.owed = owed;
+            *self.db_mut() = merged;
+        }
+        Ok(changed)
+    }
+
     /// Merge `current`, which is not the file the vault knows, into the database.
     pub(crate) fn merge_changed(&mut self, current: &[u8]) -> Result<MergeSummary> {
         let limits = (&self.options).into();

@@ -18,7 +18,7 @@ struct Banner {
     buttons: [&'static str; 2],
 }
 
-const BANNERS: [Banner; 5] = [
+const BANNERS: [Banner; 4] = [
     Banner {
         state: "banner-save-failed",
         name: "72-banner-12a-save-failed",
@@ -45,14 +45,6 @@ const BANNERS: [Banner; 5] = [
         message: "The master key of this database was changed by another program. Lock the \
                   database and unlock it again with the new key.",
         buttons: ["Lock", ""],
-    },
-    Banner {
-        state: "banner-recovered",
-        name: "72-banner-12f-copy-kept",
-        message: "Unsaved changes from an earlier session were kept in \
-                  Work.recovered-1797893119.kdbx, next to the database. The copy opens with the \
-                  master key you used then (the old one, if it was changed since).",
-        buttons: ["Dismiss", ""],
     },
 ];
 
