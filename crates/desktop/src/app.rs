@@ -792,6 +792,7 @@ impl App {
         // it. The file is small (at most 64 KiB is read of it).
         if let Some(dir) = recent::config_dir() {
             app.set_theme(Settings::load(&dir).theme);
+            app.theme_new_window();
         }
 
         // The first screen: the unlock screen of the file on the command line at once; otherwise

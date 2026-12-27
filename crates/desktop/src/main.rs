@@ -218,7 +218,12 @@ mod window_events {
                         FOCUSED.store(*focused, Ordering::Relaxed);
                         // (Before Slint sees the event and takes the focus off its field.)
                         app.set_window_active(*focused);
+                        // The system's settings are changed in another window: coming back.
+                        if *focused {
+                            app.restore_native_theme();
+                        }
                     }
+                    WindowEvent::ThemeChanged(theme) => app.system_theme_changed(*theme),
                     // The window is hidden (minimised, or covered by the system): what is shown
                     // of the master password goes.
                     WindowEvent::Occluded(true) => app.hide_unlock_reveal(),
