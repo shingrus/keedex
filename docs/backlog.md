@@ -123,16 +123,17 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [x] `.bak` files are gone completely (`ba49c70`, pushed): no silent copy of the database is
       left beside it. Decided by the owner on 2026-12-27. The site's sentences about `.bak`
       change with the release that has it.
-- [ ] Recovery copies (`.recovered-…`, written when a save fails and the app locks or quits): at
-      the next unlock merge the changes back, save and delete the copy, all without a message
-      (today's banner goes). The copy is deleted only after the merged database is saved.
-      Decided by the owner on 2026-12-27: "all backup files should work behind the scene".
-      Not started yet (branch `feature/temporary-files`). The rule for every helper file, in the owner's
-      words: "really temporary": either the main file is not updated yet, or no other file is
-      left. So: the copy goes to Keedex's own folder, never beside the database; a copy that the
-      current master password cannot open (changed on another device in between) is deleted
-      silently once the database is unlocked. Same step: the `.<name>.lock` file beside the
-      database and temporary files left by a crash must not stay either.
+- [x] Helper files are really temporary and silent (`ccba2cf`, pushed; not seen in a window yet):
+      what could not be saved at a lock or quit waits in Keedex's own folder, is merged back at
+      the next unlock and deleted after the save; the lock files are in that folder too; a save
+      removes old lock files and temporary files older than a day. Decided by the owner on
+      2026-12-27: a waiting copy that the current master password cannot open (changed on another
+      device in between) is deleted without a message. Final: asking for the old password and a
+      key kept inside the database were both discussed and turned down.
+- [ ] Waiting copies, left open: a copy is not found after its database was moved or renamed, and
+      then stays in Keedex's own folder for good;
+      "discard and lock" does not discard changes that came from a copy (they return at the next
+      unlock); the CLI does not merge waiting copies.
 - [x] `.bak` files that earlier versions already left on disk: Keedex leaves them alone (decided
       by the owner on 2026-12-27).
 - [ ] Decide: a database protected by a key file alone gets a password by leaving "Current
