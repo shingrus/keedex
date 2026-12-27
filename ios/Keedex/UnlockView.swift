@@ -87,8 +87,10 @@ struct UnlockView: View {
             .disabled(model.isUnlocking || model.isOpening)
 
             Spacer()
+            PrivacyLink()
         }
         .padding(24)
+        .scrollingWhenTooTall()
         .databasePicker(isPresented: $picking, model: model)
         .onChange(of: model.database) {
             facts = nil
