@@ -15,6 +15,7 @@
 		A10000000000000000000010 /* Keedex.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Keedex.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A10000000000000000000011 /* keedex_ffi.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = keedex_ffi.swift; sourceTree = "<group>"; };
 		A10000000000000000000012 /* KeedexFFI.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = KeedexFFI.xcframework; sourceTree = "<group>"; };
+		A10000000000000000000013 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -37,6 +38,7 @@
 			isa = PBXGroup;
 			children = (
 				A10000000000000000000020 /* Keedex */,
+				A10000000000000000000013 /* Info.plist */,
 				A10000000000000000000041 /* Generated */,
 				A10000000000000000000042 /* Products */,
 			);
@@ -176,6 +178,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Keedex;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
@@ -199,6 +202,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Keedex;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;

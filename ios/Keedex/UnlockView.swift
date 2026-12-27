@@ -68,7 +68,7 @@ struct UnlockView: View {
                 model.unlock()
             } label: {
                 Group {
-                    if model.isUnlocking {
+                    if model.isUnlocking || model.isOpening {
                         ProgressView()
                     } else {
                         Text("Unlock")
@@ -78,13 +78,13 @@ struct UnlockView: View {
             }
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
-            .disabled(model.isUnlocking)
+            .disabled(model.isUnlocking || model.isOpening)
 
             Button("Open another database") {
                 picking = true
             }
             .font(.footnote)
-            .disabled(model.isUnlocking)
+            .disabled(model.isUnlocking || model.isOpening)
 
             Spacer()
         }

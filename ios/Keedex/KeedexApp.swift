@@ -9,6 +9,8 @@ struct KeedexApp: App {
         WindowGroup {
             RootView()
                 .environment(model)
+                // Only files arrive: the app declares no URL scheme.
+                .onOpenURL { model.receive($0) }
         }
         // Auto-lock: going to the background always locks.
         .onChange(of: scenePhase) { _, phase in
