@@ -832,12 +832,12 @@ impl Vault {
     /// the folder (NAS, NFS, a cloud-synced folder), or any saver where the filesystem does not
     /// support locks: those are covered only by the check of the file just before it is replaced,
     /// which leaves a short window in which two savers can both succeed, and the later one wins.
-    /// The earlier saver's version is then lost. The bytes are verified before the disk is
-    /// touched (see [`Error::SaveVerification`]). The file that is replaced is gone: no copy of
-    /// it is kept. If the path is a symlink, the file it points to is written. On unix the
-    /// permissions of the existing file are kept (a new file is `0600`); a
-    /// file without any write permission is refused. Owner, group, extended attributes and ACLs
-    /// of the existing file are not carried over to the new file.
+    /// The earlier saver's version is then lost. The bytes are verified before the disk is touched
+    /// (see [`Error::SaveVerification`]). The file that is replaced is gone: no copy of it is kept.
+    /// If the path is a symlink, the file it points to is written. On unix the permissions of the
+    /// existing file are kept (a new file is `0600`); a file without any write permission is
+    /// refused. Owner, group, extended attributes and ACLs of the existing file are not carried
+    /// over to the new file.
     ///
     /// Durability: the new file is `fsync`ed before it replaces the old one. Where the
     /// filesystem cannot sync at all (macOS asks for a full flush, which some filesystems
@@ -1584,8 +1584,9 @@ fn sync_file(file: &File) -> io::Result<()> {
 }
 
 /// Steps 5 to 7 of the module documentation. `judged` is the fingerprint of the file that was
-/// judged (`None`: there was none), which must still be on disk when the new file goes in.
-/// `own` is whether the target is the vault's own file, which decides between [`Error::FileChanged`] and [`Error::FileExists`].
+/// judged (`None`: there was none), which must still be on disk when the new file goes in. `own` is
+/// whether the target is the vault's own file, which decides between [`Error::FileChanged`] and
+/// [`Error::FileExists`].
 fn commit(
     target: &Path,
     bytes: &[u8],
