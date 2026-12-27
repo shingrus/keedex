@@ -25,6 +25,7 @@ mod text;
 pub mod totp;
 mod urlmatch;
 mod vault;
+mod weburl;
 
 pub use edit::{
     Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_usable_field_name,
@@ -54,3 +55,4 @@ pub use totp::{
 };
 pub use urlmatch::{LoginMatch, LoginPassword, MatchKind};
 pub use vault::Vault;
+pub use weburl::is_web_url;

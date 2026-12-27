@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop"]
+members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop", "crates/ffi"]
 
 [workspace.package]
 version = "0.0.7"

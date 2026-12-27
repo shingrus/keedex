@@ -1,0 +1,118 @@
+import SwiftUI
+
+struct UnlockView: View {
+    private enum Field {
+        case hidden, visible
+    }
+
+    /// When the file's facts are asked for again.
+    private struct FactsRequest: Equatable {
+        let file: DatabaseFile?
+        let isActive: Bool
+    }
+
+    @Environment(AppModel.self) private var model
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var picking = false
+    @State private var facts: DatabaseFile.Facts?
+    @FocusState private var focus: Field?
+
+    var body: some View {
+        @Bindable var model = model
+        VStack(spacing: 16) {
+            VStack(spacing: 4) {
+                Text(facts?.current.name ?? model.database?.name ?? "")
+                    .font(.title2.bold())
+                // A space holds the line until the facts arrive.
+                Text(facts?.line ?? " ")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.top, 32)
+
+            HStack {
+                Group {
+                    if model.isPasswordShown {
+                        TextField("Master password", text: $model.password)
+                            .focused($focus, equals: .visible)
+                    } else {
+                        SecureField("Master password", text: $model.password)
+                            .focused($focus, equals: .hidden)
+                    }
+                }
+                // The keyboard must not learn or correct a password.
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.go)
+                .onSubmit { model.unlock() }
+
+                Button {
+                    model.isPasswordShown.toggle()
+                    focusPassword()
+                } label: {
+                    Image(systemName: model.isPasswordShown ? "eye.slash" : "eye")
+                }
+                .accessibilityLabel(model.isPasswordShown ? "Hide password" : "Show password")
+            }
+            .padding(12)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+
+            if let problem = model.problem {
+                Text(problem)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            Button {
+                model.unlock()
+            } label: {
+                Group {
+                    if model.isUnlocking {
+                        ProgressView()
+                    } else {
+                        Text("Unlock")
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .disabled(model.isUnlocking)
+
+            Button("Open another database") {
+                picking = true
+            }
+            .font(.footnote)
+            .disabled(model.isUnlocking)
+
+            Spacer()
+        }
+        .padding(24)
+        .databasePicker(isPresented: $picking, model: model)
+        .onChange(of: model.database) {
+            facts = nil
+        }
+        // At first, for another database, and every time the app is active again.
+        .task(id: FactsRequest(file: model.database, isActive: scenePhase == .active)) {
+            guard scenePhase == .active else { return }
+            if !picking {
+                focusPassword()
+            }
+            let found = await model.databaseFacts()
+            if !Task.isCancelled {
+                facts = found
+            }
+        }
+        // The keyboard's Go key drops the focus; after a failed try it comes back.
+        .onChange(of: model.isUnlocking) { _, isUnlocking in
+            if !isUnlocking {
+                focusPassword()
+            }
+        }
+    }
+
+    private func focusPassword() {
+        focus = model.isPasswordShown ? .visible : .hidden
+    }
+}
