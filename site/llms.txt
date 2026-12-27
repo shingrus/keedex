@@ -29,6 +29,7 @@ Key facts:
 - [Guides](https://keedex.app/guides/): general KeePass how-tos (conflicted copies, syncing, .kdbx files, key files, backups)
 - [Compare](https://keedex.app/compare/): Keedex next to KeePassXC, KeePass 2 and other KeePass clients for Mac
 - [Offline password managers](https://keedex.app/offline-password-manager/): what "offline" means and how to sync one
+- [Privacy policy](https://keedex.app/privacy/): the apps collect no data; what stays on your device and what the website does
 
 ## Project
 

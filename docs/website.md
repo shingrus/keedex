@@ -42,9 +42,17 @@ text on the home page, and the pages listed under "What to update for a release"
 | `/guides/` and `/guides/<slug>/` | Seven general KeePass how-tos |
 | `/compare/` and `/compare/<slug>/` | Keedex next to KeePassXC, KeePass 2 and the Mac clients |
 | `/offline-password-manager/` | What an offline password manager is |
+| `/privacy/` | Privacy policy of the apps and the website. See "Privacy policy" below |
 
 Pages for features that are not released (Windows, Touch ID, Windows Hello, browser fill, sharing
 from the app) do not exist on the site. Add one only when the feature ships.
+
+## Privacy policy
+
+- `/privacy/` is the one page besides the 404 page without the download call-to-action: it is a policy.
+- Update it **before** any app version that stores or sends something new, network features such as
+  sharing included, and give it a new "Last updated" date and a new `lastmod` in the sitemap.
+- App Store Connect uses `https://keedex.app/privacy/` as the privacy policy URL, so keep the address.
 
 ## Releases
 
@@ -305,7 +313,7 @@ component, add it to `styles.css` once and list it here.
 | `.table-wrap` | Wrapper for a comparison `<table>`; on screens wider than 720px it breaks out to 960px, centered on the page, and it scrolls sideways on narrow screens. Give the table a `<caption>` |
 | `ul.hub` with `a.card` | A grid of cards that are links: `<li><a class="card" href="..."><strong>Title</strong> <span>One line.</span></a></li>`. The hub pages use it |
 | `.hub-block` | Spacing for a card grid placed straight after `.page-head` |
-| `.cta` | The download band at the end of every page except the 404 page. The text can change; the primary button goes to `/download/`, except on `/download/` itself, where it goes to the DMG. No button may link to the page it is on |
+| `.cta` | The download band at the end of every page except `/privacy/` and the 404 page. The text can change; the primary button goes to `/download/`, except on `/download/` itself, where it goes to the DMG. No button may link to the page it is on |
 | `.btn`, `.btn.primary`, `.actions` | Buttons |
 
 A comparison table looks like this:
@@ -329,7 +337,7 @@ Compare. The link whose URL is the current page carries `aria-current="page"` (`
 `/mac/`, `/features/`, `/guides/`, `/compare/`). On a page inside a section it is
 `aria-current="true"` on the section link: Features for `/features/…`, Guides for `/guides/…`,
 Compare for `/compare/…`. Every other page (the home page, `/security/`, `/faq/`,
-`/offline-password-manager/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
+`/offline-password-manager/`, `/privacy/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
 `aria-current="page"`. On a narrow screen the nav wraps onto a second row; there is no menu and no
 menu script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
 page, the home page and the 404 page included.
