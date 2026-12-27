@@ -595,3 +595,30 @@ fn the_totp_code_is_not_printed_by_debug() {
     let printed = format!("{code:?}");
     assert!(!printed.contains(code.code()), "{printed}");
 }
+
+// ---- has_password -------------------------------------------------------------------------
+
+#[test]
+fn has_password_tells_without_revealing() {
+    let mut ids = Vec::new();
+    let vault = build(|db| {
+        let mut root = db.root_mut();
+        for password in [Some("pw"), Some(""), None] {
+            let mut entry = root.add_entry();
+            if let Some(password) = password {
+                entry.set_protected(fields::PASSWORD, password);
+            }
+            ids.push(EntryId::from_uuid(entry.id().uuid()));
+        }
+    });
+    let found: Vec<bool> = ids
+        .iter()
+        .map(|&id| vault.has_password(id).unwrap())
+        .collect();
+    assert_eq!(found, [true, false, false]);
+    let missing = EntryId::from_uuid(uuid::Uuid::from_u128(1));
+    assert!(matches!(
+        vault.has_password(missing),
+        Err(Error::EntryNotFound(_))
+    ));
+}

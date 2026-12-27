@@ -75,6 +75,21 @@ impl Vault {
         secret_of(&found, field)
     }
 
+    /// Whether the entry has a password that is not empty, without copying it: what a shell
+    /// needs to decide whether to offer to show or copy one.
+    ///
+    /// Errors: [`Error::EntryNotFound`].
+    pub fn has_password(&self, entry: EntryId) -> Result<bool> {
+        let found = self
+            .db()
+            .entry(entry.to_kdbx())
+            .ok_or(Error::EntryNotFound(entry))?;
+        Ok(found
+            .fields
+            .get(fields::PASSWORD)
+            .is_some_and(|value| !value.get().is_empty()))
+    }
+
     /// The value a field had in an older version of the entry. `index` is the `index` of a
     /// [`HistoryInfo`](crate::HistoryInfo) from [`Vault::entry`]. History is oldest first: index
     /// 0 is the oldest version, and an edit can remove old versions and shift the indexes, so
