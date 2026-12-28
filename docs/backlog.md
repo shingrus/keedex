@@ -231,8 +231,8 @@ Next:
 
 The sandboxed build exists (docs/packaging.md). Left:
 
-- [ ] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
-      Review risk.
+- [x] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
+      Review risk. Done with stand-ins that do nothing, in the app (`crates/desktop/src/no_blur.rs`).
 - [ ] Apple Distribution signing and a provisioning profile.
 - [ ] The `.pkg` and App Store Connect.
 - [ ] The listing and the privacy label.
