@@ -26,8 +26,9 @@
 //! ([`Vault::has_versions_owed_to_the_file`]). [`save_current`] is the one place that saves.
 //! What can still fail: the file changes again during the save (the save is repeated a few times,
 //! and then it is an ordinary failure with Retry), the master key was changed elsewhere
-//! ([`FailureKind::KeyChanged`]: never overwritten, only a copy can be kept), and everything a
-//! write can run into.
+//! ([`FailureKind::KeyChanged`]: never overwritten; a copy is kept only when the person asks for
+//! one, and a lock or quit with nobody to ask drops what is unsaved, which the unlock screen says
+//! after an automatic lock), and everything a write can run into.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ use vault::{
 use super::draft::AutoForm;
 use super::merge::MergeNotice;
 use super::{Open, Session, recovery, stamp_of};
+use crate::autolock::Reason;
 use crate::worker::{Event, Field, PasswordRefusal};
 
 // ---- the form's data ------------------------------------------------------------------------
@@ -645,8 +647,10 @@ impl Open {
             self.merge_refused = None;
             result = self.merge_from_disk(&mut |event| told.push(event));
         }
+        // Neither is a changed master key passed on: the database is about to move to a file of
+        // its own, and the app must not lock for the old one.
         for event in told {
-            if !matches!(event, Event::Notice(_)) {
+            if !matches!(event, Event::Notice(_) | Event::DiskKeyChanged) {
                 emit(event);
             }
         }
@@ -759,6 +763,11 @@ impl Session {
                     plain_message(&error).trim_end_matches('.')
                 )));
                 open.save_not_made(emit);
+                // The database stays in the old file after all: the next look at it tells of
+                // the changed key again.
+                if matches!(left_behind, Some((_, LeftWhy::KeyChanged))) {
+                    open.merge_refused = None;
+                }
             }
         }
     }
@@ -932,11 +941,16 @@ impl Session {
     /// program made in the last moments is merged in, so that a form for an entry it changed is a
     /// draft and is not applied over it. The save is the ordinary one: a file that another program
     /// changed is merged and written, and the vault is dropped (what the merge told is the
-    /// shell's to hold, see `Event::Merged`). Only a save that really fails (a folder that cannot
-    /// be written, a master key that another program changed) keeps a copy that waits in Keedex's
-    /// own folder, without a word ([`Vault::keep_waiting_copy`]); and only when not even that
-    /// works does the vault stay open. A form is never the reason for that: if not even the last
-    /// draft is taken, the lock goes on and the shell is told ([`Event::AutoLockFormLost`]).
+    /// shell's to hold, see `Event::Merged`). A save that really fails (a folder that cannot be
+    /// written) keeps a copy that waits in Keedex's own folder, without a word
+    /// ([`Vault::keep_waiting_copy`]); and only when not even that works does the vault stay
+    /// open. A form is never the reason for that: if not even the last draft is taken, the lock
+    /// goes on and the shell is told ([`Event::AutoLockFormLost`]).
+    ///
+    /// A master key that another program changed is the exception: no copy is kept (the next
+    /// unlock could not open it), the vault is dropped all the same, and what a form held is
+    /// reported as lost. That is why the form's report waits for the save's outcome. In a lock
+    /// made because of that key ([`Reason::KeyChanged`]) a form is not even applied.
     pub(super) fn auto_lock(
         &mut self,
         origin: Origin,
@@ -977,39 +991,64 @@ impl Session {
         };
         // The form was saved by its own Save, which came before this lock: nothing more to do.
         let saved_before = form.as_ref().is_some_and(|form| saved(form.after_save));
+        // What the window is told about the form, once the save's outcome is known.
+        let mut form_told = None;
         if saved_before {
-            emit(Event::AutoLockForm(origin, None));
+            form_told = Some(Event::AutoLockForm(origin, None));
         } else if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
+            let mut key_changed = false;
             if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
                 && stamp_of(&path) != open.stamp
             {
-                open.merge_from_disk(emit);
+                key_changed = open.merge_from_disk(emit) == DiskMerge::KeyChanged;
             }
-            match open.apply_form(form.target.clone(), form.submit.clone()) {
-                Ok(_) => {
-                    open.wants_save = true;
-                    open.own_edits = true;
-                    emit(Event::AutoLockForm(origin, None));
+            form_told = Some(if key_changed && origin.auto == Some(Reason::KeyChanged) {
+                Event::AutoLockFormLost(origin)
+            } else {
+                match open.apply_form(form.target.clone(), form.submit.clone()) {
+                    Ok(_) => {
+                        open.wants_save = true;
+                        open.own_edits = true;
+                        Event::AutoLockForm(origin, None)
+                    }
+                    Err(rejection) => match open.make_draft(&form, &rejection) {
+                        Ok(draft) => Event::AutoLockForm(origin, Some(draft)),
+                        // Not even the last draft: nothing was changed, and the lock goes on
+                        // all the same.
+                        Err(_) => Event::AutoLockFormLost(origin),
+                    },
                 }
-                Err(rejection) => match open.make_draft(&form, &rejection) {
-                    Ok(draft) => emit(Event::AutoLockForm(origin, Some(draft))),
-                    // Not even the last draft: nothing was changed, and the lock goes on all the
-                    // same.
-                    Err(_) => emit(Event::AutoLockFormLost(origin)),
-                },
-            }
+            });
         }
+        // The save's own events are held back until the form's report has gone out.
+        let mut save_told = Vec::new();
+        let mut failure = None;
         if let Some(open) = self.open.as_mut()
             && open.vault.is_dirty()
-            && !open.save(emit)
-            && !matches!(open.vault.keep_waiting_copy(), Ok(true))
+            && !open.save(&mut |event| save_told.push(event))
         {
-            // Not even a copy: the vault stays open and the person is told.
-            let failure = open.failure.clone().unwrap_or(SaveFailure {
+            failure = Some(open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
                 owed_only: false,
-            });
+            }));
+        }
+        let key_changed = failure
+            .as_ref()
+            .is_some_and(|f| f.kind == FailureKind::KeyChanged);
+        if key_changed && !saved_before && form_told.is_some() {
+            form_told = Some(Event::AutoLockFormLost(origin));
+        }
+        if let Some(event) = form_told {
+            emit(event);
+        }
+        save_told.into_iter().for_each(&mut *emit);
+        if let Some(failure) = failure
+            && !key_changed
+            && let Some(open) = self.open.as_mut()
+            && !matches!(open.vault.keep_waiting_copy(), Ok(true))
+        {
+            // Not even a copy: the vault stays open and the person is told.
             emit(Event::CloseBlocked { origin, failure });
             return;
         }
@@ -1216,9 +1255,10 @@ impl Session {
     /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
     /// what is unsaved, even after an earlier failure of another kind. A file that another program
     /// changed is merged and written, like at any save. When the save does not work (the folder
-    /// cannot be written, the master key was changed elsewhere), a copy waits in Keedex's own
-    /// folder and is taken into the database when it is opened again; nothing is said, and the
-    /// file is never overwritten. Only a copy that cannot be kept either is said, on stderr.
+    /// cannot be written), a copy waits in Keedex's own folder and is taken into the database
+    /// when it is opened again; nothing is said. Only a copy that cannot be kept either is said,
+    /// on stderr. A file whose master key was changed elsewhere gets no copy (the next unlock
+    /// could not open it) and is never overwritten.
     pub(super) fn save_on_the_way_out(&mut self) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -1226,8 +1266,10 @@ impl Session {
         if !open.vault.is_dirty() {
             return;
         }
-        if save_current(&mut open.vault).outcome.is_ok() {
-            return;
+        match save_current(&mut open.vault).outcome {
+            Ok(_) => return,
+            Err(failure) if failure.kind == FailureKind::KeyChanged => return,
+            Err(_) => {}
         }
         if let Err(why) = open.vault.keep_waiting_copy() {
             eprintln!("the unsaved changes could not be kept: {why}");

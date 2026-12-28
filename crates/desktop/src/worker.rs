@@ -191,12 +191,13 @@ pub enum Command {
     Close(Origin),
     /// The automatic lock: as `Close(Lock)`, except that nobody can be asked. A file that another
     /// program changed is merged and saved, like at any save. If what is unsaved cannot be saved
-    /// (a folder that cannot be written, a master key that was changed elsewhere), a copy of it
-    /// waits in Keedex's own folder to be taken in at the next unlock (nothing is overwritten and
-    /// nothing is said), and the vault is dropped all the same. Only if not even the copy
-    /// can be written is it [`Event::CloseBlocked`]. A form with changes goes along: it is applied
+    /// (a folder that cannot be written), a copy of it waits in Keedex's own folder to be taken in
+    /// at the next unlock (nothing is overwritten and nothing is said), and the vault is dropped
+    /// all the same. Only if not even the copy can be written is it [`Event::CloseBlocked`]. A
+    /// master key that was changed elsewhere keeps no copy: the vault is dropped, and the failed
+    /// save is what the shell tells the person. A form with changes goes along: it is applied
     /// like a Save, or, when that cannot be done, kept as a draft entry (see `draft`); the answer
-    /// is [`Event::AutoLockForm`].
+    /// is [`Event::AutoLockForm`], or [`Event::AutoLockFormLost`] when nothing of it was kept.
     AutoLock {
         origin: Origin,
         form: LockForm,
@@ -357,8 +358,8 @@ pub enum Event {
     Notice(String),
     /// The master key of the file was changed by another program, and nothing here is unsaved: the
     /// file cannot be merged, and will not be until the database is unlocked again with the new
-    /// key. Said once for a file; the shell keeps saying it until the file is as this vault
-    /// knows it ([`Event::FileState`] `Same`).
+    /// key. Said once for a file; the shell locks for it, unless the file is as this vault knows
+    /// it again first ([`Event::FileState`] `Same`).
     DiskKeyChanged,
     /// The answer to [`Command::SaveCopy`].
     CopySaved {
@@ -388,10 +389,12 @@ pub enum Event {
     /// The vault was saved if it had to be, and dropped.
     Closed(Origin),
     /// The form that went with the automatic lock was taken (so the window can let go of it): it
-    /// was applied as it was (`None`), or a draft was made of it. Said before the save.
+    /// was applied as it was (`None`), or a draft was made of it. Said once the save's outcome is
+    /// known, before the save's own events.
     AutoLockForm(Origin, Option<Draft>),
-    /// The form that went with the automatic lock could not be applied, and not even a draft of
-    /// what was typed was taken by the vault. The lock went on all the same.
+    /// Nothing of the form that went with the automatic lock was kept: the vault took neither it
+    /// nor a draft, or the master key of the file was changed, so that nothing could be saved.
+    /// The lock went on all the same.
     AutoLockFormLost(Origin),
     /// The answer to [`Command::FindDraft`]: the draft's title if it is in the vault (and not in
     /// the recycle bin).
@@ -4853,7 +4856,7 @@ mod tests {
         );
     }
 
-    // ---- Cmd+L (`Close(Lock)`) saves or stays open; the automatic lock (`AutoLock`) keeps a copy ----
+    // ---- Cmd+L (`Close(Lock)`) saves or stays open; the automatic lock (`AutoLock`) always locks ----
 
     #[test]
     fn a_manual_lock_saves_what_is_unsaved_then_locks_and_clears_our_text_off_the_clipboard() {
@@ -5070,7 +5073,7 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_lock_over_a_file_with_another_master_key_keeps_a_copy_and_the_file_alone() {
+    fn an_automatic_lock_over_a_file_with_another_master_key_keeps_nothing_and_the_file_alone() {
         let dir = temp_dir("auto-lock-key");
         let app = temp_dir("auto-lock-key-app");
         let (mut session, board, f) = unlocked_with(&dir, &app);
@@ -5087,6 +5090,7 @@ mod tests {
         submit.title = "Mine, unsaved".into();
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
         let events = run_auto_lock(&mut session);
+        // The failed save, before the close, is what the unlock screen's note is made from.
         assert!(
             matches!(
                 &events[..],
@@ -5105,15 +5109,120 @@ mod tests {
         );
         assert!(!session.is_open(), "the vault is dropped");
         assert_eq!(board.0.borrow().text, None);
-        // The other program's file is as they left it, and nothing is put beside it.
+        // The other program's file is as they left it; no copy is kept anywhere.
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
         assert!(recovered_copies(&dir).is_empty());
-        let copies = waiting_copies(&app);
-        assert_eq!(copies.len(), 1, "{copies:?}");
-        assert_eq!(
-            reopened(&copies[0]).entry(f.wiki).unwrap().summary.title,
-            "Mine, unsaved"
+        assert!(waiting_copies(&app).is_empty());
+    }
+
+    /// What a lock that keeps nothing of a form says: it is lost, and no draft, nothing
+    /// applied, is said.
+    fn assert_form_lost(events: &[Event]) {
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::AutoLockFormLost(_))),
+            "{events:?}"
         );
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::AutoLockForm(..))),
+            "{events:?}"
+        );
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Closed(_))),
+            "the lock always happens: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_form_applied_by_a_lock_over_a_changed_master_key_is_reported_as_lost() {
+        let dir = temp_dir("auto-lock-key-form");
+        let app = temp_dir("auto-lock-key-form-app");
+        let (mut session, _, f) = unlocked_with(&dir, &app);
+        other_program_changes_the_key(&f.path);
+        let theirs = std::fs::read(&f.path).unwrap();
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Typed".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert_form_lost(&events);
+        assert!(
+            matches!(
+                saves(&events).last(),
+                Some(SaveEvent::Failed(failure)) if failure.kind == FailureKind::KeyChanged
+            ),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        assert!(waiting_copies(&app).is_empty());
+    }
+
+    #[test]
+    fn a_draft_made_by_a_lock_over_a_changed_master_key_is_reported_as_lost() {
+        let dir = temp_dir("auto-lock-key-draft");
+        let app = temp_dir("auto-lock-key-draft-app");
+        let (mut session, _, f) = unlocked_with(&dir, &app);
+        let mut submit = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        other_program_changes_the_key(&f.path);
+        let theirs = std::fs::read(&f.path).unwrap();
+        submit.title = "Typed".into();
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit);
+        assert_form_lost(&events);
+        assert!(!session.is_open());
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        assert!(waiting_copies(&app).is_empty());
+    }
+
+    #[test]
+    fn a_lock_made_for_the_changed_key_does_not_apply_the_form() {
+        let dir = temp_dir("key-lock-form");
+        let app = temp_dir("key-lock-form-app");
+        let (mut session, _, f) = unlocked_with(&dir, &app);
+        other_program_changes_the_key(&f.path);
+        let theirs = std::fs::read(&f.path).unwrap();
+        file_checked(&mut session, &f.path);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Typed".into();
+        let mut events = Vec::new();
+        session.auto_lock(
+            Origin::automatic(1, crate::autolock::Reason::KeyChanged),
+            LockForm::Form(Box::new(AutoForm {
+                target: FormTarget::Edit(f.wiki),
+                submit,
+                after_save: None,
+            })),
+            &mut |event| events.push(event),
+        );
+        assert_form_lost(&events);
+        // Nothing became unsaved, so no save: the note says nothing of a change that was not
+        // saved.
+        assert!(saves(&events).is_empty(), "{events:?}");
+        assert!(!session.is_open());
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
+        assert!(waiting_copies(&app).is_empty());
+    }
+
+    #[test]
+    fn a_draft_is_still_told_when_the_save_fails_for_another_reason() {
+        let dir = temp_dir("auto-lock-waits-draft");
+        let app = temp_dir("auto-lock-waits-draft-app");
+        let (mut session, _, f) = unlocked_with(&dir, &app);
+        let mut submit = same_as(&session, f.wiki);
+        other_program_renames(&f.path, f.wiki, "Theirs");
+        file_checked(&mut session, &f.path);
+        submit.title = "Typed".into();
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
+        let events = auto_lock_with_form(&mut session, FormTarget::Edit(f.wiki), submit);
+        read_only(&dir, false);
+        made_draft(&events);
+        assert!(!session.is_open());
+        assert_eq!(waiting_copies(&app).len(), 1);
     }
 
     #[test]
@@ -5171,9 +5280,14 @@ mod tests {
         let mut submit = same_as(&session, f.wiki);
         submit.title = "Waited".into();
         save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
-        other_program_changes_the_key(&f.path);
         let theirs = std::fs::read(&f.path).unwrap();
+        read_only(&dir, true);
+        if std::fs::File::create(dir.join(".probe")).is_ok() {
+            read_only(&dir, false);
+            return;
+        }
         run_auto_lock(&mut session);
+        read_only(&dir, false);
         let copies = waiting_copies(&app);
         assert_eq!(copies.len(), 1, "{copies:?}");
         assert_ne!(std::fs::read(&copies[0]).unwrap(), theirs);
@@ -6674,7 +6788,8 @@ mod tests {
             matches!(events.last(), Some(Event::Closed(o)) if *o == auto),
             "{events:?}"
         );
-        // An automatic lock with a form and a copy: every answer of it carries its origin.
+        // An automatic lock with a form over a changed master key: every answer of it carries
+        // its origin.
         let dir = temp_dir("origin-echo-2");
         let app = temp_dir("origin-echo-2-app");
         let (mut session, _, f) = unlocked_with(&dir, &app);
@@ -6700,7 +6815,7 @@ mod tests {
         assert!(
             events
                 .iter()
-                .any(|e| matches!(e, Event::AutoLockForm(o, _) if *o == auto)),
+                .any(|e| matches!(e, Event::AutoLockFormLost(o) if *o == auto)),
             "{events:?}"
         );
         assert!(
@@ -7264,7 +7379,7 @@ mod tests {
     }
 
     #[test]
-    fn the_way_out_never_overwrites_a_file_whose_key_changed_and_keeps_a_waiting_copy() {
+    fn the_way_out_never_overwrites_a_file_whose_key_changed_and_keeps_no_copy() {
         let dir = temp_dir("way-out-key");
         let app = temp_dir("way-out-key-app");
         let (mut session, _, f) = unlocked_with(&dir, &app);
@@ -7276,12 +7391,9 @@ mod tests {
         // The other program's file is as it was.
         let theirs = opens_with_the_new_key(&f.path);
         assert_eq!(theirs.entry(f.wiki).unwrap().summary.title, "Wiki");
-        // And what was ours is in a file of its own, with our key, and not beside theirs.
+        // And nothing of ours is kept: no next unlock could open it.
         assert!(recovered_copies(&dir).is_empty());
-        let copies = waiting_copies(&app);
-        assert_eq!(copies.len(), 1, "{copies:?}");
-        let mine = reopened(&copies[0]);
-        assert_eq!(mine.entry(f.wiki).unwrap().summary.title, "Mine");
+        assert!(waiting_copies(&app).is_empty());
     }
 
     #[test]

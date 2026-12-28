@@ -1,7 +1,8 @@
 //! "Save a copy…": what is unsaved and cannot be saved where it belongs, because another program
 //! changed the master key of the file, is kept in a file of its own that the person is told
 //! about, while the app stays open. (The way out of the app and the automatic lock keep their
-//! copy in Keedex's own folder instead, and say nothing: see `Vault::keep_waiting_copy`.)
+//! copy in Keedex's own folder instead, and say nothing: see `Vault::keep_waiting_copy`. Not for
+//! a changed master key, which no next unlock could open: they keep nothing then.)
 //!
 //! The copy is named `<stem>.recovered-<seconds>.kdbx` and is written next to the database; if
 //! that folder cannot be written, into `recovered/` under Keedex's own folder. A name that is

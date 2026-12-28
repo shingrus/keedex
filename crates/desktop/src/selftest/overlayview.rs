@@ -18,7 +18,7 @@ struct Banner {
     buttons: [&'static str; 2],
 }
 
-const BANNERS: [Banner; 4] = [
+const BANNERS: [Banner; 3] = [
     Banner {
         state: "banner-save-failed",
         name: "72-banner-12a-save-failed",
@@ -38,13 +38,6 @@ const BANNERS: [Banner; 4] = [
         message: "The master key of this database was changed by another program, so your \
                   changes cannot be saved in it. Keedex does not overwrite it.",
         buttons: ["Save a copy…", "Try again"],
-    },
-    Banner {
-        state: "banner-key-changed-clean",
-        name: "72-banner-12e-key-changed-clean",
-        message: "The master key of this database was changed by another program. Lock the \
-                  database and unlock it again with the new key.",
-        buttons: ["Lock", ""],
     },
 ];
 
@@ -207,10 +200,6 @@ impl Runner {
                         && data.action1 == b.buttons[0]
                         && data.action2 == b.buttons[1],
                 );
-                if b.state == "banner-key-changed-clean" {
-                    // The sidebar says the file changed (what the window's look at the file says).
-                    ui.set_status_text("File changed on disk".into());
-                }
                 if b.state == "banner-save-failed" {
                     self.check(
                         "the sidebar says the changes are not saved",

@@ -34,13 +34,8 @@ use crate::worker::{
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
-/// What the banner says when the master key of the file was changed by another program and
-/// nothing is unsaved here.
 /// A request for the form's code that has had no answer for this long is asked again.
 const CODE_REASK: Duration = Duration::from_secs(10);
-
-const DISK_KEY_CHANGED: &str = "The master key of this database was changed by another program. \
-                                Lock the database and unlock it again with the new key.";
 
 /// What the form says about an entry that another program changed, binned or deleted, and
 /// whether the person has a choice ("Save mine anyway") or only the way out.
@@ -250,8 +245,6 @@ enum BannerAct {
     Retry,
     /// Keep what is unsaved in a copy of its own.
     SaveCopy,
-    /// Lock the database (the file has another master key now: it is unlocked again with it).
-    Lock,
     /// Go to an entry that was changed here and in another program.
     ShowConflicts,
     DismissMerge,
@@ -318,8 +311,8 @@ pub(super) struct Editing {
     /// A change of the master password that was answered while a lock or quit was on its way:
     /// whether it was made. Said on the unlock screen, or once the vault turns out to stay open.
     pub(super) held_password: Option<bool>,
-    /// The file has another master key than this vault: it cannot be merged, and nothing is
-    /// unsaved here. Said in a banner until the file is as this vault knows it again.
+    /// The file has another master key than this vault: it cannot be merged. The app locks for
+    /// it as soon as nothing is unsaved (see `lock_if_key_changed`).
     disk_key_changed: bool,
     /// "Save a copy…" has been asked of the worker and is not answered yet.
     copying: bool,
@@ -2104,7 +2097,10 @@ impl App {
             }
             SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
             SaveEvent::Saved => {
-                self.editing.borrow_mut().lock_blocked = false;
+                let mut e = self.editing.borrow_mut();
+                e.lock_blocked = false;
+                // The file took a save: its master key is this vault's again.
+                e.disk_key_changed = false;
                 SaveStatus::Saved
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
@@ -2196,9 +2192,6 @@ impl App {
                 )
             };
         }
-        if e.disk_key_changed {
-            return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
-        }
         if let Some(message) = &e.left_behind {
             return plan(
                 1,
@@ -2263,8 +2256,6 @@ impl App {
                 self.editing.borrow_mut().copying = true;
                 self.worker.send(Command::SaveCopy { then: None });
             }
-            // As Lock: a file picked by File, Open… is for the lock it asked for, not this one.
-            Some(BannerAct::Lock) => self.lock(),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -2769,10 +2760,17 @@ impl App {
                 // screen (nothing about entries stays on view), except what was decided for the
                 // person: entries that were changed in both places (counted, no title).
                 let merged = self.editing.borrow_mut().held_merge.take();
+                // A lock that dropped the vault over a changed master key kept nothing of
+                // what was unsaved.
+                let not_saved = matches!(
+                    &self.editing.borrow().save,
+                    SaveStatus::Failed(f) if f.kind == FailureKind::KeyChanged
+                );
                 let note = done.reason.map(|reason| {
                     super::autolocking::lock_note(
                         reason,
                         merged.as_ref(),
+                        not_saved,
                         done.report.draft,
                         done.report.form_lost,
                     )
@@ -2862,8 +2860,8 @@ impl App {
             Event::FormChecked { serial, stale } => self.apply_form_checked(ui, serial, stale),
             Event::DiskKeyChanged => {
                 self.editing.borrow_mut().disk_key_changed = true;
-                self.refresh_chrome();
                 self.observe(Observed::DiskKeyChanged);
+                self.lock_if_key_changed();
             }
             Event::NoRecycleBin { entry } => {
                 self.action_answered();
@@ -3198,13 +3196,20 @@ impl App {
         }
     }
 
-    /// The file is as this vault knows it again: what was said about a master key that another
-    /// program changed no longer holds.
+    /// The file is as this vault knows it again: a master key that another program changed is no
+    /// reason to lock any more.
     pub(super) fn file_is_as_known(&self) {
-        let was = std::mem::take(&mut self.editing.borrow_mut().disk_key_changed);
-        if was {
-            self.refresh_chrome();
-        }
+        self.editing.borrow_mut().disk_key_changed = false;
+    }
+
+    /// The lock for a changed master key, if it is due: see `autolocking::locks_for_changed_key`.
+    pub(super) fn key_change_is_due(&self) -> bool {
+        let closing = self.closing();
+        let e = self.editing.borrow();
+        let unsaved = matches!(e.save, SaveStatus::Saving | SaveStatus::Failed(_));
+        let under_way =
+            closing || e.actions > 0 || e.form.as_ref().is_some_and(|f| f.saving.is_some());
+        super::autolocking::locks_for_changed_key(e.disk_key_changed, unsaved, under_way)
     }
 
     /// A lock or quit that was under way did not close the vault: what merges told meanwhile is
@@ -3386,7 +3391,6 @@ impl App {
             e.save = SaveStatus::Idle;
             e.merge = None;
             e.left_behind = None;
-            e.disk_key_changed = false;
             e.drafts.clear();
             e.lock_blocked = false;
         }
@@ -3435,7 +3439,6 @@ impl App {
                 self.editing.borrow_mut().save =
                     failed(FailureKind::KeyChanged, key_changed, false);
             }
-            "banner-key-changed-clean" => self.editing.borrow_mut().disk_key_changed = true,
             "banner-draft" => {
                 let mut e = self.editing.borrow_mut();
                 e.save = saved;

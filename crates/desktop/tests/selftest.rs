@@ -354,9 +354,9 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     // group list", less "Mailbox 7", and "Typed while the notice panicked" and "Typed while the
     // state was read-only" (applied by the lock that the fallback sent).
     assert_eq!(all.len(), 12 + 1 + 3 + 5 + 2 + 2 - 1 + 2);
-    // What the lock could not save for a changed master key waited, and was taken into the file
-    // when it was opened again; nothing was put beside the database.
-    assert!(has("Mailbox 1 (kept)"));
+    // What a lock could not save for a changed master key was not kept anywhere (the unlock
+    // screen said so), and nothing was put beside the database.
+    assert!(!has("Mailbox 1 (kept)"));
     assert!(
         std::fs::read_dir(&dir)
             .unwrap()

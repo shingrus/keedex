@@ -650,6 +650,28 @@ button.sq.off{color:var(--tm)}
     <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
     <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
     <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
+<div><h3 class="st"><b>8e</b>Locked because the master key was changed by another program, nothing unsaved</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>The master key was changed by another program. Unlock with the new one.</div>
+    <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
+<div><h3 class="st"><b>8f</b>Locked after inactivity, the master key changed: the unsaved change is not kept</h3>
+<div class="win center"><div style="width:280px;max-width:100%;text-align:center">
+    <div style="width:48px;height:48px;border-radius:12px;background:var(--neutral);display:flex;align-items:center;justify-content:center;margin:0 auto 12px;color:var(--ts)"><svg class="i" style="font-size:24px"><use href="#i-lock"/></svg></div>
+    <div style="font-size:16px;font-weight:500">Work.kdbx</div>
+    <div class="muted small" style="margin-bottom:12px">Dropbox · changed 2 hours ago</div>
+    <div class="muted small" style="margin-bottom:14px"><svg class="i" style="font-size:13px;vertical-align:-2px;margin-right:5px"><use href="#i-lock"/></svg>Locked after 5 minutes without activity<br><span style="display:block;margin-top:6px">The master key was changed by another program. Unlock with the new one.</span><br><span style="display:block;margin-top:6px">Your last change was not saved.</span></div>
+    <div class="pf e" style="margin-bottom:8px"><input type="text" placeholder="Master password" aria-label="Master password" class="foc"><svg aria-hidden="true" class="i eye"><use href="#i-eye"/></svg></div>
+    <button class="primary" style="width:100%;margin-bottom:8px">Unlock</button>
+    <button style="width:100%"><svg class="i" style="margin-right:6px"><use href="#i-fingerprint"/></svg>Use Touch ID</button>
+    <div class="muted small" style="margin-top:16px;text-align:left"><svg class="i" style="font-size:14px;vertical-align:-2px;margin-right:4px"><use href="#i-file-certificate"/></svg>Add key file</div>
+    <div class="sl db" role="list" aria-label="Databases"><div class="o sel" role="listitem">Work.kdbx<span class="d">Dropbox</span><svg class="i"><use href="#i-check"/></svg></div><div class="o" role="listitem">Personal.kdbx<span class="d">~/Documents</span></div><div class="sep"></div><div class="o" role="listitem">Open another file…</div><div class="o" role="listitem">Create a database</div></div></div></div></div>
 </div>
 
 <h2 id="main-states">9. Main window states</h2>
@@ -845,23 +867,6 @@ button.sq.off{color:var(--tm)}
 <div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
 <div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
 <div class="it ftr bad" style="margin-top:auto"><svg class="i"><use href="#i-alert-triangle"/></svg>Not saved<span class="dice"><svg class="i"><use href="#i-dice"/></svg></span><span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
-<div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
-<div class="cnt"><span>12 entries</span></div><div class="hr"></div>
-<div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
-</div>
-<div class="pane" style="padding:14px 16px"><div class="g" style="gap:10px;margin-bottom:6px"><div class="ic" style="width:36px;height:36px;border-radius:8px;font-size:20px"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t" style="font-size:16px">Production database</div><div class="s">Servers</div></div><div class="ib"><svg class="i"><use href="#i-star"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Username</div><div class="mono">admin</div></div><div class="ib"><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">Password</div><div class="mono">••••••••••••••••</div></div><div class="ib"><svg class="i"><use href="#i-eye"/></svg><svg class="i"><use href="#i-copy"/></svg></div></div><div class="f"><div style="min-width:0"><div class="l">URL</div><div class="mono" style="color:var(--accent)">db.example.com:5432</div></div><div class="ib"><svg class="i"><use href="#i-external-link"/></svg></div></div><div class="g" style="gap:6px;padding:10px 0"><span class="tag">prod</span></div><div class="g" style="margin-top:10px"><button style="height:32px"><svg class="i" style="margin-right:6px;color:var(--ts)"><use href="#i-trash"/></svg>Delete</button><button style="height:32px"><svg class="i" style="margin-right:6px;color:var(--ts)"><use href="#i-edit"/></svg>Edit</button></div></div>
-</div></div>
-<h3 class="st"><b>12e</b>Master key changed, nothing unsaved</h3>
-<div class="win "><div class="bn bad"><svg class="i"><use href="#i-alert-triangle"/></svg><div class="tx">The master key of this database was changed by another program. Lock the database and unlock it again with the new key.</div><button class=primary>Lock</button></div><div class="kw" style="height:300px;overflow:hidden">
-<div class="sb">
-<div class="it hd"><svg class="i"><use href="#i-database"/></svg>Work.kdbx<svg class="i" style="margin-left:-2px;font-size:14px"><use href="#i-chevron-down"/></svg><span class="lk"><svg class="i"><use href="#i-lock"/></svg></span></div>
-<div class="cap">Library</div>
-<div class="it sel"><svg class="i"><use href="#i-list"/></svg>All entries<span class="n">12</span></div>
-<div class="it"><svg class="i"><use href="#i-clock"/></svg>Codes<span class="n">3</span></div>
-<div class="cap">Groups</div>
-<div class="it"><svg class="i"><use href="#i-folder"/></svg>Servers<span class="n">8</span></div>
-<div class="it"><svg class="i"><use href="#i-folder"/></svg>Clients<span class="n">4</span></div>
-<div class="it ftr" style="margin-top:auto"><svg class="i"><use href="#i-cloud-check"/></svg>File changed on disk<span class="dice"><svg class="i"><use href="#i-dice"/></svg></span><span class="gear"><svg class="i"><use href="#i-settings"/></svg></span></div></div>
 <div class="ls"><div class="sr"><input type="text" placeholder="Search" aria-label="Search entries" style="flex:1;min-width:0;height:30px"><button aria-label="New entry" style="height:30px;width:30px;padding:0"><svg class="i"><use href="#i-plus"/></svg></button></div>
 <div class="cnt"><span>12 entries</span></div><div class="hr"></div>
 <div class="row"><div class="ic"><svg class="i"><use href="#i-brand-github"/></svg></div><div style="min-width:0"><div class="t">GitHub</div><div class="s">deploy-bot</div></div></div><div class="row sel"><div class="ic"><svg class="i"><use href="#i-server"/></svg></div><div style="min-width:0"><div class="t">Production database</div><div class="s">admin</div></div></div><div class="row" style="border-bottom:none"><div class="ic"><svg class="i"><use href="#i-cloud"/></svg></div><div style="min-width:0"><div class="t">Cloud console</div><div class="s">ops@example.com</div></div></div>
