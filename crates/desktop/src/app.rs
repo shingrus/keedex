@@ -37,6 +37,7 @@ pub use keyboarding::keyboard_notice;
 mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
+use crate::bookmark;
 use crate::clipboard;
 use crate::panel::{
     AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
@@ -410,6 +411,8 @@ pub struct App {
     key_file: RefCell<Option<PathBuf>>,
     pending_kdf: Cell<Option<KdfRequest>>,
     recents: RefCell<Recents>,
+    /// The access that bookmarks gave (see `bookmark`), kept until the app quits.
+    accessed: RefCell<Vec<(PathBuf, bookmark::Access)>>,
     browsing: RefCell<Browsing>,
     /// Which entry is chosen and which one the panel shows, and what is revealed on it.
     panel: RefCell<Panel>,
@@ -553,6 +556,7 @@ impl App {
             // Filled in by a helper thread (see `load_recents`): reading the settings file is not
             // done on the UI thread.
             recents: RefCell::new(Recents::in_memory()),
+            accessed: RefCell::default(),
             browsing: RefCell::default(),
             panel: RefCell::default(),
             list_sync: RefCell::default(),
@@ -891,6 +895,8 @@ impl App {
             Screen::Unlock => {
                 let current = self.path.borrow().clone();
                 if let Some(current) = current {
+                    // A database named at launch is on screen before the list is read.
+                    self.access_remembered(&current);
                     self.fill_recents(&current, dirs::home_dir().as_deref());
                 }
             }
@@ -1162,6 +1168,8 @@ impl App {
             // The line about the last lock is about the database that was locked.
             autolocking::show_lock_note(&ui, "");
         }
+        // Before anything looks at the file.
+        self.access_remembered(&path);
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
         // The folder or the cloud service now; "changed N ago" follows when the helper thread has
@@ -1183,6 +1191,36 @@ impl App {
         self.refresh_keyboard();
         self.set_screen(&ui, Screen::Unlock);
         bump_focus(&ui);
+    }
+
+    /// In the sandbox a database picked in an earlier run is reached through its bookmark.
+    fn access_remembered(&self, path: &Path) {
+        if !bookmark::sandboxed()
+            || self
+                .accessed
+                .borrow()
+                .iter()
+                .any(|(known, _)| known == path)
+        {
+            return;
+        }
+        let bookmark = self
+            .recents
+            .borrow()
+            .items()
+            .iter()
+            .find(|r| r.path == path)
+            .and_then(|r| r.bookmark.clone());
+        let Some((access, now_at, stale)) = bookmark.and_then(|b| bookmark::resolve(&b)) else {
+            return;
+        };
+        self.accessed
+            .borrow_mut()
+            .push((path.to_path_buf(), access));
+        if stale && let Some(fresh) = bookmark::create(&now_at) {
+            self.recents.borrow_mut().set_bookmark(path, Some(fresh));
+            self.save_recents();
+        }
     }
 
     /// When was the file last changed? Asked on a helper thread; the answer completes the
@@ -1981,8 +2019,7 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("open-url".into())
             .spawn(move || {
-                if let Err(error) = open::that_detached(&url) {
-                    let message = format!("Cannot open the address: {error}");
+                if let Err(message) = open_address(&url) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(app) = current() {
                             app.toast(&message);
@@ -2226,11 +2263,19 @@ impl App {
     /// Note the database as the most recently opened and write the settings file, on a helper
     /// thread. A settings file that cannot be written is not worth stopping the user for.
     fn remember(&self, path: &Path) {
-        let mut snapshot = {
+        let bookmark = bookmark::sandboxed()
+            .then(|| bookmark::create(path))
+            .flatten();
+        {
             let mut recents = self.recents.borrow_mut();
             recents.touch(path, now_unix());
-            recents.clone()
-        };
+            recents.set_bookmark(path, bookmark);
+        }
+        self.save_recents();
+    }
+
+    fn save_recents(&self) {
+        let mut snapshot = self.recents.borrow().clone();
         let _ = std::thread::Builder::new()
             .name("recents-save".into())
             .spawn(move || {
@@ -2593,6 +2638,28 @@ impl Browsing {
                 .map_or_else(|| "Recycle Bin".into(), |g| g.name.clone()),
         }
     }
+}
+
+/// Hand a web address to the system's browser. The error is the notice to show. Not through
+/// `/usr/bin/open`, which is not reliable in the sandbox.
+#[cfg(target_os = "macos")]
+fn open_address(address: &str) -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    let opened = objc2::rc::autoreleasepool(|_| {
+        // Parsed first: `NSURL` of older systems refuses an address that is not ASCII.
+        let address = url::Url::parse(address).ok()?;
+        let address = NSURL::URLWithString(&NSString::from_str(address.as_str()))?;
+        NSWorkspace::sharedWorkspace()
+            .openURL(&address)
+            .then_some(())
+    });
+    opened.ok_or_else(|| "Cannot open the address".to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_address(address: &str) -> Result<(), String> {
+    open::that_detached(address).map_err(|error| format!("Cannot open the address: {error}"))
 }
 
 /// Open or close the group of a sidebar row: what the vault is to remember of it, or `None` for a
@@ -3286,6 +3353,7 @@ mod tests {
 
     fn recent(path: &str, last_opened: i64) -> Recent {
         Recent {
+            bookmark: None,
             path: PathBuf::from(path),
             last_opened,
         }

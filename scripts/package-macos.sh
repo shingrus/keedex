@@ -18,6 +18,8 @@
 #                          Only allowed together with KEEDEX_SIGN_IDENTITY. Unset: no notarization.
 #   KEEDEX_NOTARY_TIMEOUT  how long to wait for Apple, per submission: seconds, or a number with s, m
 #                          or h (notarytool's --timeout). Default 1h.
+#   KEEDEX_ENTITLEMENTS    an entitlements file to sign the app with (the sandboxed build, see
+#                          docs/packaging.md). Unset: none.
 #   The settings are checked before the build starts: the identity must be a valid Developer ID
 #   Application one, codesign must be able to use its key and reach Apple's timestamp server (a
 #   probe signature of a copy of /usr/bin/true), and the notary profile must work.
@@ -39,8 +41,8 @@
 #      crates/desktop/packaging/macos/make-icon.sh) and the LICENSE.
 #   3. Signs it. Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple
 #      Silicon; Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an
-#      identity: Developer ID, hardened runtime (`--options runtime`, no entitlements: the app needs
-#      none), secure timestamp, no `--deep` (one executable, nothing nested). Then checks the
+#      identity: Developer ID, hardened runtime (`--options runtime`, no entitlements unless
+#      KEEDEX_ENTITLEMENTS), secure timestamp, no `--deep` (one executable, nothing nested). Then checks the
 #      signature, including that the authority is a Developer ID Application one.
 #   4. With a notary profile: zips the app, submits it to Apple and waits (up to the timeout); on
 #      Invalid or Rejected prints Apple's log and stops; if the wait ran out ("In Progress") it
@@ -117,6 +119,11 @@ if [[ -n "$notary_profile" ]]; then
         echo "$history_out" >&2
         die "the notarytool keychain profile '$notary_profile' does not work (create it once with: xcrun notarytool store-credentials $notary_profile --apple-id <id> --team-id <team>)"
     fi
+fi
+entitlements=()
+if [[ -n "${KEEDEX_ENTITLEMENTS:-}" ]]; then
+    [[ -f "$KEEDEX_ENTITLEMENTS" ]] || die "KEEDEX_ENTITLEMENTS: no file '$KEEDEX_ENTITLEMENTS'"
+    entitlements=(--entitlements "$KEEDEX_ENTITLEMENTS")
 fi
 if [[ -z "$sign_identity" ]]; then
     sign_mode="ad-hoc"
@@ -274,15 +281,15 @@ plutil -lint "$app/Contents/Info.plist"
 # --- sign --------------------------------------------------------------------------------------
 if [[ -z "$sign_identity" ]]; then
     echo "==> codesign (ad hoc)"
-    codesign --force --deep -s - "$app"
+    codesign --force --deep ${entitlements[@]+"${entitlements[@]}"} -s - "$app"
     codesign --verify --deep --strict --verbose=2 "$app"
     # Expected to be rejected: there is no Developer ID and no notarization. Not an error here.
     spctl -a -vv "$app" || true
 else
-    # Hardened runtime and a secure timestamp are what notarization requires. No entitlements: the
-    # app needs none. No --deep: it is deprecated for signing, and there is no nested code.
+    # Hardened runtime and a secure timestamp are what notarization requires. No entitlements unless
+    # KEEDEX_ENTITLEMENTS names them. No --deep: it is deprecated for signing, and there is no nested code.
     echo "==> codesign (Developer ID: $sign_identity)"
-    codesign --force --options runtime --timestamp -s "$sign_identity" "$app"
+    codesign --force --options runtime --timestamp ${entitlements[@]+"${entitlements[@]}"} -s "$sign_identity" "$app"
     codesign --verify --strict --verbose=2 "$app"
     show_signature "$app"
     app_info="$(codesign -dvv "$app" 2>&1)"

@@ -1,6 +1,7 @@
 //! The databases opened before, kept in a small settings file in the platform's config folder.
 //!
-//! The file holds only a path and a time per line, nothing secret: no password, no key file
+//! The file holds only a path, a time and (on macOS) a bookmark of the database per line (see
+//! `bookmark.rs`), nothing secret: no password, no key file
 //! content, no key file path. It is written with mode 0600 (owner only) on Unix, replaced
 //! atomically (written beside, then renamed), and a damaged or missing file is simply an empty
 //! list: the app starts on the first-run screen instead of failing.
@@ -12,8 +13,9 @@
 //!   existing file or symbolic link of that name is an error, never written through) and
 //!   `O_NOFOLLOW` on Unix.
 //! - It is read as bytes and parsed line by line: a line that is not valid UTF-8, or not
-//!   `time<TAB>path`, is skipped and the others are kept. Paths that are not valid UTF-8 are not
-//!   remembered at all (a lossy conversion would remember a different path).
+//!   `time<TAB>path` with an optional `<TAB>base64 bookmark`, is skipped and the others are
+//!   kept. Paths that are not valid UTF-8 are not remembered at all (a lossy conversion would
+//!   remember a different path).
 //! - Before saving, the file on disk is read again and merged with the list in memory, the
 //!   newest time per path winning: another running instance may have written it meanwhile.
 //! - Without a config folder (no home directory) nothing is read or written: the list lives in
@@ -22,12 +24,15 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+
 /// How many databases are remembered.
 pub const MAX_RECENT: usize = 10;
 
 const FILE_NAME: &str = "recent.txt";
 
-/// The most that is read of the file: ten short lines are far below this.
+/// The most that is read of the file: ten lines, with their bookmarks, are far below this.
 const MAX_FILE: u64 = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +40,8 @@ pub struct Recent {
     pub path: PathBuf,
     /// Unix seconds of the last time it was opened.
     pub last_opened: i64,
+    /// What lets the sandboxed Mac app open it again after a restart.
+    pub bookmark: Option<Vec<u8>>,
 }
 
 /// The remembered databases, most recent first, and where they are kept (nowhere, for a list
@@ -104,9 +111,16 @@ impl Recents {
             Recent {
                 path: path.to_path_buf(),
                 last_opened: now,
+                bookmark: None,
             },
         );
         self.items.truncate(MAX_RECENT);
+    }
+
+    pub fn set_bookmark(&mut self, path: &Path, bookmark: Option<Vec<u8>>) {
+        if let Some(item) = self.items.iter_mut().find(|item| item.path == path) {
+            item.bookmark = bookmark;
+        }
     }
 
     /// Write the list. What is on disk is read first and merged in (the newest time per path),
@@ -138,7 +152,14 @@ fn merge(ours: Vec<Recent>, theirs: Vec<Recent>) -> Vec<Recent> {
     let mut all: Vec<Recent> = Vec::new();
     for item in ours.into_iter().chain(theirs) {
         match all.iter_mut().find(|known| known.path == item.path) {
-            Some(known) => known.last_opened = known.last_opened.max(item.last_opened),
+            Some(known) => {
+                // The newer one's bookmark, or whichever there is.
+                let newer = item.last_opened > known.last_opened;
+                if item.bookmark.is_some() && (newer || known.bookmark.is_none()) {
+                    known.bookmark = item.bookmark;
+                }
+                known.last_opened = known.last_opened.max(item.last_opened);
+            }
             None => all.push(item),
         }
     }
@@ -162,7 +183,12 @@ fn read_items(dir: &Path) -> Vec<Recent> {
 fn render(items: &[Recent]) -> String {
     let mut out = String::new();
     for item in items {
-        out.push_str(&format!("{}\t{}\n", item.last_opened, item.path.display()));
+        out.push_str(&format!("{}\t{}", item.last_opened, item.path.display()));
+        if let Some(bookmark) = &item.bookmark {
+            out.push('\t');
+            out.push_str(&BASE64.encode(bookmark));
+        }
+        out.push('\n');
     }
     out
 }
@@ -175,7 +201,11 @@ fn parse(bytes: &[u8]) -> Vec<Recent> {
         let Some(tab) = line.iter().position(|b| *b == b'\t') else {
             continue;
         };
-        let (time, path) = (&line[..tab], &line[tab + 1..]);
+        let (time, rest) = (&line[..tab], &line[tab + 1..]);
+        let mut fields = rest.splitn(2, |b| *b == b'\t');
+        let path = fields.next().unwrap_or_default();
+        // A damaged bookmark costs the bookmark, not the line.
+        let bookmark = fields.next().and_then(|text| BASE64.decode(text).ok());
         let (Ok(time), Ok(path)) = (std::str::from_utf8(time), std::str::from_utf8(path)) else {
             continue;
         };
@@ -185,7 +215,11 @@ fn parse(bytes: &[u8]) -> Vec<Recent> {
         let path = PathBuf::from(path);
         match items.iter_mut().find(|item| item.path == path) {
             Some(known) => known.last_opened = known.last_opened.max(last_opened),
-            None => items.push(Recent { path, last_opened }),
+            None => items.push(Recent {
+                path,
+                last_opened,
+                bookmark,
+            }),
         }
     }
     items.sort_by_key(|item| std::cmp::Reverse(item.last_opened));
@@ -348,6 +382,27 @@ mod tests {
             paths,
             [PathBuf::from("/a/one.kdbx"), PathBuf::from("/a/three.kdbx")]
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn lines_with_and_without_a_bookmark_are_read_and_it_survives_a_write() {
+        let items = parse(b"200\t/a/one.kdbx\tAAEC/w==\n100\t/a/two.kdbx\n");
+        assert_eq!(items[0].path, PathBuf::from("/a/one.kdbx"));
+        assert_eq!(items[0].bookmark, Some(vec![0, 1, 2, 255]));
+        assert_eq!(items[1].bookmark, None);
+
+        let dir = scratch("bookmark");
+        let mut recents = Recents::load(dir.clone());
+        recents.touch(Path::new("/a/one.kdbx"), 100);
+        recents.set_bookmark(Path::new("/a/one.kdbx"), Some(vec![0, 9, 10, 13]));
+        recents.save().unwrap();
+        let mut other = Recents::load(dir.clone());
+        assert_eq!(other.items(), recents.items());
+        // A later open without a bookmark keeps the one on disk.
+        other.touch(Path::new("/a/one.kdbx"), 200);
+        other.save().unwrap();
+        assert_eq!(other.items()[0].bookmark, Some(vec![0, 9, 10, 13]));
         let _ = std::fs::remove_dir_all(dir);
     }
 

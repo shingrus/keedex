@@ -2946,6 +2946,7 @@ name = "keedex-desktop"
 version = "0.0.8"
 dependencies = [
  "arboard",
+ "base64 0.22.1",
  "block2 0.6.2",
  "dirs",
  "getrandom 0.4.4",
@@ -2965,6 +2966,7 @@ dependencies = [
  "skia-bindings",
  "slint",
  "slint-build",
+ "url",
  "uuid",
  "vault",
  "windows-sys 0.61.2",
@@ -6014,6 +6016,8 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "kdbx",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
  "psl",
  "roxmltree 0.20.0",
  "sha1",
