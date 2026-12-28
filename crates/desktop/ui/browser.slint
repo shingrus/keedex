@@ -183,7 +183,7 @@ export component BrowserView inherits Rectangle {
     // A text that is destroyed while it has the focus leaves the keys going nowhere: when the
     // entry view is filled anew (which may be without notes) or goes, the search box gets them.
     function release-notes() {
-        if (root.notes-focused || (root.notes-kept && !root.window-active)) {
+        if (root.notes-focused || root.notes-kept) {
             root.refocus-tries = 0;
             root.refocus-pending = true;
         }
@@ -1188,15 +1188,17 @@ export component BrowserView inherits Rectangle {
                     copy-selection(text, anchor, cursor) => {
                         root.copy-selection(text, anchor, cursor);
                     }
-                    notes-state(focused, selected) => {
+                    notes-selection(selected) => {
                         root.notes-selected = selected;
+                    }
+                    notes-focus(focused) => {
                         if (focused) {
                             root.notes-focused = true;
                             root.notes-kept = true;
                             root.refocus-pending = false;
                         } else {
                             root.notes-focused = false;
-                            if (root.window-active) {
+                            if (root.window-active && !group-menu-popup.is-open && !window-menu-popup.is-open) {
                                 root.notes-kept = false;
                             }
                         }

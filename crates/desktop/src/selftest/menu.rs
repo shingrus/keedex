@@ -125,14 +125,49 @@ impl Runner {
         // Esc drops the selection and leaves the notes: typing searches again.
         self.press(Key::Escape);
         self.settle().await;
-        self.type_text("5");
-        self.lists().await;
         self.check(
             "after Esc in the notes typing goes into the search field",
-            self.app.rows().len() == 1,
+            self.typing_finds_mailbox_5().await,
         );
+
+        // Another entry, without notes, takes the place of notes with a selection: the keys
+        // go to the search box.
+        self.check(
+            "the entry with notes is shown again",
+            self.select_title("Mailbox 0").await && ui.get_detail().title == "Mailbox 0",
+        );
+        self.settle().await;
+        let window = ui.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        self.settle().await;
+        self.chord("a");
+        self.settle().await;
+        self.check(
+            "an entry without notes takes its place",
+            self.select_title("Mailbox 1").await && ui.get_detail().title == "Mailbox 1",
+        );
+        self.settle().await;
+        sleep(Duration::from_millis(300)).await;
+        self.check(
+            "after notes with a selection went, typing goes into the search field",
+            self.typing_finds_mailbox_5().await,
+        );
+    }
+
+    /// Type "5": true when the search box took it (the list is then `Mailbox 5` alone). The
+    /// whole list is back afterwards.
+    async fn typing_finds_mailbox_5(&self) -> bool {
+        self.forget_seen();
+        self.type_text("5");
+        self.lists().await;
+        let rows = self.ui().get_entries();
+        let found =
+            rows.row_count() == 1 && rows.row_data(0).is_some_and(|r| r.title == "Mailbox 5");
         self.press(Key::Escape);
         self.lists().await;
+        found
     }
 
     fn native_on(&self, path: &str) -> bool {
