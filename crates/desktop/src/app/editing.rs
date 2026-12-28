@@ -90,6 +90,16 @@ fn dialog_open(ui: &MainWindow) -> bool {
     ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
 }
 
+/// Whether a quit waits for the Save panel. If so it is taken from the panel, whose answer is then
+/// for nothing: the automatic lock carries the quit out.
+fn take_quit_from_panel(panel: &mut Option<Option<Intent>>) -> bool {
+    let quit = matches!(panel, Some(Some(Intent::Quit)));
+    if quit {
+        *panel = None;
+    }
+    quit
+}
+
 /// The notice about a copy that was made.
 fn copy_saved_text(copy: &Recovered, home: Option<&Path>) -> String {
     let place = match &copy.place {
@@ -335,6 +345,8 @@ pub(super) struct Editing {
     /// "Save a copy…" has been asked of the worker and is not answered yet, or its Save panel is
     /// up.
     copying: bool,
+    /// The Save panel of "Save a copy" is up, with the lock or quit that waits for it, if one does.
+    copy_panel: Option<Option<Intent>>,
     confirm: Option<Confirm>,
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
@@ -2687,7 +2699,11 @@ impl App {
             } => {
                 if which == 1 {
                     if key_changed && bookmark::sandboxed() {
-                        return self.pick_copy_place(Some(intent));
+                        if self.pick_copy_place(Some(intent)) {
+                            return true;
+                        }
+                        // No panel: as the question's own Cancel, the lock or quit is off.
+                        self.open_after_lock.borrow_mut().take();
                     } else if key_changed {
                         // Closes the vault when the copy is made, without another save.
                         self.close_with_copy(&ui, intent, None);
@@ -2745,6 +2761,7 @@ impl App {
             dialog = dialog.set_directory(folder);
         }
         let dialog = over_window(dialog, &ui);
+        self.editing.borrow_mut().copy_panel = Some(close);
         // The number of the next unlock: it moves on if the database is opened again.
         let session = self.next_attempt.get();
         let weak = Rc::downgrade(&current().expect("the app is installed"));
@@ -2752,7 +2769,7 @@ impl App {
             let picked = dialog.save_file().await;
             if let Some(app) = weak.upgrade() {
                 let to = picked.map(|file| file.path().to_path_buf());
-                app.copy_place_picked(session, &from, close, to);
+                app.copy_place_picked(session, &from, to);
             }
         });
         true
@@ -2760,18 +2777,18 @@ impl App {
 
     /// The Save panel was answered (`to` is `None` for Cancel). The answer is for the database the
     /// panel was opened for, if it is still open and not about to be closed.
-    fn copy_place_picked(
-        &self,
-        session: u64,
-        from: &Path,
-        close: Option<Intent>,
-        to: Option<PathBuf>,
-    ) {
+    fn copy_place_picked(&self, session: u64, from: &Path, to: Option<PathBuf>) {
         if self.next_attempt.get() != session || !matches!(*self.phase.borrow(), Phase::Open) {
             return;
         }
         let Some(ui) = self.ui.upgrade() else { return };
-        self.editing.borrow_mut().copying = false;
+        let panel = {
+            let mut editing = self.editing.borrow_mut();
+            editing.copying = false;
+            editing.copy_panel.take()
+        };
+        // Gone: an automatic lock has taken over the quit that waited for this panel.
+        let Some(close) = panel else { return };
         if !self.closing() && self.path.borrow().as_deref() == Some(from) {
             match (to, close) {
                 (Some(to), Some(intent)) => self.close_with_copy(&ui, intent, Some(to)),
@@ -3217,6 +3234,8 @@ impl App {
         if close_form && self.form_is_open() {
             self.close_form(ui);
         }
+        // A quit that waits for the Save panel is no question any more, and is not lost either.
+        quit_dismissed |= take_quit_from_panel(&mut self.editing.borrow_mut().copy_panel);
         quit_dismissed
     }
 
@@ -3610,6 +3629,20 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quit_that_waits_for_the_save_panel_is_taken_by_the_automatic_lock() {
+        for left in [None, Some(None), Some(Some(Intent::Lock))] {
+            let mut panel = left;
+            assert!(!take_quit_from_panel(&mut panel), "{left:?}");
+            assert_eq!(panel, left);
+        }
+        let mut panel = Some(Some(Intent::Quit));
+        assert!(take_quit_from_panel(&mut panel));
+        assert_eq!(panel, None);
+        // Once only.
+        assert!(!take_quit_from_panel(&mut panel));
+    }
 
     #[test]
     fn a_copy_notice_says_which_folder_it_is_in() {

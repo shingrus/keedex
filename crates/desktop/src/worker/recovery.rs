@@ -169,11 +169,11 @@ pub fn keep_copy(
         .map(|(_, recovered)| recovered);
     };
     // A picked path is never written over, so it cannot be the database itself either.
-    write(to).map_err(|(_, why)| why)?;
     let name = to
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
         .ok_or("no file name")?;
+    write(to).map_err(|(_, why)| why)?;
     let place = if to.parent() == path.parent() {
         Place::Beside
     } else if to.parent() == fallback {
@@ -216,4 +216,24 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_name_of_a_copy_has_the_stem_and_the_time() {
+        let name = first_name(Path::new("/some/where/Work.kdbx")).unwrap();
+        let seconds = name
+            .strip_prefix("Work.recovered-")
+            .and_then(|rest| rest.strip_suffix(".kdbx"))
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            !seconds.is_empty() && seconds.bytes().all(|b| b.is_ascii_digit()),
+            "{name}"
+        );
+        assert_eq!(first_name(Path::new("/")), None);
+        assert_eq!(first_name(Path::new("")), None);
+    }
 }

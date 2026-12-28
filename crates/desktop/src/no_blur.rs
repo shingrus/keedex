@@ -2,6 +2,7 @@
 //! creates (to set the blur behind it, with no way to turn that off), and App Review rejects an
 //! app that imports private API. These are linked in their place and do nothing, so a window is
 //! never blurred. Keedex never blurs one.
+//! The names are gone from the binary only with the LTO and strip of the dist profile.
 
 use std::ffi::c_void;
 
