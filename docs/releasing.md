@@ -44,6 +44,10 @@ GitHub release must exist before the site change is pushed, because the site lin
    SHA-256, the architecture and the minimum macOS. Write down the SHA-256, and the size in decimal
    megabytes (bytes / 1,000,000, one decimal) for the site.
 
+   The release Mac has both Mac targets (`rustup target list --installed` shows
+   `aarch64-apple-darwin` and `x86_64-apple-darwin`), so the dmg is universal:
+   `dist/Keedex-X.Y.Z-universal.dmg`.
+
 5. **Commit the version and tag it.** Commit only `Cargo.toml` and `Cargo.lock`, push `master`, then
    tag and push the tag. Nothing in `site/` changed, so this push does not deploy the site.
 
@@ -59,7 +63,7 @@ GitHub release must exist before the site change is pushed, because the site lin
    repository first (see "Release notes" below).
 
    ```sh
-   gh release create vX.Y.Z dist/Keedex-X.Y.Z-arm64.dmg \
+   gh release create vX.Y.Z dist/Keedex-X.Y.Z-universal.dmg \
        --verify-tag --title "Keedex X.Y.Z for macOS" --notes-file <notes-file>
    ```
 
@@ -67,7 +71,7 @@ GitHub release must exist before the site change is pushed, because the site lin
    printed:
 
    ```sh
-   curl -sL -o /tmp/k.dmg -w '%{http_code}\n' https://github.com/shingrus/keedex/releases/download/vX.Y.Z/Keedex-X.Y.Z-arm64.dmg
+   curl -sL -o /tmp/k.dmg -w '%{http_code}\n' https://github.com/shingrus/keedex/releases/download/vX.Y.Z/Keedex-X.Y.Z-universal.dmg
    shasum -a 256 /tmp/k.dmg
    ```
 
@@ -101,7 +105,7 @@ about what is new:
 
 - One line saying what Keedex is, with the version.
 - **Download:** the dmg name, and how to install it (open it, drag Keedex to Applications).
-- Requirements: Apple silicon only, macOS 11 or later.
+- Requirements: a Mac with Apple silicon or Intel, macOS 11 or later.
 - Signed with a Developer ID and notarized by Apple.
 - Early software: keep a backup of your database.
 - **New in X.Y.Z:** what changed, in plain words.

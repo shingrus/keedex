@@ -291,6 +291,8 @@ The sandboxed build exists (docs/packaging.md). Left:
 - [x] Apple Distribution signing and a provisioning profile.
 - [x] The `.pkg` (docs/packaging.md, "App Store package").
 - [ ] Upload to App Store Connect.
+- [ ] The `DT*` keys (`DTXcode`, `DTSDKName`, …) are not set in `Info.plist`; unknown whether App
+      Store Connect needs them.
 - [ ] Each upload needs a higher version: `CFBundleVersion` is the crate version, there is no
       separate build number.
 - [ ] The listing and the privacy label.

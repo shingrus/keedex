@@ -25,8 +25,10 @@
 #                          docs/packaging.md). Unset: none.
 #   KEEDEX_APP_STORE_PROFILE  a Mac App Store provisioning profile for app.keedex.desktop. Selects
 #                          the App Store mode; the three signing variables above must be unset (it
-#                          uses app-store.entitlements). Needs an "Apple Distribution" and a Mac
-#                          installer distribution identity of team 37FL6WYKC4 in the keychains.
+#                          uses app-store.entitlements). Needs an "Apple Distribution" identity whose
+#                          certificate is in the profile, a Mac installer distribution identity (both
+#                          of team 37FL6WYKC4), both Mac Rust targets (the build is universal) and a
+#                          crate version of three numbers.
 #   The settings are checked before the build starts: the identity must be a valid Developer ID
 #   Application one, codesign must be able to use its key and reach Apple's timestamp server (a
 #   probe signature of a copy of /usr/bin/true), and the notary profile must work.
@@ -76,6 +78,10 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A relative profile path means relative to the caller's folder, not the repository root.
+if [[ -n "${KEEDEX_APP_STORE_PROFILE:-}" && "$KEEDEX_APP_STORE_PROFILE" != /* ]]; then
+    KEEDEX_APP_STORE_PROFILE="$PWD/$KEEDEX_APP_STORE_PROFILE"
+fi
 cd "$root"
 
 mac_dir="$root/crates/desktop/packaging/macos"
@@ -105,23 +111,20 @@ sign_identity="${KEEDEX_SIGN_IDENTITY:-}"
 notary_profile="${KEEDEX_NOTARY_PROFILE:-}"
 notary_timeout="${KEEDEX_NOTARY_TIMEOUT:-1h}"
 
-# team_identity KIND NAME-REGEX LIST: the SHA-1 hash of the identity of $team_id whose name matches.
-# The same certificate may be listed twice; two different ones are refused.
-team_identity() {
-    local kind="$1" matching hashes
+# team_identities KIND NAME-REGEX LIST: the SHA-1 hashes of the identities of $team_id whose name
+# matches, one per line; stops when there is none.
+team_identities() {
+    local kind="$1" matching
     matching="$(grep -E "\"($2): .*\($team_id\)\"" <<<"$3" || true)"
     [[ -n "$matching" ]] \
         || die "no valid $kind identity of team $team_id in the keychains: create the certificate in the Apple Developer account and add it with its private key"
-    hashes="$(awk '{ print $2 }' <<<"$matching" | sort -u)"
-    [[ "$hashes" != *$'\n'* ]] \
-        || die "more than one $kind identity of team $team_id: remove all but one from the keychains: $matching"
-    echo "$hashes"
+    awk '{ print $2 }' <<<"$matching"
 }
 if [[ -n "$app_store_profile" ]]; then
     for var in KEEDEX_SIGN_IDENTITY KEEDEX_NOTARY_PROFILE KEEDEX_ENTITLEMENTS; do
         [[ -z "${!var:-}" ]] || die "KEEDEX_APP_STORE_PROFILE cannot be used with $var: unset $var"
     done
-    for tool in security productbuild pkgutil /usr/libexec/PlistBuddy; do
+    for tool in security productbuild pkgbuild pkgutil base64 /usr/libexec/PlistBuddy; do
         command -v "$tool" >/dev/null || die "$tool not found (needed for an App Store build)"
     done
     [[ -f "$app_store_profile" && -r "$app_store_profile" ]] \
@@ -131,15 +134,49 @@ if [[ -n "$app_store_profile" ]]; then
     found_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$work/profile.plist" 2>/dev/null || true)"
     [[ "$found_id" == "$app_identifier" ]] \
         || die "the profile is for '${found_id:-no application identifier}', not '$app_identifier': give the Mac App Store profile of $bundle_id"
+    # Development profiles list devices, Developer ID ones provision all of them; App Store ones neither.
+    for key in ProvisionedDevices ProvisionsAllDevices; do
+        ! /usr/libexec/PlistBuddy -c "Print :$key" "$work/profile.plist" >/dev/null 2>&1 \
+            || die "the profile has $key, so it is not an App Store profile: make a Mac App Store distribution profile"
+    done
+    # Both are ISO 8601 UTC (2027-12-28T20:26:58Z), so they compare as text.
+    expires="$(plutil -extract ExpirationDate raw -o - "$work/profile.plist")" || die "the profile has no ExpirationDate"
+    now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    [[ "$expires" > "$now" ]] || die "the profile expired on $expires: make and download a new one"
+
+    # The app must be signed with a certificate the profile holds (DER data, base64 from plutil).
+    certificates="$(plutil -extract DeveloperCertificates raw -o - "$work/profile.plist")" \
+        || die "the profile has no DeveloperCertificates"
+    profile_hashes=""
+    for ((i = 0; i < certificates; i++)); do
+        der="$(plutil -extract "DeveloperCertificates.$i" raw -o - "$work/profile.plist")"
+        profile_hashes+="$(base64 -D <<<"$der" | shasum -a 1 | awk '{ print toupper($1) }')"$'\n'
+    done
     identities="$(security find-identity -v -p codesigning)" || die "security find-identity failed"
-    app_identity="$(team_identity 'Apple Distribution' 'Apple Distribution' "$identities")"
-    # Installer identities are not listed under the codesigning policy.
+    hashes="$(team_identities 'Apple Distribution' 'Apple Distribution' "$identities")"
+    app_identity=""
+    for hash in $hashes; do
+        if grep -qx "$hash" <<<"$profile_hashes"; then
+            app_identity="$hash"
+            break
+        fi
+    done
+    [[ -n "$app_identity" ]] \
+        || die "no Apple Distribution identity of team $team_id in the keychains has its certificate in the profile: add that certificate to the profile in the Apple Developer account and download it again"
+    # Installer identities are not listed under the codesigning policy. Any valid one will do: the
+    # first is taken.
     identities="$(security find-identity -v)" || die "security find-identity failed"
-    installer_identity="$(team_identity 'Mac Installer Distribution' '3rd Party Mac Developer Installer|Mac Installer Distribution' "$identities")"
+    hashes="$(team_identities 'Mac Installer Distribution' '3rd Party Mac Developer Installer|Mac Installer Distribution' "$identities")"
+    installer_identity="${hashes%%$'\n'*}"
     cp /usr/bin/true "$work/probe"
     if ! probe_out="$(codesign --force --options runtime --timestamp -s "$app_identity" "$work/probe" 2>&1)"; then
         echo "$probe_out" >&2
         die "codesign cannot sign with the Apple Distribution identity: the keychain may be locked (for example over SSH) or Apple's timestamp service is unreachable (codesign's message is above)"
+    fi
+    mkdir "$work/empty"
+    if ! probe_out="$(pkgbuild --root "$work/empty" --identifier app.keedex.probe --install-location /tmp --sign "$installer_identity" "$work/probe.pkg" 2>&1)"; then
+        echo "$probe_out" >&2
+        die "pkgbuild cannot sign with the installer identity: the keychain may be locked (for example over SSH) or Apple's timestamp service is unreachable (pkgbuild's message is above)"
     fi
 fi
 if [[ -n "$notary_profile" && -z "$sign_identity" ]]; then
@@ -246,6 +283,13 @@ else
     arch_label="$host_arch"
 fi
 echo "==> Keedex $version, architecture: $arch_label (${targets[*]})"
+if [[ -n "$app_store_profile" ]]; then
+    # App Store Connect refuses arm64-only Mac apps whose minimum macOS is below 12.
+    [[ "$arch_label" == "universal" ]] \
+        || die "an App Store build must be universal, so both Mac targets are needed: rustup target add x86_64-apple-darwin (and aarch64-apple-darwin)"
+    [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+        || die "App Store Connect wants a version of three numbers, not '$version': change the version in Cargo.toml"
+fi
 
 # --- build -------------------------------------------------------------------------------------
 # `dist` is the release profile with thin LTO, one codegen unit and stripped symbols (Cargo.toml).
@@ -282,14 +326,16 @@ if grep -qwE '_CGSMainConnectionID|_CGSSetWindowBackgroundBlurRadius' <<<"$symbo
 fi
 
 # The lowest macOS the binary asks for, per architecture slice (the highest of them for a universal
-# one). `vtool` prints `minos 11.0` for the slice; a universal file is asked for each slice.
+# one). `vtool` prints `minos 11.0` for the arm64 slice; the x86_64 one, built for an older macOS,
+# has LC_VERSION_MIN_MACOSX, where the line is `version 10.12`. A universal file is asked per slice.
 min_macos=""
 for arch in "${targets[@]}"; do
     case "$arch" in
         aarch64-apple-darwin) slice="arm64" ;;
         *) slice="x86_64" ;;
     esac
-    minos="$(vtool -arch "$slice" -show-build "$exe" | awk '$1 == "minos" { print $2; exit }')"
+    minos="$(vtool -arch "$slice" -show-build "$exe" | awk '$1 == "cmd" { old = ($2 == "LC_VERSION_MIN_MACOSX") }
+        $1 == "minos" || (old && $1 == "version") { print $2; exit }')"
     [[ -n "$minos" ]] || die "cannot read the minimum macOS version of the $slice slice"
     if [[ -z "$min_macos" ]] || [[ "$(printf '%s\n%s\n' "$min_macos" "$minos" | sort -V | tail -1)" == "$minos" ]]; then
         min_macos="$minos"
@@ -349,10 +395,11 @@ plutil -lint "$app/Contents/Info.plist"
 # A whole path of its own that ends here: nothing below (dmg, notarization, Gatekeeper) applies.
 if [[ -n "$app_store_profile" ]]; then
     embedded="$app/Contents/embedded.provisionprofile"
-    # The bytes only, not `cp`: a downloaded profile carries com.apple.quarantine (which `cp -X` can
-    # still copy), and App Store Connect rejects a package that has it.
+    # `cat`, which writes only the bytes: `cp` would take along the com.apple.quarantine of a
+    # downloaded profile, and App Store Connect rejects a package that has it.
     cat "$app_store_profile" >"$embedded"
-    chmod 644 "$embedded"
+    # A restrictive umask would give files only their owner can read, which App Store Connect rejects.
+    chmod -R u+rwX,go+rX "$app"
 
     entitlements_file="$work/app-store.entitlements"
     cp "$mac_dir/app-store.entitlements" "$entitlements_file"
@@ -362,6 +409,7 @@ if [[ -n "$app_store_profile" ]]; then
 
     echo "==> codesign (Apple Distribution: $app_identity)"
     codesign --force --options runtime --timestamp --entitlements "$entitlements_file" -s "$app_identity" "$app"
+    chmod -R u+rwX,go+rX "$app" # again, for what codesign has just written
     codesign --verify --deep --strict --verbose=2 "$app" || die "the app's signature does not verify"
     show_signature "$app"
     app_info="$(codesign -dvv "$app" 2>&1)"
@@ -395,8 +443,8 @@ if [[ -n "$app_store_profile" ]]; then
     echo "==> check the pkg"
     pkg_info="$(pkgutil --check-signature "$pkg")" || die "the pkg's signature does not check out: $pkg_info"
     echo "$pkg_info"
-    grep -qE '^ *1\. (3rd Party Mac Developer Installer|Mac Installer Distribution): ' <<<"$pkg_info" \
-        || die "the pkg is not signed by a Mac installer distribution certificate"
+    grep -qE "^ *1\. (3rd Party Mac Developer Installer|Mac Installer Distribution): .*\($team_id\)" <<<"$pkg_info" \
+        || die "the pkg is not signed by a Mac installer distribution certificate of team $team_id"
     pkgutil --expand-full "$pkg" "$work/expanded"
     packed="$(find "$work/expanded" -type d -name "$name.app")"
     [[ -d "$packed" ]] || die "expected exactly one $name.app in the pkg, found: ${packed:-none}"
