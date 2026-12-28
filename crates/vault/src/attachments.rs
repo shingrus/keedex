@@ -366,7 +366,7 @@ mod tests {
             NameKind::Attachment,
             NameLocation::Entry(id),
             "ab.txt",
-            "rename or remove one of them",
+            "; remove one of them; a history version of the entry that holds both",
         );
     }
 

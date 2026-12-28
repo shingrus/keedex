@@ -322,7 +322,7 @@ pub enum NameLocation {
 #[non_exhaustive]
 pub enum MoveError {
     /// The root group has no parent to move it out of.
-    #[error("the root group cannot be moved or reordered")]
+    #[error("the root group cannot be moved")]
     Root,
     /// A group cannot go into itself or one of its own subgroups.
     #[error("a group cannot be moved into itself or one of its own subgroups")]
@@ -347,15 +347,19 @@ fn verification_hint(reason: &Error) -> &'static str {
 fn collision_advice(kind: NameKind, location: NameLocation) -> &'static str {
     match (kind, location) {
         (NameKind::CustomDataKey, NameLocation::Group(_) | NameLocation::Database) => {
-            "remove one of them"
+            "remove one of them in the program that wrote them"
         }
         (NameKind::CustomDataKey, NameLocation::Entry(_)) => {
-            "remove one of them; \
+            "remove one of them in the program that wrote them; \
              a history version of the entry that holds both has to be deleted as well \
              (delete_history, clear_history)"
         }
         (_, NameLocation::HistoryVersion { .. }) => {
             "delete that history version (delete_history, clear_history)"
+        }
+        (NameKind::Attachment, _) => {
+            "remove one of them; a history version of the entry that holds both has to be deleted \
+             as well (delete_history, clear_history)"
         }
         _ => {
             "rename or remove one of them; a history version of the entry that holds both has to \
