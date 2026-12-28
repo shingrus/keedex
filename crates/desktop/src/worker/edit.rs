@@ -458,6 +458,11 @@ const KEY_CHANGED_PASSWORD: &str = "The master key of this database was changed 
                                     program, so the password cannot be changed here. Keedex does \
                                     not overwrite it.";
 
+/// What a change of the master password says when changes that wait in Keedex's own folder cannot
+/// be read: after the change their copy could never be opened.
+const COPY_UNREAD_PASSWORD: &str =
+    "Earlier unsaved changes could not be read. The password was not changed.";
+
 /// What a look at a changed file came to (see [`Open::merge_from_disk`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DiskMerge {
@@ -793,6 +798,10 @@ impl Session {
     /// and its bookkeeping that of any save. One that does not work is not a failed save of the
     /// database: the vault has its old password back, the dialog says why, and what the banner
     /// said before (or nothing) stands.
+    ///
+    /// The file is read first: if another program changed its master key, the change is refused
+    /// and no copy that waits is touched. Then the copies are taken in, as at unlock, while the
+    /// old key still opens them. If one is left that cannot be read, the password is not changed.
     pub(super) fn change_password(
         &mut self,
         current: &str,
@@ -815,28 +824,56 @@ impl Session {
         let seen = open.vault.path().and_then(stamp_of);
         let mut merged = None;
         let mut read_first = false;
-        let result = open.vault.change_password_with(new, |vault| {
-            // The file was merged before the password changed, if another program changed it.
-            read_first = vault.last_merge().is_some();
-            merged = last_notice(vault);
-            let result = save_current(vault);
-            add_notice(&mut merged, result.merged);
-            result.outcome
-        });
-        let message = match result {
-            Ok(Ok(outcome)) => {
-                open.wants_save = false;
-                let outcome = Ok(outcome);
-                open.after_save(SaveResult { outcome, merged }, emit);
-                emit(Event::PasswordChanged);
-                return;
+        let message = 'change: {
+            // The file before the copies: a copy that the vault's key does not open is deleted,
+            // which is right only while that key is still the file's. After another program
+            // changed it, the copy may be the one kept with the new key.
+            if let Err(error) = open.vault.merge_from_file() {
+                break 'change match error {
+                    Error::DiskKeyChanged => KEY_CHANGED_PASSWORD.into(),
+                    other => plain_message(&other),
+                };
             }
-            Ok(Err(failure)) if failure.kind == FailureKind::KeyChanged => {
-                KEY_CHANGED_PASSWORD.into()
+            read_first = open.vault.last_merge().is_some();
+            merged = last_notice(&open.vault);
+            // As late as this crate can: after the change a copy that was not taken in cannot be
+            // opened. One written from here until the save is not covered (the save waits for
+            // the lock and may merge the file again).
+            let waiting = open.vault.take_in_waiting_copies_or_report();
+            // As at unlock.
+            open.own_edits |= waiting.changed;
+            open.wants_save |= open.vault.has_waiting_copies_taken();
+            if waiting.changed {
+                // An empty notice, if the file brought nothing: the lists are made anew and
+                // nothing is said.
+                merged.get_or_insert_with(MergeNotice::default);
             }
-            Ok(Err(failure)) => failure.message,
-            Err(Error::DiskKeyChanged) => KEY_CHANGED_PASSWORD.into(),
-            Err(error) => plain_message(&error),
+            if waiting.left {
+                break 'change COPY_UNREAD_PASSWORD.into();
+            }
+            let result = open.vault.change_password_with(new, |vault| {
+                // The file is merged again if it changed since it was read just above.
+                read_first |= vault.last_merge().is_some();
+                add_notice(&mut merged, last_notice(vault));
+                let result = save_current(vault);
+                add_notice(&mut merged, result.merged);
+                result.outcome
+            });
+            match result {
+                Ok(Ok(outcome)) => {
+                    open.wants_save = false;
+                    let outcome = Ok(outcome);
+                    open.after_save(SaveResult { outcome, merged }, emit);
+                    emit(Event::PasswordChanged);
+                    return;
+                }
+                Ok(Err(failure)) if failure.kind == FailureKind::KeyChanged => {
+                    KEY_CHANGED_PASSWORD.into()
+                }
+                Ok(Err(failure)) => failure.message,
+                Err(Error::DiskKeyChanged) => KEY_CHANGED_PASSWORD.into(),
+                Err(error) => plain_message(&error),
+            }
         };
         // That file is in the vault now, whatever became of the save.
         if read_first && seen.is_some() {
