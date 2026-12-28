@@ -158,6 +158,10 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       then stays in Keedex's own folder for good;
       "discard and lock" does not discard changes that came from a copy (they return at the next
       unlock).
+- [ ] Waiting copies, left open: a damaged waiting copy can never be read, so changing the master
+      password is refused for good; nothing in the app or the CLI removes such a copy.
+- [ ] Waiting copies, left open: a copy that is written after the copies were taken in and before
+      the save ends is lost. Found by review, not reproduced in a test.
 - [x] `.bak` files that earlier versions already left on disk: Keedex leaves them alone (decided
       by the owner on 2026-12-27).
 - [ ] Decide: a database protected by a key file alone gets a password by leaving "Current
@@ -337,6 +341,10 @@ Also missing (found by us, not asked for yet; the owner decides):
 - [ ] Real lid close, screen lock, display sleep and user switch with auto-lock, never tested by
       hand.
 - [ ] Languages other than English.
+- [ ] Speed, from the code audit of 2026-12-28, not measured: the sidebar is built again on every
+      selection.
+- [ ] Speed, from the same audit, not measured: the one-time-code timer keeps running while the
+      window is hidden.
 
 ## Decided against
 
