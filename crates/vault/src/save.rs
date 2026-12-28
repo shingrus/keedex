@@ -508,7 +508,7 @@ impl Owed {
     /// versions that were different only in such characters are one in the file), only the
     /// versions that the file holds (as the current one or in a history) are settled, and the
     /// rest stay owed.
-    pub(crate) fn settled_by(&self, file: &kdbx::Database, memory: &kdbx::Database) -> Self {
+    fn settled_by(&self, file: &kdbx::Database, memory: &kdbx::Database) -> Self {
         if self.0.is_empty() {
             return Self::default();
         }
@@ -538,7 +538,7 @@ impl Owed {
     }
 
     /// A save wrote `held`: those are not owed any more.
-    pub(crate) fn settle(&mut self, held: &Self) {
+    fn settle(&mut self, held: &Self) {
         for (id, digests) in &held.0 {
             if let Some(owed) = self.0.get_mut(id) {
                 owed.retain(|digest| !digests.contains(digest));
@@ -626,7 +626,7 @@ impl SaveState {
 /// How many groups, entries, history versions and attachments a database has: the cheap
 /// structure that a saved database must keep when it is read back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Shape {
+struct Shape {
     groups: u64,
     entries: u64,
     history_versions: u64,
@@ -634,7 +634,7 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    pub(crate) fn of(db: &kdbx::Database) -> Self {
+    fn of(db: &kdbx::Database) -> Self {
         let mut shape = Shape {
             groups: 0,
             entries: 0,
@@ -659,7 +659,7 @@ impl Shape {
     }
 
     /// `Ok` when `found` is the same shape as `self`, otherwise the first thing that differs.
-    pub(crate) fn expect(&self, found: &Shape) -> Result<()> {
+    fn expect(&self, found: &Shape) -> Result<()> {
         let pairs = [
             ("groups", self.groups, found.groups),
             ("entries", self.entries, found.entries),
@@ -788,28 +788,18 @@ impl Vault {
         current: Option<(&[u8], Fingerprint)>,
         overwrite: bool,
     ) -> Result<Judgement> {
-        if overwrite {
-            // A vault without changes never writes, whatever is on disk: that could only put
-            // an older copy over a newer file.
-            return Ok(if self.is_dirty() {
-                Judgement::Write
-            } else {
-                Judgement::NothingToSave
-            });
+        if !overwrite {
+            let Some((current, fingerprint)) = current else {
+                // No file (or a deleted one): it is created, changes or not.
+                return Ok(Judgement::Write);
+            };
+            if self.save.fingerprint.as_ref() != Some(&fingerprint) {
+                self.reconcile(current, fingerprint)?;
+            }
         }
-        let Some((current, fingerprint)) = current else {
-            // No file (or a deleted one): it is created, changes or not.
-            return Ok(Judgement::Write);
-        };
-        if self.save.fingerprint.as_ref() != Some(&fingerprint) {
-            self.reconcile(current, fingerprint)?;
-            // what the merge left: changes that the file lacks are written; none, nothing
-            return Ok(if self.is_dirty() {
-                Judgement::Write
-            } else {
-                Judgement::NothingToSave
-            });
-        }
+        // What is left to write: the vault's own changes, or what a merge left that the file
+        // lacks. A vault without changes never writes over a file that was not merged, whatever
+        // is on disk: that could only put an older copy over a newer file.
         Ok(if self.is_dirty() {
             Judgement::Write
         } else {
@@ -1193,7 +1183,7 @@ impl Vault {
 /// be opened again, and has not lost structure on the way.
 ///
 /// Costs one key derivation. Returns the database as it was read back.
-pub(crate) fn verify_bytes(
+fn verify_bytes(
     bytes: &[u8],
     credentials: &Credentials,
     options: &OpenOptions,
@@ -1351,7 +1341,7 @@ thread_local! {
 }
 
 /// One attempt at the exclusive lock on `file`.
-pub(crate) fn try_lock_file(file: &File) -> std::result::Result<(), TryLockError> {
+fn try_lock_file(file: &File) -> std::result::Result<(), TryLockError> {
     #[cfg(test)]
     if let Some(kind) = INJECTED_LOCK_ERROR.with(|injected| injected.get()) {
         return Err(TryLockError::Error(io::Error::from(kind)));
@@ -1469,7 +1459,7 @@ fn open_lock_file(path: &Path) -> io::Result<Option<File>> {
 
 /// Whether `file`, just opened by `path`, is what `path` names now and not a symbolic link
 /// (checked by device and inode; always true off unix).
-pub(crate) fn is_same_file_as_name(file: &File, path: &Path) -> bool {
+fn is_same_file_as_name(file: &File, path: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
