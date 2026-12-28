@@ -1,7 +1,8 @@
 # Desktop plan and backlog
 
-`[x]` is in master. `[ ]` is not. Checked against master `b74fcf7` on 2026-12-27. Released for Mac:
-0.0.1 to 0.0.8. Everything marked `[x]` for the Mac is in 0.0.8 or earlier.
+`[x]` is in master. `[ ]` is not. Checked against master `b74fcf7` on 2026-12-27; what landed since
+is added up to `524fa6a` (2026-12-28). Released for Mac: 0.0.1 to 0.0.8. In master but not in 0.0.8:
+no `.bak` files, the silent temporary files, the App Store work, notes as text, the wider left pane.
 "Check" means the item was judged from a quick search of the code and needs a look before work
 starts. Window (UI) tests are run only with the owner's approval, so "in master" means: built,
 reviewed and unit tested, not always seen on screen by anyone but the owner.
@@ -78,6 +79,19 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       group right-click menu itself (the test calls the window's callbacks).
 - [ ] One late automatic lock in a self-test run of the group editing branch (9.5 s where 4 s
       was set), cause not found.
+- [x] Notes in the entry view as selectable text: a click gives the focus and selects, Cmd+C copies
+      the selection, the button still copies the whole note. Asked for by the owner on 2026-12-27.
+      In master. The menu window self-test passed on the branch (68 checks); selecting with the
+      mouse was not tried in a window.
+- [ ] Notes: Tab reaches notes that are off screen without scrolling to them.
+- [ ] The menu self-test paused for 41 seconds before its check of Edit > Copy in the search box,
+      cause not found.
+- [x] Left pane: its edge can be dragged, the width is remembered, and it starts at 260 instead of
+      224; a double click on the edge resets it. Asked for by the owner on 2026-12-27. In master.
+      Not checked in a window.
+- [ ] Left pane: Cmd+Q in the middle of a drag does not save that width; at its narrowest (180)
+      the line "Click a group. Esc cancels." may be cut.
+- [ ] The same for the list in the middle (its width is fixed at 310).
 - [ ] Notes editor: the owner asked about it; what is wanted is not yet said.
 - [x] Undo the last move to the Recycle Bin: an Undo button on the notice (6 seconds), Cmd+Z does
       the same while it shows; entries and groups. In local master. Not checked in a window.
@@ -109,6 +123,12 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.
 - [ ] Drag an entry onto a group to move it.
+- [ ] Entry icons from the file: the tile in the list and the entry view shows the KeePass icon
+      saved with the entry (standard or custom). Today the tile is the first letter or an icon
+      guessed from the title and URL (`rows::tile_icon_of`). Never downloaded from a website.
+      Asked for by the owner on 2026-12-27, after a look at MacPass. A picture first.
+- [ ] Drop a file on an entry to attach it. Asked for by the owner on 2026-12-27. Open: on the
+      entry view only, or also on a row of the list. A picture first.
 - [ ] Duplicate an entry (the core has it, the window does not).
 - [ ] Entry history: see earlier versions and restore one (the core keeps them).
 - [ ] Sorting the list (title, changed date).
@@ -126,14 +146,18 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [x] Helper files are really temporary and silent (`ccba2cf`, pushed; not seen in a window yet):
       what could not be saved at a lock or quit waits in Keedex's own folder, is merged back at
       the next unlock and deleted after the save; the lock files are in that folder too; a save
-      removes old lock files and temporary files older than a day. Decided by the owner on
+      removes temporary files older than a day. Decided by the owner on
       2026-12-27: a waiting copy that the current master password cannot open (changed on another
       device in between) is deleted without a message. Final: asking for the old password and a
       key kept inside the database were both discussed and turned down.
+- [x] Waiting copies, second round: the CLI takes them in before it saves; changing the master
+      password (app and CLI) takes them in first and refuses when one cannot be read.
+- [x] When the master key was changed by another program, Keedex locks at once, keeps no copy under
+      the old key, and the unlock screen says what was not saved.
 - [ ] Waiting copies, left open: a copy is not found after its database was moved or renamed, and
       then stays in Keedex's own folder for good;
       "discard and lock" does not discard changes that came from a copy (they return at the next
-      unlock); the CLI does not merge waiting copies.
+      unlock).
 - [x] `.bak` files that earlier versions already left on disk: Keedex leaves them alone (decided
       by the owner on 2026-12-27).
 - [ ] Decide: a database protected by a key file alone gets a password by leaving "Current
@@ -161,7 +185,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
         extension (also Brave, Edge, Arc, Vivaldi). Built and reviewed on
         `feature/browser-fill-chrome` (`bc0f4bc`), not merged. Tried in Chrome: connecting and
         filling from the toolbar button work. Open: Shift+Cmd+L does not arrive (cause not
-        found); filling after an unlock not tried; conflicts with master since the theme merge.
+        found); filling after an unlock not tried; conflicts with master since the theme merge. On hold by
+        the owner's word (2026-12-28). First thing when it goes on: bring the branch up to master.
   - [ ] Step 3: Firefox.
   - [ ] Later, each its own step: icon inside the password field, saving new logins from the
         browser, one-time codes, Safari (Xcode packaging, Apple developer account), Chrome Web
@@ -176,7 +201,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] Publish the Windows client. The code and the installer are in master; the installer is not
       signed and nothing is released.
 - [ ] Windows checks in CI: the workflow is only on the old branch `windows-client`, not merged.
-- [ ] Linux.
+- [ ] Linux. Selecting text with the mouse also puts it on the primary selection there, which our
+      clipboard clearing does not reach: to be solved before the notes are selectable on Linux.
 
 ## iOS
 
