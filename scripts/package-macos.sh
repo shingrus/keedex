@@ -2,13 +2,16 @@
 # Builds the macOS app bundle and a .dmg of the desktop app. By default the build is local: the app
 # is only ad-hoc signed, for running on your own Mac, and NOTHING is sent anywhere. With
 # KEEDEX_SIGN_IDENTITY it is signed with a Developer ID; with KEEDEX_NOTARY_PROFILE as well, the app
-# and the dmg are SENT TO APPLE'S NOTARY SERVICE, and the tickets are stapled.
+# and the dmg are SENT TO APPLE'S NOTARY SERVICE, and the tickets are stapled. With
+# KEEDEX_APP_STORE_PROFILE it makes a signed .pkg for the Mac App Store instead (not uploaded).
 #
 #   scripts/package-macos.sh                                  ad-hoc signed, nothing leaves the Mac
 #   KEEDEX_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" \
 #       scripts/package-macos.sh                              Developer ID signed, not notarized
 #   KEEDEX_SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" KEEDEX_NOTARY_PROFILE=keedex \
 #       scripts/package-macos.sh                              signed, notarized and stapled
+#   KEEDEX_APP_STORE_PROFILE=~/path/to/Keedex_App_Store.provisionprofile \
+#       scripts/package-macos.sh                              Mac App Store .pkg
 #
 # Environment:
 #   KEEDEX_SIGN_IDENTITY   a Developer ID Application identity, by name or SHA-1 hash (see
@@ -20,6 +23,10 @@
 #                          or h (notarytool's --timeout). Default 1h.
 #   KEEDEX_ENTITLEMENTS    an entitlements file to sign the app with (the sandboxed build, see
 #                          docs/packaging.md). Unset: none.
+#   KEEDEX_APP_STORE_PROFILE  a Mac App Store provisioning profile for app.keedex.desktop. Selects
+#                          the App Store mode; the three signing variables above must be unset (it
+#                          uses app-store.entitlements). Needs an "Apple Distribution" and a Mac
+#                          installer distribution identity of team 37FL6WYKC4 in the keychains.
 #   The settings are checked before the build starts: the identity must be a valid Developer ID
 #   Application one, codesign must be able to use its key and reach Apple's timestamp server (a
 #   probe signature of a copy of /usr/bin/true), and the notary profile must work.
@@ -27,6 +34,7 @@
 # Output, under dist/ (git-ignored):
 #   dist/Keedex.app                         the bundle
 #   dist/Keedex-<version>-<arch>.dmg        compressed disk image: Keedex.app + a link to /Applications
+#   dist/Keedex-<version>-<arch>.pkg        App Store mode only, instead of the dmg
 #
 # What it does:
 #   1. cargo build --profile dist -p keedex-desktop (default features: no `selftest` hooks).
@@ -54,10 +62,16 @@
 #   6. With an identity: Gatekeeper checks (spctl) of the app and the dmg; a failure stops the
 #      script when notarized, and is only shown when not (rejection is expected then).
 #   7. Prints the dmg's path, size and SHA-256, and how the build was signed.
+#   With KEEDEX_APP_STORE_PROFILE, steps 3 to 7 are instead: put the profile into the bundle as
+#   Contents/embedded.provisionprofile, sign with Apple Distribution (hardened runtime, the sandbox
+#   entitlements plus the application and team identifiers), check the signature, build the .pkg
+#   with productbuild, sign it with the installer identity and check it. No dmg, no notarization,
+#   no spctl (Gatekeeper rejects these signatures by design), and nothing is uploaded.
 #
 # Needs only cargo (rustup's, for the target check) and what macOS and Xcode's command line tools
 # ship: lipo, vtool, plutil, codesign, spctl, hdiutil, shasum, ditto, curl, and for the signed build
-# security, xcrun (notarytool, stapler). Works offline when cargo's cache has the dependencies and
+# security, xcrun (notarytool, stapler); for the App Store mode security, productbuild, pkgutil and
+# PlistBuddy. Works offline when cargo's cache has the dependencies and
 # dist/skia-binaries/ already holds the verified Skia archive (not when notarizing).
 set -euo pipefail
 
@@ -69,6 +83,8 @@ dist="$root/dist"
 app="$dist/Keedex.app"
 name="Keedex"
 bundle_id="app.keedex.desktop"
+team_id="37FL6WYKC4"
+app_identifier="$team_id.$bundle_id"
 copyright_year="2026"
 
 die() { echo "package-macos: $*" >&2; exit 1; }
@@ -84,9 +100,48 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/keedex-package.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 # Signing and notarization settings, checked before the long build so a mistake costs nothing.
+app_store_profile="${KEEDEX_APP_STORE_PROFILE:-}"
 sign_identity="${KEEDEX_SIGN_IDENTITY:-}"
 notary_profile="${KEEDEX_NOTARY_PROFILE:-}"
 notary_timeout="${KEEDEX_NOTARY_TIMEOUT:-1h}"
+
+# team_identity KIND NAME-REGEX LIST: the SHA-1 hash of the identity of $team_id whose name matches.
+# The same certificate may be listed twice; two different ones are refused.
+team_identity() {
+    local kind="$1" matching hashes
+    matching="$(grep -E "\"($2): .*\($team_id\)\"" <<<"$3" || true)"
+    [[ -n "$matching" ]] \
+        || die "no valid $kind identity of team $team_id in the keychains: create the certificate in the Apple Developer account and add it with its private key"
+    hashes="$(awk '{ print $2 }' <<<"$matching" | sort -u)"
+    [[ "$hashes" != *$'\n'* ]] \
+        || die "more than one $kind identity of team $team_id: remove all but one from the keychains: $matching"
+    echo "$hashes"
+}
+if [[ -n "$app_store_profile" ]]; then
+    for var in KEEDEX_SIGN_IDENTITY KEEDEX_NOTARY_PROFILE KEEDEX_ENTITLEMENTS; do
+        [[ -z "${!var:-}" ]] || die "KEEDEX_APP_STORE_PROFILE cannot be used with $var: unset $var"
+    done
+    for tool in security productbuild pkgutil /usr/libexec/PlistBuddy; do
+        command -v "$tool" >/dev/null || die "$tool not found (needed for an App Store build)"
+    done
+    [[ -f "$app_store_profile" && -r "$app_store_profile" ]] \
+        || die "KEEDEX_APP_STORE_PROFILE: cannot read the file '$app_store_profile': give the path of the downloaded .provisionprofile"
+    security cms -D -i "$app_store_profile" -o "$work/profile.plist" >/dev/null 2>&1 \
+        || die "cannot decode '$app_store_profile': it is not a provisioning profile, download it again"
+    found_id="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$work/profile.plist" 2>/dev/null || true)"
+    [[ "$found_id" == "$app_identifier" ]] \
+        || die "the profile is for '${found_id:-no application identifier}', not '$app_identifier': give the Mac App Store profile of $bundle_id"
+    identities="$(security find-identity -v -p codesigning)" || die "security find-identity failed"
+    app_identity="$(team_identity 'Apple Distribution' 'Apple Distribution' "$identities")"
+    # Installer identities are not listed under the codesigning policy.
+    identities="$(security find-identity -v)" || die "security find-identity failed"
+    installer_identity="$(team_identity 'Mac Installer Distribution' '3rd Party Mac Developer Installer|Mac Installer Distribution' "$identities")"
+    cp /usr/bin/true "$work/probe"
+    if ! probe_out="$(codesign --force --options runtime --timestamp -s "$app_identity" "$work/probe" 2>&1)"; then
+        echo "$probe_out" >&2
+        die "codesign cannot sign with the Apple Distribution identity: the keychain may be locked (for example over SSH) or Apple's timestamp service is unreachable (codesign's message is above)"
+    fi
+fi
 if [[ -n "$notary_profile" && -z "$sign_identity" ]]; then
     die "KEEDEX_NOTARY_PROFILE needs KEEDEX_SIGN_IDENTITY: Apple only notarizes Developer ID signed code"
 fi
@@ -289,6 +344,83 @@ cat >"$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
+
+# --- Mac App Store: sign and package -----------------------------------------------------------
+# A whole path of its own that ends here: nothing below (dmg, notarization, Gatekeeper) applies.
+if [[ -n "$app_store_profile" ]]; then
+    embedded="$app/Contents/embedded.provisionprofile"
+    # The bytes only, not `cp`: a downloaded profile carries com.apple.quarantine (which `cp -X` can
+    # still copy), and App Store Connect rejects a package that has it.
+    cat "$app_store_profile" >"$embedded"
+    chmod 644 "$embedded"
+
+    entitlements_file="$work/app-store.entitlements"
+    cp "$mac_dir/app-store.entitlements" "$entitlements_file"
+    /usr/libexec/PlistBuddy \
+        -c "Add :com.apple.application-identifier string $app_identifier" \
+        -c "Add :com.apple.developer.team-identifier string $team_id" "$entitlements_file"
+
+    echo "==> codesign (Apple Distribution: $app_identity)"
+    codesign --force --options runtime --timestamp --entitlements "$entitlements_file" -s "$app_identity" "$app"
+    codesign --verify --deep --strict --verbose=2 "$app" || die "the app's signature does not verify"
+    show_signature "$app"
+    app_info="$(codesign -dvv "$app" 2>&1)"
+    grep -q '^Authority=Apple Distribution: ' <<<"$app_info" || die "the app is not signed by an Apple Distribution authority"
+    grep -qx "TeamIdentifier=$team_id" <<<"$app_info" || die "the app's TeamIdentifier is not $team_id"
+
+    signed="$work/signed.entitlements"
+    codesign -d --entitlements - --xml "$app" >"$signed" 2>/dev/null || die "cannot read the app's signed entitlements"
+    echo "==> signed entitlements"
+    for expected in \
+        com.apple.security.app-sandbox=true \
+        com.apple.security.files.user-selected.read-write=true \
+        com.apple.security.files.bookmarks.app-scope=true \
+        com.apple.security.network.client=true \
+        "com.apple.application-identifier=$app_identifier" \
+        "com.apple.developer.team-identifier=$team_id"; do
+        key="${expected%%=*}"
+        value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$signed" 2>/dev/null || true)"
+        [[ "$value" == "${expected#*=}" ]] || die "signed entitlement $key is '${value:-missing}', expected '${expected#*=}'"
+        echo "$key = $value"
+    done
+    count="$(plutil -convert xml1 -o - "$signed" | grep -c '<key>')"
+    ((count == 6)) || die "the app is signed with $count entitlements, expected the 6 above"
+    cmp "$app_store_profile" "$embedded" || die "the embedded profile differs from $app_store_profile"
+
+    pkg="$dist/$name-$version-$arch_label.pkg"
+    rm -f "$pkg"
+    echo "==> productbuild"
+    productbuild --component "$app" /Applications --sign "$installer_identity" "$pkg"
+
+    echo "==> check the pkg"
+    pkg_info="$(pkgutil --check-signature "$pkg")" || die "the pkg's signature does not check out: $pkg_info"
+    echo "$pkg_info"
+    grep -qE '^ *1\. (3rd Party Mac Developer Installer|Mac Installer Distribution): ' <<<"$pkg_info" \
+        || die "the pkg is not signed by a Mac installer distribution certificate"
+    pkgutil --expand-full "$pkg" "$work/expanded"
+    packed="$(find "$work/expanded" -type d -name "$name.app")"
+    [[ -d "$packed" ]] || die "expected exactly one $name.app in the pkg, found: ${packed:-none}"
+    codesign --verify --deep --strict --verbose=2 "$packed" || die "the signature of the app inside the pkg does not verify"
+    cmp "$app_store_profile" "$packed/Contents/embedded.provisionprofile" \
+        || die "the app inside the pkg lacks the provisioning profile"
+    attributes="$(/usr/bin/xattr -lr "$packed")" || die "cannot list the extended attributes of the app inside the pkg"
+    if grep -qF com.apple.quarantine <<<"$attributes"; then
+        die "a file in the pkg has com.apple.quarantine, which App Store Connect rejects: $attributes"
+    fi
+
+    size="$(stat -f %z "$pkg")"
+    sha="$(shasum -a 256 "$pkg" | awk '{ print $1 }')"
+    echo
+    echo "app:    $app"
+    echo "pkg:    $pkg"
+    echo "size:   $size bytes"
+    echo "sha256: $sha"
+    echo "arch:   $arch_label    minimum macOS: $min_macos"
+    echo "signing: Mac App Store (Apple Distribution)"
+    echo "identity: $app_identity (app), $installer_identity (pkg)"
+    echo "NOT uploaded: the upload to App Store Connect is a separate step."
+    exit 0
+fi
 
 # --- sign --------------------------------------------------------------------------------------
 if [[ -z "$sign_identity" ]]; then
