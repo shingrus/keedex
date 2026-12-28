@@ -1791,10 +1791,6 @@ mod tests {
         (vault.to_bytes().unwrap(), credentials, shape)
     }
 
-    /// An owed version that the saved file holds is settled; one it does not hold by digest is
-    /// settled only when the file's history has as many versions as memory's (the writer
-    /// changed it, nothing was dropped); one that the file lacks because a version was dropped is
-    /// not.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_save_leaves_only_the_database_and_no_replacement_folder() {
@@ -1825,6 +1821,10 @@ mod tests {
         }
     }
 
+    /// An owed version that the saved file holds is settled; one it does not hold by digest is
+    /// settled only when the file's history has as many versions as memory's (the writer
+    /// changed it, nothing was dropped); one that the file lacks because a version was dropped is
+    /// not.
     #[test]
     fn owed_versions_are_settled_by_the_file_or_when_nothing_was_dropped() {
         use crate::{EntryChanges, NewEntry};

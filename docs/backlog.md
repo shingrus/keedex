@@ -241,6 +241,10 @@ The sandboxed build exists (docs/packaging.md). Left:
       container folder.
 - [ ] `~` labels in the sandbox show paths against the container, not the user's home.
 - [ ] A real sandboxed run.
+- [ ] A crash mid-save leaves the replacement folder (and `.TemporaryItems` stays on external
+      volumes).
+- [ ] A moved database is opened by its old path although the bookmark found the new one.
+- [ ] Xattrs and ACLs of the replaced file are not carried over.
 
 ## One-time codes (2FA)
 

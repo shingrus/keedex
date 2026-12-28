@@ -1,6 +1,11 @@
 //! Security-scoped bookmarks: how the sandboxed Mac app may open, after a restart, a database
 //! that was picked before. The other systems have none.
 
+/// Only the sandboxed app needs bookmarks: any other build neither makes nor resolves one.
+pub fn sandboxed() -> bool {
+    std::env::var_os("APP_SANDBOX_CONTAINER_ID").is_some()
+}
+
 #[cfg(target_os = "macos")]
 pub use mac::{Access, create, resolve};
 #[cfg(not(target_os = "macos"))]

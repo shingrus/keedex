@@ -895,6 +895,8 @@ impl App {
             Screen::Unlock => {
                 let current = self.path.borrow().clone();
                 if let Some(current) = current {
+                    // A database named at launch is on screen before the list is read.
+                    self.access_remembered(&current);
                     self.fill_recents(&current, dirs::home_dir().as_deref());
                 }
             }
@@ -1193,11 +1195,12 @@ impl App {
 
     /// In the sandbox a database picked in an earlier run is reached through its bookmark.
     fn access_remembered(&self, path: &Path) {
-        if self
-            .accessed
-            .borrow()
-            .iter()
-            .any(|(known, _)| known == path)
+        if !bookmark::sandboxed()
+            || self
+                .accessed
+                .borrow()
+                .iter()
+                .any(|(known, _)| known == path)
         {
             return;
         }
@@ -2260,7 +2263,9 @@ impl App {
     /// Note the database as the most recently opened and write the settings file, on a helper
     /// thread. A settings file that cannot be written is not worth stopping the user for.
     fn remember(&self, path: &Path) {
-        let bookmark = bookmark::create(path);
+        let bookmark = bookmark::sandboxed()
+            .then(|| bookmark::create(path))
+            .flatten();
         {
             let mut recents = self.recents.borrow_mut();
             recents.touch(path, now_unix());

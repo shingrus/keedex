@@ -13,8 +13,9 @@
 //!   existing file or symbolic link of that name is an error, never written through) and
 //!   `O_NOFOLLOW` on Unix.
 //! - It is read as bytes and parsed line by line: a line that is not valid UTF-8, or not
-//!   `time<TAB>path` with an optional `<TAB>base64 bookmark`, is skipped and the others are kept. Paths that are not valid UTF-8 are not
-//!   remembered at all (a lossy conversion would remember a different path).
+//!   `time<TAB>path` with an optional `<TAB>base64 bookmark`, is skipped and the others are
+//!   kept. Paths that are not valid UTF-8 are not remembered at all (a lossy conversion would
+//!   remember a different path).
 //! - Before saving, the file on disk is read again and merged with the list in memory, the
 //!   newest time per path winning: another running instance may have written it meanwhile.
 //! - Without a config folder (no home directory) nothing is read or written: the list lives in

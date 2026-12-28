@@ -32,7 +32,26 @@ pub(crate) fn directory(target: &Path) -> Option<PathBuf> {
     });
     #[cfg(test)]
     LAST.with_borrow_mut(|last| last.clone_from(&folder));
-    folder
+    let folder = folder?;
+    if !same_device(&folder, Path::new(target)) {
+        let _ = std::fs::remove_dir(&folder);
+        return None;
+    }
+    Some(folder)
+}
+
+/// Whether a rename from `folder` can replace `target`. If either cannot be looked at (the
+/// sandbox), the system's choice of folder is trusted.
+#[cfg(target_os = "macos")]
+fn same_device(folder: &Path, target: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| std::fs::metadata(path).ok().map(|m| m.dev());
+    // A file that is not there yet is on its folder's device.
+    let of_target = device(target).or_else(|| target.parent().and_then(device));
+    match (device(folder), of_target) {
+        (Some(folder), Some(target)) => folder == target,
+        _ => true,
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
