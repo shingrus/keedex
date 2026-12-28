@@ -1,5 +1,5 @@
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
+import { Btn, EdgeGrab, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
@@ -119,6 +119,12 @@ export component BrowserView inherits Rectangle {
     callback sidebar-dragged(by: length);
     callback sidebar-released;
     callback sidebar-reset;
+    /// The same for the list in the middle and its edge.
+    in property <length> list-shown;
+    callback list-grabbed;
+    callback list-dragged(by: length);
+    callback list-released;
+    callback list-reset;
 
     /// The gear at the bottom of the sidebar.
     callback open-settings;
@@ -263,6 +269,11 @@ export component BrowserView inherits Rectangle {
         root.forget-notes();
         window-menu-popup.close();
         group-menu-popup.close();
+        // A form opened in the middle of a drag of the list's edge takes the edge away with the
+        // button still down: what it was dragged to is kept.
+        if (root.editing) {
+            root.list-released();
+        }
     }
 
     function open-group-menu(index: int, x: length, y: length) {
@@ -1023,7 +1034,7 @@ export component BrowserView inherits Rectangle {
             // search box and the list.)
             Rectangle {
                 visible: !root.editing;
-                width: root.editing ? 0px : Theme.list-width;
+                width: root.editing ? 0px : root.list-shown - 1px;
                 // The search row (`.sr`) and the count line (`.cnt`).
                 search := Field {
                     x: Theme.list-pad;
@@ -1231,57 +1242,42 @@ export component BrowserView inherits Rectangle {
         }
         }
 
-        // The sidebar's edge: 3 px left of its line (further left is the thumb of its scroll
-        // bar), the line, and 4 px right of it. It comes last, to lie over the panes.
-        TouchArea {
+        // The panes' edges, each 3 px left of its line (further left is the thumb of a scroll
+        // bar), the line, and 4 px right of it. They come last, to lie over the panes.
+        EdgeGrab {
             x: root.sidebar-shown - 4px;
             y: panes.y;
-            width: 8px;
             height: panes.height;
-            mouse-cursor: MouseCursor.ew-resize;
-            // The pointer is read from the screen's edge: the area moves with the drag.
-            property <length> press-x;
-            property <bool> held;
-            property <bool> dragging;
-            // This press, or the one before, was not a plain click on the edge (a drag, or
-            // Control and the button): the two make no double click.
-            property <bool> spoiled: true;
-            property <bool> spoiled-before;
-            pointer-event(event) => {
-                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
-                    // (On macOS Control is `meta`.)
-                    self.held = !event.modifiers.meta;
-                    self.spoiled-before = self.spoiled;
-                    self.spoiled = !self.held;
-                    self.press-x = self.x + self.mouse-x;
-                    root.sidebar-grabbed();
-                } else if (self.held && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
-                    // (Any button: letting go of another one ends the grab too.)
-                    self.held = false;
-                    if (self.dragging) {
-                        self.dragging = false;
-                        root.sidebar-released();
-                    }
-                }
+            grabbed => {
+                root.sidebar-grabbed();
             }
-            moved => {
-                if (!self.held) {
-                    return;
-                }
-                let by = self.x + self.mouse-x - self.press-x;
-                // The shake of a click is no drag.
-                if (!self.dragging && abs(by) < 3px) {
-                    return;
-                }
-                self.dragging = true;
-                self.spoiled = true;
+            dragged(by) => {
                 root.sidebar-dragged(by);
             }
-            // (Said before the `up` of the same release.)
-            double-clicked => {
-                if (!self.spoiled && !self.spoiled-before) {
-                    root.sidebar-reset();
-                }
+            released => {
+                root.sidebar-released();
+            }
+            reset => {
+                root.sidebar-reset();
+            }
+        }
+
+        // (Not there while the list is hidden.)
+        if !root.editing: EdgeGrab {
+            x: root.sidebar-shown + root.list-shown - 4px;
+            y: panes.y;
+            height: panes.height;
+            grabbed => {
+                root.list-grabbed();
+            }
+            dragged(by) => {
+                root.list-dragged(by);
+            }
+            released => {
+                root.list-released();
+            }
+            reset => {
+                root.list-reset();
             }
         }
     }

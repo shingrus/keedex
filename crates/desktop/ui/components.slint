@@ -2143,3 +2143,60 @@ export component Select inherits Rectangle {
         }
     }
 }
+
+/// The right edge of a pane of the main window, dragged by the mouse: 8 px wide, placed by its
+/// user over the pane's line.
+export component EdgeGrab inherits TouchArea {
+    /// The edge was pressed, dragged `by` from there, let go of after a drag, double clicked.
+    callback grabbed;
+    callback dragged(by: length);
+    callback released;
+    callback reset;
+
+    width: 8px;
+    mouse-cursor: MouseCursor.ew-resize;
+    // The pointer is read from the screen's edge: the area moves with the drag.
+    property <length> press-x;
+    property <bool> held;
+    property <bool> dragging;
+    // This press, or the one before, was not a plain click on the edge (a drag, or Control and
+    // the button): the two make no double click.
+    property <bool> spoiled: true;
+    property <bool> spoiled-before;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            // (On macOS Control is `meta`.)
+            self.held = !event.modifiers.meta;
+            self.spoiled-before = self.spoiled;
+            self.spoiled = !self.held;
+            self.press-x = self.x + self.mouse-x;
+            root.grabbed();
+        } else if (self.held && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
+            // (Any button: letting go of another one ends the grab too.)
+            self.held = false;
+            if (self.dragging) {
+                self.dragging = false;
+                root.released();
+            }
+        }
+    }
+    moved => {
+        if (!self.held) {
+            return;
+        }
+        let by = self.x + self.mouse-x - self.press-x;
+        // The shake of a click is no drag.
+        if (!self.dragging && abs(by) < 3px) {
+            return;
+        }
+        self.dragging = true;
+        self.spoiled = true;
+        root.dragged(by);
+    }
+    // (Said before the `up` of the same release.)
+    double-clicked => {
+        if (!self.spoiled && !self.spoiled-before) {
+            root.reset();
+        }
+    }
+}

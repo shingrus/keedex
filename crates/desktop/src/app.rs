@@ -59,6 +59,7 @@ use crate::panel::{
     AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
     picks_top_match,
 };
+use crate::panes::Pane;
 use crate::present;
 use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
@@ -508,6 +509,8 @@ pub struct App {
     theme: Cell<crate::settings::Theme>,
     /// The sidebar's width as it was last read from the settings file or sent to it.
     sidebar_saved: Cell<u32>,
+    /// The same for the entry list's width.
+    list_saved: Cell<u32>,
 }
 
 thread_local! {
@@ -627,6 +630,7 @@ impl App {
             clipboard_time: Cell::new(Settings::default().clipboard),
             theme: Cell::new(Settings::default().theme),
             sidebar_saved: Cell::new(Settings::default().sidebar),
+            list_saved: Cell::new(Settings::default().list),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -663,9 +667,13 @@ impl App {
         wire!(ui.on_choose_clipboard, app, |index| app
             .choose_clipboard(index));
         wire!(ui.on_choose_theme, app, |index| app.choose_theme(index));
-        ui.on_sidebar_fit(crate::sidebar::fit);
-        wire!(ui.on_sidebar_resized, app, || app.sidebar_resized());
-        wire!(ui.on_sidebar_reset, app, || app.reset_sidebar());
+        ui.on_sidebar_fit(|sidebar, list, window| crate::panes::fit(sidebar, list, window).0);
+        ui.on_list_fit(|sidebar, list, window| crate::panes::fit(sidebar, list, window).1);
+        wire!(ui.on_sidebar_resized, app, || app
+            .pane_resized(Pane::Sidebar));
+        wire!(ui.on_sidebar_reset, app, || app.reset_pane(Pane::Sidebar));
+        wire!(ui.on_list_resized, app, || app.pane_resized(Pane::List));
+        wire!(ui.on_list_reset, app, || app.reset_pane(Pane::List));
         wire!(ui.on_activity, app, || app.activity());
         wire!(ui.on_side_clicked, app, |index| app.side_clicked(index));
         wire!(ui.on_side_toggled, app, |index| app.side_toggled(index));
@@ -700,10 +708,12 @@ impl App {
         APP.set(Some(app.clone()));
 
         // The settings are read here, once, and not on a helper thread: the first frame has to
-        // have the theme and the sidebar's width, and the idle and clipboard times are in force
+        // have the theme and the panes' widths, and the idle and clipboard times are in force
         // before anything can use them. The file is small (at most 64 KiB is read of it).
         let read = recent::config_dir().map(|dir| Settings::load(&dir));
-        app.set_sidebar(read.map_or(Settings::default().sidebar, |settings| settings.sidebar));
+        let widths = read.unwrap_or_default();
+        app.set_pane_width(Pane::Sidebar, widths.sidebar);
+        app.set_pane_width(Pane::List, widths.list);
         if let Some(settings) = read {
             app.set_theme(settings.theme);
             app.theme_new_window();

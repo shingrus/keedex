@@ -445,26 +445,33 @@ export component MainWindow inherits Window {
     callback generator-accept;
     callback generator-close;
 
-    // ---- the sidebar's width, its 1 px line included (see `sidebar.rs`)
-    /// The width the person wants, and the one shown: the window may not have room for it.
+    // ---- the widths of the sidebar and the list, their 1 px lines included (see `panes.rs`)
+    /// The widths the person wants, and the ones shown: the window may not have room for them.
     in-out property <length> sidebar-wished;
-    out property <length> sidebar-shown: root.sidebar-fit(root.sidebar-wished, root.width, Theme.list-width + 1px);
-    /// What is shown for a wished width in a window with a list that wide (the list's rule
-    /// included).
-    pure callback sidebar-fit(wished: length, window: length, list: length) -> length;
-    /// The sidebar's edge was let go of after a drag, or double clicked.
+    in-out property <length> list-wished;
+    out property <length> sidebar-shown: root.sidebar-fit(root.sidebar-wished, root.list-wished, root.width);
+    out property <length> list-shown: root.list-fit(root.sidebar-wished, root.list-wished, root.width);
+    /// The width shown of the one pane for the two wished ones in a window that wide.
+    pure callback sidebar-fit(sidebar-wished: length, list-wished: length, window: length) -> length;
+    pure callback list-fit(sidebar-wished: length, list-wished: length, window: length) -> length;
+    /// A pane's edge was let go of after a drag, or double clicked.
     callback sidebar-resized;
     callback sidebar-reset;
-    // The wished and the shown width when the edge was taken hold of.
+    callback list-resized;
+    callback list-reset;
+    // The wished and the shown width when an edge was taken hold of.
     property <length> sidebar-before;
     property <length> sidebar-from;
+    property <length> list-before;
+    property <length> list-from;
 
     // The create screen is gone: what it said about showing the passwords goes with it.
     changed screen => {
-        // A lock in the middle of a drag of the sidebar's edge takes the edge away with the
-        // button still down: what it was dragged to is kept.
+        // A lock in the middle of a drag of a pane's edge takes the edge away with the button
+        // still down: what it was dragged to is kept.
         if (root.screen != Screen.main) {
             root.sidebar-resized();
+            root.list-resized();
         }
         if (root.screen != Screen.create) {
             root.create-revealed = false;
@@ -650,8 +657,8 @@ export component MainWindow inherits Window {
                 // nothing beyond a limit is stored. When the drag changes nothing (back where it
                 // began, or held there by the window, as it is now) the wish stays the old one, so
                 // that a wide one is not lost.
-                let to = root.sidebar-fit(root.sidebar-from + by, root.width, Theme.list-width + 1px);
-                let start = root.sidebar-fit(root.sidebar-from, root.width, Theme.list-width + 1px);
+                let to = root.sidebar-fit(root.sidebar-from + by, root.list-wished, root.width);
+                let start = root.sidebar-fit(root.sidebar-from, root.list-wished, root.width);
                 root.sidebar-wished = to == start ? root.sidebar-before : to;
             }
             sidebar-released => {
@@ -659,6 +666,23 @@ export component MainWindow inherits Window {
             }
             sidebar-reset => {
                 root.sidebar-reset();
+            }
+            list-shown: root.list-shown;
+            list-grabbed => {
+                root.list-before = root.list-wished;
+                root.list-from = root.list-shown;
+            }
+            list-dragged(by) => {
+                // As for the sidebar.
+                let to = root.list-fit(root.sidebar-wished, root.list-from + by, root.width);
+                let start = root.list-fit(root.sidebar-wished, root.list-from, root.width);
+                root.list-wished = to == start ? root.list-before : to;
+            }
+            list-released => {
+                root.list-resized();
+            }
+            list-reset => {
+                root.list-reset();
             }
             group-new => {
                 root.group-new();

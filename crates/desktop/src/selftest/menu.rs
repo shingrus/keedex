@@ -90,9 +90,10 @@ impl Runner {
             self.select_title("Mailbox 0").await && ui.get_detail().title == "Mailbox 0",
         );
         self.settle().await;
-        // The first line of the notes. The entry pane's content starts at x = 550 (586 with a
-        // wider left pane), and the text is over 90 pt wide, so x = 620 is on it either way;
-        // above the notes are the header (59 pt from the top) and two rows of 54 pt.
+        // The first line of the notes. The entry pane's content starts at x = 586 (576 in the
+        // smallest window, where the list is narrower), and the text is over 90 pt wide, so
+        // x = 620 is on it either way; above the notes are the header (59 pt from the top) and
+        // two rows of 54 pt.
         let position = slint::LogicalPosition::new(620.0, 202.0);
         let button = slint::platform::PointerEventButton::Left;
         self.clipboard_set("before the click");

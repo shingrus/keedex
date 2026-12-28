@@ -89,9 +89,11 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [x] Left pane: its edge can be dragged, the width is remembered, and it starts at 260 instead of
       224; a double click on the edge resets it. Asked for by the owner on 2026-12-27. In master.
       Not checked in a window.
-- [ ] Left pane: Cmd+Q in the middle of a drag does not save that width; at its narrowest (180)
-      the line "Click a group. Esc cancels." may be cut.
-- [ ] The same for the list in the middle (its width is fixed at 310).
+- [ ] Left pane and list: Cmd+Q in the middle of a drag of either edge does not save that width;
+      the left pane at its narrowest (180): the line "Click a group. Esc cancels." may be cut.
+- [x] The same for the list in the middle: its edge can be dragged, the width is remembered
+      (240–520, start 310), a double click on the edge resets it; in a small window the list gives
+      way before the sidebar. On branch `feature/list-width`, not merged. Not checked in a window.
 - [ ] Notes editor: the owner asked about it; what is wanted is not yet said.
 - [x] Undo the last move to the Recycle Bin: an Undo button on the notice (6 seconds), Cmd+Z does
       the same while it shows; entries and groups. In local master. Not checked in a window.
