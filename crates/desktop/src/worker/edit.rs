@@ -781,6 +781,9 @@ impl Session {
                 // Nothing left to save (it was dealt with meanwhile): the failure is over.
                 open.failure = None;
                 open.own_edits = false;
+                // Nothing was written: a file that was refused is looked at again, so that a
+                // master key that is still another is told again.
+                open.merge_refused = None;
                 emit(Event::Save(SaveEvent::Saved));
             }
         }
@@ -948,9 +951,11 @@ impl Session {
     /// goes on and the shell is told ([`Event::AutoLockFormLost`]).
     ///
     /// A master key that another program changed is the exception: no copy is kept (the next
-    /// unlock could not open it), the vault is dropped all the same, and what a form held is
-    /// reported as lost. That is why the form's report waits for the save's outcome. In a lock
-    /// made because of that key ([`Reason::KeyChanged`]) a form is not even applied.
+    /// unlock could not open it), the vault is dropped all the same, and the shell is told what
+    /// was dropped ([`Event::AutoLockKeyChanged`]). The form's report goes out before the save,
+    /// so that the window lets go of the form at once; if the save then finds the changed key,
+    /// [`Event::AutoLockFormLost`] follows and overrides it. In a lock made because of that key
+    /// ([`Reason::KeyChanged`]) a form is not even applied.
     pub(super) fn auto_lock(
         &mut self,
         origin: Origin,
@@ -991,10 +996,10 @@ impl Session {
         };
         // The form was saved by its own Save, which came before this lock: nothing more to do.
         let saved_before = form.as_ref().is_some_and(|form| saved(form.after_save));
-        // What the window is told about the form, once the save's outcome is known.
-        let mut form_told = None;
+        // Whether the form is in the vault now (applied, or a draft) and the window was told so.
+        let mut taken = false;
         if saved_before {
-            form_told = Some(Event::AutoLockForm(origin, None));
+            emit(Event::AutoLockForm(origin, None));
         } else if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
             let mut key_changed = false;
             if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
@@ -1002,55 +1007,51 @@ impl Session {
             {
                 key_changed = open.merge_from_disk(emit) == DiskMerge::KeyChanged;
             }
-            form_told = Some(if key_changed && origin.auto == Some(Reason::KeyChanged) {
-                Event::AutoLockFormLost(origin)
+            if key_changed && origin.auto == Some(Reason::KeyChanged) {
+                emit(Event::AutoLockFormLost(origin));
             } else {
                 match open.apply_form(form.target.clone(), form.submit.clone()) {
                     Ok(_) => {
                         open.wants_save = true;
                         open.own_edits = true;
-                        Event::AutoLockForm(origin, None)
+                        taken = true;
+                        emit(Event::AutoLockForm(origin, None));
                     }
                     Err(rejection) => match open.make_draft(&form, &rejection) {
-                        Ok(draft) => Event::AutoLockForm(origin, Some(draft)),
+                        Ok(draft) => {
+                            taken = true;
+                            emit(Event::AutoLockForm(origin, Some(draft)));
+                        }
                         // Not even the last draft: nothing was changed, and the lock goes on
                         // all the same.
-                        Err(_) => Event::AutoLockFormLost(origin),
+                        Err(_) => emit(Event::AutoLockFormLost(origin)),
                     },
                 }
-            });
+            }
         }
-        // The save's own events are held back until the form's report has gone out.
-        let mut save_told = Vec::new();
-        let mut failure = None;
         if let Some(open) = self.open.as_mut()
             && open.vault.is_dirty()
-            && !open.save(&mut |event| save_told.push(event))
+            && !open.save(emit)
         {
-            failure = Some(open.failure.clone().unwrap_or(SaveFailure {
+            let failure = open.failure.clone().unwrap_or(SaveFailure {
                 kind: FailureKind::Other,
                 message: "The database could not be saved.".into(),
                 owed_only: false,
-            }));
-        }
-        let key_changed = failure
-            .as_ref()
-            .is_some_and(|f| f.kind == FailureKind::KeyChanged);
-        if key_changed && !saved_before && form_told.is_some() {
-            form_told = Some(Event::AutoLockFormLost(origin));
-        }
-        if let Some(event) = form_told {
-            emit(event);
-        }
-        save_told.into_iter().for_each(&mut *emit);
-        if let Some(failure) = failure
-            && !key_changed
-            && let Some(open) = self.open.as_mut()
-            && !matches!(open.vault.keep_waiting_copy(), Ok(true))
-        {
-            // Not even a copy: the vault stays open and the person is told.
-            emit(Event::CloseBlocked { origin, failure });
-            return;
+            });
+            if failure.kind == FailureKind::KeyChanged {
+                // Nothing is kept. What was said to be taken from the form is lost after all.
+                if taken {
+                    emit(Event::AutoLockFormLost(origin));
+                }
+                emit(Event::AutoLockKeyChanged {
+                    origin,
+                    owed_only: failure.owed_only,
+                });
+            } else if !matches!(open.vault.keep_waiting_copy(), Ok(true)) {
+                // Not even a copy: the vault stays open and the person is told.
+                emit(Event::CloseBlocked { origin, failure });
+                return;
+            }
         }
         self.open = None;
         emit(Event::Locked);

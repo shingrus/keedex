@@ -314,6 +314,8 @@ pub(super) struct Editing {
     /// The file has another master key than this vault: it cannot be merged. The app locks for
     /// it as soon as nothing is unsaved (see `lock_if_key_changed`).
     disk_key_changed: bool,
+    /// A look at whether the lock for it is due is on its way (see `key_lock_after`).
+    key_lock_scheduled: bool,
     /// "Save a copy…" has been asked of the worker and is not answered yet.
     copying: bool,
     confirm: Option<Confirm>,
@@ -328,6 +330,23 @@ pub(super) struct Editing {
     /// Drafts that the automatic lock made of forms that could not be applied, said in a banner
     /// (the first of them) until each is dismissed.
     drafts: Vec<DraftNotice>,
+}
+
+impl Editing {
+    /// Another program changed the master key of the open file.
+    pub(super) fn disk_key_changed(&self) -> bool {
+        self.disk_key_changed
+    }
+
+    /// Whether a look at the lock for it is to be scheduled (none is on its way yet).
+    pub(super) fn schedule_key_lock(&mut self) -> bool {
+        !std::mem::replace(&mut self.key_lock_scheduled, true)
+    }
+
+    /// The scheduled look is being made.
+    pub(super) fn key_lock_looked_at(&mut self) {
+        self.key_lock_scheduled = false;
+    }
 }
 
 /// A draft entry that the automatic lock made, as the banner tells it.
@@ -2323,7 +2342,15 @@ impl App {
     /// screen says so in one fixed line. The form stays in the window until the lock is done:
     /// if the lock ends blocked, the vault is open and what was typed is still where it was.
     fn auto_form_lost(&self, origin: Origin) {
-        self.report_of(origin, |report| report.form_lost = true);
+        // This may follow a report that the form was taken (see `Event::AutoLockFormLost`):
+        // then the draft of it is gone with the vault, and is not to be announced.
+        let mut draft = None;
+        self.report_of(origin, |report| draft = report.lose_form());
+        if let Some(entry) = draft {
+            self.pending_draft
+                .borrow_mut()
+                .retain(|pending| pending.draft.entry != entry);
+        }
         self.observe(Observed::AutoLockFormLost);
     }
 
@@ -2339,7 +2366,7 @@ impl App {
         }
         let made = draft.is_some();
         if let Some(draft) = draft {
-            self.report_of(origin, |report| report.draft = true);
+            self.report_of(origin, |report| report.draft = Some(draft.entry));
             // A draft that was not told yet stays: a second lock before the first was told
             // makes a second one.
             self.pending_draft.borrow_mut().push(PendingDraft {
@@ -2760,20 +2787,8 @@ impl App {
                 // screen (nothing about entries stays on view), except what was decided for the
                 // person: entries that were changed in both places (counted, no title).
                 let merged = self.editing.borrow_mut().held_merge.take();
-                // A lock that dropped the vault over a changed master key kept nothing of
-                // what was unsaved.
-                let not_saved = matches!(
-                    &self.editing.borrow().save,
-                    SaveStatus::Failed(f) if f.kind == FailureKind::KeyChanged
-                );
                 let note = done.reason.map(|reason| {
-                    super::autolocking::lock_note(
-                        reason,
-                        merged.as_ref(),
-                        not_saved,
-                        done.report.draft,
-                        done.report.form_lost,
-                    )
+                    super::autolocking::lock_note(reason, merged.as_ref(), &done.report)
                 });
                 // Which password to unlock with is not to be guessed.
                 let note = match self.editing.borrow_mut().held_password.take() {
@@ -2861,7 +2876,8 @@ impl App {
             Event::DiskKeyChanged => {
                 self.editing.borrow_mut().disk_key_changed = true;
                 self.observe(Observed::DiskKeyChanged);
-                self.lock_if_key_changed();
+                // After this event, not inside it.
+                self.key_lock_after(Duration::ZERO);
             }
             Event::NoRecycleBin { entry } => {
                 self.action_answered();
@@ -2949,6 +2965,9 @@ impl App {
             Event::Save(event) => self.apply_save(event),
             Event::AutoLockForm(origin, draft) => self.auto_form_taken(ui, origin, draft),
             Event::AutoLockFormLost(origin) => self.auto_form_lost(origin),
+            Event::AutoLockKeyChanged { origin, owed_only } => {
+                self.report_of(origin, |report| report.dropped_for_key(owed_only));
+            }
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(origin) => self.closed(ui, origin),
             Event::CloseBlocked { origin, failure } => self.close_blocked(ui, origin, failure),
@@ -3205,10 +3224,10 @@ impl App {
     /// The lock for a changed master key, if it is due: see `autolocking::locks_for_changed_key`.
     pub(super) fn key_change_is_due(&self) -> bool {
         let closing = self.closing();
+        // What is unsaved is the worker's to say: the banner may be older than the vault.
+        let unsaved = self.worker.has_unsaved();
         let e = self.editing.borrow();
-        let unsaved = matches!(e.save, SaveStatus::Saving | SaveStatus::Failed(_));
-        let under_way =
-            closing || e.actions > 0 || e.form.as_ref().is_some_and(|f| f.saving.is_some());
+        let under_way = closing || e.form.as_ref().is_some_and(|f| f.saving.is_some());
         super::autolocking::locks_for_changed_key(e.disk_key_changed, unsaved, under_way)
     }
 

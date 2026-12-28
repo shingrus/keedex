@@ -62,6 +62,7 @@
 //!   and the notice waits for it (`App::notice_without_window`).
 //! - After the lock the unlock screen says why, in a line, until the next unlock.
 
+use super::closes::Report;
 use super::*;
 use crate::autolock::{self, Decision, KEY_CHANGED_NOTE, Reason, Step};
 use crate::settings::Settings;
@@ -382,8 +383,7 @@ impl App {
         if !matches!(*self.phase.borrow(), Phase::Open) {
             return;
         }
-        if self.key_change_is_due() {
-            self.act_on(&ui, Decision::Lock(Reason::KeyChanged), false);
+        if self.lock_if_key_changed() {
             return;
         }
         let decision = match system_events::session_state() {
@@ -393,13 +393,37 @@ impl App {
         self.act_on(&ui, decision, false);
     }
 
-    /// Lock now if the master key of the file was changed and nothing stands in the way. What
-    /// is in the way for the moment (a command under way) is looked at again by the next tick.
-    pub(super) fn lock_if_key_changed(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if matches!(*self.phase.borrow(), Phase::Open) && self.key_change_is_due() {
-            self.act_on(&ui, Decision::Lock(Reason::KeyChanged), false);
+    /// Lock now if the master key of the file was changed and nothing stands in the way;
+    /// whether it did. While the worker is still at something (the batch that told of the key
+    /// may not be over) this is looked at again shortly, not at the next tick.
+    pub(super) fn lock_if_key_changed(&self) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        if !matches!(*self.phase.borrow(), Phase::Open) {
+            return false;
         }
+        if self.key_change_is_due() {
+            self.act_on(&ui, Decision::Lock(Reason::KeyChanged), false);
+            return true;
+        }
+        if self.editing.borrow().disk_key_changed() && self.worker.has_queued() {
+            self.key_lock_after(KEY_LOCK_AGAIN);
+        }
+        false
+    }
+
+    /// [`Self::lock_if_key_changed`] after `delay`, once however often it is asked for.
+    pub(super) fn key_lock_after(&self, delay: Duration) {
+        if !self.editing.borrow_mut().schedule_key_lock() {
+            return;
+        }
+        Timer::single_shot(delay, || {
+            if let Some(app) = current() {
+                app.editing.borrow_mut().key_lock_looked_at();
+                app.lock_if_key_changed();
+            }
+        });
     }
 
     /// Look again after the current handler has finished (a form was closed).
@@ -628,8 +652,12 @@ impl App {
         let Some(ui) = self.ui.upgrade() else { return };
         let reason = Reason::Idle(Duration::from_secs(300));
         let note = match which {
-            1 => lock_note(reason, None, false, false, false),
-            2 => lock_note(reason, None, false, true, false),
+            1 => lock_note(reason, None, &Report::default()),
+            // (No draft is at hand here: its line is put under, as `lock_note` puts it.)
+            2 => format!(
+                "{}\n{DRAFT_LINE}",
+                lock_note(reason, None, &Report::default())
+            ),
             _ => String::new(),
         };
         show_lock_note(&ui, &note);
@@ -644,6 +672,9 @@ impl App {
             .unwrap_or_default()
     }
 }
+
+/// How soon a lock for a changed master key is looked at again while the worker is busy.
+const KEY_LOCK_AGAIN: Duration = Duration::from_millis(20);
 
 /// The longest a sleep notice waits for the lock.
 const SLEEP_WAIT: Duration = Duration::from_secs(20);
@@ -668,32 +699,26 @@ pub(super) fn locks_for_changed_key(changed: bool, unsaved: bool, under_way: boo
 /// What the unlock screen says about a lock that was not asked for. It is made of fixed words and
 /// a count: no title, user name or any other text of the database goes into it (the unlock screen
 /// shows nothing of what is inside).
-pub(super) fn lock_note(
-    reason: Reason,
-    merged: Option<&MergeNotice>,
-    not_saved: bool,
-    draft: bool,
-    form_lost: bool,
-) -> String {
+pub(super) fn lock_note(reason: Reason, merged: Option<&MergeNotice>, report: &Report) -> String {
     let mut note = reason.note();
     if let Some(line) = merged.and_then(MergeNotice::lock_note) {
         note.push('\n');
         note.push_str(&line);
     }
-    if not_saved {
-        // The reason of a lock made for the changed key says it already.
-        if reason != Reason::KeyChanged {
-            note.push('\n');
-            note.push_str(KEY_CHANGED_NOTE);
-        }
+    // The reason of a lock made for the changed key says it already.
+    if report.key_changed && reason != Reason::KeyChanged {
+        note.push('\n');
+        note.push_str(KEY_CHANGED_NOTE);
+    }
+    if report.not_saved {
         note.push('\n');
         note.push_str(NOT_SAVED_LINE);
     }
-    if draft {
+    if report.draft.is_some() {
         note.push('\n');
         note.push_str(DRAFT_LINE);
     }
-    if form_lost {
+    if report.form_lost {
         note.push('\n');
         note.push_str(FORM_LOST_LINE);
     }
@@ -731,7 +756,15 @@ mod tests {
             conflict_ids: vec![vault::EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]))],
             ..MergeNotice::default()
         };
-        let note = lock_note(Reason::Sleep, Some(&merged), false, true, true);
+        let draft = Report {
+            draft: Some(EntryId::from_uuid(uuid::Uuid::from_bytes([2; 16]))),
+            ..Report::default()
+        };
+        let both = Report {
+            form_lost: true,
+            ..draft.clone()
+        };
+        let note = lock_note(Reason::Sleep, Some(&merged), &both);
         assert_eq!(
             note,
             "Locked when the computer went to sleep\n\
@@ -742,12 +775,7 @@ mod tests {
              What you were typing in one entry could not be kept."
         );
         // The draft line is the same whatever the draft was: it has no variable part.
-        assert_eq!(
-            lock_note(Reason::Sleep, None, false, true, false)
-                .lines()
-                .count(),
-            2
-        );
+        assert_eq!(lock_note(Reason::Sleep, None, &draft).lines().count(), 2);
     }
 
     #[test]
@@ -755,25 +783,71 @@ mod tests {
         const KEY: &str = "The master key was changed by another program. Unlock with the new one.";
         const UNSAVED: &str = "Your last change was not saved.";
         const LOST: &str = "What you were typing in one entry could not be kept.";
-        let note =
-            |reason, not_saved, form_lost| lock_note(reason, None, not_saved, false, form_lost);
-        assert_eq!(note(Reason::KeyChanged, false, false), KEY);
+        // The report as a lock's answers make it: whether the save found the key changed (and
+        // whether only owed versions were unsaved), and whether the form was lost.
+        let note = |reason, dropped: Option<bool>, form_lost| {
+            let mut report = Report::default();
+            if form_lost {
+                report.lose_form();
+            }
+            if let Some(owed_only) = dropped {
+                report.dropped_for_key(owed_only);
+            }
+            lock_note(reason, None, &report)
+        };
+        // Nothing unsaved at the lock (also with a banner of an older failed save): no line.
+        let sleep = "Locked when the computer went to sleep";
+        assert_eq!(note(Reason::Sleep, None, false), sleep);
+        assert_eq!(note(Reason::Sleep, None, true), format!("{sleep}\n{LOST}"));
+        // Changes of the person were dropped.
         assert_eq!(
-            note(Reason::KeyChanged, false, true),
+            note(Reason::Sleep, Some(false), false),
+            format!("{sleep}\n{KEY}\n{UNSAVED}")
+        );
+        assert_eq!(
+            note(Reason::Sleep, Some(false), true),
+            format!("{sleep}\n{KEY}\n{UNSAVED}\n{LOST}")
+        );
+        // Only owed versions: the key, and nothing about a change of the person.
+        assert_eq!(
+            note(Reason::Sleep, Some(true), false),
+            format!("{sleep}\n{KEY}")
+        );
+        assert_eq!(
+            note(Reason::Sleep, Some(true), true),
+            format!("{sleep}\n{KEY}\n{LOST}")
+        );
+        // The lock made for the key says it once.
+        assert_eq!(note(Reason::KeyChanged, None, false), KEY);
+        assert_eq!(
+            note(Reason::KeyChanged, None, true),
+            format!("{KEY}\n{LOST}")
+        );
+        assert_eq!(note(Reason::KeyChanged, Some(true), false), KEY);
+        assert_eq!(
+            note(Reason::KeyChanged, Some(true), true),
             format!("{KEY}\n{LOST}")
         );
         assert_eq!(
-            note(Reason::KeyChanged, true, true),
+            note(Reason::KeyChanged, Some(false), false),
+            format!("{KEY}\n{UNSAVED}")
+        );
+        assert_eq!(
+            note(Reason::KeyChanged, Some(false), true),
             format!("{KEY}\n{UNSAVED}\n{LOST}")
         );
-        assert_eq!(
-            note(Reason::Sleep, true, false),
-            format!("Locked when the computer went to sleep\n{KEY}\n{UNSAVED}")
-        );
-        assert_eq!(
-            note(Reason::Sleep, true, true),
-            format!("Locked when the computer went to sleep\n{KEY}\n{UNSAVED}\n{LOST}")
-        );
+    }
+
+    #[test]
+    fn a_form_reported_lost_after_it_was_reported_taken_leaves_no_draft_to_tell() {
+        let entry = EntryId::from_uuid(uuid::Uuid::from_bytes([3; 16]));
+        let mut report = Report {
+            draft: Some(entry),
+            ..Report::default()
+        };
+        assert_eq!(report.lose_form(), Some(entry));
+        assert!(report.form_lost && report.draft.is_none());
+        assert_eq!(report.lose_form(), None);
     }
 
     #[test]

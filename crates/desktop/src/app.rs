@@ -141,7 +141,7 @@ pub enum Observed {
     /// The form was told that the entry it is for was changed, binned or deleted by another
     /// program.
     FormStale(crate::worker::Stale),
-    /// The banner about a master key that another program changed (nothing was unsaved).
+    /// The worker found that another program changed the master key.
     DiskKeyChanged,
     Saved,
     SaveFailed {
@@ -225,6 +225,7 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::Save(_)
         | Event::AutoLockForm(..)
         | Event::AutoLockFormLost(_)
+        | Event::AutoLockKeyChanged { .. }
         | Event::Closed(_)
         | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
