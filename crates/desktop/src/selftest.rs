@@ -902,8 +902,8 @@ impl Runner {
                     && probe.get_list_height() == 0.0,
             );
         }
-        // The list of databases under the key file is in view with no click; Create a database is
-        // its last row, reached with Tab and End and chosen with Return.
+        // The list of databases above the password field is in view with no click; Create a database
+        // is its last row, reached with Tab and End and chosen with Return.
         let reached = self.focus_databases().await;
         self.check(
             "Tab reaches the list of databases, which was in view already",
@@ -1163,8 +1163,8 @@ impl Runner {
                 .into(),
         );
         self.snap("04-unlock-largest").await;
-        // The most the screen above the list can hold at once: the longest lock note, the error,
-        // the second button and the Caps Lock line.
+        // The most the screen can hold at once besides the list: the longest lock note above it;
+        // the error, the second button and the Caps Lock line below it.
         self.app.test_show_lock_note(2);
         ui.set_caps_lock(true);
         self.settle().await;
@@ -1986,7 +1986,7 @@ impl Runner {
                 90.0
             };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2024,7 +2024,7 @@ impl Runner {
         for i in 0..30 {
             let direction = if i % 10 < 5 { -60.0 } else { 60.0 };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2292,12 +2292,13 @@ impl Runner {
         }
     }
 
-    /// Whether the list of databases ends inside the window.
+    /// Whether the unlock screen ends inside the window with the list of databases on it: the
+    /// bottom of what comes after the list (the field, the buttons and the key file).
     async fn databases_list_fits(&self) -> bool {
         self.settle().await;
         let ui = self.ui();
         let probe = ui.global::<SelectProbe>();
-        probe.get_list_y() + probe.get_box_height() <= self.window_size().1 as f32
+        probe.get_below_bottom() <= self.window_size().1 as f32
     }
 
     /// The number of the first database other than the current one whose row is whole in view in
@@ -2388,7 +2389,8 @@ impl Runner {
     }
 
     /// Tab four times from the password field to the list of databases (the eye, the Unlock
-    /// button, "Add key file", then the list). Whether the list has the keys.
+    /// button, "Add key file", then round to the list, which is first on the screen). Whether the
+    /// list has the keys.
     async fn focus_databases(&self) -> bool {
         for _ in 0..4 {
             self.press(Key::Tab);

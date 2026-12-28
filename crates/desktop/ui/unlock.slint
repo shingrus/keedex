@@ -1,9 +1,9 @@
 import { Theme } from "theme.slint";
-import { Btn, CapsLockLine, ChoiceBox, ChoiceItem, Column, Field, FitLabel, Icon, LinkText, Label, Spin, WholeStack } from "components.slint";
+import { Btn, CapsLockLine, ChoiceBox, ChoiceItem, Column, Field, FitLabel, Icon, LinkText, Label, SelectProbe, Spin, WholeStack } from "components.slint";
 import { RecentItem } from "types.slint";
 
-/// Screen 2: one database, one password field; under it the key file, and the databases opened before
-/// in a list that is always in view (one click on a row switches to it).
+/// Screen 2: one database, the databases opened before in a list that is always in view (one click
+/// on a row switches to it), then one password field and under it the key file.
 export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
@@ -61,6 +61,7 @@ export component UnlockView inherits Rectangle {
     changed reset-ticket => {
         pw.text = "";
         root.reveal = false;
+        databases.show-start();
     }
 
     changed refocus-ticket => {
@@ -75,6 +76,12 @@ export component UnlockView inherits Rectangle {
         pw.focus();
         root.typed-changed(root.typed);
         root.reveal-changed(root.reveal);
+        SelectProbe.below-bottom = root.below-bottom;
+    }
+    // Where the last part of the screen ends in the window (for the self-test).
+    property <length> below-bottom: below.absolute-position.y + below.height;
+    changed below-bottom => {
+        SelectProbe.below-bottom = root.below-bottom;
     }
 
     function submit(allow-kdf: bool) {
@@ -93,8 +100,9 @@ export component UnlockView inherits Rectangle {
         // The Caps Lock line is not counted in the centring: it appears under the field and
         // moves nothing above it.
         center-exclude: root.caps-lock ? Theme.caps-line : 0px;
-        // Everything above the databases; what the list of databases leaves of the window is
-        // measured from its height, which does not depend on the list (so there is no loop).
+        // The screen is three parts: `above`, the list of databases, and `below`. What the list may
+        // take of the window is measured from the heights of the other two, which do not depend
+        // on the list (so there is no loop).
         above := VerticalLayout {
             spacing: 0px;
             // The database this screen opens: a lock tile, its name, then where it is and when it
@@ -148,9 +156,9 @@ export component UnlockView inherits Rectangle {
                 }
             }
 
-            // What comes between the place and the field. With no note: the gap of the mockup's
+            // What comes between the place and the databases. With no note: the gap of the mockup's
             // screen 2. With one (screen 8): a gap above, the lines, and a gap of its own above the
-            // field.
+            // databases.
             if root.lock-note-lines.length == 0: Rectangle {
                 height: Theme.unlock-identity-gap;
             }
@@ -210,12 +218,61 @@ export component UnlockView inherits Rectangle {
             if root.lock-note-lines.length > 0: Rectangle {
                 height: Theme.unlock-note-below;
             }
+        }
 
+        // The databases, always in view so that switching is one click: the ones opened before
+        // (the one this screen is for checked), then, set apart, the ways to bring another one.
+        // Long, it scrolls inside its frame, on the database this screen is for.
+        databases := ChoiceBox {
+            enabled: !root.busy;
+            label: "Databases";
+            count: root.recents.length;
+            actions: ["Open another file…", "Create a database"];
+            action-labels: ["Open another file", "Create a database"];
+            start: root.current-recent;
+            // The window under the rest of the screen, less the column's space at the top and the
+            // bottom; the Caps Lock line is always counted, so that the list does not change its
+            // size when Caps Lock does.
+            room: root.height - column.space-top - column.space-bottom - above.preferred-height
+                - Theme.unlock-row-gap - below.preferred-height
+                + (root.caps-lock ? Theme.caps-line : 0px) - Theme.caps-line;
+            chosen(index) => {
+                if (index < root.recents.length) {
+                    if (!root.recents[index].current) {
+                        root.pick-recent(index);
+                    }
+                } else if (index == root.recents.length) {
+                    root.choose-another();
+                } else {
+                    root.create-database();
+                }
+            }
+            for recent[index] in root.recents: ChoiceItem {
+                text: recent.name;
+                detail: recent.folder;
+                label: recent.name + ", " + recent.folder + ", " + recent.when;
+                checked: recent.current;
+                highlighted: index == databases.highlight;
+                position: index;
+                count: databases.total;
+                clicked => {
+                    databases.choose(index);
+                }
+            }
+        }
+
+        Rectangle {
+            height: Theme.unlock-row-gap;
+        }
+
+        below := VerticalLayout {
+            spacing: 0px;
             pw := Field {
                 password: !root.reveal;
                 eye: true;
                 eye-on: root.reveal;
                 eye-clicked => {
+                    databases.show-start();
                     root.reveal = !root.reveal;
                 }
                 placeholder: "Master password";
@@ -224,8 +281,40 @@ export component UnlockView inherits Rectangle {
                 label: "Master password";
                 layout-badge: root.keyboard-badge;
                 caps-lock: root.caps-lock;
+                // Up and Down move the list's highlight while the cursor stays here (Return then
+                // takes the highlighted database or action); typing, the eye and the focus leaving
+                // the field drop it.
+                key-pressed(event) => {
+                    // A held Return must not submit again, to the database it has just switched to
+                    // with nothing typed.
+                    if (event.text == Key.Return && event.repeat) {
+                        return EventResult.accept;
+                    }
+                    if ((event.text == Key.UpArrow || event.text == Key.DownArrow) && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta && !event.modifiers.shift) {
+                        databases.step(event.text == Key.UpArrow ? -1 : 1);
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+                edited => {
+                    databases.show-start();
+                }
+                // The text input does not say why it lost the focus: a deactivated window drops
+                // the stepped highlight too.
+                changed has-focus => {
+                    if (!self.has-focus && databases.stepped) {
+                        databases.show-start();
+                    }
+                }
                 accepted => {
-                    root.submit(false);
+                    // The row of the database that is open is not a switch: Return unlocks it.
+                    if (!root.busy && databases.stepped && !(databases.highlight < root.recents.length && root.recents[databases.highlight].current)) {
+                        databases.choose(databases.highlight);
+                        // A dialog that is then cancelled leaves Return to unlock again.
+                        databases.show-start();
+                    } else {
+                        root.submit(false);
+                    }
                 }
             }
 
@@ -338,50 +427,6 @@ export component UnlockView inherits Rectangle {
                     clicked => {
                         root.remove-key-file();
                     }
-                }
-            }
-
-            Rectangle {
-                height: Theme.unlock-row-gap;
-            }
-        }
-
-        // The databases, always in view so that switching is one click: the ones opened before
-        // (the one this screen is for checked), then, set apart, the ways to bring another one.
-        // Long, it scrolls inside its frame, on the database this screen is for.
-        databases := ChoiceBox {
-            enabled: !root.busy;
-            label: "Databases";
-            count: root.recents.length;
-            actions: ["Open another file…", "Create a database"];
-            action-labels: ["Open another file", "Create a database"];
-            start: root.current-recent;
-            // The window under the rest of the screen, less the column's space at the top and the
-            // bottom; the Caps Lock line is always counted, so that the list does not change its
-            // size when Caps Lock does.
-            room: root.height - column.space-top - column.space-bottom - above.preferred-height
-                + (root.caps-lock ? Theme.caps-line : 0px) - Theme.caps-line;
-            chosen(index) => {
-                if (index < root.recents.length) {
-                    if (!root.recents[index].current) {
-                        root.pick-recent(index);
-                    }
-                } else if (index == root.recents.length) {
-                    root.choose-another();
-                } else {
-                    root.create-database();
-                }
-            }
-            for recent[index] in root.recents: ChoiceItem {
-                text: recent.name;
-                detail: recent.folder;
-                label: recent.name + ", " + recent.folder + ", " + recent.when;
-                checked: recent.current;
-                highlighted: index == databases.highlight;
-                position: index;
-                count: databases.total;
-                clicked => {
-                    databases.choose(index);
                 }
             }
         }
