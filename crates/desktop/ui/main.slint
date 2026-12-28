@@ -645,11 +645,13 @@ export component MainWindow inherits Window {
                 root.sidebar-from = root.sidebar-shown;
             }
             sidebar-dragged(by) => {
-                // What is on screen is what is wished, so that dragging back from a limit has no
-                // dead travel. Back where it began (or held there by a narrow window), the wish
-                // is the old one, so that a wide one is not lost.
+                // The wish becomes the width that is on screen, not where the pointer is, so that
+                // nothing beyond a limit is stored. When the drag changes nothing (back where it
+                // began, or held there by the window, as it is now) the wish stays the old one, so
+                // that a wide one is not lost.
                 let to = root.sidebar-fit(root.sidebar-from + by, root.width, Theme.list-width + 1px);
-                root.sidebar-wished = to == root.sidebar-from ? root.sidebar-before : to;
+                let start = root.sidebar-fit(root.sidebar-from, root.width, Theme.list-width + 1px);
+                root.sidebar-wished = to == start ? root.sidebar-before : to;
             }
             sidebar-released => {
                 root.sidebar-resized();
