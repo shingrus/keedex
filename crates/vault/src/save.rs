@@ -734,6 +734,7 @@ impl Vault {
     /// After storing exactly [`PreparedSave::bytes`], call [`Vault::commit_saved`].
     pub fn prepare_save(&mut self, current: Option<&[u8]>) -> Result<Option<PreparedSave>> {
         self.save.last_merge = None;
+        let current = current.map(|bytes| (bytes, Fingerprint::of(bytes)));
         match self.judge(current, false)? {
             Judgement::NothingToSave => Ok(None),
             Judgement::Write => self.serialise_verified().map(Some),
@@ -780,9 +781,13 @@ impl Vault {
         self.mark_saved(prepared.changes);
     }
 
-    /// Decide whether to write, given the stored file (`None`: there is none) and whether the
-    /// caller accepts a changed file.
-    fn judge(&mut self, current: Option<&[u8]>, overwrite: bool) -> Result<Judgement> {
+    /// Decide whether to write, given the stored file (its bytes and their fingerprint; `None`:
+    /// there is none) and whether the caller accepts a changed file.
+    fn judge(
+        &mut self,
+        current: Option<(&[u8], Fingerprint)>,
+        overwrite: bool,
+    ) -> Result<Judgement> {
         if overwrite {
             // A vault without changes never writes, whatever is on disk: that could only put
             // an older copy over a newer file.
@@ -792,12 +797,12 @@ impl Vault {
                 Judgement::NothingToSave
             });
         }
-        let Some(current) = current else {
+        let Some((current, fingerprint)) = current else {
             // No file (or a deleted one): it is created, changes or not.
             return Ok(Judgement::Write);
         };
-        if self.save.fingerprint.as_ref() != Some(&Fingerprint::of(current)) {
-            self.reconcile(current)?;
+        if self.save.fingerprint.as_ref() != Some(&fingerprint) {
+            self.reconcile(current, fingerprint)?;
             // what the merge left: changes that the file lacks are written; none, nothing
             return Ok(if self.is_dirty() {
                 Judgement::Write
@@ -816,11 +821,11 @@ impl Vault {
     /// (see [`Vault::merge_bytes`]), or, when merging is off ([`SaveOptions::merge`]) or the
     /// vault has no file it descends from, refuse with [`Error::FileChanged`]. Whatever fails,
     /// the vault is as it was.
-    fn reconcile(&mut self, current: &[u8]) -> Result<()> {
+    fn reconcile(&mut self, current: &[u8], fingerprint: Fingerprint) -> Result<()> {
         if !self.save.options.merge || self.save.fingerprint.is_none() {
             return Err(Error::FileChanged);
         }
-        self.merge_changed(current).map(drop)
+        self.merge_changed(current, fingerprint).map(drop)
     }
 
     /// Merge the vault's own file, as it is on disk now, into memory, without writing anything:
@@ -1128,7 +1133,8 @@ impl Vault {
         if own {
             // A file that is gone leaves nothing newer to destroy: overwriting writes it again.
             let replace = overwrite && current.is_some();
-            let judgement = self.judge(current.as_ref().map(OnDisk::bytes), replace)?;
+            let judged = current.as_ref().map(|c| (c.bytes(), c.fingerprint.clone()));
+            let judgement = self.judge(judged, replace)?;
             if judgement == Judgement::NothingToSave {
                 // The file was looked at and lacks nothing: it holds the copies that were taken
                 // in. A save that overwrites does not look. Whoever wrote the file, another
@@ -1157,7 +1163,14 @@ impl Vault {
         let judged = current.as_ref().map(|c| &c.fingerprint);
         let permissions = current.as_ref().map(|c| c.metadata.permissions());
 
-        let synced = commit(&target, prepared.bytes(), permissions, judged, own)?;
+        let synced = commit(
+            &target,
+            prepared.bytes(),
+            &prepared.fingerprint,
+            permissions,
+            judged,
+            own,
+        )?;
 
         self.record_saved(&prepared);
         self.path = Some(requested);
@@ -1743,7 +1756,7 @@ fn plain_sync(_file: &File) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Steps 5 to 7 of the module documentation. `judged` is the fingerprint of the file that was
+/// Steps 5 to 7 of the module documentation. `written` is the fingerprint of `bytes`. `judged` is the fingerprint of the file that was
 /// judged (`None`: there was none), which must still be on disk when the new file goes in. `own` is
 /// whether the target is the vault's own file, which decides between [`Error::FileChanged`] and
 /// [`Error::FileExists`]. `Ok(false)`: the file is in place, but could not be synced (see
@@ -1751,6 +1764,7 @@ fn plain_sync(_file: &File) -> io::Result<()> {
 fn commit(
     target: &Path,
     bytes: &[u8],
+    written: &Fingerprint,
     permissions: Option<fs::Permissions>,
     judged: Option<&Fingerprint>,
     own: bool,
@@ -1766,8 +1780,6 @@ fn commit(
             Error::FileExists
         }
     };
-    let written = Fingerprint::of(bytes);
-
     // 5. The temporary file. The folder is declared first: it is removed after the file.
     let folder = RemoveDir(crate::replacement::directory(target));
     let (mut file, temp, mut temp_guard) = create_temp(target, folder.0.as_deref())?;
@@ -1787,7 +1799,7 @@ fn commit(
     // network filesystem): if the target is what we wrote, the save happened.
     if let Err(source) = fs::rename(&temp, target) {
         match inspect_fingerprint(target) {
-            Ok(Some(now)) if now == written => {}
+            Ok(Some(now)) if now == *written => {}
             _ => {
                 // With the temporary file elsewhere, a folder that cannot be written shows
                 // only here: it is named as a temporary file in it would be, which is how the
@@ -1842,11 +1854,13 @@ mod tests {
 
         // A new file, one that is replaced, and a commit that is refused.
         for (judged, bytes) in [(None, b"one"), (Some(Fingerprint::of(b"one")), b"two")] {
-            commit(&target, bytes, None, judged.as_ref(), true).unwrap();
+            let written = Fingerprint::of(bytes);
+            commit(&target, bytes, &written, None, judged.as_ref(), true).unwrap();
             assert_eq!(fs::read(&target).unwrap(), bytes);
             assert!(!replaced().exists());
         }
-        assert!(commit(&target, b"three", None, None, true).is_err());
+        let written = Fingerprint::of(b"three");
+        assert!(commit(&target, b"three", &written, None, None, true).is_err());
         assert!(!replaced().exists());
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
         let _ = fs::remove_dir_all(dir);
@@ -2240,7 +2254,8 @@ mod tests {
 
         // Somebody changes the file after it was judged.
         fs::write(&target, b"the file after somebody wrote to it").unwrap();
-        let result = commit(&target, b"new bytes", None, Some(&judged), true);
+        let written = Fingerprint::of(b"new bytes");
+        let result = commit(&target, b"new bytes", &written, None, Some(&judged), true);
         assert!(matches!(result, Err(Error::FileChanged)), "{result:?}");
         assert_eq!(
             fs::read(&target).unwrap(),
@@ -2255,7 +2270,7 @@ mod tests {
         // A file that appeared where there was none is `FileExists` for a file that is not ours.
         let other = dir.0.join("other.kdbx");
         fs::write(&other, b"x").unwrap();
-        let result = commit(&other, b"new bytes", None, None, false);
+        let result = commit(&other, b"new bytes", &written, None, None, false);
         assert!(matches!(result, Err(Error::FileExists)), "{result:?}");
         assert_eq!(fs::read(&other).unwrap(), b"x");
         assert_eq!(dir.names(), ["db.kdbx", "db.kdbx.bak", "other.kdbx"]);
@@ -2266,7 +2281,8 @@ mod tests {
         let dir = Dir::new("vanished");
         let target = dir.0.join("db.kdbx");
         let judged = Fingerprint::of(b"judged");
-        let result = commit(&target, b"new bytes", None, Some(&judged), true);
+        let written = Fingerprint::of(b"new bytes");
+        let result = commit(&target, b"new bytes", &written, None, Some(&judged), true);
         assert!(matches!(result, Err(Error::FileChanged)), "{result:?}");
         assert_eq!(dir.names(), Vec::<String>::new());
     }

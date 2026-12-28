@@ -378,10 +378,11 @@ impl Vault {
     /// [`Vault::last_merge`] is cleared at the start, so also after an error.
     pub fn merge_bytes(&mut self, current: &[u8]) -> Result<Option<MergeSummary>> {
         self.save.last_merge = None;
-        if self.save.fingerprint == Some(Fingerprint::of(current)) {
+        let fingerprint = Fingerprint::of(current);
+        if self.save.fingerprint.as_ref() == Some(&fingerprint) {
             return Ok(None);
         }
-        let summary = self.merge_changed(current)?;
+        let summary = self.merge_changed(current, fingerprint)?;
         Ok(Some(summary))
     }
 
@@ -432,8 +433,13 @@ impl Vault {
         Ok(changed)
     }
 
-    /// Merge `current`, which is not the file the vault knows, into the database.
-    pub(crate) fn merge_changed(&mut self, current: &[u8]) -> Result<MergeSummary> {
+    /// Merge `current`, which is not the file the vault knows, into the database. `fingerprint`
+    /// is that of `current`.
+    pub(crate) fn merge_changed(
+        &mut self,
+        current: &[u8],
+        fingerprint: Fingerprint,
+    ) -> Result<MergeSummary> {
         let limits = self.options.clone();
         let file_credentials = self
             .save
@@ -525,7 +531,7 @@ impl Vault {
         if !needs_save {
             self.mark_saved(self.change_count());
         }
-        self.save.fingerprint = Some(Fingerprint::of(current));
+        self.save.fingerprint = Some(fingerprint);
         self.save.base = crate::save::BaseDigests::of(&disk);
         summary.owed_versions = owed.count_in(self.db());
         let conflicts: Vec<_> = summary.conflicts.iter().map(|id| id.to_kdbx()).collect();
