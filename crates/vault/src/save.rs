@@ -919,9 +919,8 @@ impl Vault {
     /// written file leaves them out of unprotected text (protected values keep them): a database
     /// another program wrote can have them, the vault's own operations refuse them. The vault in
     /// memory keeps them until the file is read again, so after a save it differs from what it
-    /// would read back. [`Vault::text_issues`] lists the texts concerned, for a shell to warn
-    /// ("saving will remove unsupported characters from N texts") before saving. Two names that
-    /// become equal that way are refused instead ([`Error::NameCollision`]).
+    /// would read back. Two names that become equal that way are refused instead
+    /// ([`Error::NameCollision`]).
     pub fn save(&mut self) -> Result<SaveOutcome> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
         self.write_to(&path, false)

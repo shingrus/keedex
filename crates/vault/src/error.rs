@@ -272,9 +272,7 @@ pub enum Error {
     ///   ([`Vault::delete_history`](crate::Vault::delete_history),
     ///   [`Vault::clear_history`](crate::Vault::clear_history)): the next save names the version.
     /// - A history version: delete that version (the same two functions).
-    /// - A custom data key of an entry, a group or the database: remove one of the two with
-    ///   [`Vault::remove_custom_data`](crate::Vault::remove_custom_data), which takes the key as
-    ///   it is stored; [`Vault::text_issues`](crate::Vault::text_issues) lists those keys.
+    /// - A custom data key of an entry, a group or the database: one of the two has to be removed.
     #[error(
         "cannot save: two {kind} names of {location} are the same once the characters XML 1.0 \
          cannot hold are left out ({name:?}); {}",
@@ -351,10 +349,10 @@ fn verification_hint(reason: &Error) -> &'static str {
 fn collision_advice(kind: NameKind, location: NameLocation) -> &'static str {
     match (kind, location) {
         (NameKind::CustomDataKey, NameLocation::Group(_) | NameLocation::Database) => {
-            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored)"
+            "remove one of them"
         }
         (NameKind::CustomDataKey, NameLocation::Entry(_)) => {
-            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored); \
+            "remove one of them; \
              a history version of the entry that holds both has to be deleted as well \
              (delete_history, clear_history)"
         }

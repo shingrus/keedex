@@ -11,7 +11,6 @@ pub mod generator;
 mod groups;
 mod history;
 mod ids;
-mod issues;
 mod leftovers;
 mod merge;
 mod model;
@@ -41,7 +40,6 @@ pub use generator::{
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
-pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
 pub use merge::MergeSummary;
 pub use model::{
