@@ -11,7 +11,12 @@
 //!
 //! A copy is deleted when the vault's own file is known to hold what it holds, when a newer copy
 //! that holds it is safely written, or when the database's password or key file do not open it
-//! any more. A copy that cannot be read or merged for another reason is kept.
+//! any more. A copy that cannot be read or merged for another reason is kept, and the caller can
+//! learn of it ([`Vault::take_in_waiting_copies_or_report`]).
+//!
+//! A file or a copy that the filesystem could not sync at all (see `save.rs`) does not count as
+//! holding anything: the copies it was to replace stay. A file that lacks nothing is synced
+//! before the copies are deleted, as whoever wrote it may not have been able to.
 //!
 //! Known limitations:
 //!
@@ -43,13 +48,24 @@ pub(crate) const FOLDER: &str = "unsaved";
 /// Hex digits of the key.
 const KEY_DIGITS: usize = 32;
 
+/// What [`Vault::take_in_waiting_copies_or_report`] did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TakenIn {
+    /// Merging the copies changed the database in memory.
+    pub changed: bool,
+    /// A copy of this database could not be read or merged and is still there, or the folder of
+    /// the copies could not be read, so that there may be one.
+    pub left: bool,
+}
+
 impl Vault {
     /// Keep what is unsaved in a copy that waits in Keedex's own folder, for a shell that is
     /// about to drop a vault it could not save. The bytes are verified ones, the same that a
     /// save would write. The vault stays as it is: unsaved, and on its own file.
     ///
     /// `Ok(true)` when the copy is on disk; the copies that had been taken into this vault are
-    /// deleted then, as the new one holds them. `Ok(false)` when there is nothing unsaved.
+    /// deleted then, as the new one holds them (unless the filesystem could not sync the new one
+    /// at all). `Ok(false)` when there is nothing unsaved.
     pub fn keep_waiting_copy(&mut self) -> Result<bool> {
         let own = self.save.options.own_folder.clone();
         let folder = own
@@ -59,8 +75,9 @@ impl Vault {
         let Some(prepared) = self.prepare_save_overwriting()? else {
             return Ok(false);
         };
-        write_copy(&folder, &key, prepared.bytes())?;
-        self.delete_taken_copies();
+        if write_copy(&folder, &key, prepared.bytes())? {
+            self.delete_taken_copies();
+        }
         Ok(true)
     }
 
@@ -70,25 +87,50 @@ impl Vault {
     /// ([`Vault::has_waiting_copies_taken`]). A copy that this password and key file do not open
     /// is deleted at once; any other that cannot be read or merged is kept and passed over.
     pub fn take_in_waiting_copies(&mut self) -> bool {
+        self.take_in_waiting_copies_or_report().changed
+    }
+
+    /// [`Vault::take_in_waiting_copies`], and whether a copy was left behind: for a caller that
+    /// is about to change the master key, after which that copy could never be opened.
+    pub fn take_in_waiting_copies_or_report(&mut self) -> TakenIn {
+        let mut done = TakenIn::default();
         let Some(own) = self.save.options.own_folder.as_deref() else {
-            return false;
+            return done;
         };
         let Some(key) = self.waiting_key() else {
-            return false;
+            return done;
         };
-        let Ok(copies) = copies_of(&own.join(FOLDER), &key) else {
-            return false;
+        let copies = match copies_of(&own.join(FOLDER), &key) {
+            Ok(copies) => copies,
+            Err(e) => {
+                done.left = e.kind() != io::ErrorKind::NotFound;
+                return done;
+            }
         };
-        let mut changed = false;
         for (_, path) in copies {
-            // A regular file, not a link.
-            if self.save.taken.contains(&path)
-                || !fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-            {
+            if self.save.taken.contains(&path) {
                 continue;
             }
-            let Ok(bytes) = read_regular_file(&path) else {
-                continue;
+            // A regular file, not a link: nothing else is a copy, and nothing deletes it.
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => {}
+                Ok(_) => continue,
+                Err(e) => {
+                    done.left |= e.kind() != io::ErrorKind::NotFound;
+                    continue;
+                }
+            }
+            let bytes = match read_regular_file(&path) {
+                Ok(bytes) => bytes,
+                // Gone since the folder was listed (which is also what this error says of a
+                // file that is no longer a regular one).
+                Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                    continue;
+                }
+                Err(_) => {
+                    done.left = true;
+                    continue;
+                }
             };
             let limits = (&self.options).into();
             match kdbx::open_resolved_with_limits(&bytes, &self.credentials, &limits) {
@@ -96,16 +138,17 @@ impl Vault {
                 Err(kdbx::Error::WrongCredentials) => {
                     let _ = fs::remove_file(&path);
                 }
-                Err(_) => {}
-                Ok((copy, _)) => {
-                    if let Ok(brought) = self.merge_copy(&copy) {
-                        changed |= brought;
+                Err(_) => done.left = true,
+                Ok((copy, _)) => match self.merge_copy(&copy) {
+                    Ok(brought) => {
+                        done.changed |= brought;
                         self.save.taken.push(path);
                     }
-                }
+                    Err(_) => done.left = true,
+                },
             }
         }
-        changed
+        done
     }
 
     /// Whether copies were merged into the vault and are still there, because no save has
@@ -173,9 +216,9 @@ fn copies_of(folder: &Path, key: &str) -> io::Result<Vec<(u64, PathBuf)>> {
     Ok(copies)
 }
 
-/// Write `bytes` as the newest copy of `key`. When this returns `Ok`, the copy is on disk under
-/// its name.
-fn write_copy(folder: &Path, key: &str, bytes: &[u8]) -> Result<()> {
+/// Write `bytes` as the newest copy of `key`. When this returns `Ok`, the copy is under its name;
+/// `true` says that it was synced, `false` that the filesystem cannot do that at all.
+fn write_copy(folder: &Path, key: &str, bytes: &[u8]) -> Result<bool> {
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
@@ -192,7 +235,7 @@ fn write_copy(folder: &Path, key: &str, bytes: &[u8]) -> Result<()> {
     let mut file = create_exclusive(&temp).map_err(io(&temp))?;
     let mut guard = Cleanup(Some(temp.clone()));
     file.write_all(bytes).map_err(io(&temp))?;
-    sync_file(&file).map_err(io(&temp))?;
+    let synced = sync_file(&file).map_err(io(&temp))?;
     drop(file);
     // A second name for the file never replaces one that is there; the guard then removes the
     // first. Where the file system has no such thing, it is renamed to a name that is free.
@@ -210,5 +253,5 @@ fn write_copy(folder: &Path, key: &str, bytes: &[u8]) -> Result<()> {
     // The name in its folder, and the folder's own name if it was just made.
     sync_directory(&copy);
     sync_directory(folder);
-    Ok(())
+    Ok(synced)
 }

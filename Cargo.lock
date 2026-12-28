@@ -6016,6 +6016,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hmac",
  "kdbx",
+ "libc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "psl",

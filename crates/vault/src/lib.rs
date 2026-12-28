@@ -58,4 +58,5 @@ pub use totp::{
 };
 pub use urlmatch::{LoginMatch, LoginPassword, MatchKind};
 pub use vault::Vault;
+pub use waiting::TakenIn;
 pub use weburl::is_web_url;
