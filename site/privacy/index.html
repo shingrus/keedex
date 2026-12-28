@@ -38,7 +38,7 @@
 <div class="page-head">
 <h1>Keedex privacy policy</h1>
 <p class="lead">The Keedex apps collect no data. There is no account, no Keedex server, and no analytics, ads or tracking in the apps.</p>
-<p class="note">Last updated: <time datetime="2026-12-27">27 December 2026</time></p>
+<p class="note">Last updated: <time datetime="2026-12-28">28 December 2026</time></p>
 </div>
 
 <div class="prose">
@@ -59,7 +59,7 @@
 
 <h2>What stays on your Mac</h2>
 <ul>
-<li><strong>Your database.</strong> Keedex reads and saves the file in the folder you chose. It may keep a <code>.bak</code> backup beside it. If it cannot save the file, it can keep your changes in an encrypted copy with &#8220;recovered&#8221; in its name, beside the file or in the <code>recovered</code> folder inside <code>~/Library/Application Support/Keedex</code>. Keedex does not delete the backup or these copies, though a newer backup replaces the older one. You can delete them in Finder.</li>
+<li><strong>Your database.</strong> Keedex reads and saves the file in the folder you chose. If it cannot save when it locks or quits, it keeps your unsaved changes in an encrypted copy in <code>~/Library/Application Support/Keedex</code> and deletes that copy once the changes are in the database. If it cannot save the file, it can keep your changes in an encrypted copy with &#8220;recovered&#8221; in its name, beside the file or in the <code>recovered</code> folder inside <code>~/Library/Application Support/Keedex</code>. Keedex does not delete these &#8220;recovered&#8221; copies. You can delete them in Finder.</li>
 <li><strong>A list of recent databases and your settings.</strong> The list has file locations and the time each was last opened, and no passwords.</li>
 <li><strong>What you copy.</strong> Keedex removes it from the clipboard after 30 seconds, or the time you choose in Settings. If Apple&#8217;s Universal Clipboard is on, macOS may make it available to your other Apple devices during that time.</li>
 <li><strong>Not your master password.</strong> The app does not store it.</li>

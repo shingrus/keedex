@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.8 to 0.0.1, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.9 to 0.0.1, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.8 to 0.0.1, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.9 to 0.0.1, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,24 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-9" aria-labelledby="v0-0-9-title">
+<h2 id="v0-0-9-title">Keedex 0.0.9 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-28">28 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>An entry&#8217;s notes are text you can select, so you can copy part of them. A click no longer copies all of the notes.</li>
+<li>Drag the right edge of the left pane to make it wider or narrower. Keedex remembers the width.</li>
+<li>No more <code>.bak</code> files: a save keeps no copy of the file it replaces.</li>
+<li>If Keedex cannot save when it locks or when you quit, for example because the folder cannot be written, it keeps your unsaved changes in an encrypted copy in its own folder. It takes them in the next time you unlock the database.</li>
+<li>If another app changed the master password of the file, Keedex locks at once, and the unlock screen says what was not saved.</li>
+<li>Changing the master password first takes in changes that are waiting. If one of them cannot be read, the change is refused.</li>
+<li>The command-line tool (built from source) also takes in waiting changes before it saves.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.9/Keedex-0.0.9-arm64.dmg">Download the 0.0.9 DMG (13.6 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.9">0.0.9 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-8" aria-labelledby="v0-0-8-title">
-<h2 id="v0-0-8-title">Keedex 0.0.8 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-8-title">Keedex 0.0.8</h2>
 <p><time datetime="2026-12-27">27 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>Settings has a new &#8220;Theme&#8221; choice, under &#8220;Appearance&#8221;: &#8220;System&#8221;, &#8220;Light&#8221; or &#8220;Dark&#8221;.</li>
@@ -182,7 +198,7 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.8 for Mac</h2>
+      <h2 id="cta-title">Get Keedex 0.0.9 for Mac</h2>
       <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
       <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
     </div>
