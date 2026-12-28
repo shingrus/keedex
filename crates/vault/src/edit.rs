@@ -161,7 +161,7 @@ fn field_input(name: &str) -> TextInput {
 /// Whether a name is one the vault never sets or removes as a custom field: empty or blank, a
 /// standard field's name, or one the one-time password code treats specially. Those are written
 /// only through their own slots (the standard fields and [`TotpChange`]).
-fn is_reserved_name(name: &str) -> bool {
+pub fn is_reserved_field_name(name: &str) -> bool {
     name.trim().is_empty()
         || fields::KNOWN_FIELDS.contains(&name)
         || crate::read::is_always_hidden(name)
@@ -174,7 +174,7 @@ fn is_reserved_name(name: &str) -> bool {
 /// whitespace at its start or end (clients trim names, so it would not read back as it was
 /// written).
 fn check_custom_name(name: &str) -> Result<()> {
-    if is_reserved_name(name) || name != name.trim() {
+    if is_reserved_field_name(name) || name != name.trim() {
         Err(Error::InvalidFieldName(name.to_owned()))
     } else {
         Ok(())
@@ -192,7 +192,7 @@ pub fn is_usable_field_name(name: &str) -> bool {
 /// A name to be removed: not a reserved one, exactly as for setting. (Whitespace at its ends is
 /// not refused: a field of such a name that another client wrote can be removed.)
 fn check_removable_name(name: &str) -> Result<()> {
-    if is_reserved_name(name) {
+    if is_reserved_field_name(name) {
         Err(Error::InvalidFieldName(name.to_owned()))
     } else {
         Ok(())

@@ -30,7 +30,8 @@ mod waiting;
 mod weburl;
 
 pub use edit::{
-    Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_usable_field_name,
+    Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_reserved_field_name,
+    is_usable_field_name,
 };
 pub use error::{Error, MoveError, NameKind, NameLocation, Result};
 pub use generator::{

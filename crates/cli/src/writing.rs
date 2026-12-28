@@ -11,7 +11,7 @@ use clap::Args;
 use vault::{
     Deletion, EntryChanges, EntryId, EntrySummary, Error, FieldRef, Filter, GroupId, GroupNode,
     MergeSummary, NewEntry, NewField, NewGroup, PasswordPolicy, SaveOutcome, Secret, StandardField,
-    TextInput, TotpChange, Vault,
+    TextInput, TotpChange, Vault, is_reserved_field_name, is_usable_field_name, strip_unstorable,
 };
 use zeroize::Zeroizing;
 
@@ -477,17 +477,8 @@ fn merge_line(merge: &MergeSummary, saved: bool) -> String {
 // asked for. These checks mirror what the vault refuses for text that is known from the
 // arguments alone; the vault stays the judge (it checks everything again when the change is made).
 
-/// Whether XML 1.0, which a database is, can hold the character.
-fn is_xml_char(c: char) -> bool {
-    matches!(c,
-        '\t' | '\n' | '\r'
-        | '\u{20}'..='\u{D7FF}'
-        | '\u{E000}'..='\u{FFFD}'
-        | '\u{10000}'..='\u{10FFFF}')
-}
-
 fn check_text(text: &str, what: TextInput) -> Result<(), Failure> {
-    if text.chars().all(is_xml_char) {
+    if strip_unstorable(text) == text {
         Ok(())
     } else {
         Err(write_failure(Error::InvalidText { what }))
@@ -499,31 +490,12 @@ fn check_optional(text: &Option<String>, what: TextInput) -> Result<(), Failure>
         .map_or(Ok(()), |text| check_text(text, what))
 }
 
-/// A name that is the vault's own: a standard field, or one of the one-time password fields.
-fn is_reserved_name(name: &str) -> bool {
-    name.trim().is_empty()
-        || matches!(
-            name,
-            "Title"
-                | "UserName"
-                | "Password"
-                | "URL"
-                | "Notes"
-                | "otp"
-                | "TOTP Seed"
-                | "TOTP Settings"
-                | "KPEX_PASSKEY_PRIVATE_KEY_PEM"
-        )
-        || name.starts_with("TimeOtp-")
-        || name.starts_with("HmacOtp-")
-}
-
 /// The names of the custom fields that are to be set: usable, and none twice.
 fn check_field_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), Failure> {
     let mut seen = std::collections::HashSet::new();
     for name in names {
         check_text(name, TextInput::FieldName)?;
-        if is_reserved_name(name) || name != name.trim() || !seen.insert(name) {
+        if !is_usable_field_name(name) || !seen.insert(name) {
             return Err(write_failure(Error::InvalidFieldName(name.to_string())));
         }
     }
@@ -976,7 +948,7 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
         check_text(name, TextInput::FieldName)?;
         let set_too =
             args.fields.iter().any(|(set, _)| set == name) || args.protected_fields.contains(name);
-        if is_reserved_name(name) || set_too {
+        if is_reserved_field_name(name) || set_too {
             return Err(write_failure(Error::InvalidFieldName(name.clone())));
         }
     }
