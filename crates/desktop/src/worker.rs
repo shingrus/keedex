@@ -6734,6 +6734,107 @@ mod tests {
         assert_eq!(attachment_names(&file, id), ["a.txt".to_owned()]);
     }
 
+    /// The lock with a form of `entry` while the vault refuses the next `refusals` drafts for a
+    /// file; every one of them must have been tried.
+    fn auto_lock_with_files_refused(
+        session: &mut Session,
+        entry: EntryId,
+        submit: Submit,
+        refusals: usize,
+    ) -> Draft {
+        draft::REFUSE_NEXT_FILES.with(|n| n.set(refusals));
+        let events = auto_lock_with_form(session, FormTarget::Edit(entry), submit);
+        let left = draft::REFUSE_NEXT_FILES.with(|n| n.replace(0));
+        assert_eq!(left, 0, "not every refusal was met: {events:?}");
+        assert!(!session.is_open());
+        made_draft(&events)
+    }
+
+    #[test]
+    fn a_draft_refused_for_a_file_leaves_the_files_of_the_entry_out_and_keeps_the_added_ones() {
+        let dir = temp_dir("draft-refused-kept");
+        let (mut session, path, id) = odd_session(&dir, Odd::default());
+        let added = dir.join("added.txt");
+        std::fs::write(&added, b"added").unwrap();
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        submit.added_attachments = vec![added];
+        let draft = auto_lock_with_files_refused(&mut session, id, submit, 1);
+        assert_eq!(draft.entry_files_left, 1);
+        assert_eq!(draft.skipped_attachments, 0);
+        assert_eq!(
+            draft.reason,
+            DraftReason::Adjusted(vec![DraftSpot::Notes, DraftSpot::Attachments])
+        );
+        let file = reopened(&path);
+        let d = draft.entry;
+        assert_eq!(attachment_names(&file, d), ["added.txt".to_owned()]);
+        assert_eq!(file.attachment(d, "added.txt").unwrap().expose(), b"added");
+        assert_eq!(text_of(&file, d, FieldRef::Notes), "badnotes");
+        assert_eq!(text_of(&file, d, FieldRef::UserName), "ann");
+        assert_eq!(text_of(&file, d, FieldRef::Password), "plain");
+        assert_eq!(attachment_names(&file, id), ["a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn a_draft_refused_for_a_file_with_none_of_the_entry_leaves_the_added_files_out() {
+        let dir = temp_dir("draft-refused-added");
+        let (mut session, path, id) = odd_session(&dir, Odd::default());
+        let added = dir.join("added.txt");
+        std::fs::write(&added, b"added").unwrap();
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        submit.removed_attachments = vec!["a.txt".to_owned()];
+        submit.added_attachments = vec![added];
+        let draft = auto_lock_with_files_refused(&mut session, id, submit, 1);
+        assert_eq!(draft.entry_files_left, 0);
+        assert_eq!(draft.skipped_attachments, 1);
+        assert_eq!(
+            draft.reason,
+            DraftReason::Adjusted(vec![DraftSpot::Notes, DraftSpot::Attachments])
+        );
+        let file = reopened(&path);
+        assert!(attachment_names(&file, draft.entry).is_empty());
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "badnotes");
+        assert_eq!(attachment_names(&file, id), ["a.txt".to_owned()]);
+    }
+
+    #[test]
+    fn a_draft_refused_twice_for_a_file_holds_no_file_and_counts_both_kinds() {
+        let dir = temp_dir("draft-refused-twice");
+        // Two files of the entry and three added ones: the two counts cannot be mistaken.
+        let odd = Odd {
+            attachment: true,
+            ..Odd::default()
+        };
+        let (mut session, path, id) = odd_session(&dir, odd);
+        let added: Vec<PathBuf> = ["one.txt", "two.txt", "three.txt"]
+            .iter()
+            .map(|name| {
+                let path = dir.join(name);
+                std::fs::write(&path, name.as_bytes()).unwrap();
+                path
+            })
+            .collect();
+        let mut submit = same_as(&session, id);
+        submit.notes = "bad\u{1}notes".into();
+        submit.added_attachments = added;
+        let draft = auto_lock_with_files_refused(&mut session, id, submit, 2);
+        assert_eq!(draft.entry_files_left, 2);
+        assert_eq!(draft.skipped_attachments, 3);
+        assert!(
+            matches!(&draft.reason, DraftReason::Adjusted(spots) if spots.contains(&DraftSpot::Attachments)),
+            "{draft:?}"
+        );
+        let file = reopened(&path);
+        assert!(attachment_names(&file, draft.entry).is_empty());
+        assert_eq!(text_of(&file, draft.entry, FieldRef::Notes), "badnotes");
+        assert_eq!(
+            attachment_names(&file, id),
+            ["..".to_owned(), "a/b".to_owned()]
+        );
+    }
+
     #[test]
     fn a_code_kept_in_the_native_fields_of_the_entry_is_in_the_draft_as_a_code() {
         let dir = temp_dir("draft-native-code");

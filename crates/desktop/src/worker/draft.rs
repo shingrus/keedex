@@ -142,6 +142,8 @@ fn usable_attachment_name(name: &str) -> String {
 #[cfg(test)]
 thread_local! {
     pub(super) static REFUSE_NEXT: Cell<usize> = const { Cell::new(0) };
+    /// The same, refused for a file: the steps of the ladder that leave files out.
+    pub(super) static REFUSE_NEXT_FILES: Cell<usize> = const { Cell::new(0) };
     /// The files of the entry cannot be read (nothing else makes that happen).
     pub(super) static UNREADABLE_KEPT: Cell<bool> = const { Cell::new(false) };
 }
@@ -238,6 +240,14 @@ impl Open {
             return Err(Error::InvalidText {
                 what: vault::TextInput::Title,
             });
+        }
+        #[cfg(test)]
+        if REFUSE_NEXT_FILES.with(|n| {
+            let left = n.get();
+            n.set(left.saturating_sub(1));
+            left > 0
+        }) {
+            return Err(Error::AttachmentTooLarge { limit: 0 });
         }
         #[cfg(feature = "selftest")]
         {
