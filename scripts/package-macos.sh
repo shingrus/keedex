@@ -267,6 +267,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
     <string>$min_macos</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
+    <!-- Export compliance: the app uses only standard encryption, which is exempt. -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>
