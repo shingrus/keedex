@@ -853,14 +853,14 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Menu").unwrap();
     let root = vault.groups().root.id;
     for i in 0..8 {
-        vault
-            .add_entry(
-                root,
-                NewEntry::new(format!("Mailbox {i}"))
-                    .with_user_name(format!("user{i}@example.org"))
-                    .with_password(format!("pw-{i}")),
-            )
-            .unwrap();
+        let mut entry = NewEntry::new(format!("Mailbox {i}"))
+            .with_user_name(format!("user{i}@example.org"))
+            .with_password(format!("pw-{i}"));
+        // For the selection in the entry view's notes.
+        if i == 0 {
+            entry = entry.with_notes("first second third");
+        }
+        vault.add_entry(root, entry).unwrap();
     }
     vault.save_as(&path).unwrap();
 
