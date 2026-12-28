@@ -260,13 +260,6 @@ impl Default for SaveOptions {
 }
 
 impl SaveOptions {
-    /// Set [`SaveOptions::lock_timeout`].
-    #[must_use]
-    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
-        self.lock_timeout = timeout;
-        self
-    }
-
     /// Set [`SaveOptions::merge`].
     #[must_use]
     pub fn with_merge(mut self, merge: bool) -> Self {

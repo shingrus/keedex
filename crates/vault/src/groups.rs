@@ -1,4 +1,4 @@
-//! The write side for groups and the recycle bin: add, update, move, reorder, delete.
+//! The write side for groups and the recycle bin: add, update, move, delete.
 //!
 //! The same rules as for entries apply (see `edit.rs`): validate first and change nothing on
 //! failure, and an operation that changes nothing does not mark the vault dirty.
@@ -91,18 +91,6 @@ fn entries_in(db: &kdbx::Database, id: db::GroupId) -> usize {
         .filter_map(|group| db.group(group))
         .map(|group| group.entry_ids().count())
         .sum()
-}
-
-/// `list` with `item` moved to `index` (counted among the others; past the end means last).
-fn reordered<T: Copy + PartialEq>(list: &[T], item: T, index: u32) -> Vec<T> {
-    let mut rest: Vec<T> = list
-        .iter()
-        .copied()
-        .filter(|other| *other != item)
-        .collect();
-    let at = usize::try_from(index).unwrap_or(usize::MAX).min(rest.len());
-    rest.insert(at, item);
-    rest
 }
 
 /// Create the recycle bin the way KeePassXC does: a group "Recycle Bin" under the root with the
@@ -652,76 +640,6 @@ impl Vault {
         u32::try_from(count).unwrap_or(u32::MAX)
     }
 
-    /// Move a group to position `new_index` among its parent's subgroups (0 is first; an index
-    /// past the end means last). Returns `false`, touching nothing, when it is there already.
-    /// Reordering changes no time and no other state of the group.
-    ///
-    /// Errors: [`Error::GroupNotFound`], [`Error::InvalidMove`] ([`MoveError::Root`]) for the root
-    /// group (it has no position).
-    pub fn reorder_group(&mut self, id: GroupId, new_index: u32) -> Result<bool> {
-        let kid = id.to_kdbx();
-        let group = self.db().group(kid).ok_or(Error::GroupNotFound(id))?;
-        let Some(parent) = group.parent().map(|parent| parent.id()) else {
-            return Err(MoveError::Root.into());
-        };
-        let current: Vec<db::GroupId> = self
-            .db()
-            .group(parent)
-            .map(|parent| parent.group_ids().collect())
-            .unwrap_or_default();
-        let wanted = reordered(&current, kid, new_index);
-        let Some(first) = current.iter().zip(&wanted).position(|(a, b)| a != b) else {
-            return Ok(false);
-        };
-        let db = self.db_mut();
-        // The fork has no way to reorder; moving a group to its own parent puts it last, so
-        // putting the groups from the first difference on last, one by one, in the wanted order
-        // gives the wanted order. The move also records the parent as the "previous parent",
-        // which a reorder must not, so each group is put back as it was after its move.
-        for group_id in wanted.into_iter().skip(first) {
-            if let Some(mut group) = db.group_mut(group_id) {
-                let before = (*group).clone();
-                if group.move_to(parent).is_err() {
-                    return Err(MoveError::Refused.into());
-                }
-                *group = before;
-            }
-        }
-        Ok(true)
-    }
-
-    /// Move an entry to position `new_index` among the entries of its group (0 is first; an index
-    /// past the end means last). Returns `false`, touching nothing, when it is there already.
-    /// Reordering changes no time, adds no history and does not record a move.
-    ///
-    /// Errors: [`Error::EntryNotFound`].
-    pub fn reorder_entry(&mut self, id: EntryId, new_index: u32) -> Result<bool> {
-        let kid = id.to_kdbx();
-        let entry = self.db().entry(kid).ok_or(Error::EntryNotFound(id))?;
-        let parent = entry.parent().id();
-        let current: Vec<db::EntryId> = self
-            .db()
-            .group(parent)
-            .map(|parent| parent.entry_ids().collect())
-            .unwrap_or_default();
-        let wanted = reordered(&current, kid, new_index);
-        let Some(first) = current.iter().zip(&wanted).position(|(a, b)| a != b) else {
-            return Ok(false);
-        };
-        let db = self.db_mut();
-        // See `reorder_group`.
-        for entry_id in wanted.into_iter().skip(first) {
-            if let Some(mut entry) = db.entry_mut(entry_id) {
-                let before = (*entry).clone();
-                if entry.move_to(parent).is_err() {
-                    return Err(Error::GroupNotFound(GroupId::from_kdbx(parent)));
-                }
-                *entry = before;
-            }
-        }
-        Ok(true)
-    }
-
     /// Remember that a group is shown expanded or collapsed (`GroupNode::is_expanded`).
     ///
     /// This is user interface state, not content. As in KeePassXC it does not make the vault
@@ -774,19 +692,4 @@ fn forget_groups(db: &mut kdbx::Database, gone: &HashSet<Uuid>) {
     }
     // Also rebuilds the icons' lists of the groups that use them, which now miss the removed ones.
     db.remove_unused_attachments();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reordering_a_list() {
-        assert_eq!(reordered(&[1, 2, 3, 4], 3, 0), [3, 1, 2, 4]);
-        assert_eq!(reordered(&[1, 2, 3, 4], 1, 2), [2, 3, 1, 4]);
-        assert_eq!(reordered(&[1, 2, 3, 4], 1, 3), [2, 3, 4, 1]);
-        assert_eq!(reordered(&[1, 2, 3, 4], 1, 99), [2, 3, 4, 1]);
-        assert_eq!(reordered(&[1, 2, 3, 4], 2, 1), [1, 2, 3, 4]);
-        assert_eq!(reordered(&[1], 1, 5), [1]);
-    }
 }

@@ -1,9 +1,7 @@
 //! Which entries belong to a web page's address.
 //!
 //! The answer is for the site in the address bar and no other: a look-alike domain gets
-//! nothing, and a list of matches carries titles and user names, never a password. The password
-//! of one match is asked for separately ([`Vault::login_password`]), with the page's address
-//! again, and is given only if that entry matches it.
+//! nothing, and a list of matches carries titles and user names, never a password.
 //!
 //! # Rules
 //!
@@ -58,8 +56,6 @@ use url::{Host, Url};
 use crate::groups::is_within;
 use crate::ids::{EntryId, GroupId};
 use crate::model::{Filter, StandardField};
-use crate::reveal::FieldRef;
-use crate::secret::Secret;
 use crate::vault::Vault;
 
 /// The custom field KeePassXC-Browser and Keepass2Android keep a further address in.
@@ -89,14 +85,6 @@ pub struct LoginMatch {
     /// here is hidden, not blank.
     pub hidden: Vec<StandardField>,
     pub kind: MatchKind,
-}
-
-/// The password of a match, with how the entry matched, so a shell can ask before filling a
-/// same-site match. `Debug` does not print the password.
-#[derive(Debug, Clone)]
-pub struct LoginPassword {
-    pub kind: MatchKind,
-    pub password: Secret,
 }
 
 /// The parts of a web address that matching looks at.
@@ -268,22 +256,6 @@ impl Vault {
         matches
     }
 
-    /// The password of `entry`, only if that entry is among [`Vault::logins_for`] the page at
-    /// `page_url` right now. `None` otherwise, also for an unknown ID, an entry in the recycle
-    /// bin and an address that is not a web page's: the caller cannot tell these apart.
-    ///
-    /// The limit of this: it ties an entry to an address, it does not prove that a browser is on
-    /// that page. The shell has to cover that, by pairing and the user's approval.
-    pub fn login_password(&self, entry: EntryId, page_url: &str) -> Option<LoginPassword> {
-        let kind = self
-            .logins_for(page_url)
-            .iter()
-            .find(|m| m.id == entry)?
-            .kind;
-        let password = self.reveal(entry, &FieldRef::Password).ok()?;
-        Some(LoginPassword { kind, password })
-    }
-
     /// The best kind over the addresses of one entry.
     fn entry_match(&self, id: EntryId, page: &PageAddress) -> Option<MatchKind> {
         let entry = self.db().entry(id.to_kdbx())?;
@@ -307,7 +279,6 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
-    use uuid::Uuid;
 
     use super::*;
     use crate::{Credentials, EntryChanges, GroupId, NewEntry, NewField, NewGroup};
@@ -647,12 +618,6 @@ mod tests {
             .collect()
     }
 
-    fn password(vault: &Vault, id: EntryId, page: &str) -> Option<String> {
-        vault
-            .login_password(id, page)
-            .map(|login| login.password.expose().to_owned())
-    }
-
     #[test]
     fn rule_2_addresses_come_from_the_url_and_kp2a_fields() {
         let mut vault = vault();
@@ -710,7 +675,7 @@ mod tests {
     #[test]
     fn rule_11_the_recycle_bin_is_left_out() {
         let mut vault = vault();
-        let kept = add(&mut vault, "Kept", "github.com");
+        add(&mut vault, "Kept", "github.com");
         let binned = add(&mut vault, "Binned", "github.com");
         let parent = root(&vault);
         let group = vault.add_group(parent, NewGroup::new("Old")).unwrap();
@@ -724,18 +689,10 @@ mod tests {
 
         let page = "https://github.com/";
         assert_eq!(titles(&vault, page), [("Kept".to_owned(), ExactHost)]);
-        assert_eq!(
-            password(&vault, kept, page).as_deref(),
-            Some("hunter2-secret")
-        );
-        assert_eq!(password(&vault, binned, page), None);
-        assert_eq!(password(&vault, grouped, page), None);
 
         // Switching the bin off offers nothing of what it still holds.
         assert!(vault.set_recycle_bin_enabled(false));
         assert_eq!(titles(&vault, page), [("Kept".to_owned(), ExactHost)]);
-        assert_eq!(password(&vault, binned, page), None);
-        assert_eq!(password(&vault, grouped, page), None);
     }
 
     #[test]
@@ -778,61 +735,6 @@ mod tests {
             .map(|m| m.id)
             .collect();
         assert_eq!(found, ids);
-    }
-
-    #[test]
-    fn a_password_is_given_only_to_a_matching_page() {
-        let mut vault = vault();
-        let id = add(&mut vault, "GitHub", "https://github.com");
-        assert_eq!(
-            password(&vault, id, "https://github.com/login").as_deref(),
-            Some("hunter2-secret")
-        );
-        assert_eq!(
-            password(&vault, id, "https://gist.github.com/").as_deref(),
-            Some("hunter2-secret")
-        );
-        for page in [
-            "https://github.com.evil.io/",
-            "https://gıthub.com/",
-            "https://example.com/",
-            "http://github.com/",
-            "file:///github.com",
-            "",
-        ] {
-            assert_eq!(password(&vault, id, page), None, "{page:?}");
-        }
-        let unknown = EntryId::from_uuid(Uuid::from_u128(1));
-        assert_eq!(password(&vault, unknown, "https://github.com/"), None);
-    }
-
-    #[test]
-    fn a_password_comes_with_the_kind_and_is_not_printed_by_debug() {
-        let mut vault = vault();
-        let id = add(&mut vault, "GitHub", "github.com");
-        for (page, kind) in [
-            ("https://github.com/", ExactHost),
-            ("https://gist.github.com/", SameSite),
-        ] {
-            let login = vault.login_password(id, page).unwrap();
-            assert_eq!(login.kind, kind);
-            assert_eq!(login.password.expose(), "hunter2-secret");
-            assert!(!format!("{login:?} {login:#?}").contains("hunter2"));
-        }
-    }
-
-    #[test]
-    fn a_password_is_given_through_a_further_address_alone() {
-        let mut vault = vault();
-        let root = root(&vault);
-        let new = NewEntry::new("Further")
-            .with_password("hunter2-secret")
-            .with_field(NewField::new("KP2A_URL_1", "github.com", false));
-        let id = vault.add_entry(root, new).unwrap();
-        assert_eq!(
-            password(&vault, id, "https://github.com/").as_deref(),
-            Some("hunter2-secret")
-        );
     }
 
     #[test]

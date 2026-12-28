@@ -1610,73 +1610,6 @@ fn deleting_a_group_that_holds_the_bin_deletes_it_for_good_and_clears_the_refere
 // ---- order and UI state --------------------------------------------------------------------
 
 #[test]
-fn reorder_entries_at_the_bounds() {
-    let mut vault = fresh();
-    let g = top(&mut vault, "G");
-    let [a, b, c] = ["a", "b", "c"].map(|t| vault.add_entry(g, NewEntry::new(t)).unwrap());
-    let order = |v: &Vault| -> Vec<EntryId> {
-        v.entries(Filter::InGroup(g)).iter().map(|e| e.id).collect()
-    };
-    let mut vault = reopen(&vault);
-    assert_eq!(order(&vault), [a, b, c]);
-    assert!(!vault.reorder_entry(a, 0).unwrap(), "already first");
-    assert!(!vault.reorder_entry(c, 2).unwrap(), "already last");
-    assert!(!vault.reorder_entry(c, 99).unwrap(), "past the end is last");
-    assert!(!vault.is_dirty());
-
-    assert!(vault.reorder_entry(c, 0).unwrap());
-    assert_eq!(order(&vault), [c, a, b]);
-    assert!(vault.reorder_entry(c, 99).unwrap());
-    assert_eq!(order(&vault), [a, b, c]);
-    assert!(vault.reorder_entry(a, 1).unwrap());
-    assert_eq!(order(&vault), [b, a, c]);
-    let vault = reopen(&vault);
-    assert_eq!(order(&vault), [b, a, c], "the order is in the file");
-
-    // A reorder is not a move and not an edit.
-    let db = raw(&vault);
-    for id in [a, b, c] {
-        assert!(kentry(&db, id).previous_parent().is_none());
-        assert!(vault.entry(id).unwrap().history.is_empty());
-    }
-    let mut vault = vault;
-    assert!(matches!(
-        vault.reorder_entry(EntryId::from_uuid(uuid::Uuid::from_u128(1)), 0),
-        Err(Error::EntryNotFound(_))
-    ));
-}
-
-#[test]
-fn reorder_groups_at_the_bounds() {
-    let mut vault = fresh();
-    let [a, b, c] = ["A", "B", "C"].map(|n| top(&mut vault, n));
-    let order =
-        |v: &Vault| -> Vec<GroupId> { v.groups().root.children.iter().map(|g| g.id).collect() };
-    let mut vault = reopen(&vault);
-    assert_eq!(order(&vault), [a, b, c]);
-    assert!(!vault.reorder_group(a, 0).unwrap());
-    assert!(!vault.reorder_group(c, 1000).unwrap());
-    assert!(!vault.is_dirty());
-    assert!(vault.reorder_group(c, 0).unwrap());
-    assert_eq!(order(&vault), [c, a, b]);
-    assert!(vault.reorder_group(c, u32::MAX).unwrap());
-    assert_eq!(order(&vault), [a, b, c]);
-    assert!(vault.reorder_group(b, 0).unwrap());
-    let vault = reopen(&vault);
-    assert_eq!(order(&vault), [b, a, c]);
-    let db = raw(&vault);
-    for id in [a, b, c] {
-        assert!(kgroup(&db, id).previous_parent().is_none());
-    }
-    let root = root(&vault);
-    let mut vault = vault;
-    assert!(matches!(
-        refused(&mut vault, "reorder the root", |v| v.reorder_group(root, 0)),
-        Error::InvalidMove(MoveError::Root)
-    ));
-}
-
-#[test]
 fn expanding_and_collapsing_does_not_make_the_vault_dirty() {
     let mut vault = fresh();
     let g = top(&mut vault, "G");
@@ -2229,9 +2162,6 @@ fn refused_group_operations_change_nothing() {
     refused(vault, "move an entry to nowhere", |v| {
         v.move_entry(e, nowhere)
     });
-    refused(vault, "reorder a missing group", |v| {
-        v.reorder_group(nowhere, 0)
-    });
     refused(vault, "duplicate a missing entry", |v| {
         v.duplicate_entry(EntryId::from_uuid(uuid::Uuid::from_u128(12)))
     });
@@ -2482,11 +2412,9 @@ fn keepassxc_reads_a_database_edited_by_every_operation() {
     vault.delete_group(temp).unwrap();
     vault.delete_group(temp).unwrap();
     vault.delete_entry(old).unwrap();
-    let copy = vault.duplicate_entry(mail).unwrap();
+    vault.duplicate_entry(mail).unwrap();
     let moved = add(&mut vault, "Moved entry");
     vault.move_entry(moved, sub).unwrap();
-    vault.reorder_group(sub, 0).unwrap();
-    vault.reorder_entry(copy, 0).unwrap();
     vault.set_group_expanded(sub, false).unwrap();
     vault.rename_database("Cross tool").unwrap();
     std::fs::write(&path, vault.to_bytes().unwrap()).unwrap();

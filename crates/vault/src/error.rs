@@ -200,7 +200,7 @@ pub enum Error {
     #[error("the {what} holds a character a database cannot store (a control character)")]
     InvalidText { what: TextInput },
 
-    /// A move or reorder the tree does not allow.
+    /// A move the tree does not allow.
     #[error("cannot move: {0}")]
     InvalidMove(#[from] MoveError),
 
@@ -265,7 +265,6 @@ pub enum Error {
     ///
     /// - A field name or attachment name of an entry: rename or remove one of the two
     ///   ([`Vault::update_entry`](crate::Vault::update_entry),
-    ///   [`Vault::rename_attachment`](crate::Vault::rename_attachment),
     ///   [`Vault::remove_attachment`](crate::Vault::remove_attachment)). Such an edit of an entry
     ///   with colliding names files no history version, since it would hold both names too. If
     ///   the history versions hold both, they have to be deleted as well
@@ -319,11 +318,11 @@ pub enum NameLocation {
     Database,
 }
 
-/// Why a group cannot be moved or reordered; see [`Error::InvalidMove`].
+/// Why a group cannot be moved; see [`Error::InvalidMove`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MoveError {
-    /// The root group has no parent to move it out of and no position among siblings.
+    /// The root group has no parent to move it out of.
     #[error("the root group cannot be moved or reordered")]
     Root,
     /// A group cannot go into itself or one of its own subgroups.

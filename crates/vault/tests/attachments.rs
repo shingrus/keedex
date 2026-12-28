@@ -232,10 +232,6 @@ fn refused_names_and_data_change_nothing() {
             ),
             "{bad:?}"
         );
-        assert!(matches!(
-            vault.rename_attachment(id, "exists.txt", bad),
-            Err(Error::InvalidAttachmentName(_))
-        ));
     }
     for bad in ["a\u{1}b", "\u{0}", "x\u{FFFE}", "tab\u{B}"] {
         assert!(
@@ -247,24 +243,10 @@ fn refused_names_and_data_change_nothing() {
             ),
             "{bad:?}"
         );
-        assert!(matches!(
-            vault.rename_attachment(id, "exists.txt", bad),
-            Err(Error::InvalidText {
-                what: TextInput::AttachmentName
-            })
-        ));
     }
     assert!(matches!(
         vault.add_attachment(id, "exists.txt", b"other"),
         Err(Error::AttachmentExists(name)) if name == "exists.txt"
-    ));
-    assert!(matches!(
-        vault.rename_attachment(id, "second.txt", "exists.txt"),
-        Err(Error::AttachmentExists(_))
-    ));
-    assert!(matches!(
-        vault.rename_attachment(id, "nope.txt", "other.txt"),
-        Err(Error::AttachmentNotFound(_))
     ));
     assert!(matches!(
         vault.replace_attachment(id, "nope.txt", b"x"),
@@ -284,10 +266,6 @@ fn refused_names_and_data_change_nothing() {
         Err(Error::EntryNotFound(_))
     ));
     assert!(matches!(
-        vault.rename_attachment(nobody, "a.txt", "b.txt"),
-        Err(Error::EntryNotFound(_))
-    ));
-    assert!(matches!(
         vault.remove_attachment(nobody, "a.txt"),
         Err(Error::EntryNotFound(_))
     ));
@@ -300,8 +278,8 @@ fn refused_names_and_data_change_nothing() {
 }
 
 #[test]
-fn a_name_another_program_wrote_can_be_repaired_by_renaming_it() {
-    // A name with a slash cannot be added, but one that is there can be renamed or removed.
+fn a_name_another_program_wrote_can_be_repaired_by_removing_it() {
+    // A name with a slash cannot be added, but one that is there can be removed.
     let mut db = kdbx::new_database("Names");
     let id = db
         .root_mut()
@@ -314,12 +292,8 @@ fn a_name_another_program_wrote_can_be_repaired_by_renaming_it() {
     let id = EntryId::from_uuid(id.uuid());
     let mut vault = Vault::from_bytes(&kdbx::save(&db, &creds()).unwrap(), &creds()).unwrap();
     assert_eq!(bytes_of(&vault, id, "dir/file.txt"), b"x");
-    assert!(
-        vault
-            .rename_attachment(id, "dir/file.txt", "file.txt")
-            .unwrap()
-    );
-    assert_eq!(names(&vault, id), ["file.txt"]);
+    vault.remove_attachment(id, "dir/file.txt").unwrap();
+    assert!(names(&vault, id).is_empty());
     assert_eq!(
         vault
             .history_attachment(
@@ -386,10 +360,8 @@ fn every_write_is_one_history_version() {
     assert_eq!(history_len(&vault, id), 2);
     assert!(vault.replace_attachment(id, "a.txt", b"uno").unwrap());
     assert_eq!(history_len(&vault, id), 3);
-    assert!(vault.rename_attachment(id, "a.txt", "c.txt").unwrap());
-    assert_eq!(history_len(&vault, id), 4);
     vault.remove_attachment(id, "b.txt").unwrap();
-    assert_eq!(history_len(&vault, id), 5);
+    assert_eq!(history_len(&vault, id), 4);
 
     // The versions hold what the entry had when each call began.
     let view = vault.entry(id).unwrap();
@@ -410,16 +382,12 @@ fn every_write_is_one_history_version() {
         listing(3),
         [("a.txt".to_string(), 3), ("b.txt".to_string(), 3)]
     );
-    assert_eq!(
-        listing(4),
-        [("c.txt".to_string(), 3), ("b.txt".to_string(), 3)]
-    );
-    assert_eq!(names(&vault, id), ["c.txt"]);
+    assert_eq!(names(&vault, id), ["a.txt"]);
 
     // And all of it survives a save.
     let vault = reopen(&vault);
-    assert_eq!(history_len(&vault, id), 5);
-    assert_eq!(bytes_of(&vault, id, "c.txt"), b"uno");
+    assert_eq!(history_len(&vault, id), 4);
+    assert_eq!(bytes_of(&vault, id, "a.txt"), b"uno");
 }
 
 #[test]
@@ -475,59 +443,6 @@ fn replace_overwrites_keeps_the_place_and_files_the_old_data() {
     );
     assert!(!vault.is_dirty());
     assert_eq!(history_len(&vault, id), history);
-}
-
-#[test]
-fn rename_keeps_the_data_the_order_and_the_old_name_in_history() {
-    let mut vault = fresh();
-    let id = add(&mut vault, "Rename");
-    for (name, data) in [("a", "1"), ("b", "2"), ("c", "3"), ("d", "4")] {
-        vault.add_attachment(id, name, data.as_bytes()).unwrap();
-    }
-    let mut vault = reopen(&vault);
-    let history = history_len(&vault, id);
-    let pool_before = pool(&vault);
-
-    assert!(vault.rename_attachment(id, "b", "renamed.txt").unwrap());
-    assert_eq!(names(&vault, id), ["a", "renamed.txt", "c", "d"]);
-    assert_eq!(bytes_of(&vault, id, "renamed.txt"), b"2");
-    assert_eq!(bytes_of(&vault, id, "c"), b"3");
-    assert_eq!(bytes_of(&vault, id, "d"), b"4");
-    assert_eq!(history_len(&vault, id), history + 1);
-    let last = vault.entry(id).unwrap().history.last().unwrap().handle();
-    assert_eq!(
-        vault.history_attachment(id, last, "b").unwrap().expose(),
-        b"2"
-    );
-    assert_eq!(pool(&vault), pool_before);
-
-    // Renaming the last one, and to the same name.
-    assert!(vault.rename_attachment(id, "d", "z").unwrap());
-    assert_eq!(names(&vault, id), ["a", "renamed.txt", "c", "z"]);
-    let mut vault = reopen(&vault);
-    let history = history_len(&vault, id);
-    assert!(!vault.rename_attachment(id, "z", "z").unwrap());
-    assert!(!vault.is_dirty());
-    assert_eq!(history_len(&vault, id), history);
-    assert_eq!(names(&vault, id), ["a", "renamed.txt", "c", "z"]);
-}
-
-#[test]
-fn rename_loses_nothing_when_the_history_keeps_no_versions() {
-    let mut vault = fresh();
-    let id = add(&mut vault, "NoHistory");
-    for (name, data) in [("a", "1"), ("b", "2"), ("c", "3")] {
-        vault.add_attachment(id, name, data.as_bytes()).unwrap();
-    }
-    vault.set_history_limits(HistoryLimits::new(Some(0), None));
-    let mut vault = reopen(&vault);
-    vault.rename_attachment(id, "a", "x").unwrap();
-    let vault = reopen(&vault);
-    assert_eq!(names(&vault, id), ["x", "b", "c"]);
-    assert_eq!(bytes_of(&vault, id, "x"), b"1");
-    assert_eq!(bytes_of(&vault, id, "b"), b"2");
-    assert_eq!(bytes_of(&vault, id, "c"), b"3");
-    assert_eq!(history_len(&vault, id), 0);
 }
 
 // ---- remove and history --------------------------------------------------------------------
@@ -1323,9 +1238,6 @@ fn keepassxc_exports_what_the_vault_added_also_when_it_is_shared() {
     vault
         .replace_attachment(two, "text.txt", b"replaced text")
         .unwrap();
-    vault
-        .rename_attachment(two, "text.txt", "renamed.txt")
-        .unwrap();
     vault.save_as(&path).unwrap();
     // The shared item, both versions of the text and the empty one: the shared item is stored once.
     assert_eq!(raw_of_file(&path).num_attachments(), 4);
@@ -1336,7 +1248,7 @@ fn keepassxc_exports_what_the_vault_added_also_when_it_is_shared() {
         all
     );
     assert_eq!(
-        exported(&scratch, &path, "Entry two", "renamed.txt"),
+        exported(&scratch, &path, "Entry two", "text.txt"),
         b"replaced text"
     );
     assert_eq!(

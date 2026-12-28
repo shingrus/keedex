@@ -299,40 +299,23 @@ mod stored_tests {
     }
 
     #[test]
-    fn one_rename_or_removal_repairs_colliding_attachment_names_without_a_history_version() {
-        for rename in [true, false] {
-            let (mut vault, id) = colliding_attachments();
-            assert!(matches!(collision(&vault).0, crate::NameKind::Attachment));
-            let history = vault.entry(id).unwrap().history.len();
-            if rename {
-                assert!(
-                    vault
-                        .rename_attachment(id, "a\u{1}b.txt", "renamed.txt")
-                        .unwrap()
-                );
-            } else {
-                vault.remove_attachment(id, "a\u{1}b.txt").unwrap();
-            }
-            // No version was filed: it would have held both names and could not be saved.
-            assert_eq!(vault.entry(id).unwrap().history.len(), history);
-            let again = saved(&vault).unwrap();
-            let names: Vec<String> = again
-                .entry(id)
-                .unwrap()
-                .attachments
-                .into_iter()
-                .map(|a| a.name)
-                .collect();
-            assert_eq!(
-                names,
-                if rename {
-                    vec!["renamed.txt", "ab.txt", "other.txt"]
-                } else {
-                    vec!["ab.txt", "other.txt"]
-                }
-            );
-            assert_eq!(again.attachment(id, "ab.txt").unwrap().expose(), [2]);
-        }
+    fn one_removal_repairs_colliding_attachment_names_without_a_history_version() {
+        let (mut vault, id) = colliding_attachments();
+        assert!(matches!(collision(&vault).0, crate::NameKind::Attachment));
+        let history = vault.entry(id).unwrap().history.len();
+        vault.remove_attachment(id, "a\u{1}b.txt").unwrap();
+        // No version was filed: it would have held both names and could not be saved.
+        assert_eq!(vault.entry(id).unwrap().history.len(), history);
+        let again = saved(&vault).unwrap();
+        let names: Vec<String> = again
+            .entry(id)
+            .unwrap()
+            .attachments
+            .into_iter()
+            .map(|a| a.name)
+            .collect();
+        assert_eq!(names, ["ab.txt", "other.txt"]);
+        assert_eq!(again.attachment(id, "ab.txt").unwrap().expose(), [2]);
     }
 
     #[test]
