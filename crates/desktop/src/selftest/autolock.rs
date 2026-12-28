@@ -405,10 +405,6 @@ impl Runner {
                         reason: crate::worker::DraftReason::Changed,
                         skipped_attachments: 0,
                         entry_files_left: 0,
-                        fields_in_notes: 0,
-                        fields_renamed: 0,
-                        fields_dropped: 0,
-                        code_dropped: None,
                     }),
                 ));
             }
@@ -1900,9 +1896,8 @@ impl Runner {
         self.set_form(|d| d.username = "bad\u{1}name".into());
         ui.invoke_form_typed(2);
         self.forget_seen();
-        // The form has no custom fields and nothing of an entry: the whole draft and the typed
-        // texts alone are the two that are tried, and both are refused.
-        crate::worker::refuse_next_drafts_for_selftest(2);
+        // The refusal is for no code or file, so the draft is tried once, and refused.
+        crate::worker::refuse_next_drafts_for_selftest(1);
         self.app.system_event(Reason::Sleep);
         let lost = self
             .saw(Duration::from_secs(25), |o| {
@@ -1916,7 +1911,7 @@ impl Runner {
             .await;
         self.settle().await;
         self.check(
-            "the lock was blocked and the form could not be kept: the vault is open and the form is still there, with what was typed; both refusals that were set were used, not one more",
+            "the lock was blocked and the form could not be kept: the vault is open and the form is still there, with what was typed; the refusal that was set was used",
             lost && blocked
                 && crate::worker::refusals_left_for_selftest() == 0
                 && ui.get_screen() == Screen::Main
@@ -1960,7 +1955,7 @@ impl Runner {
         self.set_form(|d| d.username = "bad\u{1}name".into());
         ui.invoke_form_typed(2);
         self.forget_seen();
-        crate::worker::refuse_next_drafts_for_selftest(2);
+        crate::worker::refuse_next_drafts_for_selftest(1);
         self.app.system_event(Reason::Sleep);
         let at_once = ui.get_form_code_text().is_empty();
         let lost = self

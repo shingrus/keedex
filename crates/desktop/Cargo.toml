@@ -12,9 +12,6 @@ name = "keedex-desktop"
 path = "src/main.rs"
 
 [features]
-# Files dragged from the file manager onto the window (uses Slint's unstable winit accessor).
-default = ["winit-hooks"]
-winit-hooks = ["slint/unstable-winit-030"]
 # Renderers beyond the default OpenGL one (femtovg). On macOS Skia is always built in (see the
 # macOS dependencies below) and is the one used; elsewhere these only add it to the build, and
 # it is chosen with `SLINT_BACKEND=winit-skia` (or `winit-software`).
@@ -29,13 +26,13 @@ selftest = ["objc2-app-kit/NSGraphicsContext", "objc2-app-kit/NSMenu", "objc2-ap
 # macOS release packaging: a Skia that cannot come from the verified archive stops the build
 # (see `skia-bindings` below and `scripts/package-macos.sh`). A no-op on other systems.
 pinned-skia = ["dep:skia-bindings"]
-# Everything Slint turns on by default (software renderer, system tray, ...), for comparison.
-slint-default = ["slint/default"]
 
 [dependencies]
 vault.workspace = true
 zeroize.workspace = true
-slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2"] }
+# `unstable-winit-030` is Slint's unstable winit accessor: files dragged from the file manager onto
+# the window, the person's activity, the window's place and the shutdown hook.
+slint = { version = "1.19.1", default-features = false, features = ["std", "backend-winit", "renderer-femtovg", "accessibility", "compat-1-2", "unstable-winit-030"] }
 rfd = "0.18"
 arboard = { version = "3.7", default-features = false }
 dirs.workspace = true

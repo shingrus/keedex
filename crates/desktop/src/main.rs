@@ -60,7 +60,6 @@ fn main() -> ExitCode {
     #[cfg(feature = "selftest")]
     let selftest = selftest::Plan::from_env();
     let app = app::App::install(&ui, path);
-    #[cfg(feature = "winit-hooks")]
     window_events::install(&ui);
     // A self-test watches by itself, on names of its own (see `selftest`).
     #[cfg(feature = "selftest")]
@@ -117,14 +116,9 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-/// A backend selector with what every selection of ours carries: the shutdown hook, where the
-/// build has the winit hooks.
-#[cfg(any(feature = "winit-hooks", target_os = "macos"))]
+/// A backend selector with what every selection of ours carries: the shutdown hook.
 fn selector() -> slint::BackendSelector {
-    let selector = slint::BackendSelector::new();
-    #[cfg(feature = "winit-hooks")]
-    let selector = selector.with_winit_custom_application_handler(shutdown::Exiting);
-    selector
+    slint::BackendSelector::new().with_winit_custom_application_handler(shutdown::Exiting)
 }
 
 /// Chooses the renderer (and the winit hooks) before the first window exists.
@@ -133,21 +127,13 @@ fn selector() -> slint::BackendSelector {
 /// (a browser) do, while femtovg's own rasteriser draws the same font thinner and paler. If Skia
 /// cannot start, the default selection (femtovg) is made instead. An explicit `SLINT_BACKEND` in
 /// the environment does not win here: a renderer named in code is not overridden by it.
-#[cfg(any(feature = "winit-hooks", target_os = "macos"))]
 fn select_backend() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "macos")]
     match selector().renderer_name("skia-opengl".into()).select() {
         Ok(()) => return Ok(()),
         Err(error) => eprintln!("Skia is not available ({error}); using the default renderer"),
     }
-    // Without the hooks the platform is chosen when the first window is made.
-    #[cfg(feature = "winit-hooks")]
     selector().select()?;
-    Ok(())
-}
-
-#[cfg(not(any(feature = "winit-hooks", target_os = "macos")))]
-fn select_backend() -> Result<(), slint::PlatformError> {
     Ok(())
 }
 
@@ -165,9 +151,7 @@ fn watch_system() {
 /// What the window system tells the window, taken from the winit window through Slint's
 /// (unstable) accessor: files dragged from the file manager onto the window (Slint's own drag and
 /// drop only moves data between Slint elements), and the person's activity for the automatic
-/// lock's idle clock. Without this feature the idle clock sees the keys only (a focus scope in
-/// `main.slint`) and not the mouse.
-#[cfg(feature = "winit-hooks")]
+/// lock's idle clock.
 mod window_events {
     use std::sync::atomic::{AtomicBool, Ordering};
 

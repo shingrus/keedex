@@ -16,15 +16,12 @@
 //! complete entry; those values are cleaned like what was typed, because another program may have
 //! written them.
 //!
-//! If the vault refuses the draft all the same, the steps go on, each dropping as little as it
-//! can: the broken code alone, then the files (those of the entry first, which stay in the entry
-//! itself, then those that were added), then the custom fields as they are (their values are
-//! kept as text: an unprotected one in the notes, with its name, a protected one in a protected
-//! field of a name made here), then everything that did not come from the typing (the entry's
-//! password, fields, code and files), and last everything but the title, user name, password,
-//! address, notes and tags that were typed: the **last draft**. If even that is refused there is
-//! no draft ([`Err`]): the lock happens all the same, and the person is told that what they
-//! typed in one entry could not be kept (the lock is never held back by a form).
+//! If the vault refuses the draft for the code or for a file, the next try drops only that: the
+//! broken code (a typed one is kept as typed in its field), then the files of the entry, which
+//! stay in the entry itself, then the files that were added. If the draft is refused for any
+//! other reason there is no draft ([`Err`]): the lock happens all the same, and the person is
+//! told that what they typed in one entry could not be kept (the lock is never held back by a
+//! form).
 //!
 //! What goes back to the window is an entry id, a reason and a count ([`Draft`]): no text of the
 //! vault, nothing secret. The window keeps them while the database is locked and uses them once
@@ -95,25 +92,6 @@ pub struct Draft {
     /// Files of the entry the form was for that were not copied to the draft (unreadable, or
     /// dropped to make the draft acceptable). They are still in that entry.
     pub entry_files_left: usize,
-    /// Typed custom fields whose values are in the draft as text in the notes ("name: value").
-    pub fields_in_notes: usize,
-    /// Typed protected custom fields that are in the draft as protected fields under names made
-    /// here ("Field 1", …).
-    pub fields_renamed: usize,
-    /// Typed custom fields that are not in the draft at all (the last rung: title, user name,
-    /// password, address, notes and tags).
-    pub fields_dropped: usize,
-    /// A one-time code that was typed is not in the draft, and why.
-    pub code_dropped: Option<CodeDropped>,
-}
-
-/// Why a typed one-time code is not in a draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CodeDropped {
-    /// It is not a valid code.
-    NotValid,
-    /// It is valid, and the vault took no draft that holds it.
-    NotKept,
 }
 
 /// The name of the field that keeps a one-time code that is not valid, as it was typed.
@@ -164,22 +142,10 @@ fn usable_attachment_name(name: &str) -> String {
 #[cfg(test)]
 thread_local! {
     pub(super) static REFUSE_NEXT: Cell<usize> = const { Cell::new(0) };
-    /// How many drafts are let through (made as they are) before the refusals begin.
-    pub(super) static REFUSE_AFTER: Cell<usize> = const { Cell::new(0) };
+    /// The same, refused for a file: the steps of the ladder that leave files out.
+    pub(super) static REFUSE_NEXT_FILES: Cell<usize> = const { Cell::new(0) };
     /// The files of the entry cannot be read (nothing else makes that happen).
     pub(super) static UNREADABLE_KEPT: Cell<bool> = const { Cell::new(false) };
-}
-
-/// What the custom fields become in the draft.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fields {
-    /// Fields of their own, under the names made for them.
-    Own,
-    /// Their values are kept as text: an unprotected one in the notes (name and value), a
-    /// protected one in a protected field named "Field 1", "Field 2", …
-    AsText,
-    /// None.
-    None,
 }
 
 /// The same for the window self-test, which runs the worker on a thread of its own: how many of
@@ -215,27 +181,24 @@ pub fn refusals_left_for_selftest() -> usize {
     REFUSE_NEXT_SELFTEST.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// What goes into the draft; every step of the ladder turns parts of it off.
+/// What goes into the draft; a step of the ladder turns a part of it off.
 #[derive(Debug, Clone, Copy)]
 struct Plan {
     /// The one-time code (typed, or the entry's) is a code.
     totp: bool,
     /// The typed code is a protected field instead.
     code_field: bool,
-    /// The password and the fields that the form did not touch, from the entry.
-    originals: bool,
     /// The files of the entry.
     kept_files: bool,
     /// The files that were added.
     added_files: bool,
-    fields: Fields,
 }
 
 /// A custom field of the form, ready for the draft.
 struct PreparedField {
     name: String,
-    typed: Option<Secret>,
-    original: Option<Secret>,
+    /// The typed value, or the entry's where the form did not touch it.
+    value: Option<Secret>,
     protected: bool,
 }
 
@@ -269,13 +232,7 @@ impl Open {
     /// [`vault::Vault::add_entry`] for a draft.
     fn add_draft(&mut self, group: GroupId, new: NewEntry) -> Result<EntryId, Error> {
         #[cfg(test)]
-        if REFUSE_AFTER.with(|n| {
-            let left = n.get();
-            n.set(left.saturating_sub(1));
-            left > 0
-        }) {
-            return self.vault.add_entry(group, new);
-        } else if REFUSE_NEXT.with(|n| {
+        if REFUSE_NEXT.with(|n| {
             let left = n.get();
             n.set(left.saturating_sub(1));
             left > 0
@@ -283,6 +240,14 @@ impl Open {
             return Err(Error::InvalidText {
                 what: vault::TextInput::Title,
             });
+        }
+        #[cfg(test)]
+        if REFUSE_NEXT_FILES.with(|n| {
+            let left = n.get();
+            n.set(left.saturating_sub(1));
+            left > 0
+        }) {
+            return Err(Error::AttachmentTooLarge { limit: 0 });
         }
         #[cfg(feature = "selftest")]
         {
@@ -299,8 +264,8 @@ impl Open {
         self.vault.add_entry(group, new)
     }
 
-    /// Make a draft of what was typed. `Err` only when not even the last draft (see the module
-    /// docs) is taken; nothing was changed then, and the message has no vault text in it.
+    /// Make a draft of what was typed. `Err` only when the vault takes no draft (see the module
+    /// docs); nothing was changed then, and the message has no vault text in it.
     pub(super) fn make_draft(
         &mut self,
         form: &AutoForm,
@@ -409,11 +374,9 @@ impl Open {
             } else {
                 None
             };
+            let value = typed.or(original_value);
             let wanted = &field.name;
-            let empty = typed
-                .as_ref()
-                .or(original_value.as_ref())
-                .is_none_or(Secret::is_empty);
+            let empty = value.as_ref().is_none_or(Secret::is_empty);
             if wanted.trim().is_empty() && empty {
                 // A field without a name and without a value holds nothing.
                 continue;
@@ -423,8 +386,7 @@ impl Open {
             taken.insert(name.clone());
             fields.push(PreparedField {
                 name,
-                typed,
-                original: original_value,
+                value,
                 protected: field.protected,
             });
         }
@@ -484,50 +446,12 @@ impl Open {
         }
 
         let build = |plan: Plan| {
-            let password = typed_password
-                .clone()
-                .or_else(|| original_password.clone().filter(|_| plan.originals));
-            let code = typed_code
-                .clone()
-                .or_else(|| kept_code.clone().filter(|_| plan.originals));
-            // The custom fields: of their own, or (as text) in the notes and in protected fields
-            // of names made here, or none.
-            let mut notes = notes.clone();
-            let mut own: Vec<NewField> = Vec::new();
-            let mut protected_made = 0usize;
-            for field in &fields {
-                let Some(value) = field
-                    .typed
-                    .clone()
-                    .or_else(|| field.original.clone().filter(|_| plan.originals))
-                else {
-                    continue;
-                };
-                match plan.fields {
-                    Fields::None => {}
-                    Fields::Own => {
-                        own.push(NewField::new(field.name.clone(), value, field.protected))
-                    }
-                    Fields::AsText if field.protected => {
-                        protected_made += 1;
-                        own.push(NewField::new(
-                            format!("Field {protected_made}"),
-                            value,
-                            true,
-                        ));
-                    }
-                    Fields::AsText => {
-                        if !notes.is_empty() && !notes.ends_with("\n\n") {
-                            notes.push_str(if notes.ends_with('\n') { "\n" } else { "\n\n" });
-                        }
-                        notes.push_str(&format!("{}: {}\n", field.name, value.expose()));
-                    }
-                }
-            }
+            let password = typed_password.clone().or_else(|| original_password.clone());
+            let code = typed_code.clone().or_else(|| kept_code.clone());
             let mut new = NewEntry::new(title.clone())
                 .with_user_name(username.clone())
                 .with_url(url.clone())
-                .with_notes(notes)
+                .with_notes(notes.clone())
                 .with_tags(tags.clone());
             if let Some(password) = password {
                 new = new.with_password(password);
@@ -537,8 +461,14 @@ impl Open {
             {
                 new = new.with_totp(code);
             }
-            for field in own {
-                new = new.with_field(field);
+            for field in &fields {
+                if let Some(value) = &field.value {
+                    new = new.with_field(NewField::new(
+                        field.name.clone(),
+                        value.clone(),
+                        field.protected,
+                    ));
+                }
             }
             if plan.code_field
                 && let Some(code) = &typed_code
@@ -562,13 +492,9 @@ impl Open {
         let mut plan = Plan {
             totp: true,
             code_field: false,
-            originals: true,
             kept_files: true,
             added_files: true,
-            fields: Fields::Own,
         };
-        // The typed code was found not to be a code.
-        let mut code_invalid = false;
         let entry = loop {
             let error = match self.add_draft(group, build(plan)) {
                 Ok(id) => break id,
@@ -579,7 +505,6 @@ impl Open {
                 // its own when it was typed, and dropped when it was the entry's. Nothing else.
                 plan.totp = false;
                 plan.code_field = typed_code.is_some();
-                code_invalid = typed_code.is_some();
                 note(DraftSpot::Code, true);
             } else if is_attachment_error(&error) && plan.kept_files && !kept_files.is_empty() {
                 // The entry's own files stay in the entry.
@@ -590,76 +515,12 @@ impl Open {
                 plan.added_files = false;
                 skipped += added_files.len();
                 note(DraftSpot::Attachments, true);
-            } else if plan.fields == Fields::Own && !fields.is_empty() {
-                // A field the vault refuses (whatever the reason): the values are kept as text.
-                plan.fields = Fields::AsText;
-                note(DraftSpot::Fields, true);
-            } else if plan.originals || plan.kept_files || plan.added_files || plan.totp {
-                // What was typed, cleaned, and nothing from anywhere else.
-                if plan.kept_files {
-                    files_left += kept_files.len();
-                }
-                if plan.added_files {
-                    skipped += added_files.len();
-                }
-                plan = Plan {
-                    totp: false,
-                    code_field: typed_code.is_some(),
-                    originals: false,
-                    kept_files: false,
-                    added_files: false,
-                    fields: plan.fields,
-                };
-                note(DraftSpot::Other, true);
-            } else if (plan.fields != Fields::None && !fields.is_empty()) || plan.code_field {
-                // The last draft: title, user name, password, address, notes and tags.
-                plan = Plan {
-                    totp: false,
-                    code_field: false,
-                    originals: false,
-                    kept_files: false,
-                    added_files: false,
-                    fields: Fields::None,
-                };
-                note(DraftSpot::Other, true);
             } else {
                 return Err(super::edit::plain_message(&error));
             }
         };
         self.wants_save = true;
         self.own_edits = true;
-        // What the draft that was made does not hold as it was typed (whatever the reason was).
-        let carried = |field: &&PreparedField| {
-            field.typed.is_some() || (plan.originals && field.original.is_some())
-        };
-        let (fields_in_notes, fields_renamed) = match plan.fields {
-            Fields::AsText => (
-                fields
-                    .iter()
-                    .filter(carried)
-                    .filter(|f| !f.protected)
-                    .count(),
-                fields
-                    .iter()
-                    .filter(carried)
-                    .filter(|f| f.protected)
-                    .count(),
-            ),
-            Fields::Own | Fields::None => (0, 0),
-        };
-        let fields_dropped = match plan.fields {
-            Fields::None => fields.iter().filter(|f| f.typed.is_some()).count(),
-            Fields::Own | Fields::AsText => 0,
-        };
-        let code_dropped = if typed_code.is_some() && !plan.totp && !plan.code_field {
-            Some(if code_invalid {
-                CodeDropped::NotValid
-            } else {
-                CodeDropped::NotKept
-            })
-        } else {
-            None
-        };
         let reason = match rejection.stale {
             Some(Stale::Changed { .. }) => DraftReason::Changed,
             Some(Stale::Binned) => DraftReason::Binned,
@@ -677,10 +538,6 @@ impl Open {
             reason,
             skipped_attachments: skipped,
             entry_files_left: files_left,
-            fields_in_notes,
-            fields_renamed,
-            fields_dropped,
-            code_dropped,
         })
     }
 }

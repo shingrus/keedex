@@ -7,12 +7,11 @@
 //! - A choice applies at once (the idle clock takes the new time, counted from the last activity)
 //!   and is written to the settings file right away, on a thread of its own, one write after the
 //!   other. If the write fails a notice says so and the choice stays for this run.
-//! - The theme goes to the window at once. At the start it is read from the file once, before the
-//!   window is first shown (see `App::install`), so that the first frame has it; the later load of
-//!   the other settings leaves it alone.
-//! - A forced Light or Dark is also given to the native window, for its title bar (with the
-//!   `winit-hooks` feature; see `App::apply_native_theme`). While it is forced the window system
-//!   may not say that the system's look changed, so choosing System asks for it again and keeps
+//! - The theme goes to the window at once. At the start the file is read once, before the window
+//!   is first shown (see `App::install`), so that the first frame has the theme.
+//! - A forced Light or Dark is also given to the native window, for its title bar (see
+//!   `App::apply_native_theme`). While it is forced the window system may not say that the
+//!   system's look changed, so choosing System asks for it again and keeps
 //!   the answer in `system-scheme`.
 //! - The sidebar's width is not on the sheet: it is read with the theme, and written when a drag
 //!   of the sidebar's edge ends (or a double click puts the start width back).
@@ -29,13 +28,12 @@
 
 use std::sync::mpsc;
 
-#[cfg(feature = "winit-hooks")]
 use slint::winit_030::winit::window::Theme as WinitTheme;
 
 use super::editing::bump_refocus;
 use super::*;
 use crate::autolock::FormStatus;
-use crate::settings::{self, Settings};
+use crate::settings;
 use crate::sidebar;
 
 /// Where the settings are written, and the thread that writes them.
@@ -193,7 +191,6 @@ impl App {
             return;
         }
         ui.set_idle_selected(index);
-        self.idle_touched.set(true);
         self.set_idle(choice);
         self.write_setting(Change::Idle(choice));
     }
@@ -211,7 +208,6 @@ impl App {
             return;
         }
         ui.set_clipboard_selected(index);
-        self.clipboard_touched.set(true);
         self.set_clipboard_time(choice);
         self.write_setting(Change::Clipboard(choice));
     }
@@ -270,7 +266,6 @@ impl App {
     /// Force the chosen look on the native window (title bar included), or give the window back to
     /// the system and learn the system's look, which Slint may no longer know. Nothing happens
     /// while there is no native window yet (see `theme_new_window`).
-    #[cfg(feature = "winit-hooks")]
     fn apply_native_theme(&self, ui: &MainWindow) {
         use slint::winit_030::WinitWindowAccessor;
 
@@ -285,35 +280,27 @@ impl App {
         });
     }
 
-    /// Without the winit accessor nothing native is forced.
-    #[cfg(not(feature = "winit-hooks"))]
-    fn apply_native_theme(&self, _ui: &MainWindow) {}
-
     /// At the start the theme is applied before there is a native window: force a saved Light or
     /// Dark on it as soon as it exists. (System needs nothing.)
     pub(super) fn theme_new_window(&self) {
-        #[cfg(feature = "winit-hooks")]
-        {
-            use slint::winit_030::WinitWindowAccessor;
+        use slint::winit_030::WinitWindowAccessor;
 
-            if self.theme.get() == settings::Theme::System {
-                return;
-            }
-            let Some(ui) = self.ui.upgrade() else { return };
-            // It fails only without an event loop or a winit window, and then there is no title
-            // bar to colour.
-            let _ = slint::spawn_local(async move {
-                if ui.window().winit_window().await.is_ok()
-                    && let Some(app) = current()
-                {
-                    app.apply_native_theme(&ui);
-                }
-            });
+        if self.theme.get() == settings::Theme::System {
+            return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        // It fails only without an event loop or a winit window, and then there is no title
+        // bar to colour.
+        let _ = slint::spawn_local(async move {
+            if ui.window().winit_window().await.is_ok()
+                && let Some(app) = current()
+            {
+                app.apply_native_theme(&ui);
+            }
+        });
     }
 
     /// The window system says the system's look changed.
-    #[cfg(feature = "winit-hooks")]
     pub(crate) fn system_theme_changed(&self, theme: WinitTheme) {
         if self.theme.get() == settings::Theme::System {
             if let Some(ui) = self.ui.upgrade() {
@@ -328,7 +315,6 @@ impl App {
     /// Windows only: put a forced look back on the title bar. winit's `set_theme` there does not
     /// remember the choice, so any "settings changed" message of the system puts the system's look
     /// back, with no event if that look did not change.
-    #[cfg(feature = "winit-hooks")]
     pub(crate) fn restore_native_theme(&self) {
         if cfg!(windows)
             && self.theme.get() != settings::Theme::System
@@ -338,7 +324,7 @@ impl App {
         }
     }
 
-    fn set_clipboard_time(&self, time: Duration) {
+    pub(super) fn set_clipboard_time(&self, time: Duration) {
         self.clipboard_time.set(time);
         self.worker.send(Command::SetClipboardTime(time));
     }
@@ -367,20 +353,9 @@ impl App {
             }
         }
     }
-
-    /// What the file said at the start, unless a choice was made since.
-    pub(super) fn settings_read(&self, settings: Settings) {
-        if !self.idle_touched.get() {
-            self.set_idle(settings.idle);
-        }
-        if !self.clipboard_touched.get() {
-            self.set_clipboard_time(settings.clipboard);
-        }
-    }
 }
 
 /// What the native window is told: a forced look, or `None` for the system's.
-#[cfg(feature = "winit-hooks")]
 fn native_theme(theme: settings::Theme) -> Option<WinitTheme> {
     match theme {
         settings::Theme::System => None,
@@ -390,7 +365,6 @@ fn native_theme(theme: settings::Theme) -> Option<WinitTheme> {
 }
 
 /// The value of `system-scheme` for a look the window system reports.
-#[cfg(feature = "winit-hooks")]
 fn system_scheme(theme: WinitTheme) -> i32 {
     match theme {
         WinitTheme::Light => 1,
@@ -398,7 +372,7 @@ fn system_scheme(theme: WinitTheme) -> i32 {
     }
 }
 
-#[cfg(all(test, feature = "winit-hooks"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

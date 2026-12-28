@@ -25,6 +25,22 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
+/// Wires a callback of the window to the app: the closure keeps its own handle of the app.
+macro_rules! wire {
+    ($ui:ident.$on:ident, $app:ident, || $body:expr) => {
+        $ui.$on({
+            let $app = $app.clone();
+            move || $body
+        });
+    };
+    ($ui:ident.$on:ident, $app:ident, |$($arg:ident),+| $body:expr) => {
+        $ui.$on({
+            let $app = $app.clone();
+            move |$($arg),+| $body
+        });
+    };
+}
+
 mod autolocking;
 mod closes;
 mod editing;
@@ -485,13 +501,10 @@ pub struct App {
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
-    /// writes the file, the clipboard time in force, and whether each setting was chosen before
-    /// the file was read.
+    /// writes the file and the clipboard time in force.
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
-    idle_touched: Cell<bool>,
     clipboard_time: Cell<Duration>,
-    clipboard_touched: Cell<bool>,
     theme: Cell<crate::settings::Theme>,
     /// The sidebar's width as it was last read from the settings file or sent to it.
     sidebar_saved: Cell<u32>,
@@ -611,9 +624,7 @@ impl App {
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
-            idle_touched: Cell::new(false),
             clipboard_time: Cell::new(Settings::default().clipboard),
-            clipboard_touched: Cell::new(false),
             theme: Cell::new(Settings::default().theme),
             sidebar_saved: Cell::new(Settings::default().sidebar),
         });
@@ -623,200 +634,81 @@ impl App {
         ui.set_recents(ModelRc::from(recents_model));
 
         // The closures hold the app strongly and the app holds the window weakly: no cycle.
-        ui.on_unlock({
-            let app = app.clone();
-            move |password, allow_kdf| app.unlock(&password, allow_kdf)
-        });
-        ui.on_cancel_unlock({
-            let app = app.clone();
-            move || app.cancel_opening()
-        });
-        ui.on_add_key_file({
-            let app = app.clone();
-            move || app.choose_key_file()
-        });
-        ui.on_remove_key_file({
-            let app = app.clone();
-            move || app.remove_key_file()
-        });
-        ui.on_choose_another({
-            let app = app.clone();
-            move || app.choose_database()
-        });
-        ui.on_pick_recent({
-            let app = app.clone();
-            move |index| app.pick_recent(index)
-        });
-        ui.on_window_resized({
-            let app = app.clone();
-            move || app.window_resized()
-        });
-        ui.on_open_database({
-            let app = app.clone();
-            move || app.choose_database()
-        });
-        ui.on_create_database({
-            let app = app.clone();
-            move || app.show_create()
-        });
-        ui.on_choose_new_place({
-            let app = app.clone();
-            move || app.choose_new_place()
-        });
-        ui.on_create({
-            let app = app.clone();
-            move |password, again| app.create(&password, &again)
-        });
-        ui.on_create_password_edited({
-            let app = app.clone();
-            move |text| app.create_password_edited(&text)
-        });
-        ui.on_password_change_submit({
-            let app = app.clone();
-            move |current, new, again| app.submit_password_change(&current, &new, &again)
-        });
-        ui.on_password_change_edited({
-            let app = app.clone();
-            move |text| app.password_change_edited(&text)
-        });
-        ui.on_password_change_cancel({
-            let app = app.clone();
-            move || app.cancel_password_change()
-        });
-        ui.on_back({
-            let app = app.clone();
-            move || app.back()
-        });
-        ui.on_lock({
-            let app = app.clone();
-            move || app.lock()
-        });
-        ui.on_open_settings({
-            let app = app.clone();
-            move || app.open_settings()
-        });
-        ui.on_close_settings({
-            let app = app.clone();
-            move || app.close_settings()
-        });
-        ui.on_choose_idle({
-            let app = app.clone();
-            move |index| app.choose_idle(index)
-        });
-        ui.on_choose_clipboard({
-            let app = app.clone();
-            move |index| app.choose_clipboard(index)
-        });
-        ui.on_choose_theme({
-            let app = app.clone();
-            move |index| app.choose_theme(index)
-        });
+        wire!(ui.on_unlock, app, |password, allow_kdf| app
+            .unlock(&password, allow_kdf));
+        wire!(ui.on_cancel_unlock, app, || app.cancel_opening());
+        wire!(ui.on_add_key_file, app, || app.choose_key_file());
+        wire!(ui.on_remove_key_file, app, || app.remove_key_file());
+        wire!(ui.on_choose_another, app, || app.choose_database());
+        wire!(ui.on_pick_recent, app, |index| app.pick_recent(index));
+        wire!(ui.on_window_resized, app, || app.window_resized());
+        wire!(ui.on_open_database, app, || app.choose_database());
+        wire!(ui.on_create_database, app, || app.show_create());
+        wire!(ui.on_choose_new_place, app, || app.choose_new_place());
+        wire!(ui.on_create, app, |password, again| app
+            .create(&password, &again));
+        wire!(ui.on_create_password_edited, app, |text| app
+            .create_password_edited(&text));
+        wire!(ui.on_password_change_submit, app, |current, new, again| app
+            .submit_password_change(&current, &new, &again));
+        wire!(ui.on_password_change_edited, app, |text| app
+            .password_change_edited(&text));
+        wire!(ui.on_password_change_cancel, app, || app
+            .cancel_password_change());
+        wire!(ui.on_back, app, || app.back());
+        wire!(ui.on_lock, app, || app.lock());
+        wire!(ui.on_open_settings, app, || app.open_settings());
+        wire!(ui.on_close_settings, app, || app.close_settings());
+        wire!(ui.on_choose_idle, app, |index| app.choose_idle(index));
+        wire!(ui.on_choose_clipboard, app, |index| app
+            .choose_clipboard(index));
+        wire!(ui.on_choose_theme, app, |index| app.choose_theme(index));
         ui.on_sidebar_fit(crate::sidebar::fit);
-        ui.on_sidebar_resized({
-            let app = app.clone();
-            move || app.sidebar_resized()
-        });
-        ui.on_sidebar_reset({
-            let app = app.clone();
-            move || app.reset_sidebar()
-        });
-        ui.on_activity({
-            let app = app.clone();
-            move || app.activity()
-        });
-        ui.on_side_clicked({
-            let app = app.clone();
-            move |index| app.side_clicked(index)
-        });
-        ui.on_side_toggled({
-            let app = app.clone();
-            move |index| app.side_toggled(index)
-        });
-        ui.on_side_move({
-            let app = app.clone();
-            move |delta| app.side_move(delta)
-        });
-        ui.on_side_key({
-            let app = app.clone();
-            move |right| app.side_key(right)
-        });
-        ui.on_group_new({
-            let app = app.clone();
-            move || app.new_top_group()
-        });
-        ui.on_group_menu({
-            let app = app.clone();
-            move |index| app.group_menu(index)
-        });
-        ui.on_group_menu_chosen({
-            let app = app.clone();
-            move |what| app.group_menu_chosen(what)
-        });
-        ui.on_group_name_accepted({
-            let app = app.clone();
-            move |name| app.group_name_accepted(&name)
-        });
-        ui.on_group_name_cancelled({
-            let app = app.clone();
-            move || app.drop_group_edit()
-        });
-        ui.on_group_move_to_top({
-            let app = app.clone();
-            move || app.move_to_top()
-        });
-        ui.on_group_move_cancelled({
-            let app = app.clone();
-            move || app.drop_move()
-        });
-        ui.on_query_edited({
-            let app = app.clone();
-            move |query| app.query_edited(&query)
-        });
-        ui.on_find_key({
-            let app = app.clone();
-            move || app.list_sync.borrow_mut().drop_pending()
-        });
-        ui.on_row_selected({
-            let app = app.clone();
-            move |index| app.select_row(index)
-        });
-        ui.on_copy({
-            let app = app.clone();
-            move |what| app.copy(what)
-        });
-        ui.on_copy_selection({
-            let app = app.clone();
-            move |text, anchor, cursor| app.copy_selection(&text, anchor, cursor)
-        });
-        ui.on_row_clicked({
-            let app = app.clone();
-            move |index| app.row_clicked(index)
-        });
-        ui.on_list_copy({
-            let app = app.clone();
-            move |what, first_if_none| app.list_copy(what, first_if_none)
-        });
-        ui.on_toggle_reveal({
-            let app = app.clone();
-            move |what| app.toggle_reveal(what)
-        });
-        ui.on_open_url({
-            let app = app.clone();
-            move || app.open_url()
-        });
+        wire!(ui.on_sidebar_resized, app, || app.sidebar_resized());
+        wire!(ui.on_sidebar_reset, app, || app.reset_sidebar());
+        wire!(ui.on_activity, app, || app.activity());
+        wire!(ui.on_side_clicked, app, |index| app.side_clicked(index));
+        wire!(ui.on_side_toggled, app, |index| app.side_toggled(index));
+        wire!(ui.on_side_move, app, |delta| app.side_move(delta));
+        wire!(ui.on_side_key, app, |right| app.side_key(right));
+        wire!(ui.on_group_new, app, || app.new_top_group());
+        wire!(ui.on_group_menu, app, |index| app.group_menu(index));
+        wire!(ui.on_group_menu_chosen, app, |what| app
+            .group_menu_chosen(what));
+        wire!(ui.on_group_name_accepted, app, |name| app
+            .group_name_accepted(&name));
+        wire!(ui.on_group_name_cancelled, app, || app.drop_group_edit());
+        wire!(ui.on_group_move_to_top, app, || app.move_to_top());
+        wire!(ui.on_group_move_cancelled, app, || app.drop_move());
+        wire!(ui.on_query_edited, app, |query| app.query_edited(&query));
+        wire!(ui.on_find_key, app, || app
+            .list_sync
+            .borrow_mut()
+            .drop_pending());
+        wire!(ui.on_row_selected, app, |index| app.select_row(index));
+        wire!(ui.on_copy, app, |what| app.copy(what));
+        wire!(ui.on_copy_selection, app, |text, anchor, cursor| app
+            .copy_selection(&text, anchor, cursor));
+        wire!(ui.on_row_clicked, app, |index| app.row_clicked(index));
+        wire!(ui.on_list_copy, app, |what, first_if_none| app
+            .list_copy(what, first_if_none));
+        wire!(ui.on_toggle_reveal, app, |what| app.toggle_reveal(what));
+        wire!(ui.on_open_url, app, || app.open_url());
         Self::wire_editing(ui, &app);
         Self::wire_menubar(ui, &app);
 
         APP.set(Some(app.clone()));
 
-        // The theme and the sidebar's width are read here, once, and not on a helper thread like
-        // the rest (`load_settings`): the first frame has to have them, and neither must change
-        // after it. The file is small (at most 64 KiB is read of it).
+        // The settings are read here, once, and not on a helper thread: the first frame has to
+        // have the theme and the sidebar's width, and the idle and clipboard times are in force
+        // before anything can use them. The file is small (at most 64 KiB is read of it).
         let read = recent::config_dir().map(|dir| Settings::load(&dir));
         app.set_sidebar(read.map_or(Settings::default().sidebar, |settings| settings.sidebar));
         if let Some(settings) = read {
             app.set_theme(settings.theme);
             app.theme_new_window();
+            app.set_idle(settings.idle);
+            app.set_clipboard_time(settings.clipboard);
         }
 
         // The first screen: the unlock screen of the file on the command line at once; otherwise
@@ -826,69 +718,46 @@ impl App {
             app.show_unlock(path);
         }
         app.load_recents();
-        app.load_settings();
         app
     }
 
     /// The window's callbacks for editing (see `editing`).
     fn wire_editing(ui: &MainWindow, app: &Rc<App>) {
-        macro_rules! wire {
-            ($on:ident, $method:ident) => {
-                ui.$on({
-                    let app = app.clone();
-                    move || app.$method()
-                });
-            };
-            ($on:ident, $method:ident, 1) => {
-                ui.$on({
-                    let app = app.clone();
-                    move |a| app.$method(a)
-                });
-            };
-        }
-        wire!(on_new_entry, new_entry);
-        wire!(on_edit_entry, edit_entry);
-        wire!(on_delete_entry, delete_entry);
-        wire!(on_restore_entry, restore_entry);
-        wire!(on_undo_delete, undo_delete);
-        wire!(on_delete_forever, delete_forever);
-        wire!(on_empty_bin, empty_bin);
-        wire!(on_banner_action, banner_action, 1);
-        wire!(on_confirm_answer, confirm_answer, 1);
-        wire!(on_form_save, form_save);
-        wire!(on_form_cancel, form_cancel);
-        wire!(on_form_stale_answer, form_stale_answer, 1);
-        ui.on_form_password_edited({
-            let app = app.clone();
-            move |text| app.form_password_edited(&text)
-        });
-        wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
-        wire!(on_form_otp_action, form_otp_action, 1);
-        wire!(on_generator_open, generator_open, 1);
-        wire!(on_generator_changed, generator_changed, 1);
-        wire!(on_generator_length, generator_length, 1);
-        wire!(on_generator_accept, generator_accept);
-        wire!(on_generator_close, generator_close);
-        ui.on_form_otp_edited({
-            let app = app.clone();
-            move |text| app.form_otp_edited(&text)
-        });
-        ui.on_form_field_edited({
-            let app = app.clone();
-            move |index, text| app.form_field_edited(index, &text)
-        });
-        wire!(on_form_field_protect, form_field_protect, 1);
-        wire!(on_form_add_field, form_add_field);
-        wire!(on_form_remove_field, form_remove_field, 1);
-        ui.on_form_add_tag({
-            let app = app.clone();
-            move |text| app.form_add_tag(&text)
-        });
-        wire!(on_form_remove_tag, form_remove_tag, 1);
-        wire!(on_form_attach, form_attach);
-        wire!(on_form_attachment_action, form_attachment_action, 1);
-        wire!(on_form_typed, form_typed, 1);
-        wire!(on_quit_requested, quit_requested);
+        wire!(ui.on_new_entry, app, || app.new_entry());
+        wire!(ui.on_edit_entry, app, || app.edit_entry());
+        wire!(ui.on_delete_entry, app, || app.delete_entry());
+        wire!(ui.on_restore_entry, app, || app.restore_entry());
+        wire!(ui.on_undo_delete, app, || app.undo_delete());
+        wire!(ui.on_delete_forever, app, || app.delete_forever());
+        wire!(ui.on_empty_bin, app, || app.empty_bin());
+        wire!(ui.on_banner_action, app, |a| app.banner_action(a));
+        wire!(ui.on_confirm_answer, app, |a| app.confirm_answer(a));
+        wire!(ui.on_form_save, app, || app.form_save());
+        wire!(ui.on_form_cancel, app, || app.form_cancel());
+        wire!(ui.on_form_stale_answer, app, |a| app.form_stale_answer(a));
+        wire!(ui.on_form_password_edited, app, |text| app
+            .form_password_edited(&text));
+        wire!(ui.on_form_toggle_reveal, app, |a| app.form_toggle_reveal(a));
+        wire!(ui.on_form_otp_action, app, |a| app.form_otp_action(a));
+        wire!(ui.on_generator_open, app, |a| app.generator_open(a));
+        wire!(ui.on_generator_changed, app, |a| app.generator_changed(a));
+        wire!(ui.on_generator_length, app, |a| app.generator_length(a));
+        wire!(ui.on_generator_accept, app, || app.generator_accept());
+        wire!(ui.on_generator_close, app, || app.generator_close());
+        wire!(ui.on_form_otp_edited, app, |text| app
+            .form_otp_edited(&text));
+        wire!(ui.on_form_field_edited, app, |index, text| app
+            .form_field_edited(index, &text));
+        wire!(ui.on_form_field_protect, app, |a| app.form_field_protect(a));
+        wire!(ui.on_form_add_field, app, || app.form_add_field());
+        wire!(ui.on_form_remove_field, app, |a| app.form_remove_field(a));
+        wire!(ui.on_form_add_tag, app, |text| app.form_add_tag(&text));
+        wire!(ui.on_form_remove_tag, app, |a| app.form_remove_tag(a));
+        wire!(ui.on_form_attach, app, || app.form_attach());
+        wire!(ui.on_form_attachment_action, app, |a| app
+            .form_attachment_action(a));
+        wire!(ui.on_form_typed, app, |a| app.form_typed(a));
+        wire!(ui.on_quit_requested, app, || app.quit_requested());
         ui.window().on_close_requested({
             let app = app.clone();
             move || app.close_requested()
@@ -1012,7 +881,6 @@ impl App {
     }
 
     /// The window got or lost the keyboard: a group name half typed stays through that.
-    #[cfg_attr(not(feature = "winit-hooks"), allow(dead_code))]
     pub fn set_window_active(&self, active: bool) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_window_active(active);
@@ -3334,7 +3202,7 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
 /// The file dialog as one of the window's own (Windows): it stays in front of the window, which
 /// takes no keys or clicks until it is closed. On macOS the panel is the application's modal one.
 fn over_window(dialog: rfd::AsyncFileDialog, ui: &MainWindow) -> rfd::AsyncFileDialog {
-    #[cfg(all(windows, feature = "winit-hooks"))]
+    #[cfg(windows)]
     {
         use slint::winit_030::WinitWindowAccessor;
         let mut dialog = Some(dialog);
@@ -3344,7 +3212,7 @@ fn over_window(dialog: rfd::AsyncFileDialog, ui: &MainWindow) -> rfd::AsyncFileD
             .flatten();
         owned.or(dialog).expect("the dialog is in one of the two")
     }
-    #[cfg(not(all(windows, feature = "winit-hooks")))]
+    #[cfg(not(windows))]
     {
         let _ = ui;
         dialog
