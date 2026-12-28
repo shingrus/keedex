@@ -444,8 +444,27 @@ export component MainWindow inherits Window {
     callback generator-accept;
     callback generator-close;
 
+    // ---- the sidebar's width, its 1 px line included (see `sidebar.rs`)
+    /// The width the person wants, and the one shown: the window may not have room for it.
+    in-out property <length> sidebar-wished;
+    out property <length> sidebar-shown: root.sidebar-fit(root.sidebar-wished, root.width, Theme.list-width + 1px);
+    /// What is shown for a wished width in a window with a list that wide (the list's rule
+    /// included).
+    pure callback sidebar-fit(wished: length, window: length, list: length) -> length;
+    /// The sidebar's edge was let go of after a drag, or double clicked.
+    callback sidebar-resized;
+    callback sidebar-reset;
+    // The wished and the shown width when the edge was taken hold of.
+    property <length> sidebar-before;
+    property <length> sidebar-from;
+
     // The create screen is gone: what it said about showing the passwords goes with it.
     changed screen => {
+        // A lock in the middle of a drag of the sidebar's edge takes the edge away with the
+        // button still down: what it was dragged to is kept.
+        if (root.screen != Screen.main) {
+            root.sidebar-resized();
+        }
         if (root.screen != Screen.create) {
             root.create-revealed = false;
             root.create-revealed-both = false;
@@ -620,6 +639,26 @@ export component MainWindow inherits Window {
             group-name <=> root.group-name;
             group-name-typed <=> root.group-name-typed;
             window-active: root.window-active;
+            sidebar-shown: root.sidebar-shown;
+            sidebar-grabbed => {
+                root.sidebar-before = root.sidebar-wished;
+                root.sidebar-from = root.sidebar-shown;
+            }
+            sidebar-dragged(by) => {
+                // The wish becomes the width that is on screen, not where the pointer is, so that
+                // nothing beyond a limit is stored. When the drag changes nothing (back where it
+                // began, or held there by the window, as it is now) the wish stays the old one, so
+                // that a wide one is not lost.
+                let to = root.sidebar-fit(root.sidebar-from + by, root.width, Theme.list-width + 1px);
+                let start = root.sidebar-fit(root.sidebar-from, root.width, Theme.list-width + 1px);
+                root.sidebar-wished = to == start ? root.sidebar-before : to;
+            }
+            sidebar-released => {
+                root.sidebar-resized();
+            }
+            sidebar-reset => {
+                root.sidebar-reset();
+            }
             group-new => {
                 root.group-new();
             }

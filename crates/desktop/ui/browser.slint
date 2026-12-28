@@ -112,6 +112,14 @@ export component BrowserView inherits Rectangle {
     property <bool> has-menu-button: Platform.os != OperatingSystemType.macos;
     callback window-menu-chosen(what: int);
 
+    /// The sidebar's width, its 1 px line included.
+    in property <length> sidebar-shown;
+    /// The sidebar's edge was pressed, dragged `by` from there, let go of, double clicked.
+    callback sidebar-grabbed;
+    callback sidebar-dragged(by: length);
+    callback sidebar-released;
+    callback sidebar-reset;
+
     /// The gear at the bottom of the sidebar.
     callback open-settings;
     callback new-entry;
@@ -461,10 +469,10 @@ export component BrowserView inherits Rectangle {
                 }
             }
 
-        HorizontalLayout {
+        panes := HorizontalLayout {
             // ---- sidebar ---------------------------------------------------------------
             sidebar := FocusScope {
-                width: Theme.side-width;
+                width: root.sidebar-shown - 1px;
                 key-pressed(event) => {
                     if (root.group-editing) {
                         return reject;
@@ -735,7 +743,8 @@ export component BrowserView inherits Rectangle {
 
                                     // The count is at the right edge; the name has the room that is left.
                                     count-label := Label {
-                                        visible: !row.editing;
+                                        // (Not over the icon, deep in the tree of a narrow sidebar.)
+                                        visible: !row.editing && self.x >= parent.lead + Theme.icon-size;
                                         x: parent.width - Theme.side-inset - self.width;
                                         y: -Theme.lift-small;
                                         width: self.preferred-width;
@@ -748,7 +757,7 @@ export component BrowserView inherits Rectangle {
 
                                     if !row.editing: Label {
                                         x: parent.lead + Theme.icon-size + Theme.side-gap;
-                                        width: parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap);
+                                        width: max(0px, parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap));
                                         height: parent.height;
                                         text: row.label;
                                         font-size: Theme.text-normal;
@@ -785,7 +794,8 @@ export component BrowserView inherits Rectangle {
                                     }
 
                                     if row.editing: GroupNameField {
-                                        x: parent.lead + Theme.icon-size + 2px;
+                                        // Deep in the tree it starts further left, to stay wide enough to type in.
+                                        x: min(parent.lead + Theme.icon-size + 2px, parent.width - 64px);
                                         width: parent.width - self.x;
                                         height: parent.height;
                                         label: "Group name";
@@ -1152,6 +1162,60 @@ export component BrowserView inherits Rectangle {
                 }
             }
         }
+        }
+
+        // The sidebar's edge: 3 px left of its line (further left is the thumb of its scroll
+        // bar), the line, and 4 px right of it. It comes last, to lie over the panes.
+        TouchArea {
+            x: root.sidebar-shown - 4px;
+            y: panes.y;
+            width: 8px;
+            height: panes.height;
+            mouse-cursor: MouseCursor.ew-resize;
+            // The pointer is read from the screen's edge: the area moves with the drag.
+            property <length> press-x;
+            property <bool> held;
+            property <bool> dragging;
+            // This press, or the one before, was not a plain click on the edge (a drag, or
+            // Control and the button): the two make no double click.
+            property <bool> spoiled: true;
+            property <bool> spoiled-before;
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                    // (On macOS Control is `meta`.)
+                    self.held = !event.modifiers.meta;
+                    self.spoiled-before = self.spoiled;
+                    self.spoiled = !self.held;
+                    self.press-x = self.x + self.mouse-x;
+                    root.sidebar-grabbed();
+                } else if (self.held && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
+                    // (Any button: letting go of another one ends the grab too.)
+                    self.held = false;
+                    if (self.dragging) {
+                        self.dragging = false;
+                        root.sidebar-released();
+                    }
+                }
+            }
+            moved => {
+                if (!self.held) {
+                    return;
+                }
+                let by = self.x + self.mouse-x - self.press-x;
+                // The shake of a click is no drag.
+                if (!self.dragging && abs(by) < 3px) {
+                    return;
+                }
+                self.dragging = true;
+                self.spoiled = true;
+                root.sidebar-dragged(by);
+            }
+            // (Said before the `up` of the same release.)
+            double-clicked => {
+                if (!self.spoiled && !self.spoiled-before) {
+                    root.sidebar-reset();
+                }
+            }
         }
     }
 }

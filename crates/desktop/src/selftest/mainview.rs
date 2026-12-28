@@ -32,9 +32,9 @@ impl Runner {
                 .map(|b| b.as_slice().to_vec())
         };
         let before = picture();
-        // The list is 309 pt wide from x = 224; its thumb is 4 pt wide, 3 pt from the edge, and at
-        // the end of the track.
-        let x = 224.0 + 309.0 - 5.0;
+        // The list is 309 pt wide from the sidebar's edge; its thumb is 4 pt wide, 3 pt from the
+        // list's edge, and at the end of the track.
+        let x = ui.get_sidebar_shown() + 309.0 - 5.0;
         let button = slint::platform::PointerEventButton::Left;
         let at = |y: f32| slint::LogicalPosition::new(x, y);
         window.dispatch_event(WindowEvent::PointerMoved {
@@ -68,7 +68,7 @@ impl Runner {
         let ui = self.ui();
         let window = ui.window();
         let button = slint::platform::PointerEventButton::Left;
-        let x = 224.0 + 309.0 - 12.0;
+        let x = ui.get_sidebar_shown() + 309.0 - 12.0;
         let mut chosen = Vec::new();
         for y in [110.0f32, 300.0] {
             let position = slint::LogicalPosition::new(x, y);

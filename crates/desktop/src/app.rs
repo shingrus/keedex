@@ -490,6 +490,8 @@ pub struct App {
     clipboard_time: Cell<Duration>,
     clipboard_touched: Cell<bool>,
     theme: Cell<crate::settings::Theme>,
+    /// The sidebar's width as it was last read from the settings file or sent to it.
+    sidebar_saved: Cell<u32>,
 }
 
 thread_local! {
@@ -600,6 +602,7 @@ impl App {
             clipboard_time: Cell::new(Settings::default().clipboard),
             clipboard_touched: Cell::new(false),
             theme: Cell::new(Settings::default().theme),
+            sidebar_saved: Cell::new(Settings::default().sidebar),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -695,6 +698,15 @@ impl App {
             let app = app.clone();
             move |index| app.choose_theme(index)
         });
+        ui.on_sidebar_fit(crate::sidebar::fit);
+        ui.on_sidebar_resized({
+            let app = app.clone();
+            move || app.sidebar_resized()
+        });
+        ui.on_sidebar_reset({
+            let app = app.clone();
+            move || app.reset_sidebar()
+        });
         ui.on_activity({
             let app = app.clone();
             move || app.activity()
@@ -780,11 +792,13 @@ impl App {
 
         APP.set(Some(app.clone()));
 
-        // The theme is read here, once, and not on a helper thread like the rest
-        // (`load_settings`): the first frame has to have it, and the look must not change after
-        // it. The file is small (at most 64 KiB is read of it).
-        if let Some(dir) = recent::config_dir() {
-            app.set_theme(Settings::load(&dir).theme);
+        // The theme and the sidebar's width are read here, once, and not on a helper thread like
+        // the rest (`load_settings`): the first frame has to have them, and neither must change
+        // after it. The file is small (at most 64 KiB is read of it).
+        let read = recent::config_dir().map(|dir| Settings::load(&dir));
+        app.set_sidebar(read.map_or(Settings::default().sidebar, |settings| settings.sidebar));
+        if let Some(settings) = read {
+            app.set_theme(settings.theme);
             app.theme_new_window();
         }
 

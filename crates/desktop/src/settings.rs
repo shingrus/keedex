@@ -9,6 +9,7 @@
 //! idle_minutes = 5
 //! clipboard_seconds = 30
 //! theme = system
+//! sidebar_width = 260
 //! ```
 //!
 //! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
@@ -22,6 +23,10 @@
 //!
 //! `theme` is the look: `system` (follow the operating system), `light` or `dark`. Anything else
 //! (or no such line) gives `system`.
+//!
+//! `sidebar_width` is the width of the sidebar as it was last dragged, in whole pixels (see
+//! `sidebar.rs`). A number outside the limits is the nearest limit; anything else (or no such
+//! line) gives the default.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -29,6 +34,7 @@ use std::time::Duration;
 
 use crate::autolock::DEFAULT_IDLE;
 use crate::clipboard::CLEAR_AFTER;
+use crate::sidebar;
 
 const FILE_NAME: &str = "settings.txt";
 
@@ -79,6 +85,8 @@ pub struct Settings {
     pub clipboard: Duration,
     /// The look of the app.
     pub theme: Theme,
+    /// The width the sidebar is to have.
+    pub sidebar: u32,
 }
 
 impl Default for Settings {
@@ -87,6 +95,7 @@ impl Default for Settings {
             idle: Some(DEFAULT_IDLE),
             clipboard: CLEAR_AFTER,
             theme: Theme::default(),
+            sidebar: sidebar::DEFAULT,
         }
     }
 }
@@ -124,6 +133,7 @@ impl Settings {
                 "idle_minutes" => settings.idle = idle_from(value.trim()),
                 "clipboard_seconds" => settings.clipboard = clipboard_from(value.trim()),
                 "theme" => settings.theme = theme_from(value.trim()),
+                "sidebar_width" => settings.sidebar = sidebar_from(value.trim()),
                 _ => {}
             }
         }
@@ -153,6 +163,11 @@ pub fn with_clipboard(old: &[u8], clipboard: Duration) -> Vec<u8> {
 /// The same for the theme.
 pub fn with_theme(old: &[u8], theme: Theme) -> Vec<u8> {
     with_line(old, "theme", theme.word())
+}
+
+/// The same for the sidebar's width.
+pub fn with_sidebar(old: &[u8], width: u32) -> Vec<u8> {
+    with_line(old, "sidebar_width", width)
 }
 
 fn with_line(old: &[u8], name: &str, value: impl std::fmt::Display) -> Vec<u8> {
@@ -202,6 +217,11 @@ pub fn save_clipboard(dir: &Path, clipboard: Duration) -> std::io::Result<()> {
 /// The same for the theme.
 pub fn save_theme(dir: &Path, theme: Theme) -> std::io::Result<()> {
     save(dir, |old| with_theme(old, theme))
+}
+
+/// The same for the sidebar's width.
+pub fn save_sidebar(dir: &Path, width: u32) -> std::io::Result<()> {
+    save(dir, |old| with_sidebar(old, width))
 }
 
 fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
@@ -304,6 +324,16 @@ fn theme_from(value: &str) -> Theme {
         .into_iter()
         .find(|theme| theme.word() == value)
         .unwrap_or_default()
+}
+
+/// The sidebar's width a value stands for: digits only, brought into the limits. Anything else is
+/// the default.
+fn sidebar_from(value: &str) -> u32 {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return sidebar::DEFAULT;
+    }
+    // More digits than a u32 holds is a huge number: the maximum.
+    sidebar::within(value.parse().unwrap_or(u32::MAX))
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
@@ -606,6 +636,74 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
             "idle_minutes = 0\nclipboard_seconds = 60\ntheme = dark\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sidebar_width(text: &str) -> u32 {
+        Settings::parse(text.as_bytes()).sidebar
+    }
+
+    #[test]
+    fn the_sidebar_width_is_a_number_within_the_limits_or_the_default() {
+        assert_eq!(Settings::default().sidebar, 260);
+        assert_eq!(sidebar_width(""), 260);
+        // A file from before the setting.
+        assert_eq!(sidebar_width("theme = dark\n"), 260);
+        assert_eq!(sidebar_width("sidebar_width = 300"), 300);
+        assert_eq!(sidebar_width("  sidebar_width=0200  \r\n"), 200);
+        assert_eq!(sidebar_width("sidebar_width = 0"), 180);
+        assert_eq!(sidebar_width("sidebar_width = 179"), 180);
+        assert_eq!(sidebar_width("sidebar_width = 421"), 420);
+        assert_eq!(
+            sidebar_width("sidebar_width = 99999999999999999999999999"),
+            420
+        );
+        for bad in ["", "-200", "+200", "200.5", "200px", "wide"] {
+            assert_eq!(
+                sidebar_width(&format!("sidebar_width = {bad}")),
+                260,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(sidebar_width("# sidebar_width = 300\n"), 260);
+        assert_eq!(
+            sidebar_width("sidebar_width = 300\nsidebar_width = 200\n"),
+            200
+        );
+        assert_eq!(
+            sidebar_width("sidebar_width = 300\nsidebar_width = x\n"),
+            260
+        );
+    }
+
+    #[test]
+    fn the_sidebar_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_sidebar(b"", 300)), "sidebar_width = 300\n");
+        assert_eq!(
+            with_sidebar(
+                b"# sidebar_width = 1\nsidebar_width = 200\n  other =  y \r\n\xff\n",
+                300
+            ),
+            b"# sidebar_width = 1\nsidebar_width = 300\n  other =  y \r\n\xff\n"
+        );
+    }
+
+    #[test]
+    fn the_sidebar_width_is_saved_beside_the_other_settings() {
+        let dir = scratch("sidebar");
+        save_idle(&dir, minutes(15)).unwrap();
+        save_theme(&dir, Theme::Dark).unwrap();
+        save_sidebar(&dir, 300).unwrap();
+        let read = Settings::load(&dir);
+        assert_eq!(
+            (read.idle, read.theme, read.sidebar),
+            (minutes(15), Theme::Dark, 300)
+        );
+        save_idle(&dir, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 0\ntheme = dark\nsidebar_width = 300\n"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
