@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KDBX file won’t open from iCloud Drive on a Mac? Fix it</title>
+<meta name="description" content="Your .kdbx file in iCloud Drive won’t open on your Mac, or shows old entries? Check that it is downloaded, keep it downloaded, and recover a lost file.">
+<meta name="color-scheme" content="light dark">
+<meta property="og:type" content="article">
+<meta property="og:title" content="KDBX file won’t open from iCloud Drive on a Mac? Fix it">
+<meta property="og:description" content="Your .kdbx file in iCloud Drive won’t open on your Mac, or shows old entries? Check that it is downloaded, keep it downloaded, and recover a lost file.">
+<meta property="og:url" content="https://keedex.app/guides/kdbx-file-wont-open-icloud-mac/">
+<meta property="og:site_name" content="Keedex">
+<meta property="og:locale" content="en_US">
+<meta property="og:image" content="https://keedex.app/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Keedex: a fast, lightweight KeePass app, written in Rust">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://keedex.app/guides/kdbx-file-wont-open-icloud-mac/">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/styles.css">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"KDBX file in iCloud Drive","item":"https://keedex.app/guides/kdbx-file-wont-open-icloud-mac/"}]}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KDBX file won’t open from iCloud Drive on a Mac","description":"Your .kdbx file in iCloud Drive won’t open on your Mac, or shows old entries? Check that it is downloaded, keep it downloaded, and recover a lost file.","datePublished":"2026-12-28","dateModified":"2026-12-28","mainEntityOfPage":"https://keedex.app/guides/kdbx-file-wont-open-icloud-mac/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Can I open a KeePass database in iCloud Drive without internet on a Mac?","acceptedAnswer":{"@type":"Answer","text":"Yes, if the file is downloaded. Apple says that downloaded items can be used without an internet connection. Choose Keep Downloaded, or Download Now, while you are still online."}},{"@type":"Question","name":"Why did my database open yesterday but not today?","acceptedAnswer":{"@type":"Answer","text":"One possible reason is that macOS removed the local copy to save space. With Optimize Mac Storage turned on, older documents can be left in iCloud only. Look for the In iCloud icon next to the file."}},{"@type":"Question","name":"Does Remove Download delete my database?","acceptedAnswer":{"@type":"Answer","text":"No. It removes the copy on this Mac, and the file stays in iCloud Drive. You need to download it again before you can use it offline. Deleting the file is different: that removes it from your other devices too."}},{"@type":"Question","name":"Should I drag the database out of iCloud Drive to my Mac?","acceptedAnswer":{"@type":"Answer","text":"Only if you want to stop syncing it. Apple says that dragging an item from iCloud Drive to another folder removes it from iCloud Drive on all your devices. To have a local copy and keep syncing, use Keep Downloaded."}}]}</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap wide">
+    <a class="brand" href="/"><img src="/favicon.svg" alt="" width="28" height="28">Keedex</a>
+    <nav class="nav" aria-label="Main"><a href="/download/">Download</a><a href="/mac/">Mac</a><a href="/features/">Features</a><a href="/guides/" aria-current="true">Guides</a><a href="/compare/">Compare</a></nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap">
+<nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><a href="/guides/">Guides</a></li><li aria-current="page">KDBX file in iCloud Drive</li></ol></nav>
+<div class="page-head">
+<h1>KDBX file won’t open from iCloud Drive on a Mac</h1>
+<p class="lead">A common reason: the file is not downloaded. Your Mac shows its name, but the contents are only in iCloud. In Finder, Control-click the <code>.kdbx</code> file, choose <strong>Download Now</strong>, wait for it to finish, and open it again. On macOS 15 or later, then choose <strong>Keep Downloaded</strong>.</p>
+<p class="note">Updated <time datetime="2026-12-28">28 December 2026</time></p>
+</div>
+<div class="prose">
+<p>This page is about one case: a KeePass database kept in iCloud Drive that will not open on a Mac, or opens with old data. It also applies to your Desktop and Documents folders if you turned on <strong>Desktop &amp; Documents Folders</strong> in iCloud settings, because they are then in iCloud Drive.</p>
+
+<h2>Check in Finder whether the file is downloaded</h2>
+<p>Open a Finder window, click <strong>iCloud Drive</strong> in the sidebar, and find your database. Look at the icon next to its name. To see a status column, choose <em>View › as List</em>, then <em>View › Show View Options</em>, and select <em>iCloud Status</em> (Apple documents this for macOS 15 and later).</p>
+<ul>
+<li><strong>In iCloud</strong> (a cloud icon): the file is only in iCloud. You need to be online to use it, unless you download it first.</li>
+<li><strong>A pie chart:</strong> the file is being transferred. Wait until it is complete.</li>
+<li><strong>Waiting to Upload:</strong> a change made on this Mac is not in iCloud yet.</li>
+<li><strong>Keep Downloaded:</strong> the file stays on your Mac.</li>
+<li><strong>No icon:</strong> without the status column, a downloaded file shows no icon.</li>
+</ul>
+<p>A file that is only in iCloud is what Apple’s developer notes call a dataless file. macOS normally downloads it when an app reads it. That takes a connection and some time, and it can fail with a time-out. So download it yourself before you unlock.</p>
+
+<h2>Fix it step by step</h2>
+<ol class="steps">
+<li><strong>Get online</strong> A file that is only in iCloud cannot be downloaded without a connection.</li>
+<li><strong>Download the file</strong> Control-click the <code>.kdbx</code> file in Finder and choose <strong>Download Now</strong>. If you use a key file and it is in iCloud Drive too, download it as well.</li>
+<li><strong>Wait for the transfer to end</strong> If nothing moves, hold the pointer over <em>iCloud Drive</em> in the Finder sidebar and click the status or information icon to see the sync status.</li>
+<li><strong>Open the file again</strong> Open it from inside your KeePass app, and check that you picked the file in iCloud Drive and not an old copy somewhere else.</li>
+</ol>
+<p>Keedex reads the database as an ordinary file. It does not check whether iCloud has downloaded it. If it cannot read the file, the message starts with “cannot access”, followed by the path and the reason macOS gave.</p>
+
+<h2>Stop it from happening again</h2>
+<p>With <strong>Optimize Mac Storage</strong> turned on, macOS can keep older documents in iCloud only when it needs space.</p>
+<ul>
+<li><strong>macOS 15 Sequoia or later:</strong> in Finder, Control-click the <code>.kdbx</code> file and choose <strong>Keep Downloaded</strong>. A small icon appears next to the name.</li>
+<li><strong>Earlier versions:</strong> Finder has no such option. Turn off Optimize Mac Storage in System Settings, under your name › iCloud.</li>
+</ul>
+<p>You can also keep a whole folder downloaded, for example the one that holds only your database. For other sync services, see <a href="/guides/sync-keepass-between-devices/">how to sync KeePass between devices</a>.</p>
+
+<h2>The file is downloaded and still will not open</h2>
+<p>Then iCloud Drive is probably not the cause. Check these:</p>
+<ul>
+<li><strong>“Wrong password or key file”.</strong> Check the keyboard layout and Caps Lock, and pick the right key file.</li>
+<li><strong>The size is zero bytes, or the app says it is not a KeePass database.</strong> The file may be damaged or incomplete, or it is not the file you think. Do not save over it. Look for a good copy in a backup.</li>
+</ul>
+<p>More causes are in <a href="/guides/open-kdbx-file/">how to open a .kdbx file</a>, under common errors.</p>
+
+<h2>It opens, but the entries are old</h2>
+<ul>
+<li><strong>The other device has not uploaded yet.</strong> Get it online and let it finish. On a Mac, look for <em>Waiting to Upload</em> next to the file, or <em>Out of Space</em>, which means your iCloud storage is full.</li>
+<li><strong>This Mac has not received the change.</strong> Check that it is online and that no transfer is in progress.</li>
+<li><strong>You are opening another copy.</strong> Compare the folder and the modification date in Finder. In Keedex, the line under the file name on the unlock screen shows where the file is and when it changed.</li>
+<li><strong>There is a second file.</strong> If both devices changed the database, you may find another <code>.kdbx</code> with a similar name. Do not delete it yet: follow <a href="/guides/keepass-dropbox-conflicted-copy/">how to fix a conflicted copy</a>, which covers iCloud Drive too.</li>
+</ul>
+
+<h2>Get a deleted database back</h2>
+<p>If the file is gone, stop and recover it before you make a new one.</p>
+<ol class="steps">
+<li><strong>Look in the Trash on your Mac</strong> If it is there, Control-click it and choose <em>Put Back</em>.</li>
+<li><strong>Look on iCloud.com</strong> Go to <a href="https://www.icloud.com/iclouddrive">icloud.com/iclouddrive</a>, select <em>Recently Deleted</em> in the sidebar, select the file and choose <em>Recover</em>. Apple keeps deleted files there for 30 days. A file you removed permanently cannot be recovered this way.</li>
+<li><strong>Look elsewhere</strong> Apple also offers <a href="https://www.icloud.com/recovery">Data Recovery on iCloud.com</a>, and if you use Time Machine, check that backup.</li>
+</ol>
+<p>Syncing is not a backup. See <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</p>
+
+<h2 id="faq">Frequently asked questions</h2>
+<h3>Can I open a KeePass database in iCloud Drive without internet on a Mac?</h3>
+<p>Yes, if the file is downloaded. Apple says that downloaded items can be used without an internet connection. Choose Keep Downloaded, or Download Now, while you are still online.</p>
+<h3>Why did my database open yesterday but not today?</h3>
+<p>One possible reason is that macOS removed the local copy to save space. With Optimize Mac Storage turned on, older documents can be left in iCloud only. Look for the In iCloud icon next to the file.</p>
+<h3>Does Remove Download delete my database?</h3>
+<p>No. It removes the copy on this Mac, and the file stays in iCloud Drive. You need to download it again before you can use it offline. Deleting the file is different: that removes it from your other devices too.</p>
+<h3>Should I drag the database out of iCloud Drive to my Mac?</h3>
+<p>Only if you want to stop syncing it. Apple says that dragging an item from iCloud Drive to another folder removes it from iCloud Drive on all your devices. To have a local copy and keep syncing, use Keep Downloaded.</p>
+</div>
+</div>
+
+<section class="cta" aria-labelledby="cta-title">
+  <div class="wrap">
+    <div class="box">
+      <h2 id="cta-title">Get Keedex 0.0.9 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap wide">
+  <div class="foot-cols">
+    <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="/releases/">Release notes</a></li><li><a href="/privacy/">Privacy policy</a></li></ul></div>
+  </div>
+  <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
+  <p>Keedex is a working name and may change.</p>
+  </div>
+</footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "4f358fd18c4d43bda2a9f997922ac405"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
