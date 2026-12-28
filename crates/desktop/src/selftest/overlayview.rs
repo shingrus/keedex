@@ -260,7 +260,7 @@ impl Runner {
             return;
         }
         self.overlay_at(860.0, 640.0).await;
-        self.app.test_set_idle(Some(Duration::from_secs(5 * 60)));
+        self.app.test_set_idle(Some(Duration::from_secs(3 * 60)));
         ui.invoke_open_settings();
         self.settle().await;
         self.check("the settings open", ui.get_has_settings());
@@ -270,6 +270,7 @@ impl Runner {
                 && self.idle_label_list()
                     == [
                         "1 minute",
+                        "3 minutes",
                         "5 minutes",
                         "15 minutes",
                         "30 minutes",
@@ -286,8 +287,8 @@ impl Runner {
         self.check(
             "the file's own time is listed and chosen (13b)",
             ui.get_has_settings()
-                && ui.get_idle_selected() == 3
-                && self.idle_label_list()[3] == "Custom (20 minutes)",
+                && ui.get_idle_selected() == 4
+                && self.idle_label_list()[4] == "Custom (20 minutes)",
         );
         self.overlay_snap("75-settings-13b-custom").await;
         ui.invoke_close_settings();

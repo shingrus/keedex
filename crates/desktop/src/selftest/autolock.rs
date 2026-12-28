@@ -3,12 +3,12 @@
 //! folder) and then made a few seconds, as the settings file would say if it could say seconds.
 //!
 //! What is driven and what is not: keys go through the window the way every key of the self-test
-//! does (so through the focus scope that tells the idle clock). Mouse moves, which a person
-//! makes, come from the window system and cannot be made here; `main.rs` tests which window
-//! events count. The system's sleep and screen-lock notices are posted by this process, to its own
-//! notification centre (the workspace's) or on names of its own (the distributed one), so that
-//! nothing else on the machine hears of a screen lock that did not happen. Real sleep and a real
-//! locked screen are not made here.
+//! does (so through the focus scope that tells the idle clock). Mouse buttons and scrolls, which a
+//! person makes, come from the window system and cannot be made here; `main.rs` tests which window
+//! events count (a pointer move does not). The system's sleep and screen-lock notices are posted by
+//! this process, to its own notification centre (the workspace's) or on names of its own (the
+//! distributed one), so that nothing else on the machine hears of a screen lock that did not
+//! happen. Real sleep and a real locked screen are not made here.
 
 use super::*;
 use crate::app::QueuedWhy;

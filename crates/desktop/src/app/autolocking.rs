@@ -99,8 +99,9 @@ fn clock() -> Duration {
 impl App {
     // ---- what the idle clock is told ----------------------------------------------------------
 
-    /// The person did something in the window (a key, the mouse). Called for every mouse move, so
-    /// it does as little as it can, and does nothing if the clock is in use at this very moment.
+    /// The person did something in the window (a key, a mouse button, a scroll, a touch or a menu
+    /// item; not the pointer moving). Called for every key and every step of a scroll, so it does
+    /// as little as it can, and does nothing if the clock is in use at this very moment.
     pub fn activity(&self) {
         #[cfg(feature = "selftest")]
         self.activity_count.set(self.activity_count.get() + 1);
@@ -628,7 +629,7 @@ impl App {
     #[cfg(feature = "selftest")]
     pub fn test_show_lock_note(&self, which: u8) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let reason = Reason::Idle(Duration::from_secs(300));
+        let reason = Reason::Idle(Duration::from_secs(180));
         let note = match which {
             1 => lock_note(reason, None, &Report::default()),
             // (No draft is at hand here: its line is put under, as `lock_note` puts it.)

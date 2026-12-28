@@ -6,18 +6,18 @@
 //! not know about (other lines, comments) stays as it was. The settings:
 //!
 //! ```text
-//! idle_minutes = 5
+//! idle_minutes = 3
 //! clipboard_seconds = 30
 //! theme = system
 //! sidebar_width = 393
 //! list_width = 393
 //! ```
 //!
-//! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
-//! the open database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
-//! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
-//! default of five; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
-//! keys that are not known are skipped, and when a key is given twice the last one counts.
+//! `idle_minutes` is how many minutes without a key, a mouse press or a scroll lock the open
+//! database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is
+//! missing, unreadable, too big, not text, or a value that is not a whole number of minutes gives
+//! the default of three; more than 24 hours is 24 hours. Lines that start with `#`, empty lines
+//! and keys that are not known are skipped, and when a key is given twice the last one counts.
 //!
 //! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
 //! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
@@ -265,11 +265,11 @@ fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()
         })
 }
 
-/// What the settings screen offers for "lock after inactivity", in the order shown: 1, 5, 15 and
-/// 30 minutes, 1 hour, never. A time that is none of these (from the file) is a "custom" one and
+/// What the settings screen offers for "lock after inactivity", in the order shown: 1, 3, 5, 15
+/// and 30 minutes, 1 hour, never. A time that is none of these (from the file) is a "custom" one and
 /// is listed in its place, so that it can be shown as chosen and kept.
 pub fn idle_choices(current: Option<Duration>) -> Vec<Option<Duration>> {
-    let mut list: Vec<Option<Duration>> = [1u64, 5, 15, 30, 60]
+    let mut list: Vec<Option<Duration>> = [1u64, 3, 5, 15, 30, 60]
         .into_iter()
         .map(|minutes| Some(Duration::from_secs(minutes * 60)))
         .collect();
@@ -463,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn the_choices_are_the_six_with_a_custom_one_in_its_place() {
+    fn the_choices_are_the_seven_with_a_custom_one_in_its_place() {
         let plain: Vec<_> = idle_choices(minutes(5))
             .into_iter()
             .map(|c| idle_label(c, false))
@@ -472,6 +472,7 @@ mod tests {
             plain,
             [
                 "1 minute",
+                "3 minutes",
                 "5 minutes",
                 "15 minutes",
                 "30 minutes",
@@ -479,10 +480,12 @@ mod tests {
                 "Never"
             ]
         );
-        assert_eq!(idle_choices(None).len(), 6);
+        assert_eq!(idle_choices(None).len(), 7);
+        // The default is one of them, not a custom time.
+        assert_eq!(idle_choices(minutes(3)), idle_choices(None));
         let with_custom = idle_choices(minutes(20));
-        assert_eq!(with_custom.len(), 7);
-        assert_eq!(with_custom[3], minutes(20));
+        assert_eq!(with_custom.len(), 8);
+        assert_eq!(with_custom[4], minutes(20));
         assert_eq!(idle_label(minutes(20), true), "Custom (20 minutes)");
         assert_eq!(
             idle_label(Some(Duration::from_secs(4)), true),
@@ -492,12 +495,12 @@ mod tests {
             idle_choices(minutes(1440))
                 .iter()
                 .position(|c| *c == minutes(1440)),
-            Some(5)
+            Some(6)
         );
     }
 
-    fn five() -> Option<Duration> {
-        Some(Duration::from_secs(300))
+    fn three() -> Option<Duration> {
+        Some(Duration::from_secs(180))
     }
 
     fn minutes(n: u64) -> Option<Duration> {
@@ -509,10 +512,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_five_minutes() {
-        assert_eq!(Settings::default().idle, five());
-        assert_eq!(idle(""), five());
-        assert_eq!(idle("something_else = 3\n"), five());
+    fn the_default_is_three_minutes() {
+        assert_eq!(Settings::default().idle, three());
+        assert_eq!(idle(""), three());
+        assert_eq!(idle("something_else = 3\n"), three());
     }
 
     #[test]
@@ -520,7 +523,7 @@ mod tests {
         assert_eq!(idle("idle_minutes=15"), minutes(15));
         assert_eq!(idle("  idle_minutes  =  2  \r\n"), minutes(2));
         assert_eq!(idle("# how long\nidle_minutes = 10\n"), minutes(10));
-        assert_eq!(idle("# idle_minutes = 10\n"), five());
+        assert_eq!(idle("# idle_minutes = 10\n"), three());
         assert_eq!(idle("idle_minutes = 1\nidle_minutes = 3\n"), minutes(3));
         assert_eq!(idle("idle_minutes = 007"), minutes(7));
     }
@@ -544,10 +547,10 @@ mod tests {
     #[test]
     fn what_is_not_a_whole_number_of_minutes_is_the_default() {
         for bad in ["", "-5", "+5", "5.5", "five", "5 min", "0x10", "1e3", "٣"] {
-            assert_eq!(idle(&format!("idle_minutes = {bad}")), five(), "{bad:?}");
+            assert_eq!(idle(&format!("idle_minutes = {bad}")), three(), "{bad:?}");
         }
         // A later bad value does not keep an earlier good one: it is the file that is unclear.
-        assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), five());
+        assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), three());
     }
 
     fn clipboard(text: &str) -> u64 {
@@ -759,19 +762,19 @@ mod tests {
         let mut bytes = b"idle_minutes = 8\n".to_vec();
         bytes.extend_from_slice(b"\xff\xfe junk\n");
         assert_eq!(Settings::parse(&bytes).idle, minutes(8));
-        assert_eq!(Settings::parse(b"\xff\xfe\x00\x01").idle, five());
+        assert_eq!(Settings::parse(b"\xff\xfe\x00\x01").idle, three());
     }
 
     #[test]
     fn a_missing_unreadable_or_oversized_file_is_the_default() {
         let dir = std::env::temp_dir().join(format!("keedex-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(Settings::load(&dir).idle, five(), "no folder");
+        assert_eq!(Settings::load(&dir).idle, three(), "no folder");
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five(), "no file");
+        assert_eq!(Settings::load(&dir).idle, three(), "no file");
         // A folder where the file should be cannot be read.
         std::fs::create_dir_all(dir.join(FILE_NAME)).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five(), "unreadable");
+        assert_eq!(Settings::load(&dir).idle, three(), "unreadable");
         std::fs::remove_dir_all(dir.join(FILE_NAME)).unwrap();
         std::fs::write(dir.join(FILE_NAME), "idle_minutes = 20\n").unwrap();
         assert_eq!(Settings::load(&dir).idle, minutes(20));
@@ -779,7 +782,7 @@ mod tests {
         let mut big = vec![b'#'; MAX_FILE as usize];
         big.extend_from_slice(b"\nidle_minutes = 20\n");
         std::fs::write(dir.join(FILE_NAME), big).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five());
+        assert_eq!(Settings::load(&dir).idle, three());
         // A line that the limit cuts in the middle is not read as the number that is left of it:
         // 15 minutes must not turn into 1.
         let cut = "idle_minutes = 1";
@@ -789,7 +792,7 @@ mod tests {
         assert_eq!(cut_in_two.len() as u64, MAX_FILE);
         cut_in_two.extend_from_slice(b"5\n");
         std::fs::write(dir.join(FILE_NAME), &cut_in_two).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five());
+        assert_eq!(Settings::load(&dir).idle, three());
         // One byte under the limit and exactly at it are read whole.
         let mut at_limit = vec![b'#'; MAX_FILE as usize - "\nidle_minutes = 15".len()];
         at_limit.extend_from_slice(b"\nidle_minutes = 15");
