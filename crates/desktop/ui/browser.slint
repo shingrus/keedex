@@ -269,6 +269,11 @@ export component BrowserView inherits Rectangle {
         root.forget-notes();
         window-menu-popup.close();
         group-menu-popup.close();
+        // A form opened in the middle of a drag of the list's edge takes the edge away with the
+        // button still down: what it was dragged to is kept.
+        if (root.editing) {
+            root.list-released();
+        }
     }
 
     function open-group-menu(index: int, x: length, y: length) {

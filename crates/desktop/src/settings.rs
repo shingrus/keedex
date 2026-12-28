@@ -808,13 +808,7 @@ mod tests {
         assert_eq!(Settings::default().list, 310);
         assert_eq!(list_width(""), 310);
         // A file from before the setting.
-        assert_eq!(
-            list_width(
-                "sidebar_width = 300
-"
-            ),
-            310
-        );
+        assert_eq!(list_width("sidebar_width = 300\n"), 310);
         assert_eq!(list_width("list_width = 400"), 400);
         assert_eq!(list_width("  list_width=0300  \r\n"), 300);
         assert_eq!(list_width("list_width = 0"), 240);
