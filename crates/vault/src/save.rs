@@ -19,8 +19,7 @@
 //!    other file (a save as onto an existing file) is only streamed through the hash.
 //! 3. **Judge**: a file that is not the one this vault read or wrote last is **merged** into the
 //!    database (see below) and the save goes on with the result, as if that file had been the
-//!    one the vault knew. Only if the caller turned merging off ([`SaveOptions::merge`]) does it
-//!    stop with [`Error::FileChanged`]; [`Vault::save_overwriting`] discards what is on disk.
+//!    one the vault knew; [`Vault::save_overwriting`] discards what is on disk instead.
 //!    The merge is handed the very bytes that were judged, so the file that is merged is the file
 //!    that step 6 compares with. A file that changes AGAIN during the save is not merged
 //!    again: step 6 gives [`Error::FileChanged`] (the merge that was made stays in memory, and
@@ -235,12 +234,6 @@ pub struct SaveOptions {
     /// module documentation) before giving up with [`Error::Busy`]. Default 30 seconds. A zero
     /// duration tries once and does not wait.
     pub lock_timeout: Duration,
-    /// What a save does when the file on disk is not the one this vault read or wrote last:
-    /// `true` (the default) merges the file into the database and goes on saving the result (see
-    /// the module documentation and [`Vault::last_merge`]); `false` stops with
-    /// [`Error::FileChanged`] and writes nothing, as before there was a merge.
-    /// [`Vault::save_overwriting`] discards what is on disk whatever this says.
-    pub merge: bool,
     /// Keedex's own folder ([`OWN_FOLDER_NAME`] in the platform's config folder), given by the
     /// shell: the locks and the waiting copies are in it. `None` (the default, for a shell
     /// without such a folder): a save takes no lock, so that the re-inspection of the file just
@@ -253,20 +246,12 @@ impl Default for SaveOptions {
     fn default() -> Self {
         Self {
             lock_timeout: Duration::from_secs(30),
-            merge: true,
             own_folder: None,
         }
     }
 }
 
 impl SaveOptions {
-    /// Set [`SaveOptions::merge`].
-    #[must_use]
-    pub fn with_merge(mut self, merge: bool) -> Self {
-        self.merge = merge;
-        self
-    }
-
     /// Set [`SaveOptions::own_folder`].
     #[must_use]
     pub fn with_own_folder(mut self, folder: Option<PathBuf>) -> Self {
@@ -719,10 +704,9 @@ impl Vault {
     ///   rules and the errors, all with the vault unchanged) and the save goes on with the
     ///   merged database as if `current` had been the file the vault knew: the bytes that are
     ///   prepared replace `current`. What was merged is in [`Vault::last_merge`] and
-    ///   [`PreparedSave::merge`]. With [`SaveOptions::merge`] off, the answer is
-    ///   [`Error::FileChanged`] and nothing changes. A vault that never had a file
-    ///   ([`Vault::create`]) and a `current` that exists is a changed file, always
-    ///   [`Error::FileChanged`]: there is nothing the two descend from.
+    ///   [`PreparedSave::merge`]. A vault that never had a file ([`Vault::create`]) and a
+    ///   `current` that exists is a changed file, always [`Error::FileChanged`]: there is
+    ///   nothing the two descend from.
     /// * If the vault has no unsaved changes and the file is there and unchanged (or was merged
     ///   and the merge left the vault clean: the file had everything), the answer is
     ///   `Ok(None)`: nothing to store.
@@ -808,11 +792,10 @@ impl Vault {
     }
 
     /// The stored file is not the one this vault read or wrote last: merge it into the database
-    /// (see [`Vault::merge_bytes`]), or, when merging is off ([`SaveOptions::merge`]) or the
-    /// vault has no file it descends from, refuse with [`Error::FileChanged`]. Whatever fails,
-    /// the vault is as it was.
+    /// (see [`Vault::merge_bytes`]), or, when the vault has no file it descends from, refuse
+    /// with [`Error::FileChanged`]. Whatever fails, the vault is as it was.
     fn reconcile(&mut self, current: &[u8], fingerprint: Fingerprint) -> Result<()> {
-        if !self.save.options.merge || self.save.fingerprint.is_none() {
+        if self.save.fingerprint.is_none() {
             return Err(Error::FileChanged);
         }
         self.merge_changed(current, fingerprint).map(drop)
@@ -871,11 +854,10 @@ impl Vault {
     /// [`Vault::create`]; use [`Vault::save_as`]). If the file on disk is no longer the one the
     /// vault read or wrote last, it is merged into the database first (see the module
     /// documentation; [`Vault::last_merge`] says what was merged), and the merged database is
-    /// saved. With [`SaveOptions::merge`] off, or for a vault that never had a file, nothing is
-    /// written and the answer is [`Error::FileChanged`] ([`Vault::save_overwriting`] saves
-    /// anyway). A file that changes again while this save runs is not merged again: nothing is
-    /// written and the answer is [`Error::FileChanged`], with the merge made so far kept in
-    /// memory. A file that has disappeared is created again. A vault without unsaved changes
+    /// saved. For a vault that never had a file, nothing is written and the answer is
+    /// [`Error::FileChanged`] ([`Vault::save_overwriting`] saves anyway). A file that changes
+    /// again while this save runs is not merged again: nothing is written and the answer is
+    /// [`Error::FileChanged`], with the merge made so far kept in memory. A file that has disappeared is created again. A vault without unsaved changes
     /// whose file is unchanged, or whose changed file held everything it had, returns
     /// [`SaveOutcome::NothingToSave`].
     ///
@@ -883,10 +865,9 @@ impl Vault {
     /// documentation), waited for up to [`SaveOptions::lock_timeout`] ([`Error::Busy`] after
     /// that). The lock keeps other Keedex processes on the same machine out: of two of them that
     /// save the same file at the same time, the second waits, then finds a changed file and
-    /// merges it ([`Error::FileChanged`] with merging off). It does not
-    /// stop a program that takes no lock (KeePassXC, a sync client), another machine that shares
-    /// the folder (NAS, NFS, a cloud-synced folder), or any saver where the filesystem does not
-    /// support locks: those are covered only by the check of the file just before it is replaced,
+    /// merges it. It does not stop a program that takes no lock (KeePassXC, a sync client),
+    /// another machine that shares the folder (NAS, NFS, a cloud-synced folder), or any saver
+    /// where the filesystem does not support locks: those are covered only by the check of the file just before it is replaced,
     /// which leaves a short window in which two savers can both succeed, and the later one wins.
     /// The earlier saver's version is then lost. The bytes are verified before the disk is touched
     /// (see [`Error::SaveVerification`]). The file that is replaced is gone: no copy of it is kept.
@@ -1036,9 +1017,9 @@ impl Vault {
     /// come back, and the next save writes with the old password.
     ///
     /// A file that another program changed is merged first ([`Vault::merge_from_file`], with the
-    /// old password and the vault as dirty as it is), unless merging is off
-    /// ([`SaveOptions::merge`]). `save` is called with [`Vault::last_merge`] still saying what
-    /// that brought. The vault's unsaved changes are saved along.
+    /// old password and the vault as dirty as it is). `save` is called with
+    /// [`Vault::last_merge`] still saying what that brought. The vault's unsaved changes are
+    /// saved along.
     ///
     /// After a failed `save` they are unsaved as before. If `save` merged the file into memory
     /// (it changed again meanwhile, however often `save` tried), the merge stays, as after any
@@ -1063,7 +1044,7 @@ impl Vault {
         // Refused now, not after a merge.
         kdbx::validate_for_new_key(&self.credentials.clone().with_password(new))?;
         self.save.last_merge = None;
-        if self.save.options.merge && self.path.is_some() {
+        if self.path.is_some() {
             self.merge_from_file()?;
         }
         let old = self.credentials.clone();

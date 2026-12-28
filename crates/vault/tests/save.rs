@@ -75,13 +75,6 @@ fn copy_sample(sample: &Path, dir: &TempDir, name: &str) -> PathBuf {
 }
 
 /// A cheap sample copied to `dir/passwords.kdbx`, with its credentials.
-/// The vault refuses a changed file (`Error::FileChanged`) instead of merging it: what these
-/// tests of the refusal run with. Merging has its own tests (`merge.rs`, `merge_model.rs`).
-fn strict(vault: &mut Vault) {
-    let options = vault.save_options().clone().with_merge(false);
-    vault.set_save_options(options);
-}
-
 fn cheap_copy(dir: &TempDir) -> (PathBuf, Credentials) {
     let sample = sample_path(CHEAP);
     (
@@ -174,16 +167,25 @@ fn nothing_to_save_leaves_the_file_alone() {
 }
 
 #[test]
-fn a_changed_file_is_not_nothing_to_save_even_without_unsaved_changes() {
+fn a_changed_file_is_looked_at_even_without_unsaved_changes() {
     let dir = TempDir::new("nothing-changed");
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
-    strict(&mut vault);
     let mut other = Vault::open(&path, &credentials).unwrap();
     other.add_simple("Foreign", "u", "p");
     other.save().unwrap();
+    let foreign = fs::read(&path).unwrap();
     assert!(!vault.is_dirty());
-    assert!(matches!(vault.save(), Err(Error::FileChanged)));
+    // The file has all the vault has: nothing is written, but what is there is taken in.
+    assert_eq!(vault.save().unwrap(), SaveOutcome::NothingToSave);
+    assert_eq!(vault.last_merge().expect("merged").entries_added, 1);
+    assert!(
+        vault
+            .entries(Filter::All)
+            .iter()
+            .any(|e| e.title == "Foreign")
+    );
+    assert_eq!(fs::read(&path).unwrap(), foreign);
 }
 
 // ---- no copy of the replaced file ------------------------------------------------------------
@@ -284,16 +286,18 @@ fn a_refused_save_leaves_the_old_file_and_nothing_else() {
     let dir = TempDir::new("refused");
     let (path, credentials) = cheap_copy(&dir);
 
-    // Changed on disk, and merging is off.
+    // Another database was put at the path.
     let mut ours = Vault::open(&path, &credentials).unwrap();
-    strict(&mut ours);
-    let mut theirs = Vault::open(&path, &credentials).unwrap();
-    theirs.add_simple("theirs", "u", "p");
-    theirs.save().unwrap();
-    let before = fs::read(&path).unwrap();
+    let original = fs::read(&path).unwrap();
+    let before = Vault::create(&credentials, "Another")
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+    fs::write(&path, &before).unwrap();
     ours.add_simple("ours", "u", "p");
     let error = assert_failed_save_leaves(&dir, &credentials, &before, ours.save());
-    assert!(matches!(error, Error::FileChanged), "{error:?}");
+    assert!(matches!(error, Error::NotTheSameDatabase), "{error:?}");
+    fs::write(&path, &original).unwrap();
 
     // The master key was changed on disk.
     let mut ours = Vault::open(&path, &credentials).unwrap();
@@ -558,19 +562,25 @@ fn a_file_changed_by_another_writer_is_not_overwritten() {
     let (path, credentials) = cheap_copy(&dir);
 
     let mut ours = Vault::open(&path, &credentials).unwrap();
-    strict(&mut ours);
     let mut theirs = Vault::open(&path, &credentials).unwrap();
     theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
-    let foreign = fs::read(&path).unwrap();
     let after_theirs = dir.names();
 
     ours.add_simple("ours", "u", "p");
-    assert!(matches!(ours.save(), Err(Error::FileChanged)));
-    assert!(ours.is_dirty());
-    assert_eq!(fs::read(&path).unwrap(), foreign, "nothing written");
-    assert_eq!(dir.names(), after_theirs, "nothing created");
+    assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
+    assert!(ours.last_merge().is_some());
+    let titles = titles_of(&path, &credentials);
+    assert!(titles.contains(&"theirs".to_string()), "{titles:?}");
+    assert!(titles.contains(&"ours".to_string()), "{titles:?}");
+    assert_eq!(dir.names(), after_theirs, "nothing left over");
 
+    // Overwriting does replace what the other writer wrote.
+    let mut theirs = Vault::open(&path, &credentials).unwrap();
+    theirs.add_simple("theirs again", "u", "p");
+    theirs.save().unwrap();
+    let foreign = fs::read(&path).unwrap();
+    ours.add_simple("more of ours", "u", "p");
     assert_eq!(ours.save_overwriting().unwrap(), SaveOutcome::Saved);
     assert!(!ours.is_dirty());
     assert_ne!(
@@ -585,12 +595,13 @@ fn a_file_changed_by_another_writer_is_not_overwritten() {
         .into_iter()
         .map(|e| e.title)
         .collect();
-    assert!(titles.contains(&"ours".to_string()));
-    assert!(!titles.contains(&"theirs".to_string()));
+    assert!(titles.contains(&"more of ours".to_string()));
+    assert!(!titles.contains(&"theirs again".to_string()));
 
     // After that the vault knows the file again.
     ours.add_simple("more", "u", "p");
     assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
+    assert!(ours.last_merge().is_none());
 }
 
 #[test]
@@ -616,9 +627,6 @@ fn a_file_that_was_replaced_by_a_garbage_file_is_a_change() {
     // not merged (it is no database), and not replaced either
     assert!(matches!(vault.save(), Err(Error::DiskFile { .. })));
     assert!(vault.is_dirty());
-    assert_eq!(fs::read(&path).unwrap(), b"");
-    strict(&mut vault);
-    assert!(matches!(vault.save(), Err(Error::FileChanged)));
     assert_eq!(fs::read(&path).unwrap(), b"");
 }
 
@@ -719,7 +727,6 @@ fn save_as_the_vaults_own_path_is_a_save() {
     let dir = TempDir::new("saveas-own");
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
-    strict(&mut vault);
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::NothingToSave);
     vault.add_simple("x", "u", "p");
     assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::Saved);
@@ -728,7 +735,12 @@ fn save_as_the_vaults_own_path_is_a_save() {
     other.add_simple("theirs", "u", "p");
     other.save().unwrap();
     vault.add_simple("y", "u", "p");
-    assert!(matches!(vault.save_as(&path), Err(Error::FileChanged)));
+    // Merged, as a save does, not refused as a file that exists and not overwritten.
+    assert_eq!(vault.save_as(&path).unwrap(), SaveOutcome::Saved);
+    assert!(vault.last_merge().is_some());
+    let titles = titles_of(&path, &credentials);
+    assert!(titles.contains(&"theirs".to_string()), "{titles:?}");
+    assert!(titles.contains(&"y".to_string()), "{titles:?}");
 }
 
 // ---- unix: links and permissions -----------------------------------------------------------
@@ -1132,7 +1144,6 @@ fn overwriting_with_nothing_to_save_never_replaces_a_newer_file() {
     let dir = TempDir::new("stale-overwrite");
     let (path, credentials) = cheap_copy(&dir);
     let mut stale = Vault::open(&path, &credentials).unwrap();
-    strict(&mut stale);
     let mut newer = Vault::open(&path, &credentials).unwrap();
     newer.add_simple("newer", "u", "p");
     newer.save().unwrap();
@@ -1150,9 +1161,16 @@ fn overwriting_with_nothing_to_save_never_replaces_a_newer_file() {
     );
     assert_eq!(fs::read(&path).unwrap(), theirs);
     assert_eq!(dir.names(), names, "nothing written");
-    // A plain save of a clean vault over a changed file says so, so that a shell reloads.
-    assert!(matches!(stale.save(), Err(Error::FileChanged)));
-    assert!(matches!(stale.save_as(&path), Err(Error::FileChanged)));
+    // A plain save of a clean vault over a changed file takes the file in and says so, so that
+    // a shell reloads; nothing is written.
+    assert_eq!(stale.save().unwrap(), SaveOutcome::NothingToSave);
+    assert!(stale.last_merge().is_some());
+    assert_eq!(fs::read(&path).unwrap(), theirs);
+    newer.add_simple("newer still", "u", "p");
+    newer.save().unwrap();
+    let theirs = fs::read(&path).unwrap();
+    assert_eq!(stale.save_as(&path).unwrap(), SaveOutcome::NothingToSave);
+    assert!(stale.last_merge().is_some());
     assert_eq!(fs::read(&path).unwrap(), theirs);
 
     // A deleted file leaves nothing newer to destroy: overwriting writes it again, clean or not.
@@ -1436,7 +1454,7 @@ fn titles_of(path: &Path, credentials: &Credentials) -> Vec<String> {
 }
 
 #[test]
-fn two_savers_never_both_succeed_and_nothing_is_lost() {
+fn two_savers_at_once_lose_nothing() {
     use std::sync::{Arc, Barrier};
 
     let dir = TempDir::new("two-savers");
@@ -1452,39 +1470,32 @@ fn two_savers_never_both_succeed_and_nothing_is_lost() {
                 let barrier = Arc::clone(&barrier);
                 with_own_folder(&mut vault, &own);
                 std::thread::spawn(move || {
-                    strict(&mut vault);
                     vault.add_simple(&format!("{who} in round {round}"), "u", "p");
                     barrier.wait();
-                    (who, vault.save(), vault.is_dirty())
+                    let result = vault.save();
+                    (result, vault.is_dirty(), vault.last_merge().is_some())
                 })
             })
             .collect();
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
 
-        let saved: Vec<_> = results
-            .iter()
-            .filter(|(_, r, _)| matches!(r, Ok(SaveOutcome::Saved)))
-            .collect();
-        let changed: Vec<_> = results
-            .iter()
-            .filter(|(_, r, _)| matches!(r, Err(Error::FileChanged)))
-            .collect();
-        assert_eq!(saved.len(), 1, "round {round}: {results:?}");
-        assert_eq!(changed.len(), 1, "round {round}: {results:?}");
-        let winner = saved[0].0;
-        assert!(!saved[0].2, "the winner is clean");
-        assert!(changed[0].2, "the loser still holds its change");
+        // Both save, the one that was second after merging what the first wrote.
+        for (result, dirty, _) in &results {
+            assert!(
+                matches!(result, Ok(SaveOutcome::Saved)) && !dirty,
+                "round {round}: {results:?}"
+            );
+        }
+        let merged = results.iter().filter(|(_, _, merged)| *merged).count();
+        assert_eq!(merged, 1, "round {round}: {results:?}");
 
         let titles = titles_of(&path, &credentials);
-        assert!(
-            titles.contains(&format!("{winner} in round {round}")),
-            "round {round}: {titles:?}"
-        );
-        let loser = if winner == "a" { "b" } else { "a" };
-        assert!(
-            !titles.contains(&format!("{loser} in round {round}")),
-            "the loser's entry is not in the file but still in its vault"
-        );
+        for who in ["a", "b"] {
+            assert!(
+                titles.contains(&format!("{who} in round {round}")),
+                "round {round}: {titles:?}"
+            );
+        }
         assert_eq!(dir.names(), ["passwords.kdbx"], "round {round}");
     }
 }
@@ -1507,7 +1518,6 @@ fn helper_for_the_two_process_test() {
     let mut vault = Vault::open(path, &credentials).unwrap();
     let own = std::env::var_os("KEEDEX_SAVE_HELPER_OWN").unwrap();
     vault.set_save_options(SaveOptions::default().with_own_folder(Some(own.into())));
-    strict(&mut vault);
     vault.add_simple(&format!("entry of {who}"), "u", "p");
     // Opened and changed: tell the parent, then wait to be released together with the other.
     fs::write(ready, b"").unwrap();
@@ -1517,14 +1527,14 @@ fn helper_for_the_two_process_test() {
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
     let answer = match vault.save() {
-        Ok(outcome) => format!("{outcome:?}"),
+        Ok(outcome) => format!("{outcome:?} merged={}", vault.last_merge().is_some()),
         Err(error) => format!("Err({error:?})"),
     };
     println!("KEEDEX-RESULT {who} {answer}");
 }
 
 #[test]
-fn two_processes_never_both_succeed() {
+fn two_processes_at_once_lose_nothing() {
     use std::process::{Command, Stdio};
 
     let exe = std::env::current_exe().unwrap();
@@ -1586,22 +1596,24 @@ fn two_processes_never_both_succeed() {
         fs::remove_file(ready("one")).unwrap();
         fs::remove_file(ready("two")).unwrap();
 
-        let saved: Vec<_> = answers.iter().filter(|a| a.ends_with(" Saved")).collect();
-        let changed: Vec<_> = answers
+        // Both save, the one that was second after merging what the first wrote.
+        let mut outcomes: Vec<_> = answers
             .iter()
-            .filter(|a| a.ends_with("Err(FileChanged)"))
+            .map(|a| a.split_once(' ').map_or("", |(_, outcome)| outcome))
             .collect();
+        outcomes.sort_unstable();
         assert_eq!(
-            (saved.len(), changed.len()),
-            (1, 1),
+            outcomes,
+            ["Saved merged=false", "Saved merged=true"],
             "round {round}: {answers:?}"
         );
-        let winner = saved[0].split(' ').next().unwrap();
         let titles = titles_of(&path, &credentials);
-        assert!(
-            titles.contains(&format!("entry of {winner}")),
-            "round {round}: {titles:?}"
-        );
+        for who in ["one", "two"] {
+            assert!(
+                titles.contains(&format!("entry of {who}")),
+                "round {round}: {titles:?}"
+            );
+        }
         assert_eq!(dir.names(), ["passwords.kdbx"], "round {round}");
     }
 }
@@ -1620,8 +1632,6 @@ fn a_second_saver_waits_for_the_first_to_finish() {
     let own = TempDir::new("waits-own");
     with_own_folder(&mut first, &own);
     with_own_folder(&mut second, &own);
-    strict(&mut first);
-    strict(&mut second);
     let lock = hold_locks(&own);
     let before = fs::read(&path).unwrap();
     let handle = std::thread::spawn(move || {
@@ -1634,7 +1644,11 @@ fn a_second_saver_waits_for_the_first_to_finish() {
     drop(lock);
     let (_first, result) = handle.join().unwrap();
     assert_eq!(result.unwrap(), SaveOutcome::Saved);
-    assert!(matches!(second.save(), Err(Error::FileChanged)));
+    assert_eq!(second.save().unwrap(), SaveOutcome::Saved);
+    assert_eq!(second.last_merge().expect("merged").entries_added, 1);
+    let titles = titles_of(&path, &credentials);
+    assert!(titles.contains(&"first".to_string()), "{titles:?}");
+    assert!(titles.contains(&"second".to_string()), "{titles:?}");
 }
 
 // ---- the core without a file (H) -----------------------------------------------------------
@@ -1643,7 +1657,6 @@ fn a_second_saver_waits_for_the_first_to_finish() {
 fn prepare_and_commit_work_on_bytes_alone() {
     let credentials = Credentials::password("bytes only");
     let mut vault = Vault::create(&credentials, "Bytes").unwrap();
-    strict(&mut vault);
 
     // No file yet: the first save is written.
     let first = vault
@@ -1676,12 +1689,10 @@ fn prepare_and_commit_work_on_bytes_alone() {
     vault.commit_saved(&second).unwrap();
     assert!(!vault.is_dirty());
 
-    // The stored file is no longer `stored`: that is a change.
+    // The stored file is no longer `stored`: that is a change, and it is merged.
     vault.add_simple("three", "u", "p");
-    assert!(matches!(
-        vault.prepare_save(Some(&stored)),
-        Err(Error::FileChanged)
-    ));
+    let merged = vault.prepare_save(Some(&stored)).unwrap().unwrap();
+    assert!(merged.merge().is_some());
     assert!(vault.is_dirty());
     // Unless the shell says overwrite.
     let third = vault.prepare_save_overwriting().unwrap().unwrap();
@@ -1732,24 +1743,26 @@ fn a_vault_from_bytes_remembers_them_and_detects_a_changed_file() {
         .to_bytes()
         .unwrap();
     let mut vault = Vault::from_bytes(&original, &credentials).unwrap();
-    strict(&mut vault);
     assert!(!vault.is_dirty());
     assert!(vault.prepare_save(Some(&original)).unwrap().is_none());
+    assert!(vault.last_merge().is_none());
 
     let mut other = Vault::from_bytes(&original, &credentials).unwrap();
     other.add_simple("theirs", "u", "p");
     let theirs = other.to_bytes().unwrap();
-    assert!(matches!(
-        vault.prepare_save(Some(&theirs)),
-        Err(Error::FileChanged)
-    ));
     // Even without changes of its own, so that a shell reloads.
+    assert!(vault.prepare_save(Some(&theirs)).unwrap().is_none());
+    assert_eq!(vault.last_merge().expect("merged").entries_added, 1);
+
+    // With changes of its own too.
+    other.add_simple("theirs again", "u", "p");
+    let newer = other.to_bytes().unwrap();
     vault.add_simple("ours", "u", "p");
-    assert!(matches!(
-        vault.prepare_save(Some(&theirs)),
-        Err(Error::FileChanged)
-    ));
-    assert!(vault.prepare_save(Some(&original)).unwrap().is_some());
+    let prepared = vault.prepare_save(Some(&newer)).unwrap().unwrap();
+    assert_eq!(prepared.merge().expect("merged").entries_added, 1);
+    // The file that was merged is the one the vault knows now.
+    let prepared = vault.prepare_save(Some(&newer)).unwrap().unwrap();
+    assert!(prepared.merge().is_none());
 
     // A vault that was only created has no file to compare with: any stored file is foreign.
     let mut created = Vault::create(&credentials, "N").unwrap();
@@ -1777,20 +1790,19 @@ fn the_bytes_core_does_not_touch_the_vaults_own_path() {
 // ---- cleanup after partial progress, through the public API (J) ---------------------------
 
 #[test]
-fn a_save_that_loses_the_race_leaves_no_temporary_files() {
-    // The loser of the two-saver race got as far as nothing: it waited, saw a changed file and
-    // stopped. A save whose file changes after the temporary file is written (a program that
+fn a_save_that_comes_second_leaves_no_temporary_files() {
+    // The second of two savers waits, sees a changed file and merges it. A save whose file changes after the temporary file is written (a program that
     // takes no lock) is covered by the unit tests of `commit` in `save.rs`, which can stop at
     // exactly that point.
     let dir = TempDir::new("loser");
     let (path, credentials) = cheap_copy(&dir);
     let mut ours = Vault::open(&path, &credentials).unwrap();
-    strict(&mut ours);
     let mut theirs = Vault::open(&path, &credentials).unwrap();
     theirs.add_simple("theirs", "u", "p");
     theirs.save().unwrap();
     ours.add_simple("ours", "u", "p");
-    assert!(matches!(ours.save(), Err(Error::FileChanged)));
+    assert_eq!(ours.save().unwrap(), SaveOutcome::Saved);
+    assert!(ours.last_merge().is_some());
     assert_eq!(dir.names(), ["passwords.kdbx"]);
 }
 
@@ -1829,7 +1841,7 @@ fn the_lock_wait_has_a_limit_and_a_busy_save_changes_nothing() {
     let mut short = defaults;
     short.lock_timeout = Duration::from_millis(200);
     assert_eq!(short.lock_timeout, Duration::from_millis(200));
-    assert!(short.merge, "the other option is untouched");
+    assert_eq!(short.own_folder, None, "the other option is untouched");
 
     let dir = TempDir::new("busy");
     let (path, credentials) = cheap_copy(&dir);

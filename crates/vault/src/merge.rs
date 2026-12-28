@@ -4,7 +4,7 @@
 //! (or wrote) a file, was changed, and in the meantime somebody else (another Keedex, KeePassXC, a
 //! sync client, another machine) wrote the file again. [`Vault::merge_bytes`] and
 //! [`Vault::merge_from_file`] bring the two together without a write; a save does the same when it
-//! finds that the file changed ([`SaveOptions::merge`](crate::SaveOptions::merge)).
+//! finds that the file changed.
 //!
 //! The rules are those of `keepass::Database::merge` (`kdbx::merge`): KeePass's "synchronize".
 //!

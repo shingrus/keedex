@@ -82,8 +82,7 @@ pub enum Error {
     NoPath,
 
     /// The file on disk is no longer the one the vault read or wrote last, so saving would
-    /// replace someone else's changes, and it was not merged: merging is off
-    /// ([`SaveOptions::merge`](crate::SaveOptions::merge)), the vault never had a file it
+    /// replace someone else's changes, and it was not merged: the vault never had a file it
     /// descends from, or the file changed *again* while the save was running (it is merged by the
     /// next save). Nothing was written. A shell can offer
     /// [`Vault::save_overwriting`](crate::Vault::save_overwriting), which saves anyway: the
