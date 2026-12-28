@@ -296,7 +296,9 @@ The sandboxed build exists (docs/packaging.md). Left:
       Store Connect needs them. The 0.0.9 upload passed validation and processing without them.
 - [ ] Each upload needs a higher version: `CFBundleVersion` is the crate version, there is no
       separate build number.
-- [ ] The listing and the privacy label.
+- [x] The listing and the privacy label. Done 2026-12-28 for 0.0.9 (texts and screenshots in the
+      private folder); the privacy label "Data Not Collected" and the review contact are entered by
+      the owner. Free, every country except France and China mainland, manual release.
 - [x] `ITSAppUsesNonExemptEncryption`.
 - [x] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
       container folder. Done: the sandboxed build asks where with the Save panel. Not yet tried in a
@@ -316,8 +318,10 @@ The sandboxed build exists (docs/packaging.md). Left:
       Save then writes nothing. Close the panel when the vault closes.
 - [ ] The copy toast compares folders as text: the same folder spelled differently (`/private/var`
       and `/var`) says "in …" instead of "next to the database".
-- [ ] `ITSAppUsesNonExemptEncryption` is false: check the export classification (own
-      AES/ChaCha20/Argon2 code in a password manager) before submitting.
+- [x] `ITSAppUsesNonExemptEncryption` is false: checked 2026-12-28. US: open source, standard
+      algorithms, so no EAR paperwork. France needs a declaration to ANSSI for stored-data
+      encryption, so the app is not offered in France. To add France: file the ANSSI declaration
+      (at least a month ahead), then a version with `true` and Apple's compliance code.
 
 ## One-time codes (2FA)
 
