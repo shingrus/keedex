@@ -458,7 +458,10 @@ mod stored_tests {
             assert_eq!(kind, crate::NameKind::CustomDataKey);
             reported.push(location);
             let message = vault.to_bytes().unwrap_err().to_string();
-            assert!(message.contains("; remove one of them"), "{message}");
+            assert!(
+                message.contains("; remove one of them in the program that wrote them"),
+                "{message}"
+            );
             // No call of the vault changes custom data: taken out underneath it.
             let db = vault.db_mut();
             match location {
