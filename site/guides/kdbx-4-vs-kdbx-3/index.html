@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"KDBX 4 vs KDBX 3","item":"https://keedex.app/guides/kdbx-4-vs-kdbx-3/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KDBX 4 vs KDBX 3: what changed","description":"KDBX 4 vs KDBX 3.1 compared: Argon2 vs AES-KDF, ChaCha20, integrity checks, what KDBX 4.1 added, app compatibility, and how to pick Argon2 settings.","datePublished":"2026-12-21","dateModified":"2026-12-22","mainEntityOfPage":"https://keedex.app/guides/kdbx-4-vs-kdbx-3/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KDBX 4 vs KDBX 3: what changed","description":"KDBX 4 vs KDBX 3.1 compared: Argon2 vs AES-KDF, ChaCha20, integrity checks, what KDBX 4.1 added, app compatibility, and how to pick Argon2 settings.","datePublished":"2026-12-21","dateModified":"2026-12-28","mainEntityOfPage":"https://keedex.app/guides/kdbx-4-vs-kdbx-3/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Is KDBX 4 better than KDBX 3?","acceptedAnswer":{"@type":"Answer","text":"Yes, for security. KDBX 4 supports Argon2 key derivation, ChaCha20 and a stronger integrity check. KDBX 3.1 is only better if you must open the file in an app that cannot read KDBX 4."}},{"@type":"Question","name":"What is the difference between Argon2 and AES-KDF?","acceptedAnswer":{"@type":"Answer","text":"Both slow down password guessing. AES-KDF repeats an AES operation and can be sped up a lot with graphics cards or custom chips. Argon2 needs a large amount of memory for every guess, which makes it far harder to attack with that hardware."}},{"@type":"Question","name":"What Argon2 settings should I use?","acceptedAnswer":{"@type":"Answer","text":"Start with 2 iterations. Set memory to about half the RAM of your smallest device, up to 1 GB. Set parallelism to the lowest processor thread count among your devices. Then test, and aim for roughly one second to open the file."}},{"@type":"Question","name":"Can I go back from KDBX 4 to KDBX 3?","acceptedAnswer":{"@type":"Answer","text":"In most apps you can switch the key derivation back to AES-KDF and save, but you may lose KDBX 4 features. Always back up the file before you change its format."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>KDBX 4 vs KDBX 3: what changed</h1>
 <p class="lead">The difference between KDBX 4 and KDBX 3 is mostly security: KDBX 4 adds Argon2 key derivation, ChaCha20 encryption and a stronger integrity check. Use KDBX 4 unless an app you rely on cannot read it. This guide compares the two and shows how to choose Argon2 settings.</p>
-<p class="note">Updated <time datetime="2026-12-22">22 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-28">28 December 2026</time></p>
 </div>
 <div class="prose">
 <p>Both versions are KeePass database files with the extension <code>.kdbx</code>. The extension does not tell you the version, but the app reads it from the file header and shows it in the database settings or properties. Not sure what the format is? Start with <a href="/guides/what-is-a-kdbx-file/">what a .kdbx file is</a>.</p>
@@ -102,7 +102,7 @@
 <li><strong>Change the key derivation</strong> In KeePass 2, open the database settings and its security options, and choose Argon2. In KeePassXC, open the database settings and its encryption section, and change the key derivation function there. The exact menu names vary by version.</li>
 <li><strong>Save and test</strong> Save, then open the file on each device.</li>
 </ol>
-<p>Keedex does this when it saves: it opens KDBX 3 and 4 files and writes KDBX 4.1, so an older file is upgraded the first time you save it. When it replaces a file it did not write itself, such as a version your sync tool delivered, it keeps that file as a <code>.bak</code> backup. See <a href="/features/kdbx/">KDBX compatibility</a>.</p>
+<p>Keedex does this when it saves: it opens KDBX 3 and 4 files and writes KDBX 4.1, so an older file is upgraded the first time you save it. See <a href="/features/kdbx/">KDBX compatibility</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Is KDBX 4 better than KDBX 3?</h3>
