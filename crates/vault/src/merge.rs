@@ -62,10 +62,10 @@
 //!   versions trims it when it saves). **A shell is told:** [`MergeSummary::owed_versions`] is
 //!   the number of such versions after a merge and [`Vault::has_versions_owed_to_the_file`]
 //!   says it at any time; the shell should save at once and must not offer to discard. A save
-//!   that verifies has written every version that memory holds, so the entry's history in the
-//!   re-read file has as many versions as the vault's, and every owed version is settled by it
-//!   (the count condition is true for every verified save); the test of the version's digest is
-//!   the exception path (a history of another length), not a guard the count condition needs. Every other
+//!   that verifies has written every version that memory holds, so as a rule the entry's
+//!   history in the re-read file has as many different versions as the vault's, and then every
+//!   owed version of the entry is settled by it; where it has fewer (versions that differed only
+//!   in characters a file cannot hold), only the ones the file holds are. Every other
 //!   difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a

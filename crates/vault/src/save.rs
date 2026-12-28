@@ -500,15 +500,14 @@ impl Owed {
             .sum()
     }
 
-    /// The owed versions that a save settled. **A save that verifies has written every version
-    /// that memory holds** (the bytes are read back and compared with what was serialised), so
-    /// the count condition (the file's history of the entry has as many versions as `memory`'s)
-    /// is true for every verified save: every owed version is settled, however it shows in the
-    /// file. The digest test (the file holds the version as the current one or in a history) is
-    /// the exception path, for a history that is not the same length: it settles what the file
-    /// has and keeps the rest owed. It is not a guard that the count condition needs; it only
-    /// stops a version from staying owed when the writer changed it in a way that does not show
-    /// in its digest (the vault would be dirty after every later merge).
+    /// The owed versions that a save settled. A save that verifies has written every version that
+    /// memory holds, so as a rule the file's history of the entry has as many different versions
+    /// as `memory`'s, and then every owed version of the entry is settled, however it shows in
+    /// the file: a version that the writer changed (characters a file cannot hold) does not stay
+    /// owed (the vault would be dirty after every later merge). Where the numbers differ (two
+    /// versions that were different only in such characters are one in the file), only the
+    /// versions that the file holds (as the current one or in a history) are settled, and the
+    /// rest stay owed.
     pub(crate) fn settled_by(&self, file: &kdbx::Database, memory: &kdbx::Database) -> Self {
         if self.0.is_empty() {
             return Self::default();
@@ -849,13 +848,14 @@ impl Vault {
     fn serialise_verified(&self) -> Result<PreparedSave> {
         let changes = self.change_count();
         let bytes = self.to_bytes()?;
-        let (base, settles) = verify_bytes_settling(
+        let written = verify_bytes(
             &bytes,
             &self.credentials,
             &self.options,
             &Shape::of(self.db()),
-            Some((&self.save.owed, self.db())),
         )?;
+        let base = BaseDigests::of(&written);
+        let settles = self.save.owed.settled_by(&written, self.db());
         Ok(PreparedSave {
             fingerprint: Fingerprint::of(&bytes),
             bytes,
@@ -1179,34 +1179,20 @@ impl Vault {
 /// database has the shape `expected`. The point is that what is about to replace a good file can
 /// be opened again, and has not lost structure on the way.
 ///
-/// Costs one key derivation. Returns the state of every entry in the bytes.
-#[cfg(test)]
+/// Costs one key derivation. Returns the database as it was read back.
 pub(crate) fn verify_bytes(
     bytes: &[u8],
     credentials: &Credentials,
     options: &OpenOptions,
     expected: &Shape,
-) -> Result<BaseDigests> {
-    verify_bytes_settling(bytes, credentials, options, expected, None).map(|(base, _)| base)
-}
-
-/// [`verify_bytes`], and which of the versions that the vault owes to the file (`owed`, with the
-/// vault's database) the bytes settle.
-pub(crate) fn verify_bytes_settling(
-    bytes: &[u8],
-    credentials: &Credentials,
-    options: &OpenOptions,
-    expected: &Shape,
-    owed: Option<(&Owed, &kdbx::Database)>,
-) -> Result<(BaseDigests, Owed)> {
+) -> Result<kdbx::Database> {
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
     };
     let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, options)
         .map_err(|error| verification(Error::from(error)))?;
     expected.expect(&Shape::of(&db)).map_err(verification)?;
-    let settled = owed.map_or_else(Owed::default, |(owed, memory)| owed.settled_by(&db, memory));
-    Ok((BaseDigests::of(&db), settled))
+    Ok(db)
 }
 
 // ---- paths -------------------------------------------------------------------------------------
@@ -1924,7 +1910,7 @@ mod tests {
     }
 
     /// The reason inside a `SaveVerification`.
-    fn reason(result: Result<BaseDigests>) -> Error {
+    fn reason(result: Result<kdbx::Database>) -> Error {
         match result {
             Err(Error::SaveVerification { reason }) => *reason,
             other => panic!("expected SaveVerification, got {other:?}"),
