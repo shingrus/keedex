@@ -990,7 +990,7 @@ impl Session {
     /// shell's to hold, see `Event::Merged`). A save that really fails (a folder that cannot be
     /// written) keeps a copy that waits in Keedex's own folder, without a word
     /// ([`Vault::keep_waiting_copy`]); and only when not even that works does the vault stay
-    /// open. A form is never the reason for that: if not even the last draft is taken, the lock
+    /// open. A form is never the reason for that: if the vault takes no draft, the lock
     /// goes on and the shell is told ([`Event::AutoLockFormLost`]).
     ///
     /// A master key that another program changed is the exception: no copy is kept (the next
@@ -1065,8 +1065,7 @@ impl Session {
                             taken = true;
                             emit(Event::AutoLockForm(origin, Some(draft)));
                         }
-                        // Not even the last draft: nothing was changed, and the lock goes on
-                        // all the same.
+                        // No draft: nothing was changed, and the lock goes on all the same.
                         Err(_) => emit(Event::AutoLockFormLost(origin)),
                     },
                 }

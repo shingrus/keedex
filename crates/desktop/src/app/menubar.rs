@@ -114,35 +114,24 @@ fn send_command_key(window: &slint::Window, letter: &str) {
 
 /// The key window, when it is not this one: a file dialog (`rfd` shows its panel as a window of
 /// its own, the application's modal one) takes the keyboard, and the menu bar's keys still come
-/// to the menu: they must not act on the window behind it. Not known (so `None`) without the
-/// winit accessor.
+/// to the menu: they must not act on the window behind it.
 #[cfg(target_os = "macos")]
 fn other_key_window(ui: &MainWindow) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     let key = NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()?;
-    #[cfg(feature = "winit-hooks")]
-    {
-        use objc2_app_kit::NSView;
-        use slint::winit_030::WinitWindowAccessor;
-        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let ours = ui
-            .window()
-            .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
-                // SAFETY: the view is the window's own, alive while `w` is.
-                RawWindowHandle::AppKit(h) => {
-                    unsafe { h.ns_view.cast::<NSView>().as_ref() }.window()
-                }
-                _ => None,
-            })
-            .flatten()?;
-        (!std::ptr::eq(&*ours, &*key)).then_some(key)
-    }
-    #[cfg(not(feature = "winit-hooks"))]
-    {
-        let _ = (ui, key);
-        None
-    }
+    use objc2_app_kit::NSView;
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let ours = ui
+        .window()
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            // SAFETY: the view is the window's own, alive while `w` is.
+            RawWindowHandle::AppKit(h) => unsafe { h.ns_view.cast::<NSView>().as_ref() }.window(),
+            _ => None,
+        })
+        .flatten()?;
+    (!std::ptr::eq(&*ours, &*key)).then_some(key)
 }
 
 /// What the Edit item does for the window that has the keyboard when that is not ours: the
@@ -179,38 +168,15 @@ fn names_same_file(a: &Path, b: &Path) -> bool {
 impl App {
     /// The menu bar's callbacks.
     pub(super) fn wire_menubar(ui: &MainWindow, app: &Rc<App>) {
-        ui.on_menu_open({
-            let app = app.clone();
-            move || app.menu_open()
-        });
-        ui.on_menu_save({
-            let app = app.clone();
-            move || app.menu_save()
-        });
-        ui.on_menu_save_as({
-            let app = app.clone();
-            move || app.menu_save_as()
-        });
-        ui.on_menu_change_password({
-            let app = app.clone();
-            move || app.menu_change_password()
-        });
-        ui.on_menu_close_window({
-            let app = app.clone();
-            move || app.menu_close_window()
-        });
-        ui.on_menu_find({
-            let app = app.clone();
-            move || app.menu_find()
-        });
-        ui.on_menu_edit({
-            let app = app.clone();
-            move |which| app.menu_edit(which)
-        });
-        ui.on_menu_window({
-            let app = app.clone();
-            move |which| app.menu_window(which)
-        });
+        wire!(ui.on_menu_open, app, || app.menu_open());
+        wire!(ui.on_menu_save, app, || app.menu_save());
+        wire!(ui.on_menu_save_as, app, || app.menu_save_as());
+        wire!(ui.on_menu_change_password, app, || app
+            .menu_change_password());
+        wire!(ui.on_menu_close_window, app, || app.menu_close_window());
+        wire!(ui.on_menu_find, app, || app.menu_find());
+        wire!(ui.on_menu_edit, app, |which| app.menu_edit(which));
+        wire!(ui.on_menu_window, app, |which| app.menu_window(which));
     }
 
     /// Whether a file dialog has the keyboard: the File menu's items do nothing then.

@@ -34,7 +34,7 @@ mod draft;
 mod edit;
 mod merge;
 mod recovery;
-pub use draft::{AutoForm, CodeDropped, Draft, DraftReason, DraftSpot};
+pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
 #[cfg(feature = "selftest")]
 pub use draft::{
     refusals_left_for_selftest, refuse_next_drafts_for_selftest, refuse_save_copy_for_selftest,
@@ -6383,43 +6383,14 @@ mod tests {
     }
 
     #[test]
-    fn when_the_vault_refuses_the_draft_the_last_draft_is_the_typed_texts_alone() {
-        let dir = temp_dir("draft-last");
-        let (mut session, path, id) = odd_session(&dir, Odd::default());
-        let good = dir.join("added.txt");
-        std::fs::write(&good, b"added").unwrap();
-        let mut submit = same_as(&session, id);
-        submit.notes = "typed notes\u{1}".into();
-        submit.added_attachments = vec![good, dir.join("missing.bin")];
-        // The whole draft is refused, and the same with the fields as text.
-        draft::REFUSE_NEXT.with(|n| n.set(2));
-        let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        let file = reopened(&path);
-        let d = draft.entry;
-        assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
-        assert_eq!(text_of(&file, d, FieldRef::UserName), "ann");
-        // Nothing of the entry: not its password, not its protected field, not its file; not the
-        // added file either.
-        assert_eq!(text_of(&file, d, FieldRef::Password), "");
-        assert_eq!(text_of(&file, d, FieldRef::Custom("Secret".into())), "");
-        assert!(attachment_names(&file, d).is_empty());
-        // The file that could not be read and the one added: each once. The file of the entry is
-        // told apart: it is still in the entry.
-        assert_eq!(draft.skipped_attachments, 2);
-        assert_eq!(draft.entry_files_left, 1);
-    }
-
-    #[test]
-    fn when_not_even_the_last_draft_is_taken_the_lock_goes_on_and_says_so() {
+    fn when_the_draft_is_refused_the_lock_goes_on_and_says_so() {
         let dir = temp_dir("draft-lost");
         let (mut session, path, id) = odd_session(&dir, Odd::default());
         let before = reopened(&path).entry(id).unwrap().summary.title;
         let mut submit = same_as(&session, id);
         submit.notes = "typed notes\u{1}".into();
-        // The whole draft, the fields as text, the typed texts alone, and the last: all refused.
-        draft::REFUSE_NEXT.with(|n| n.set(4));
+        // The draft is refused for a reason that no step of the ladder answers.
+        draft::REFUSE_NEXT.with(|n| n.set(1));
         let events = auto_lock_with_form(&mut session, FormTarget::Edit(id), submit);
         draft::REFUSE_NEXT.with(|n| n.set(0));
         assert!(
@@ -6658,7 +6629,7 @@ mod tests {
         assert!(worker.lock_signal().wait_idle(Duration::from_secs(20)));
     }
 
-    // ---- custom fields the vault refuses, and the rungs after them ---------------------------------
+    // ---- custom fields the vault refuses ------------------------------------------------------------
 
     fn new_field(name: &str, value: &str, protected: bool) -> SubmitField {
         SubmitField {
@@ -6730,166 +6701,6 @@ mod tests {
         assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
         // The one that was a code by its name is no code.
         assert!(!file.entry(d).unwrap().summary.has_totp);
-    }
-
-    #[test]
-    fn fields_the_vault_still_refuses_are_kept_as_text_and_in_protected_fields_of_safe_names() {
-        let dir = temp_dir("draft-fields-as-text");
-        let (mut session, path, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", typed_fields());
-        submit.group = root_group(&session);
-        draft::REFUSE_NEXT.with(|n| n.set(1));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        // Every typed field is there as text, and the draft says so.
-        assert_eq!(
-            (
-                draft.fields_in_notes,
-                draft.fields_renamed,
-                draft.fields_dropped,
-                draft.code_dropped
-            ),
-            (4, 2, 0, None)
-        );
-        let file = reopened(&path);
-        let d = draft.entry;
-        // Unprotected values: in the notes, each with its name.
-        let notes = text_of(&file, d, FieldRef::Notes);
-        for line in [
-            "typed notes",
-            "Field HmacOtp-Counter: 7",
-            "Field Notes: a standard name",
-            "Field: no name at all",
-            "same: first",
-        ] {
-            assert!(notes.contains(line), "{line:?} in {notes:?}");
-        }
-        // Protected ones: protected fields of names made here, in the order they were typed.
-        assert_eq!(
-            custom_names(&file, d),
-            [("Field 1".to_owned(), true), ("Field 2".to_owned(), true)]
-        );
-        assert_eq!(
-            text_of(&file, d, FieldRef::Custom("Field 1".into())),
-            "JBSWY3DPEHPK3PXP"
-        );
-        assert_eq!(
-            text_of(&file, d, FieldRef::Custom("Field 2".into())),
-            "second"
-        );
-    }
-
-    #[test]
-    fn the_last_draft_is_title_user_name_password_address_notes_and_tags() {
-        let dir = temp_dir("draft-bare");
-        let (mut session, path, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", typed_fields());
-        submit.group = root_group(&session);
-        // The whole draft, the fields as text and the typed texts alone are refused.
-        draft::REFUSE_NEXT.with(|n| n.set(3));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        // The typed fields are not in it, and it says so.
-        assert_eq!(
-            (
-                draft.fields_in_notes,
-                draft.fields_renamed,
-                draft.fields_dropped,
-                draft.code_dropped
-            ),
-            (0, 0, 6, None)
-        );
-        let file = reopened(&path);
-        let d = draft.entry;
-        assert_eq!(
-            text_of(&file, d, FieldRef::Title),
-            "A new one (unsaved draft)"
-        );
-        assert_eq!(text_of(&file, d, FieldRef::UserName), "ann");
-        assert_eq!(text_of(&file, d, FieldRef::Password), "typed-password");
-        assert_eq!(text_of(&file, d, FieldRef::Url), "https://example.org");
-        assert_eq!(text_of(&file, d, FieldRef::Notes), "typed notes");
-        assert_eq!(file.entry(d).unwrap().summary.tags, ["one"]);
-        assert!(custom_names(&file, d).is_empty());
-        // One more refusal and there is no draft, and the lock goes on.
-        let (mut session, _, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", typed_fields());
-        submit.group = root_group(&session);
-        draft::REFUSE_NEXT.with(|n| n.set(4));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, Event::AutoLockFormLost(_)))
-        );
-        assert!(!session.is_open());
-    }
-
-    #[test]
-    fn a_typed_code_that_the_last_draft_leaves_out_is_said_with_why() {
-        let dir = temp_dir("draft-code-dropped");
-        let (mut session, path, _) = odd_session(&dir, Odd::default());
-        let invalid_form = |session: &Session| {
-            let mut submit = new_entry_form("A new one", vec![]);
-            submit.totp = TotpEdit::Set(secret("this is not a code"));
-            submit.group = root_group(session);
-            submit
-        };
-        // The vault says that the code is not one (its own refusal comes first); then the draft
-        // with the code kept as typed is refused, and the typed texts alone with it: the last
-        // draft has no code, and it was not valid.
-        let submit = invalid_form(&session);
-        draft::REFUSE_AFTER.with(|n| n.set(1));
-        draft::REFUSE_NEXT.with(|n| n.set(2));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_AFTER.with(|n| n.set(0));
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        assert_eq!(draft.code_dropped, Some(CodeDropped::NotValid), "{draft:?}");
-        assert_eq!(
-            (
-                draft.fields_in_notes,
-                draft.fields_renamed,
-                draft.fields_dropped
-            ),
-            (0, 0, 0)
-        );
-        assert!(custom_names(&reopened(&path), draft.entry).is_empty());
-        // The first refusals come before the vault looked at the code: nobody knows whether it was
-        // valid, and the draft says only that it could not be kept.
-        let (mut session, _, _) = odd_session(&dir, Odd::default());
-        let submit = invalid_form(&session);
-        draft::REFUSE_NEXT.with(|n| n.set(2));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        assert_eq!(made_draft(&events).code_dropped, Some(CodeDropped::NotKept));
-        // A code that was kept as typed in its field is not said to be lost.
-        let (mut session, _, _) = odd_session(&dir, Odd::default());
-        let submit = invalid_form(&session);
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        assert_eq!(made_draft(&events).code_dropped, None);
-    }
-
-    #[test]
-    fn a_form_without_custom_fields_has_no_rung_for_them() {
-        let dir = temp_dir("draft-no-field-rung");
-        let (mut session, path, _) = odd_session(&dir, Odd::default());
-        let mut submit = new_entry_form("A new one", vec![]);
-        submit.notes = "typed\u{1} notes".into();
-        submit.group = root_group(&session);
-        // The whole draft is refused; the next is the last one (there are no fields to keep as
-        // text, and nothing of an entry to leave out).
-        draft::REFUSE_NEXT.with(|n| n.set(1));
-        let events = auto_lock_with_form(&mut session, FormTarget::New { group: None }, submit);
-        draft::REFUSE_NEXT.with(|n| n.set(0));
-        let draft = made_draft(&events);
-        assert_eq!(
-            text_of(&reopened(&path), draft.entry, FieldRef::Notes),
-            "typed notes"
-        );
     }
 
     #[test]

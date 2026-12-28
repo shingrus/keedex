@@ -50,10 +50,8 @@ pub fn now() -> bool {
 }
 
 /// Given to Slint's winit backend: runs [`now`] when winit's event loop exits.
-#[cfg(feature = "winit-hooks")]
 pub struct Exiting;
 
-#[cfg(feature = "winit-hooks")]
 impl slint::winit_030::CustomApplicationHandler for Exiting {
     fn exiting(
         &mut self,

@@ -26,8 +26,7 @@ use crate::form::{
 };
 use crate::worker::first_copy_name;
 use crate::worker::{
-    AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Place,
-    Recovered,
+    AutoForm, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Place, Recovered,
 };
 use crate::worker::{
     BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
@@ -423,43 +422,6 @@ fn draft_message(notice: &DraftNotice) -> String {
             if skipped == 1 { "file" } else { "files" },
             if skipped == 1 { "was" } else { "were" }
         ));
-    }
-    // What of the typed fields and code the draft does not hold as typed, whatever the reason.
-    let in_notes = notice.draft.fields_in_notes;
-    if in_notes > 0 {
-        text.push_str(&format!(
-            " {in_notes} custom {} could not be kept as {} and {} put in the notes as text.",
-            if in_notes == 1 { "field" } else { "fields" },
-            if in_notes == 1 { "a field" } else { "fields" },
-            if in_notes == 1 { "was" } else { "were" }
-        ));
-    }
-    let renamed = notice.draft.fields_renamed;
-    if renamed > 0 {
-        text.push_str(&format!(
-            " {renamed} protected custom {} could not be kept under {} own {} and {} kept under another name.",
-            if renamed == 1 { "field" } else { "fields" },
-            if renamed == 1 { "its" } else { "their" },
-            if renamed == 1 { "name" } else { "names" },
-            if renamed == 1 { "was" } else { "were" }
-        ));
-    }
-    let dropped = notice.draft.fields_dropped;
-    if dropped > 0 {
-        text.push_str(&format!(
-            " {dropped} custom {} you typed could not be kept and {} left out.",
-            if dropped == 1 { "field" } else { "fields" },
-            if dropped == 1 { "was" } else { "were" }
-        ));
-    }
-    match notice.draft.code_dropped {
-        Some(CodeDropped::NotValid) => {
-            text.push_str(" The one-time code you typed was not valid and was left out.");
-        }
-        Some(CodeDropped::NotKept) => {
-            text.push_str(" The one-time code you typed could not be kept and was left out.");
-        }
-        None => {}
     }
     // The entry's own files that are not in the draft are still in the entry.
     let left = notice.draft.entry_files_left;
@@ -3393,8 +3355,8 @@ impl App {
         self.editing.borrow_mut().copying = false;
         match result {
             Ok(copy) => {
-                // When the vault is being closed, the copy is the last thing: it is announced the
-                // next time the database is opened.
+                // When the vault is being closed, the copy is the last thing: no notice is
+                // shown for it.
                 if !self.closing() {
                     self.toast(&copy_saved_text(&copy, dirs::home_dir().as_deref()));
                 }
@@ -3598,10 +3560,6 @@ impl App {
                         reason: DraftReason::Changed,
                         skipped_attachments: 0,
                         entry_files_left: 0,
-                        fields_in_notes: 0,
-                        fields_renamed: 0,
-                        fields_dropped: 0,
-                        code_dropped: None,
                     },
                     title: "Production database (draft)".into(),
                 }];
@@ -3724,10 +3682,6 @@ mod tests {
                 reason: DraftReason::Changed,
                 skipped_attachments: skipped,
                 entry_files_left: left,
-                fields_in_notes: 0,
-                fields_renamed: 0,
-                fields_dropped: 0,
-                code_dropped: None,
             },
             title: "T (unsaved draft)".into(),
         }
@@ -3777,73 +3731,6 @@ mod tests {
         assert!(!put_fetched_field(&mut item, "stored", true));
         assert_eq!(item.value, "typed");
         assert!(!item.protected);
-    }
-
-    #[test]
-    fn the_banner_says_what_of_the_fields_and_the_code_was_not_kept_as_typed_for_any_reason() {
-        // (fields in the notes, protected fields under another name, fields left out, the code)
-        let with =
-            |reason: DraftReason, counts: (usize, usize, usize), code: Option<CodeDropped>| {
-                let mut n = notice(0, 0);
-                n.draft.reason = reason;
-                (
-                    n.draft.fields_in_notes,
-                    n.draft.fields_renamed,
-                    n.draft.fields_dropped,
-                ) = counts;
-                n.draft.code_dropped = code;
-                draft_message(&n)
-            };
-        // The entry was changed by another program, and fields went into the notes and a typed
-        // code was dropped: the reason AND the loss are said, in fixed words.
-        let stale = with(DraftReason::Changed, (2, 1, 0), Some(CodeDropped::NotValid));
-        assert_eq!(
-            stale,
-            "What you were editing could not be saved as it was: the entry was changed by \
-             another program. It was kept as a new entry, “T (unsaved draft)”. \
-             2 custom fields could not be kept as fields and were put in the notes as text. \
-             1 protected custom field could not be kept under its own name and was kept under \
-             another name. \
-             The one-time code you typed was not valid and was left out."
-        );
-        let binned = with(DraftReason::Binned, (0, 0, 1), None);
-        assert!(
-            binned.ends_with("1 custom field you typed could not be kept and was left out."),
-            "{binned}"
-        );
-        assert!(!binned.contains("one-time code"), "{binned}");
-        // A code that was valid and could not be kept is not said to be invalid.
-        let valid = with(DraftReason::Deleted, (0, 0, 0), Some(CodeDropped::NotKept));
-        assert!(
-            valid.ends_with("The one-time code you typed could not be kept and was left out."),
-            "{valid}"
-        );
-        assert!(!valid.contains("not valid"), "{valid}");
-        // The same for a form that had to be adjusted: the reason, then the same words.
-        let adjusted = with(
-            DraftReason::Adjusted(vec![DraftSpot::Fields]),
-            (1, 0, 0),
-            None,
-        );
-        assert!(
-            adjusted.starts_with(
-                "What you were editing could not be saved as it was: a field had a name or \
-                 characters that cannot be stored. "
-            ),
-            "{adjusted}"
-        );
-        assert!(
-            adjusted.ends_with(
-                "1 custom field could not be kept as a field and was put in the notes as text."
-            ),
-            "{adjusted}"
-        );
-        // Nothing is said when nothing was left out.
-        let none = with(DraftReason::Deleted, (0, 0, 0), None);
-        assert!(
-            !none.contains("custom") && !none.contains("one-time"),
-            "{none}"
-        );
     }
 
     #[test]

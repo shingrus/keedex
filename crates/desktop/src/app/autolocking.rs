@@ -15,7 +15,7 @@
 //!   file that cannot be read), what was typed is saved as a new entry, a draft, with the lock
 //!   (see `worker::draft`); the entry itself is not touched. A form that is still asking about an
 //!   entry that another program changed is never applied over it. A form is never the reason
-//!   for the lock not to happen: if not even the last draft is taken, the lock goes on, the form
+//!   for the lock not to happen: if the vault takes no draft, the lock goes on, the form
 //!   stays in the window until the lock is done, and the unlock screen says in one fixed line
 //!   that what was typed could not be kept.
 //! - A form whose save is already on its way is waited for; its secrets are masked and our text
@@ -65,7 +65,6 @@
 use super::closes::Report;
 use super::*;
 use crate::autolock::{self, Decision, KEY_CHANGED_NOTE, Reason, Step};
-use crate::settings::Settings;
 use crate::system_events;
 use crate::worker::{Intent, LockForm, MergeNotice};
 
@@ -593,27 +592,6 @@ impl App {
                 app.auto_tick();
             }
         });
-    }
-
-    /// Read the settings file on a helper thread and hand what it says to the UI thread.
-    pub(super) fn load_settings(&self) {
-        let Some(dir) = recent::config_dir() else {
-            return;
-        };
-        let _ = std::thread::Builder::new()
-            .name("settings-load".into())
-            .spawn(move || {
-                let settings = Settings::load(&dir);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(app) = current() {
-                        app.settings_loaded(settings);
-                    }
-                });
-            });
-    }
-
-    fn settings_loaded(&self, settings: Settings) {
-        self.settings_read(settings);
     }
 
     pub(super) fn set_idle(&self, idle: Option<Duration>) {

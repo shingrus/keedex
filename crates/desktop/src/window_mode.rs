@@ -17,8 +17,7 @@
 //! * `Window::set_size` takes an *inner* size, `Window::set_position` the *outer* corner, and
 //!   Slint knows neither the decorations nor the screen. The screen (`current_monitor`), the outer
 //!   size and the decorations come from the winit window, reached through the unstable
-//!   `with_winit_window` accessor, which is why this needs the `winit-hooks` feature (without it
-//!   the size changes in place, with no placement).
+//!   `with_winit_window` accessor.
 //! * winit 0.30 has no "work area": the monitor's rectangle includes the menu bar and the Dock
 //!   (macOS) or the taskbar (Windows). The usable area is approximated by fixed margins
 //!   ([`insets`]).
@@ -56,10 +55,6 @@
 //! are given only when the window system says the window is out of full screen (`is_fullscreen`,
 //! looked at on every resize and every 100 ms); until then the screen is shown in the window as
 //! it is. This needs a manual test: the self-test cannot enter native full screen.
-
-// Without the winit accessor there is no screen to place the window on: the geometry below is
-// then unused (the window is only resized in place).
-#![cfg_attr(not(feature = "winit-hooks"), allow(dead_code))]
 
 use slint::ComponentHandle;
 
@@ -188,12 +183,9 @@ pub fn current_main_size(ui: &MainWindow) -> Option<(f64, f64)> {
 
 /// Whether the window is in (native) full screen, as the window system says.
 pub fn is_fullscreen(ui: &MainWindow) -> bool {
-    #[cfg(feature = "winit-hooks")]
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        if let Some(full) = ui.window().with_winit_window(|w| w.fullscreen().is_some()) {
-            return full;
-        }
+    use slint::winit_030::WinitWindowAccessor;
+    if let Some(full) = ui.window().with_winit_window(|w| w.fullscreen().is_some()) {
+        return full;
     }
     ui.window().is_fullscreen()
 }
@@ -203,11 +195,8 @@ pub fn is_fullscreen(ui: &MainWindow) -> bool {
 /// the caller waits until [`is_fullscreen`] is false before calling [`switch`].
 pub fn leave_fullscreen(ui: &MainWindow) {
     ui.window().set_fullscreen(false);
-    #[cfg(feature = "winit-hooks")]
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        ui.window().with_winit_window(|w| w.set_fullscreen(None));
-    }
+    use slint::winit_030::WinitWindowAccessor;
+    ui.window().with_winit_window(|w| w.set_fullscreen(None));
 }
 
 /// A self-test can ask for the next switches to be skipped, to see what the screens do when the
@@ -234,7 +223,7 @@ pub fn skip_switch(ui: &MainWindow, skip: bool) {
 /// Take the window off the screen, or put it back, without anything else noticing: a cloaked
 /// window keeps its place, its focus and its button in the taskbar, and goes on drawing. Whether
 /// the system did it.
-#[cfg(all(windows, feature = "winit-hooks"))]
+#[cfg(windows)]
 pub fn set_cloaked(ui: &MainWindow, cloaked: bool) -> bool {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -260,7 +249,7 @@ pub fn set_cloaked(ui: &MainWindow, cloaked: bool) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(all(windows, feature = "winit-hooks")))]
+#[cfg(not(windows))]
 pub fn set_cloaked(_ui: &MainWindow, _cloaked: bool) -> bool {
     false
 }
@@ -296,23 +285,11 @@ pub fn switch(ui: &MainWindow, to: Mode, main: (f64, f64)) {
     if let Some(position) = position {
         window.set_position(position);
     }
-    #[cfg(feature = "winit-hooks")]
     set_limits(ui, to, min);
 }
 
 /// The inner size and the outer position the window gets, from the screen it is on. `None` when
-/// the window system does not say (not shown yet, no screen) or without the winit accessor.
-#[cfg(not(feature = "winit-hooks"))]
-fn place(
-    _ui: &MainWindow,
-    _to: Mode,
-    _min: (f64, f64),
-    _want: (f64, f64),
-) -> Option<((f64, f64), slint::PhysicalPosition)> {
-    None
-}
-
-#[cfg(feature = "winit-hooks")]
+/// the window system does not say (not shown yet, no screen).
 fn place(
     ui: &MainWindow,
     _to: Mode,
@@ -375,7 +352,6 @@ fn place(
 
 /// The limits of the new window, natively (see the module notes): the small one cannot be
 /// resized, the main one can, down to its minimum.
-#[cfg(feature = "winit-hooks")]
 fn set_limits(ui: &MainWindow, to: Mode, min: (f64, f64)) {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::dpi::{PhysicalSize, Size};
@@ -402,7 +378,7 @@ fn set_limits(ui: &MainWindow, to: Mode, min: (f64, f64)) {
 
 /// Whether the whole window (decorations included) lies inside the screen it is on. `None` when
 /// the window system does not say.
-#[cfg(all(feature = "selftest", feature = "winit-hooks"))]
+#[cfg(feature = "selftest")]
 pub fn inside_screen(ui: &MainWindow) -> Option<bool> {
     use slint::winit_030::WinitWindowAccessor;
 
@@ -420,11 +396,6 @@ pub fn inside_screen(ui: &MainWindow) -> Option<bool> {
             )
         })
         .flatten()
-}
-
-#[cfg(all(feature = "selftest", not(feature = "winit-hooks")))]
-pub fn inside_screen(_ui: &MainWindow) -> Option<bool> {
-    None
 }
 
 #[cfg(test)]
