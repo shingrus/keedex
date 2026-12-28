@@ -3,7 +3,6 @@
 //! needs (see `secrets`), makes the change through the vault in memory, and only then saves
 //! once. A command that changes nothing does not save, and says so.
 
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -233,7 +232,7 @@ pub struct PasswdArgs {
     pub open: Open,
 
     /// Use this file as the key file from now on (an existing regular file of up to 16 MiB;
-    /// the database needs it to open). It must not be the database or its lock file.
+    /// the database needs it to open). It must not be the database.
     #[arg(long, value_name = "PATH", conflicts_with = "remove_key_file")]
     pub new_key_file: Option<PathBuf>,
 
@@ -771,6 +770,20 @@ fn duplicate_failure(
     )
 }
 
+// ---- opening -------------------------------------------------------------------------------
+
+/// Open a database for a command that writes it, with what waits for it taken in: edits that the
+/// app could not save are kept in copies in Keedex's own folder, and a save is what may delete
+/// them, so the command works on the database together with them. `passwd` must take them in
+/// before the key changes (it does so itself, just before the change): under the new key they could
+/// never be opened again. A command that turns out to change nothing does not save, and the
+/// copies stay where they are for the next one.
+fn open_for_writing(open: &Open) -> Result<Vault, Failure> {
+    let mut vault = open_vault(open)?;
+    vault.take_in_waiting_copies();
+    Ok(vault)
+}
+
 // ---- add -----------------------------------------------------------------------------------
 
 /// The password the generator makes, with the default policy and the length asked for.
@@ -834,7 +847,7 @@ pub fn add(args: AddArgs) -> Result<(), Failure> {
     )?;
     let mut generated_password = args.generate.map(generated).transpose()?;
 
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let mut created = Vec::new();
     let group = walk_groups(&mut vault, &names, args.create_groups, true, &mut created)
         .map_err(|failure| missing_group_hint(failure, args.create_groups))?;
@@ -954,7 +967,7 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
     }
     let mut generated_password = args.generate.map(generated).transpose()?;
 
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let target = match (&args.move_to, &move_names) {
         (Some(spec), Some(names)) => Some(resolve_group(&mut vault, spec, names, true)?),
@@ -1149,7 +1162,7 @@ fn unexpected_permanence() -> Failure {
 
 pub fn rm(args: RmArgs) -> Result<(), Failure> {
     let spec = parse_entry_spec(&args.entry)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let deletion = if args.permanent {
         vault
@@ -1173,7 +1186,7 @@ pub fn rm(args: RmArgs) -> Result<(), Failure> {
 
 pub fn rmdir(args: RmdirArgs) -> Result<(), Failure> {
     let names = parse_group_spec(&args.group)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_group(&mut vault, &args.group, &names, false)?;
     let deletion = if args.permanent {
         vault
@@ -1209,7 +1222,7 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
             "the top group exists already".to_string(),
         ));
     }
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let mut created = Vec::new();
     let id = if args.parents {
         walk_groups(&mut vault, &names, true, true, &mut created)?
@@ -1251,7 +1264,7 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
 pub fn mv(args: MvArgs) -> Result<(), Failure> {
     let spec = parse_entry_spec(&args.entry)?;
     let names = parse_group_spec(&args.group)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let group = resolve_group(&mut vault, &args.group, &names, true)?;
     let summary = vault.entry(id)?.summary;
@@ -1301,9 +1314,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Refuse a new key file that is the database or its lock file: the save would replace the
-/// key's bytes and lock the user out of the database for good. The names are worked out from the
-/// path as given and from where a symbolic link leads (the lock file is next to the real file).
+/// Refuse a new key file that is the database: the save would replace the key's bytes and lock
+/// the user out of the database for good. It is looked for at the path as given and where a
+/// symbolic link leads.
 fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failure> {
     // A key file that cannot be reached is reported by the reading of it.
     let Ok(key_real) = key.canonicalize() else {
@@ -1315,38 +1328,15 @@ fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failur
     {
         bases.push(real);
     }
-    let refuse = |what: &str| {
-        Failure::new(
+    if bases.iter().any(|base| same_file(&key_real, base)) {
+        return Err(Failure::new(
             exit::USAGE,
             format!(
-                "the new key file {} is {what}: saving would replace its content and lock the \
-                 database for good; nothing was changed",
+                "the new key file {} is the database itself: saving would replace its content and \
+                 lock the database for good; nothing was changed",
                 neutralize(&key.display().to_string())
             ),
-        )
-    };
-    for base in &bases {
-        if same_file(&key_real, base) {
-            return Err(refuse("the database itself"));
-        }
-        let Some(name) = base.file_name() else {
-            continue;
-        };
-        let mut lock = OsString::from(".");
-        lock.push(name);
-        lock.push(".lock");
-        if same_file(&key_real, &base.with_file_name(lock)) {
-            return Err(refuse("the lock file of the database"));
-        }
-        // The lock file of a name too long for the file system is named by a hash of it.
-        if key_real.parent() == base.parent().and_then(|p| p.canonicalize().ok()).as_deref()
-            && key_real
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".keedex-") && n.ends_with(".lock"))
-        {
-            return Err(refuse("a lock file of the database's folder"));
-        }
+        ));
     }
     Ok(())
 }
@@ -1469,6 +1459,10 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     if password.is_none() {
         what.push_str("; the database is protected by the key file alone");
     }
+    // As late as it can be, so that a copy written while the command waited for the new password
+    // is taken in too, and still before the key changes: the copies were made with the current
+    // credentials.
+    vault.take_in_waiting_copies();
     vault
         .set_credentials(build_credentials(password, key_file))
         .map_err(write_failure)?;

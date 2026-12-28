@@ -340,7 +340,7 @@ enum Command {
     /// (exit code 2): --no-new-password is the way to have none, and it needs a key file.
     /// --keep-password keeps the current password, so that only the key file changes. The key
     /// file stays as it is unless --new-key-file PATH (an existing regular file of up to 16 MiB,
-    /// whatever its content, and not the database or its lock file) or
+    /// whatever its content, and not the database) or
     /// --remove-key-file (the database has to have been opened with one) says otherwise. What
     /// was done is told afterwards: the password changed, set or removed, the key file added,
     /// replaced or removed.

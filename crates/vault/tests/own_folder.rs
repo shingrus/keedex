@@ -138,47 +138,6 @@ fn an_own_folder_that_cannot_be_used_does_not_stop_a_save() {
     assert_eq!(names(&dir.0), ["db.kdbx", "own"]);
 }
 
-#[test]
-fn old_lock_files_go_only_when_empty_regular_and_not_held() {
-    let dir = TempDir::new("old-locks");
-    let own = dir.join("own");
-    let mut vault = database(&dir, &own);
-    let short = dir.join(".db.kdbx.lock");
-    let long = dir.join(&format!(".keedex-{}.lock", hash_of_name("db.kdbx")));
-    let other = dir.join(".other.kdbx.lock");
-    for path in [&short, &long, &other] {
-        fs::write(path, b"").unwrap();
-    }
-    save(&mut vault);
-    assert!(!short.exists() && !long.exists());
-    assert!(other.exists(), "another database's");
-
-    // Held by somebody (an older version that is saving).
-    let held = fs::File::create(&short).unwrap();
-    held.lock().unwrap();
-    // Not empty: something else of that name.
-    fs::write(&long, b"data").unwrap();
-    save(&mut vault);
-    assert!(short.exists());
-    assert_eq!(fs::read(&long).unwrap(), b"data");
-    drop(held);
-    fs::remove_file(&long).unwrap();
-    fs::create_dir(&long).unwrap();
-    save(&mut vault);
-    assert!(!short.exists());
-    assert!(long.is_dir());
-
-    #[cfg(unix)]
-    {
-        let target = dir.join("empty-target");
-        fs::write(&target, b"").unwrap();
-        std::os::unix::fs::symlink(&target, &short).unwrap();
-        save(&mut vault);
-        assert!(fs::symlink_metadata(&short).is_ok());
-        assert!(target.exists());
-    }
-}
-
 fn set_age(path: &Path, hours: i64) {
     let span = Duration::from_secs(hours.unsigned_abs() * 3600);
     let time = if hours >= 0 {
@@ -197,19 +156,15 @@ fn old_temporary_files_go_and_nothing_else_does() {
     let hash = hash_of_name("db.kdbx");
     let other = hash_of_name("other.kdbx");
     let random = "0123456789abcdef";
-    let gone = [
-        format!(".keedex-{hash}-{random}.tmp"),
-        format!(".keedex-{random}.tmp"),
-        format!(".keedex-{random}.bak.tmp"),
-    ];
+    let gone = [format!(".keedex-{hash}-{random}.tmp")];
     let young = [
         format!(".keedex-{hash}-1111111111111111.tmp"),
-        ".keedex-1111111111111111.tmp".to_string(),
-        ".keedex-1111111111111111.bak.tmp".to_string(),
         format!(".keedex-{hash}-2222222222222222.tmp"),
     ];
     let kept = [
         format!(".keedex-{other}-{random}.tmp"),
+        format!(".keedex-{random}.tmp"),
+        format!(".keedex-{random}.bak.tmp"),
         ".keedex-ABCDEF0123456789.tmp".to_string(),
         format!(".keedex-{random}.tmp2"),
         format!("keedex-{random}.tmp"),
@@ -219,10 +174,8 @@ fn old_temporary_files_go_and_nothing_else_does() {
         fs::write(dir.join(name), b"x").unwrap();
         set_age(&dir.join(name), 25);
     }
-    for name in &young[..3] {
-        set_age(&dir.join(name), 23);
-    }
-    set_age(&dir.join(&young[3]), -48);
+    set_age(&dir.join(&young[0]), 23);
+    set_age(&dir.join(&young[1]), -48);
     let folder = format!(".keedex-{hash}-3333333333333333.tmp");
     fs::create_dir(dir.join(&folder)).unwrap();
     #[cfg(unix)]
