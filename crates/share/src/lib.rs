@@ -2,15 +2,13 @@
 //! `frontend/src/lib/protocol.mjs`, byte-compatible with it.
 //!
 //! * **Pure part** ([`crypto`], [`short`], [`link`], [`encoding`]): key derivation (HKDF-SHA256),
-//!   AES-256-GCM, base64url, expiry markers, link building and parsing. No I/O.
-//! * **Network part** ([`client`]): create and read links, burn secrets, behind the
-//!   [`Transport`] trait. [`UreqTransport`] is the real one (default feature `ureq`).
+//!   AES-256-GCM, base64url, expiry markers, link building. No I/O.
+//! * **Network part** ([`client`]): create links, behind the [`Transport`] trait. [`UreqTransport`] is the real one (default feature `ureq`).
 //!
 //! The key lives only in the link's fragment, which is never sent anywhere. Keys, tokens and
 //! plaintext are held in types that zeroize on drop and print as `<redacted>`.
 //!
-//! A [`Client`] talks only to the origin it was built with: a link for another host is refused
-//! before anything is sent (see its documentation). With the default `ureq` feature,
+//! A [`Client`] talks only to the origin it was built with. With the default `ureq` feature,
 //! `UreqTransport::new("MyApp/1.0 (+https://myapp.example)")` is the real transport. There is no
 //! default attribution name or user agent; the caller supplies both:
 //!
@@ -33,16 +31,17 @@ pub mod error;
 pub mod link;
 pub mod secret;
 pub mod short;
+#[cfg(any(test, feature = "test-vectors"))]
+#[doc(hidden)]
+pub mod test_support;
 #[cfg(feature = "ureq")]
 mod ureq_transport;
 
 pub use client::{
-    Client, CreateOptions, CreatedLink, HttpRequest, HttpResponse, RevealedText, Transport,
-    TransportError,
+    Client, CreateOptions, CreatedLink, HttpRequest, HttpResponse, Transport, TransportError,
 };
 pub use error::{Error, Result};
-pub use link::{LinkFormat, LinkKind, ParsedLink, link_origin};
-pub use secret::{SecretBytes, SecretString};
+pub use secret::SecretString;
 pub use short::BurnToken;
 #[cfg(feature = "ureq")]
 pub use ureq_transport::UreqTransport;

@@ -14,8 +14,8 @@ const BODY_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Blocking HTTP transport.
 ///
-/// Defaults, all chosen because the requests carry read tokens:
-/// * no redirects are followed (a redirect would carry the token to another host) and 4xx and
+/// Defaults:
+/// * no redirects are followed and 4xx and
 ///   5xx answers are returned as ordinary responses;
 /// * proxy settings in the environment (`HTTPS_PROXY`, `ALL_PROXY`, ...) are **ignored**; use
 ///   [`UreqTransport::with_proxy`] to opt in to one proxy on purpose;

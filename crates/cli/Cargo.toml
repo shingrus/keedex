@@ -22,4 +22,6 @@ zeroize.workspace = true
 chrono.workspace = true
 kdbx.workspace = true
 sha2.workspace = true
+# Turns on the test-only reader of a shared link.
+share = { path = "../share", features = ["test-vectors"] }
 uuid.workspace = true
