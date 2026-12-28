@@ -854,10 +854,9 @@ impl Vault {
     /// [`Vault::create`]; use [`Vault::save_as`]). If the file on disk is no longer the one the
     /// vault read or wrote last, it is merged into the database first (see the module
     /// documentation; [`Vault::last_merge`] says what was merged), and the merged database is
-    /// saved. For a vault that never had a file, nothing is written and the answer is
-    /// [`Error::FileChanged`] ([`Vault::save_overwriting`] saves anyway). A file that changes
-    /// again while this save runs is not merged again: nothing is written and the answer is
-    /// [`Error::FileChanged`], with the merge made so far kept in memory. A file that has disappeared is created again. A vault without unsaved changes
+    /// saved. A file that changes again while this save runs is not merged again: nothing is
+    /// written and the answer is [`Error::FileChanged`], with the merge made so far kept in
+    /// memory. A file that has disappeared is created again. A vault without unsaved changes
     /// whose file is unchanged, or whose changed file held everything it had, returns
     /// [`SaveOutcome::NothingToSave`].
     ///
@@ -867,14 +866,14 @@ impl Vault {
     /// save the same file at the same time, the second waits, then finds a changed file and
     /// merges it. It does not stop a program that takes no lock (KeePassXC, a sync client),
     /// another machine that shares the folder (NAS, NFS, a cloud-synced folder), or any saver
-    /// where the filesystem does not support locks: those are covered only by the check of the file just before it is replaced,
-    /// which leaves a short window in which two savers can both succeed, and the later one wins.
-    /// The earlier saver's version is then lost. The bytes are verified before the disk is touched
-    /// (see [`Error::SaveVerification`]). The file that is replaced is gone: no copy of it is kept.
-    /// If the path is a symlink, the file it points to is written. On unix the permissions of the
-    /// existing file are kept (a new file is `0600`); a file without any write permission is
-    /// refused. Owner, group, extended attributes and ACLs of the existing file are not carried
-    /// over to the new file.
+    /// where the filesystem does not support locks: those are covered only by the check of the file
+    /// just before it is replaced, which leaves a short window in which two savers can both
+    /// succeed, and the later one wins. The earlier saver's version is then lost. The bytes are
+    /// verified before the disk is touched (see [`Error::SaveVerification`]). The file that is
+    /// replaced is gone: no copy of it is kept. If the path is a symlink, the file it points to is
+    /// written. On unix the permissions of the existing file are kept (a new file is `0600`); a
+    /// file without any write permission is refused. Owner, group, extended attributes and ACLs of
+    /// the existing file are not carried over to the new file.
     ///
     /// Durability: the new file is synced before it replaces the old one. Where a full flush is
     /// refused (macOS asks for one, which some filesystems cannot do), a plain `fsync` is made
@@ -1727,11 +1726,11 @@ fn plain_sync(_file: &File) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Steps 5 to 7 of the module documentation. `written` is the fingerprint of `bytes`. `judged` is the fingerprint of the file that was
-/// judged (`None`: there was none), which must still be on disk when the new file goes in. `own` is
-/// whether the target is the vault's own file, which decides between [`Error::FileChanged`] and
-/// [`Error::FileExists`]. `Ok(false)`: the file is in place, but could not be synced (see
-/// [`sync_file`]).
+/// Steps 5 to 7 of the module documentation. `written` is the fingerprint of `bytes`. `judged` is
+/// the fingerprint of the file that was judged (`None`: there was none), which must still be on
+/// disk when the new file goes in. `own` is whether the target is the vault's own file, which
+/// decides between [`Error::FileChanged`] and [`Error::FileExists`]. `Ok(false)`: the file is in
+/// place, but could not be synced (see [`sync_file`]).
 fn commit(
     target: &Path,
     bytes: &[u8],
@@ -1751,6 +1750,7 @@ fn commit(
             Error::FileExists
         }
     };
+
     // 5. The temporary file. The folder is declared first: it is removed after the file.
     let folder = RemoveDir(crate::replacement::directory(target));
     let (mut file, temp, mut temp_guard) = create_temp(target, folder.0.as_deref())?;

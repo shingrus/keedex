@@ -1689,22 +1689,39 @@ fn prepare_and_commit_work_on_bytes_alone() {
     vault.commit_saved(&second).unwrap();
     assert!(!vault.is_dirty());
 
-    // The stored file is no longer `stored`: that is a change, and it is merged.
+    // Another writer stored the same database with an entry of its own.
+    let mut theirs = Vault::from_bytes(second.bytes(), &credentials).unwrap();
+    theirs.add_simple("theirs", "u", "p");
+    let foreign = theirs.to_bytes().unwrap();
+    let titles_in = |bytes: &[u8]| {
+        let mut titles: Vec<_> = Vault::from_bytes(bytes, &credentials)
+            .unwrap()
+            .entries(Filter::All)
+            .into_iter()
+            .map(|e| e.title)
+            .collect();
+        titles.sort();
+        titles
+    };
+
+    // The shell says overwrite: the stored file is not looked at, nor merged.
     vault.add_simple("three", "u", "p");
-    let merged = vault.prepare_save(Some(&stored)).unwrap().unwrap();
-    assert!(merged.merge().is_some());
-    assert!(vault.is_dirty());
-    // Unless the shell says overwrite.
     let third = vault.prepare_save_overwriting().unwrap().unwrap();
+    assert!(third.merge().is_none());
+    assert_eq!(titles_in(third.bytes()), ["three", "two"]);
     vault.commit_saved(&third).unwrap();
     assert!(!vault.is_dirty());
-    let titles: Vec<_> = Vault::from_bytes(third.bytes(), &credentials)
-        .unwrap()
-        .entries(Filter::All)
-        .into_iter()
-        .map(|e| e.title)
-        .collect();
-    assert_eq!(titles.len(), 2);
+
+    // A stored file that is not the one we know is a change, and it is merged.
+    vault.add_simple("four", "u", "p");
+    let merged = vault.prepare_save(Some(&foreign)).unwrap().unwrap();
+    assert!(merged.merge().is_some());
+    assert!(vault.is_dirty());
+    let titles = titles_in(merged.bytes());
+    assert!(titles.contains(&"theirs".to_string()), "{titles:?}");
+    assert!(titles.contains(&"four".to_string()), "{titles:?}");
+    vault.commit_saved(&merged).unwrap();
+    assert!(!vault.is_dirty());
 
     // A stored file that is gone is written again, changes or not.
     assert!(vault.prepare_save(None).unwrap().is_some());
@@ -1791,9 +1808,9 @@ fn the_bytes_core_does_not_touch_the_vaults_own_path() {
 
 #[test]
 fn a_save_that_comes_second_leaves_no_temporary_files() {
-    // The second of two savers waits, sees a changed file and merges it. A save whose file changes after the temporary file is written (a program that
-    // takes no lock) is covered by the unit tests of `commit` in `save.rs`, which can stop at
-    // exactly that point.
+    // The second of two savers waits, sees a changed file and merges it. A save whose file changes
+    // after the temporary file is written (a program that takes no lock) is covered by the unit
+    // tests of `commit` in `save.rs`, which can stop at exactly that point.
     let dir = TempDir::new("loser");
     let (path, credentials) = cheap_copy(&dir);
     let mut ours = Vault::open(&path, &credentials).unwrap();
