@@ -247,7 +247,7 @@ impl Runner {
                 ("74-toast-12h-finish", "Finish editing this entry first."),
             ];
             self.app.test_show_state("saved");
-            ui.set_status_text("File unchanged".into());
+            ui.set_status_text("Saved".into());
             for (name, text) in toasts {
                 ui.set_toast(text.into());
                 self.overlay_snap(name).await;

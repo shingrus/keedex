@@ -2084,7 +2084,7 @@ impl App {
                 }
                 ui.set_status_text(
                     match state {
-                        FileState::Same => "File unchanged",
+                        FileState::Same => "Saved",
                         FileState::Changed => "File changed on disk",
                         FileState::Missing => "File not found",
                     }
@@ -2129,7 +2129,7 @@ impl App {
         ui.set_busy(false);
         ui.set_error(SharedString::new());
         autolocking::show_lock_note(ui, "");
-        ui.set_status_text("File unchanged".into());
+        ui.set_status_text("Saved".into());
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
         // The draft that an automatic lock made, if there is one for this database.

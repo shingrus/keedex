@@ -427,6 +427,53 @@ export component StrengthLine inherits Rectangle {
     }
 }
 
+/// The small box that names a button's shortcut, after the pointer has rested on the button. It
+/// takes no clicks and no keys, and is not in the accessibility tree; its owner places it.
+component Tooltip inherits Rectangle {
+    in property <string> text;
+    /// The pointer is on the owner; a press of it.
+    in property <bool> hovered;
+    in property <bool> pressed;
+    property <bool> due;
+    /// A press hides it until the pointer has left.
+    property <bool> spent;
+    changed hovered => {
+        if (!root.hovered) {
+            root.due = false;
+            root.spent = false;
+        }
+    }
+    changed pressed => {
+        if (root.pressed) {
+            root.spent = true;
+        }
+    }
+    visible: root.due && root.hovered && !root.spent;
+    width: words.preferred-width + 12px;
+    height: words.preferred-height + 6px;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    background: Theme.surface;
+
+    Timer {
+        interval: 600ms;
+        running: root.hovered && !root.spent && !root.due;
+        triggered => {
+            root.due = true;
+        }
+    }
+
+    words := Label {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.text;
+        accessible-role: none;
+    }
+}
+
 /// A small icon button without a frame (reveal, copy, open, close).
 export component IconBtn inherits Rectangle {
     in property <image> source;
@@ -437,6 +484,11 @@ export component IconBtn inherits Rectangle {
     in property <bool> tab-stop: false;
     /// The size of the picture in the button (the button itself is 28 px).
     in property <length> icon-size: 16px;
+    /// The button's keyboard shortcut, shown in a tooltip (empty: no tooltip), to the left of the
+    /// button or, with `tip-above`, over it with their right edges level. It is drawn with the
+    /// button, so what comes after the button in the window is drawn over it.
+    in property <string> tip;
+    in property <bool> tip-above;
     callback clicked;
     /// The right button went down on it, at this place in the button.
     callback right-pressed(x: length, y: length);
@@ -485,6 +537,13 @@ export component IconBtn inherits Rectangle {
                 root.right-pressed(self.mouse-x, self.mouse-y);
             }
         }
+    }
+    if root.tip != "": Tooltip {
+        x: root.tip-above ? parent.width - self.width : -self.width - 4px;
+        y: root.tip-above ? -self.height - 4px : (parent.height - self.height) / 2;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
     }
 }
 
@@ -1765,6 +1824,9 @@ export component ChoiceBox inherits Rectangle {
     in property <string> label;
     /// The row the keyboard is on.
     out property <int> highlight: -1;
+    /// The highlight was put there by `step` (keys pressed in another element, the list not
+    /// having them); any `show-start` drops it.
+    out property <bool> stepped: false;
     /// All the rows: the scrolling ones and the actions.
     out property <int> total: root.count + root.actions.length;
     out property <bool> has-focus: keys.has-focus;
@@ -1825,7 +1887,8 @@ export component ChoiceBox inherits Rectangle {
 
     /// Puts the highlight on the row the list is about, and that row in view (the list stays where
     /// it is if the row is in view already, and is never scrolled past its end).
-    function show-start() {
+    public function show-start() {
+        root.stepped = false;
         root.scroll-y = -max(0, min(root.count - root.rows, root.first-row)) * root.row-height;
         root.move-to(root.start);
     }
@@ -1853,6 +1916,15 @@ export component ChoiceBox inherits Rectangle {
     public function choose(index: int) {
         if (root.enabled && index >= 0 && index < root.total) {
             root.chosen(index);
+        }
+    }
+
+    /// Up (-1) or Down (1) from an element that keeps the focus: as the same key in the list,
+    /// through the rows and the actions, without wrapping.
+    public function step(by: int) {
+        if (root.enabled) {
+            root.move-to(max(0, min(root.highlight + by, root.total - 1)));
+            root.stepped = true;
         }
     }
 

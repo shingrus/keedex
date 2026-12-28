@@ -618,6 +618,7 @@ export component BrowserView inherits Rectangle {
                             source: @image-url("icons/lock.svg");
                             tint: Theme.text;
                             label: "Lock";
+                            tip: Platform.os == OperatingSystemType.macos ? "⌘L" : "Ctrl+L";
                             clicked => {
                                 root.refocus-pending = false;
                                 root.lock();
@@ -950,6 +951,8 @@ export component BrowserView inherits Rectangle {
                             // The mockup colours every icon of a footer that says "not saved" red.
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
+                            tip: Platform.os == OperatingSystemType.macos ? "⌘," : "Ctrl+,";
+                            tip-above: true;
                             tab-stop: true;
                             clicked => {
                                 root.open-settings();

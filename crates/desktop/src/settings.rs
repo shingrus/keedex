@@ -9,8 +9,8 @@
 //! idle_minutes = 5
 //! clipboard_seconds = 30
 //! theme = system
-//! sidebar_width = 260
-//! list_width = 310
+//! sidebar_width = 393
+//! list_width = 393
 //! ```
 //!
 //! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
@@ -659,10 +659,10 @@ mod tests {
 
     #[test]
     fn the_sidebar_width_is_a_number_within_the_limits_or_the_default() {
-        assert_eq!(Settings::default().sidebar, 260);
-        assert_eq!(sidebar_width(""), 260);
+        assert_eq!(Settings::default().sidebar, 393);
+        assert_eq!(sidebar_width(""), 393);
         // A file from before the setting.
-        assert_eq!(sidebar_width("theme = dark\n"), 260);
+        assert_eq!(sidebar_width("theme = dark\n"), 393);
         assert_eq!(sidebar_width("sidebar_width = 300"), 300);
         assert_eq!(sidebar_width("  sidebar_width=0200  \r\n"), 200);
         assert_eq!(sidebar_width("sidebar_width = 0"), 180);
@@ -675,18 +675,18 @@ mod tests {
         for bad in ["", "-200", "+200", "200.5", "200px", "wide"] {
             assert_eq!(
                 sidebar_width(&format!("sidebar_width = {bad}")),
-                260,
+                393,
                 "{bad:?}"
             );
         }
-        assert_eq!(sidebar_width("# sidebar_width = 300\n"), 260);
+        assert_eq!(sidebar_width("# sidebar_width = 300\n"), 393);
         assert_eq!(
             sidebar_width("sidebar_width = 300\nsidebar_width = 200\n"),
             200
         );
         assert_eq!(
             sidebar_width("sidebar_width = 300\nsidebar_width = x\n"),
-            260
+            393
         );
     }
 
@@ -805,10 +805,10 @@ mod tests {
 
     #[test]
     fn the_list_width_is_a_number_within_the_limits_or_the_default() {
-        assert_eq!(Settings::default().list, 310);
-        assert_eq!(list_width(""), 310);
+        assert_eq!(Settings::default().list, 393);
+        assert_eq!(list_width(""), 393);
         // A file from before the setting.
-        assert_eq!(list_width("sidebar_width = 300\n"), 310);
+        assert_eq!(list_width("sidebar_width = 300\n"), 393);
         assert_eq!(list_width("list_width = 400"), 400);
         assert_eq!(list_width("  list_width=0300  \r\n"), 300);
         assert_eq!(list_width("list_width = 0"), 240);
@@ -816,11 +816,11 @@ mod tests {
         assert_eq!(list_width("list_width = 521"), 520);
         assert_eq!(list_width("list_width = 99999999999999999999999999"), 520);
         for bad in ["", "-300", "+300", "300.5", "300px", "wide"] {
-            assert_eq!(list_width(&format!("list_width = {bad}")), 310, "{bad:?}");
+            assert_eq!(list_width(&format!("list_width = {bad}")), 393, "{bad:?}");
         }
-        assert_eq!(list_width("# list_width = 300\n"), 310);
+        assert_eq!(list_width("# list_width = 300\n"), 393);
         assert_eq!(list_width("list_width = 300\nlist_width = 400\n"), 400);
-        assert_eq!(list_width("list_width = 300\nlist_width = x\n"), 310);
+        assert_eq!(list_width("list_width = 300\nlist_width = x\n"), 393);
     }
 
     #[test]

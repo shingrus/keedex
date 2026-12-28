@@ -3,11 +3,18 @@
 //!
 //! All widths are whole logical pixels and include the pane's 1 px line. The entry view takes the
 //! rest and is left at least `ENTRY_MIN`: when both wishes do not fit beside that, the list gives
-//! way first (down to its least), then the sidebar. So at the smallest main window (860) with
-//! both start widths the list is 300 and the sidebar stays 260.
+//! way first (down to its least), then the sidebar. Each starts at a third of the default window
+//! width (393 of 1180), so at the smallest main window (860) with both start widths the list is at
+//! its least, 240, and the sidebar is 320.
 //!
 //! What is shown depends on the two wishes and the window's width alone: a wish is kept while the
 //! window is too small for it and comes back when the window grows.
+
+/// The width of the main window at its default size; must equal `Theme.main-width`.
+const DEFAULT_WINDOW: u32 = 1180;
+
+/// Where both panes start: a third of the default window each, the entry view takes the rest.
+const START: u32 = DEFAULT_WINDOW / 3;
 
 /// The least the two panes leave to the entry view.
 const ENTRY_MIN: u32 = 300;
@@ -32,12 +39,12 @@ impl Pane {
     pub const fn limits(self) -> Limits {
         match self {
             Pane::Sidebar => Limits {
-                start: 260,
+                start: START,
                 min: 180,
                 max: 420,
             },
             Pane::List => Limits {
-                start: 310,
+                start: START,
                 min: 240,
                 max: 520,
             },
@@ -80,10 +87,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_start_widths_are_thirds_of_the_windows_default_width() {
+        let theme = include_str!("../ui/theme.slint");
+        assert!(theme.contains(&format!("> main-width: {DEFAULT_WINDOW}px;")));
+        assert_eq!(Pane::Sidebar.limits().start, 393);
+        assert_eq!(Pane::List.limits().start, 393);
+    }
+
+    #[test]
     fn the_defaults_fit_the_default_window_and_the_list_gives_way_at_the_minimum_one() {
-        assert_eq!(fit(260.0, 310.0, 1180.0), (260.0, 310.0));
-        assert_eq!(fit(260.0, 310.0, 870.0), (260.0, 310.0));
-        assert_eq!(fit(260.0, 310.0, 860.0), (260.0, 300.0));
+        assert_eq!(fit(393.0, 393.0, 1180.0), (393.0, 393.0));
+        assert_eq!(fit(393.0, 393.0, 1086.0), (393.0, 393.0));
+        assert_eq!(fit(393.0, 393.0, 1085.0), (393.0, 392.0));
+        assert_eq!(fit(393.0, 393.0, 860.0), (320.0, 240.0));
     }
 
     #[test]
@@ -101,7 +117,7 @@ mod tests {
     #[test]
     fn a_window_too_small_for_both_gets_both_at_their_least() {
         for window in [719.0, 600.0, 300.0, 0.0, -10.0, f32::NEG_INFINITY] {
-            assert_eq!(fit(260.0, 310.0, window), (180.0, 240.0), "{window}");
+            assert_eq!(fit(393.0, 393.0, window), (180.0, 240.0), "{window}");
         }
     }
 
@@ -125,7 +141,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_number_never_comes_out() {
-        assert_eq!(fit(f32::NAN, f32::NAN, 1180.0), (260.0, 310.0));
+        assert_eq!(fit(f32::NAN, f32::NAN, 1180.0), (393.0, 393.0));
         for window in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             for wished in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 300.0] {
                 let (sidebar, list) = fit(wished, wished, window);
@@ -144,6 +160,6 @@ mod tests {
     #[test]
     fn what_is_shown_is_whole_pixels() {
         assert_eq!(fit(260.4, 310.5, 1180.0), (260.0, 311.0));
-        assert_eq!(fit(260.0, 310.0, 860.75), (260.0, 300.0));
+        assert_eq!(fit(393.0, 393.0, 860.75), (320.0, 240.0));
     }
 }

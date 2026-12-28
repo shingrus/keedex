@@ -902,8 +902,8 @@ impl Runner {
                     && probe.get_list_height() == 0.0,
             );
         }
-        // The list of databases under the key file is in view with no click; Create a database is
-        // its last row, reached with Tab and End and chosen with Return.
+        // The list of databases above the password field is in view with no click; Create a database
+        // is its last row, reached with Tab and End and chosen with Return.
         let reached = self.focus_databases().await;
         self.check(
             "Tab reaches the list of databases, which was in view already",
@@ -1986,7 +1986,7 @@ impl Runner {
                 90.0
             };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2024,7 +2024,7 @@ impl Runner {
         for i in 0..30 {
             let direction = if i % 10 < 5 { -60.0 } else { 60.0 };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2388,7 +2388,8 @@ impl Runner {
     }
 
     /// Tab four times from the password field to the list of databases (the eye, the Unlock
-    /// button, "Add key file", then the list). Whether the list has the keys.
+    /// button, "Add key file", then round to the list, which is first on the screen). Whether the
+    /// list has the keys.
     async fn focus_databases(&self) -> bool {
         for _ in 0..4 {
             self.press(Key::Tab);
