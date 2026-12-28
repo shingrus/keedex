@@ -74,7 +74,7 @@ copyright_year="2026"
 die() { echo "package-macos: $*" >&2; exit 1; }
 
 [[ "$(uname -s)" == "Darwin" ]] || die "this builds a macOS app and must run on macOS"
-for tool in cargo rustc lipo vtool plutil codesign hdiutil shasum ditto; do
+for tool in cargo rustc lipo nm vtool plutil codesign hdiutil shasum ditto; do
     command -v "$tool" >/dev/null || die "$tool not found"
 done
 [[ -f "$mac_dir/Keedex.icns" ]] || die "$mac_dir/Keedex.icns is missing (run make-icon.sh there)"
@@ -217,6 +217,15 @@ else
 fi
 chmod 755 "$exe"
 
+# App Review rejects private API. winit imports these two CoreGraphics functions, and the stand-ins
+# in crates/desktop/src/no_blur.rs replace them: the binary must neither import nor keep the names.
+# Only the dist profile's LTO and strip remove them. (Read whole first: with pipefail, a `grep -q`
+# that stops early would hide a match.)
+symbols="$(nm -m "$exe")" || die "nm cannot read $exe"
+if grep -qwE '_CGSMainConnectionID|_CGSSetWindowBackgroundBlurRadius' <<<"$symbols"; then
+    die "the binary has private CoreGraphics names (see crates/desktop/src/no_blur.rs)"
+fi
+
 # The lowest macOS the binary asks for, per architecture slice (the highest of them for a universal
 # one). `vtool` prints `minos 11.0` for the slice; a universal file is asked for each slice.
 min_macos=""
@@ -267,6 +276,9 @@ cat >"$app/Contents/Info.plist" <<PLIST
     <string>$min_macos</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
+    <!-- Export compliance: the app uses only standard encryption, which is exempt. -->
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSPrincipalClass</key>

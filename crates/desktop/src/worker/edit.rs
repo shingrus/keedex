@@ -859,8 +859,14 @@ impl Session {
     /// "Save a copy…" on a save that cannot be made (the master key was changed elsewhere): what
     /// is unsaved is kept in a file of its own (see the `recovery` module for its name and place),
     /// and the vault stays as it is, open and unsaved. With `then`, the vault is
-    /// closed afterwards without a save: that is "save a copy and quit".
-    pub(super) fn save_copy(&mut self, then: Option<Origin>, emit: &mut dyn FnMut(Event)) {
+    /// closed afterwards without a save: that is "save a copy and quit". `to` is the path the
+    /// person picked for the copy, if they were asked.
+    pub(super) fn save_copy(
+        &mut self,
+        then: Option<Origin>,
+        to: Option<&Path>,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let Some(open) = self.open.as_mut() else {
             emit(Event::CopySaved {
                 then,
@@ -877,7 +883,7 @@ impl Session {
             return;
         }
         let fallback = self.own_folder.as_deref().map(recovery::folder_in);
-        match recovery::keep_copy(&mut open.vault, fallback.as_deref()) {
+        match recovery::keep_copy(&mut open.vault, fallback.as_deref(), to) {
             Ok(copy) => {
                 emit(Event::CopySaved {
                     then,

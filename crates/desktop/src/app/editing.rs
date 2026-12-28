@@ -24,8 +24,10 @@ use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
 };
+use crate::worker::first_copy_name;
 use crate::worker::{
-    AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
+    AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Place,
+    Recovered,
 };
 use crate::worker::{
     BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
@@ -86,6 +88,30 @@ fn not_saved(owed_only: bool) -> &'static str {
 /// Whether the settings, the generator or the change of the master password are over the window.
 fn dialog_open(ui: &MainWindow) -> bool {
     ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
+}
+
+/// Whether a quit waits for the Save panel. If so it is taken from the panel, whose answer is then
+/// for nothing: the automatic lock carries the quit out.
+fn take_quit_from_panel(panel: &mut Option<Option<Intent>>) -> bool {
+    let quit = matches!(panel, Some(Some(Intent::Quit)));
+    if quit {
+        *panel = None;
+    }
+    quit
+}
+
+/// The notice about a copy that was made.
+fn copy_saved_text(copy: &Recovered, home: Option<&Path>) -> String {
+    let place = match &copy.place {
+        Place::Beside => "next to the database".to_owned(),
+        Place::Own => "in Keedex's own folder".to_owned(),
+        Place::Picked(path) => format!("in {}", present::folder_label(path, home)),
+    };
+    format!(
+        "Your unsaved changes were kept in {}, {place}. It opens with the master key you used \
+         here (the old one).",
+        copy.name
+    )
 }
 
 /// The title and the text of the question when a lock or quit could not save first. The reason
@@ -316,8 +342,11 @@ pub(super) struct Editing {
     disk_key_changed: bool,
     /// A look at whether the lock for it is due is on its way (see `key_lock_after`).
     key_lock_scheduled: bool,
-    /// "Save a copy…" has been asked of the worker and is not answered yet.
+    /// "Save a copy…" has been asked of the worker and is not answered yet, or its Save panel is
+    /// up.
     copying: bool,
+    /// The Save panel of "Save a copy" is up, with the lock or quit that waits for it, if one does.
+    copy_panel: Option<Option<Intent>>,
     confirm: Option<Confirm>,
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
@@ -2271,9 +2300,16 @@ impl App {
                 self.worker.send(Command::Retry);
             }
             Some(BannerAct::SaveCopy) => {
-                // One copy at a time: a second click does not make a second file.
-                self.editing.borrow_mut().copying = true;
-                self.worker.send(Command::SaveCopy { then: None });
+                if bookmark::sandboxed() {
+                    self.pick_copy_place(None);
+                } else {
+                    // One copy at a time: a second click does not make a second file.
+                    self.editing.borrow_mut().copying = true;
+                    self.worker.send(Command::SaveCopy {
+                        then: None,
+                        to: None,
+                    });
+                }
             }
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
@@ -2585,8 +2621,14 @@ impl App {
 
     /// 1 the primary answer, 2 the second one, 0 cancel.
     pub(super) fn confirm_answer(&self, which: i32) {
-        self.answer_question(which);
-        // What waited for the question to be answered goes on.
+        // With a Save panel up, the question is not answered until the panel is.
+        if !self.answer_question(which) {
+            self.go_on_after_question();
+        }
+    }
+
+    /// What waited for the question to be answered goes on.
+    fn go_on_after_question(&self) {
         let waiting = self.editing.borrow_mut().leave_after_question.take();
         match waiting {
             Some(Intent::Quit) => self.quit_requested(),
@@ -2597,10 +2639,13 @@ impl App {
         }
     }
 
-    fn answer_question(&self, which: i32) {
-        let Some(ui) = self.ui.upgrade() else { return };
+    /// Whether the answer put up a Save panel.
+    fn answer_question(&self, which: i32) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
         let Some(what) = self.editing.borrow_mut().confirm.take() else {
-            return;
+            return false;
         };
         ui.set_has_confirm(false);
         ui.set_confirm(ConfirmData::default());
@@ -2608,7 +2653,7 @@ impl App {
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
             self.open_after_lock.borrow_mut().take();
-            return;
+            return false;
         }
         // A lock or quit that is on its way already (an automatic one came while this was up):
         // the answer is a wish, not a second close.
@@ -2617,7 +2662,7 @@ impl App {
             && self.closing()
         {
             self.closes.borrow_mut().wants(*intent);
-            return;
+            return false;
         }
         match what {
             Confirm::DiscardForm(After::CloseForm) => self.close_form(&ui),
@@ -2653,12 +2698,15 @@ impl App {
                 ..
             } => {
                 if which == 1 {
-                    if key_changed {
+                    if key_changed && bookmark::sandboxed() {
+                        if self.pick_copy_place(Some(intent)) {
+                            return true;
+                        }
+                        // No panel: as the question's own Cancel, the lock or quit is off.
+                        self.open_after_lock.borrow_mut().take();
+                    } else if key_changed {
                         // Closes the vault when the copy is made, without another save.
-                        self.editing.borrow_mut().copying = true;
-                        let origin = self.ask_close(intent, None);
-                        ui.set_form_busy(true);
-                        self.send_close(origin, Command::SaveCopy { then: Some(origin) });
+                        self.close_with_copy(&ui, intent, None);
                     } else {
                         self.worker.send(Command::Retry);
                         self.begin_close(intent);
@@ -2670,6 +2718,96 @@ impl App {
                     self.closed(&ui, origin);
                 }
             }
+        }
+        false
+    }
+
+    /// "Save a copy and lock" (or quit): the worker closes the vault once the copy is made,
+    /// without another save.
+    fn close_with_copy(&self, ui: &MainWindow, intent: Intent, to: Option<PathBuf>) {
+        self.editing.borrow_mut().copying = true;
+        let origin = self.ask_close(intent, None);
+        ui.set_form_busy(true);
+        self.send_close(
+            origin,
+            Command::SaveCopy {
+                then: Some(origin),
+                to,
+            },
+        );
+    }
+
+    /// "Save a copy" in the sandbox, where nothing can be written next to the database: the person
+    /// says where in the system's Save panel. `close` is the lock or quit that waits for the copy.
+    /// Whether the panel is up.
+    fn pick_copy_place(&self, close: Option<Intent>) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        let Some(from) = self.path.borrow().clone() else {
+            return false;
+        };
+        // One copy at a time: there is no second panel.
+        if std::mem::replace(&mut self.editing.borrow_mut().copying, true) {
+            return false;
+        }
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save a copy")
+            .add_filter("KeePass database", &["kdbx"]);
+        if let Some(name) = first_copy_name(&from) {
+            dialog = dialog.set_file_name(name);
+        }
+        if let Some(folder) = from.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let dialog = over_window(dialog, &ui);
+        self.editing.borrow_mut().copy_panel = Some(close);
+        // The number of the next unlock: it moves on if the database is opened again.
+        let session = self.next_attempt.get();
+        let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let _ = slint::spawn_local(async move {
+            let picked = dialog.save_file().await;
+            if let Some(app) = weak.upgrade() {
+                let to = picked.map(|file| file.path().to_path_buf());
+                app.copy_place_picked(session, &from, to);
+            }
+        });
+        true
+    }
+
+    /// The Save panel was answered (`to` is `None` for Cancel). The answer is for the database the
+    /// panel was opened for, if it is still open and not about to be closed.
+    fn copy_place_picked(&self, session: u64, from: &Path, to: Option<PathBuf>) {
+        if self.next_attempt.get() != session || !matches!(*self.phase.borrow(), Phase::Open) {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let panel = {
+            let mut editing = self.editing.borrow_mut();
+            editing.copying = false;
+            editing.copy_panel.take()
+        };
+        // Gone: an automatic lock has taken over the quit that waited for this panel.
+        let Some(close) = panel else { return };
+        if !self.closing() && self.path.borrow().as_deref() == Some(from) {
+            match (to, close) {
+                (Some(to), Some(intent)) => self.close_with_copy(&ui, intent, Some(to)),
+                (Some(to), None) => {
+                    self.editing.borrow_mut().copying = true;
+                    self.worker.send(Command::SaveCopy {
+                        then: None,
+                        to: Some(to),
+                    });
+                }
+                // As the question's own Cancel: the lock or quit is off.
+                (None, Some(_)) => {
+                    self.open_after_lock.borrow_mut().take();
+                }
+                (None, None) => {}
+            }
+        }
+        if close.is_some() {
+            self.go_on_after_question();
         }
     }
 
@@ -3096,6 +3234,8 @@ impl App {
         if close_form && self.form_is_open() {
             self.close_form(ui);
         }
+        // A quit that waits for the Save panel is no question any more, and is not lost either.
+        quit_dismissed |= take_quit_from_panel(&mut self.editing.borrow_mut().copy_panel);
         quit_dismissed
     }
 
@@ -3256,16 +3396,7 @@ impl App {
                 // When the vault is being closed, the copy is the last thing: it is announced the
                 // next time the database is opened.
                 if !self.closing() {
-                    let place = if copy.beside {
-                        "next to the database"
-                    } else {
-                        "in Keedex's own folder"
-                    };
-                    self.toast(&format!(
-                        "Your unsaved changes were kept in {}, {place}. It opens with the master \
-                         key you used here (the old one).",
-                        copy.name
-                    ));
+                    self.toast(&copy_saved_text(&copy, dirs::home_dir().as_deref()));
                 }
             }
             Err(why) => {
@@ -3498,6 +3629,41 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quit_that_waits_for_the_save_panel_is_taken_by_the_automatic_lock() {
+        for left in [None, Some(None), Some(Some(Intent::Lock))] {
+            let mut panel = left;
+            assert!(!take_quit_from_panel(&mut panel), "{left:?}");
+            assert_eq!(panel, left);
+        }
+        let mut panel = Some(Some(Intent::Quit));
+        assert!(take_quit_from_panel(&mut panel));
+        assert_eq!(panel, None);
+        // Once only.
+        assert!(!take_quit_from_panel(&mut panel));
+    }
+
+    #[test]
+    fn a_copy_notice_says_which_folder_it_is_in() {
+        let home = Path::new("/Users/pat");
+        let text = |place| {
+            let name = "Work.recovered-1.kdbx".to_owned();
+            copy_saved_text(&Recovered { name, place }, Some(home))
+        };
+        let said = |place: &str| {
+            format!(
+                "Your unsaved changes were kept in Work.recovered-1.kdbx, {place}. It opens with \
+                 the master key you used here (the old one)."
+            )
+        };
+        assert_eq!(text(Place::Beside), said("next to the database"));
+        assert_eq!(text(Place::Own), said("in Keedex's own folder"));
+        assert_eq!(
+            text(Place::Picked(home.join("Backups/Work.recovered-1.kdbx"))),
+            said("in ~/Backups")
+        );
+    }
 
     #[test]
     fn the_question_for_a_group_counts_what_goes_with_it() {

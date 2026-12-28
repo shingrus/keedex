@@ -14,6 +14,8 @@ mod bookmark;
 mod clipboard;
 mod form;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod no_blur;
 mod panel;
 mod present;
 mod recent;

@@ -231,20 +231,32 @@ Next:
 
 The sandboxed build exists (docs/packaging.md). Left:
 
-- [ ] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
-      Review risk.
+- [x] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
+      Review risk. Done with stand-ins that do nothing, in the app (`crates/desktop/src/no_blur.rs`).
 - [ ] Apple Distribution signing and a provisioning profile.
 - [ ] The `.pkg` and App Store Connect.
 - [ ] The listing and the privacy label.
-- [ ] `ITSAppUsesNonExemptEncryption`.
-- [ ] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
-      container folder.
-- [ ] `~` labels in the sandbox show paths against the container, not the user's home.
-- [ ] A real sandboxed run.
+- [x] `ITSAppUsesNonExemptEncryption`.
+- [x] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
+      container folder. Done: the sandboxed build asks where with the Save panel. Not yet tried in a
+      sandboxed run.
+- [ ] `~` labels in the sandbox show paths against the container, not the user's home. The "Save a
+      copy" toast is affected too.
+- [x] A real sandboxed run. Passed 2026-12-28: open through the Open panel, save in place, reopen
+      after a restart through the bookmark.
 - [ ] A crash mid-save leaves the replacement folder (and `.TemporaryItems` stays on external
       volumes).
 - [ ] A moved database is opened by its old path although the bookmark found the new one.
 - [ ] Xattrs and ACLs of the replaced file are not carried over.
+- [ ] Idle time in the "Save a copy" panel counts toward the automatic lock. With a changed master
+      key that lock keeps nothing, so the changes being saved can be lost. Decide whether the panel
+      counts as activity.
+- [ ] A lock while the "Save a copy" panel is up leaves the panel over the unlock screen, and its
+      Save then writes nothing. Close the panel when the vault closes.
+- [ ] The copy toast compares folders as text: the same folder spelled differently (`/private/var`
+      and `/var`) says "in …" instead of "next to the database".
+- [ ] `ITSAppUsesNonExemptEncryption` is false: check the export classification (own
+      AES/ChaCha20/Argon2 code in a password manager) before submitting.
 
 ## One-time codes (2FA)
 

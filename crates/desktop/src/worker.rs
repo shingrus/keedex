@@ -45,7 +45,7 @@ pub use edit::{
     Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
 };
 pub use merge::MergeNotice;
-pub use recovery::Recovered;
+pub use recovery::{Place, Recovered, first_name as first_copy_name};
 
 // The whole design rests on this: the vault is moved to the worker thread and stays there.
 const _: fn() = || {
@@ -261,9 +261,11 @@ pub enum Command {
     },
     /// Keep what is unsaved in a copy of its own, next to the database (the answer to a save that
     /// cannot be made because the master key was changed elsewhere), and with `then` close the
-    /// vault afterwards without a save. Answered by [`Event::CopySaved`].
+    /// vault afterwards without a save. With `to`, the copy is that file, which the person picked
+    /// (see the `recovery` module). Answered by [`Event::CopySaved`].
     SaveCopy {
         then: Option<Origin>,
+        to: Option<PathBuf>,
     },
     /// Stop the thread (after clearing the clipboard if it is ours).
     Shutdown,
@@ -941,7 +943,7 @@ impl Session {
             Command::SaveAs { path } => self.save_as(&path, emit),
             Command::Retry => self.retry_save(emit),
             Command::ChangePassword { current, new } => self.change_password(&current, &new, emit),
-            Command::SaveCopy { then } => self.save_copy(then, emit),
+            Command::SaveCopy { then, to } => self.save_copy(then, to.as_deref(), emit),
             Command::Shutdown => {
                 self.save_on_the_way_out();
                 self.open = None;
@@ -7018,7 +7020,13 @@ mod tests {
             "{events:?}"
         );
         // A copy for a close by hand: its answer and the close that follows it.
-        let events = run(&mut session, Command::SaveCopy { then: Some(manual) });
+        let events = run(
+            &mut session,
+            Command::SaveCopy {
+                then: Some(manual),
+                to: None,
+            },
+        );
         assert!(
             matches!(events.first(), Some(Event::CopySaved { then: Some(o), result: Ok(_) }) if *o == manual),
             "{events:?}"
@@ -7682,7 +7690,13 @@ mod tests {
             "{events:?}"
         );
         // A copy on request: the vault stays open, unsaved, and on its own file.
-        let events = run(&mut session, Command::SaveCopy { then: None });
+        let events = run(
+            &mut session,
+            Command::SaveCopy {
+                then: None,
+                to: None,
+            },
+        );
         let [
             Event::CopySaved {
                 result: Ok(copy), ..
@@ -7691,7 +7705,10 @@ mod tests {
         else {
             panic!("{events:?}");
         };
-        assert!(copy.beside && copy.name.contains(".recovered-"), "{copy:?}");
+        assert!(
+            copy.place == Place::Beside && copy.name.contains(".recovered-"),
+            "{copy:?}"
+        );
         let copy_path = dir.join(&copy.name);
         assert_eq!(
             reopened(&copy_path).entry(f.wiki).unwrap().summary.title,
@@ -7707,6 +7724,7 @@ mod tests {
             &mut session,
             Command::SaveCopy {
                 then: Some(Origin::manual(1, Intent::Quit)),
+                to: None,
             },
         );
         assert!(
@@ -7782,7 +7800,13 @@ mod tests {
         }
         assert_eq!(session.open.as_ref().unwrap().merge_tries, 1);
         // Nothing to keep a copy of.
-        let events = run(&mut session, Command::SaveCopy { then: None });
+        let events = run(
+            &mut session,
+            Command::SaveCopy {
+                then: None,
+                to: None,
+            },
+        );
         assert!(
             matches!(&events[..], [Event::CopySaved { result: Err(_), .. }]),
             "{events:?}"
@@ -8784,7 +8808,13 @@ mod tests {
     #[test]
     fn a_copy_asked_for_without_an_open_database_is_answered() {
         let (mut session, _) = session();
-        let events = run(&mut session, Command::SaveCopy { then: None });
+        let events = run(
+            &mut session,
+            Command::SaveCopy {
+                then: None,
+                to: None,
+            },
+        );
         assert!(
             matches!(&events[..], [Event::CopySaved { result: Err(_), .. }]),
             "{events:?}"
@@ -8805,7 +8835,13 @@ mod tests {
         // Next to the database cannot be written: its folder is gone (another program moved it).
         std::fs::remove_dir_all(&*dir).unwrap();
         // So the copy goes to the folder the session has, never to the real settings folder.
-        let events = run(&mut session, Command::SaveCopy { then: None });
+        let events = run(
+            &mut session,
+            Command::SaveCopy {
+                then: None,
+                to: None,
+            },
+        );
         let [
             Event::CopySaved {
                 result: Ok(copy), ..
@@ -8814,8 +8850,85 @@ mod tests {
         else {
             panic!("{events:?}");
         };
-        assert!(!copy.beside, "{copy:?}");
+        assert_eq!(copy.place, Place::Own, "{copy:?}");
         assert!(spare.join("recovered").join(&copy.name).exists());
+    }
+
+    #[test]
+    fn a_copy_to_a_picked_path_is_that_file_and_never_replaces_one() {
+        let dir = temp_dir("picked");
+        let elsewhere = temp_dir("picked-elsewhere");
+        let (mut session, _, f) = unlocked(&dir);
+        other_program_changes_the_key(&f.path);
+        let mut submit = same_as(&session, f.wiki);
+        submit.title = "Mine".into();
+        save_entry(&mut session, FormTarget::Edit(f.wiki), submit);
+        flushed(&mut session);
+        let mut copy_to = |to: &Path, then| {
+            run(
+                &mut session,
+                Command::SaveCopy {
+                    then,
+                    to: Some(to.to_path_buf()),
+                },
+            )
+        };
+        // A file that is there is left as it was, and the database is such a file.
+        let taken = elsewhere.join("taken.kdbx");
+        std::fs::write(&taken, b"theirs").unwrap();
+        for path in [&taken, &f.path] {
+            let before = std::fs::read(path).unwrap();
+            let events = copy_to(path, Some(Origin::manual(1, Intent::Quit)));
+            assert!(
+                matches!(&events[..], [Event::CopySaved { result: Err(why), .. }]
+                    if why.starts_with("Cannot write ") && why.ends_with("entity already exists")),
+                "{events:?}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), before);
+        }
+        // Another folder, and the database's own: the copy is exactly there.
+        for (to, place) in [
+            (
+                elsewhere.join("Mine.kdbx"),
+                Place::Picked(elsewhere.join("Mine.kdbx")),
+            ),
+            (dir.join("Mine.kdbx"), Place::Beside),
+        ] {
+            let events = copy_to(&to, None);
+            let [
+                Event::CopySaved {
+                    result: Ok(copy), ..
+                },
+            ] = &events[..]
+            else {
+                panic!("{events:?}");
+            };
+            assert_eq!((copy.name.as_str(), &copy.place), ("Mine.kdbx", &place));
+            assert_eq!(reopened(&to).entry(f.wiki).unwrap().summary.title, "Mine");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&to).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+        // With a lock or quit behind it, the vault is then closed.
+        let events = copy_to(
+            &elsewhere.join("Last.kdbx"),
+            Some(Origin::manual(2, Intent::Lock)),
+        );
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    Event::CopySaved { result: Ok(_), .. },
+                    Event::Locked,
+                    Event::Closed(_)
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(!session.is_open());
     }
 
     fn delete_entry(session: &mut Session, entry: EntryId) {
