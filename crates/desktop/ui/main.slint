@@ -505,8 +505,9 @@ export component MainWindow inherits Window {
 
     // Everything but the notice sits under one focus scope that sees every key before the focused
     // element does, and says so (`activity`): the idle clock of the automatic lock. It rejects
-    // the key, so that nothing else changes. The pointer is seen by the Rust side through the
-    // window system's events (see `main.rs`); this is what is left of that when it is not there.
+    // the key, so that nothing else changes. Keys, clicks and scrolls are also seen by the Rust
+    // side through the window system's events (see `main.rs`); this is what is left of that when
+    // it is not there.
     FocusScope {
         width: parent.width;
         height: parent.height;

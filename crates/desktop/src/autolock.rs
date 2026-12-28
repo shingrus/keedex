@@ -21,7 +21,7 @@
 //!   asleep), the next tick locks. `idle == None` (the setting 0) never locks on idle.
 //! - **System events** (sleep, screen lock, display sleep, user switching) are due at once and
 //!   stay due until the database is locked: activity does not cancel them, because the person who
-//!   moved the mouse after waking the computer did not ask for the database to stay open.
+//!   pressed a key after waking the computer did not ask for the database to stay open.
 //! - **A lock that could not happen** (not even a waiting copy could be kept; the shell reports
 //!   it with [`AutoLock::blocked`]) is tried again one idle interval later (five minutes when idle
 //!   locking is off), as long as it is still due. A person who comes back (any activity) cancels
@@ -30,7 +30,10 @@
 use std::time::Duration;
 
 /// The idle time when the settings say nothing.
-pub const DEFAULT_IDLE: Duration = Duration::from_secs(5 * 60);
+pub const DEFAULT_IDLE: Duration = Duration::from_secs(3 * 60);
+
+/// How long a lock that could not happen waits to be tried again when idle locking is off.
+const RETRY_WHEN_IDLE_OFF: Duration = Duration::from_secs(5 * 60);
 
 /// The longest the shell waits between ticks, however long the idle time.
 const MAX_TICK: Duration = Duration::from_secs(5);
@@ -162,7 +165,7 @@ impl AutoLock {
         self.last_seen = at;
     }
 
-    /// The person pressed a key, pressed a mouse button, moved the mouse or scrolled, at `at`.
+    /// The person pressed a key, pressed a mouse button, touched or scrolled, at `at`.
     pub fn activity(&mut self, at: Duration) {
         if !self.open {
             return;
@@ -238,7 +241,7 @@ impl AutoLock {
     }
 
     fn retry_after(&self) -> Duration {
-        self.idle.unwrap_or(DEFAULT_IDLE)
+        self.idle.unwrap_or(RETRY_WHEN_IDLE_OFF)
     }
 
     fn decide(&mut self, at: Duration) -> Decision {
@@ -328,8 +331,8 @@ pub struct Plan {
 /// - Otherwise the sheet is closed, a question is answered "Cancel", a pending form request is
 ///   dropped, an unchanged form is closed, and a form with changes goes along with the lock (the
 ///   worker applies it or keeps it as a draft). A retry of a lock that failed is no different:
-///   a person who is there ends the retries by their first key or mouse move, so what is on the
-///   screen at a retry is what nobody is looking at.
+///   a person who is there ends the retries by their first key, click or scroll, so what is on
+///   the screen at a retry is what nobody is looking at.
 pub fn plan(s: Situation) -> Plan {
     let nothing = Plan {
         step: Step::Wait,
@@ -540,7 +543,7 @@ mod tests {
             lock.system_event(t(1101), Reason::Sleep),
             Decision::Lock(Reason::Sleep)
         );
-        // It was not done (say the shell was busy): still due after the person moved the mouse.
+        // It was not done (say the shell was busy): still due after the person pressed a key.
         lock.activity(t(1102));
         assert_eq!(lock.tick(t(1103)), Decision::Lock(Reason::Sleep));
         // Every kind of system reason is a reason.

@@ -266,10 +266,11 @@ impl Runner {
         self.check("the settings open", ui.get_has_settings());
         self.check(
             "the choices are the mockup's 13a",
-            ui.get_idle_selected() == 1
+            ui.get_idle_selected() == 2
                 && self.idle_label_list()
                     == [
                         "1 minute",
+                        "3 minutes",
                         "5 minutes",
                         "15 minutes",
                         "30 minutes",
@@ -286,8 +287,8 @@ impl Runner {
         self.check(
             "the file's own time is listed and chosen (13b)",
             ui.get_has_settings()
-                && ui.get_idle_selected() == 3
-                && self.idle_label_list()[3] == "Custom (20 minutes)",
+                && ui.get_idle_selected() == 4
+                && self.idle_label_list()[4] == "Custom (20 minutes)",
         );
         self.overlay_snap("75-settings-13b-custom").await;
         ui.invoke_close_settings();

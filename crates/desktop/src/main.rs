@@ -153,23 +153,17 @@ fn watch_system() {
 /// drop only moves data between Slint elements), and the person's activity for the automatic
 /// lock's idle clock.
 mod window_events {
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use slint::ComponentHandle;
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
 
-    /// Whether the window has the focus, as far as its events have said.
-    static FOCUSED: AtomicBool = AtomicBool::new(true);
-
     /// Whether the person did this: pressed a key (a modifier alone is no news: winit sends it when
-    /// the window loses the focus too), pressed a mouse button or touched the window, moved the mouse, scrolled, or typed with an input method. A mouse that
-    /// only moves over a window that is not the focused one counts on macOS (where a window in
-    /// the background is still looked at, and still moved over, by a person at work); elsewhere
-    /// it does not, because a window manager that moves a window under a mouse that stands still
-    /// would keep the database open for ever.
-    pub(crate) fn is_activity(event: &WindowEvent, focused: bool) -> bool {
+    /// the window loses the focus too), pressed a mouse button or touched the window, scrolled, or
+    /// typed with an input method. The pointer moving or hovering over the window does not count,
+    /// focused or not, on any platform: a mouse that rests or passes over the window must not keep
+    /// the database open. Nor does the pressure on a trackpad, which changes under a resting hand
+    /// (a click arrives as a mouse button).
+    pub(crate) fn is_activity(event: &WindowEvent) -> bool {
         match event {
-            WindowEvent::CursorMoved { .. } => cfg!(target_os = "macos") || focused,
             // A key that the window system made up (a key held down when the window got the
             // focus) is not a person at work.
             WindowEvent::KeyboardInput { is_synthetic, .. } => counts_as_key(*is_synthetic),
@@ -185,7 +179,6 @@ mod window_events {
                 WindowEvent::MouseInput { .. }
                     | WindowEvent::MouseWheel { .. }
                     | WindowEvent::Touch(_)
-                    | WindowEvent::TouchpadPressure { .. }
             ),
         }
     }
@@ -198,12 +191,11 @@ mod window_events {
     pub fn install(ui: &crate::MainWindow) {
         ui.window().on_winit_window_event(|_, event| {
             if let Some(app) = crate::app::current() {
-                if is_activity(event, FOCUSED.load(Ordering::Relaxed)) {
+                if is_activity(event) {
                     app.activity();
                 }
                 match event {
                     WindowEvent::Focused(focused) => {
-                        FOCUSED.store(*focused, Ordering::Relaxed);
                         // (Before Slint sees the event and takes the focus off its field.)
                         app.set_window_active(*focused);
                         // The system's settings are changed in another window: coming back.
@@ -233,59 +225,58 @@ mod window_events {
         use super::*;
         use slint::winit_030::winit::dpi::PhysicalPosition;
         use slint::winit_030::winit::event::{
-            DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase,
+            DeviceId, ElementState, Ime, MouseButton, MouseScrollDelta, Touch, TouchPhase,
         };
         use slint::winit_030::winit::keyboard::ModifiersState;
 
         #[test]
         fn what_the_person_does_counts_and_what_the_system_does_does_not() {
             let device = DeviceId::dummy();
-            let at = PhysicalPosition::new(1.0, 2.0);
-            let moved = WindowEvent::CursorMoved {
+            // The pointer moving, or the hand resting on the trackpad, is not the person doing
+            // something.
+            assert!(!is_activity(&WindowEvent::CursorMoved {
                 device_id: device,
-                position: at,
-            };
-            // Focused: a moving mouse counts everywhere. Not focused: on macOS only.
-            assert!(is_activity(&moved, true));
-            assert_eq!(is_activity(&moved, false), cfg!(target_os = "macos"));
-            assert!(is_activity(
-                &WindowEvent::MouseInput {
-                    device_id: device,
-                    state: ElementState::Pressed,
-                    button: MouseButton::Left
-                },
-                false
-            ));
-            assert!(is_activity(
-                &WindowEvent::MouseWheel {
-                    device_id: device,
-                    delta: MouseScrollDelta::LineDelta(0.0, 1.0),
-                    phase: TouchPhase::Moved
-                },
-                false
-            ));
+                position: PhysicalPosition::new(1.0, 2.0),
+            }));
+            assert!(!is_activity(&WindowEvent::TouchpadPressure {
+                device_id: device,
+                pressure: 0.5,
+                stage: 1,
+            }));
+            assert!(is_activity(&WindowEvent::MouseInput {
+                device_id: device,
+                state: ElementState::Pressed,
+                button: MouseButton::Left
+            }));
+            assert!(is_activity(&WindowEvent::MouseWheel {
+                device_id: device,
+                delta: MouseScrollDelta::LineDelta(0.0, 1.0),
+                phase: TouchPhase::Moved
+            }));
+            assert!(is_activity(&WindowEvent::Touch(Touch {
+                device_id: device,
+                phase: TouchPhase::Started,
+                location: PhysicalPosition::new(1.0, 2.0),
+                force: None,
+                id: 0,
+            })));
             // A key that changes the modifiers arrives as a key too; the modifiers alone are
             // also sent when the window loses the focus, which nobody did.
-            assert!(!is_activity(
-                &WindowEvent::ModifiersChanged(ModifiersState::SHIFT.into()),
-                true
-            ));
-            assert!(!is_activity(
-                &WindowEvent::ModifiersChanged(ModifiersState::empty().into()),
-                true
-            ));
+            assert!(!is_activity(&WindowEvent::ModifiersChanged(
+                ModifiersState::SHIFT.into()
+            )));
+            assert!(!is_activity(&WindowEvent::ModifiersChanged(
+                ModifiersState::empty().into()
+            )));
             // The input method being switched on or off is the focus moving; text composed or
             // committed is typing. A synthetic key is the window system's, not a person's.
-            assert!(!is_activity(&WindowEvent::Ime(Ime::Enabled), true));
-            assert!(!is_activity(&WindowEvent::Ime(Ime::Disabled), true));
-            assert!(is_activity(
-                &WindowEvent::Ime(Ime::Commit("a".into())),
-                true
-            ));
-            assert!(is_activity(
-                &WindowEvent::Ime(Ime::Preedit("a".into(), None)),
-                true
-            ));
+            assert!(!is_activity(&WindowEvent::Ime(Ime::Enabled)));
+            assert!(!is_activity(&WindowEvent::Ime(Ime::Disabled)));
+            assert!(is_activity(&WindowEvent::Ime(Ime::Commit("a".into()))));
+            assert!(is_activity(&WindowEvent::Ime(Ime::Preedit(
+                "a".into(),
+                None
+            ))));
             assert!(counts_as_key(false));
             assert!(!counts_as_key(true));
             for not in [
@@ -298,7 +289,7 @@ mod window_events {
                 WindowEvent::Moved(PhysicalPosition::new(3, 4)),
                 WindowEvent::HoveredFileCancelled,
             ] {
-                assert!(!is_activity(&not, true), "{not:?}");
+                assert!(!is_activity(&not), "{not:?}");
             }
         }
     }
