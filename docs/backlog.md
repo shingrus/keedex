@@ -227,6 +227,21 @@ Next:
 - [ ] Before any release in France: the French encryption declaration.
 - [ ] An iOS build in CI (there is no CI in master at all).
 
+## Mac App Store
+
+The sandboxed build exists (docs/packaging.md). Left:
+
+- [ ] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
+      Review risk.
+- [ ] Apple Distribution signing and a provisioning profile.
+- [ ] The `.pkg` and App Store Connect.
+- [ ] The listing and the privacy label.
+- [ ] `ITSAppUsesNonExemptEncryption`.
+- [ ] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
+      container folder.
+- [ ] `~` labels in the sandbox show paths against the container, not the user's home.
+- [ ] A real sandboxed run.
+
 ## One-time codes (2FA)
 
 Asked for by the owner on 2026-12-27. Checked in the code of master `a6ff9dc`, not in a window.

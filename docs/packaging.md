@@ -118,6 +118,24 @@ removed when the script ends, however it ends.
   `site/favicon.svg` at 80% of a transparent canvas. After changing the favicon, run
   `crates/desktop/packaging/macos/make-icon.sh` and commit the two files it rewrites.
 
+## Sandboxed build (Mac App Store)
+
+```
+KEEDEX_ENTITLEMENTS=crates/desktop/packaging/macos/app-store.entitlements scripts/package-macos.sh
+```
+
+The same app, signed with these entitlements (without the variable the script signs as before):
+
+| Entitlement (`com.apple.security.`) | Why |
+|---|---|
+| `app-sandbox` | the App Store requires it |
+| `files.user-selected.read-write` | open and save the files picked in the Open and Save panels |
+| `files.bookmarks.app-scope` | open a remembered database again after a restart |
+| `network.client` | sharing through 1time.io |
+
+A real sandboxed run is **not verified**: it has only been built and signed. What is left for the
+store is in [backlog.md](backlog.md), "Mac App Store".
+
 ## Skia binary verification
 
 The desktop app renders with Skia (the `skia-bindings` crate, through Slint's Skia renderer).
