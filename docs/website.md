@@ -44,6 +44,10 @@ text on the home page, and the pages listed under "What to update for a release"
 | `/offline-password-manager/` | What an offline password manager is |
 | `/privacy/` | Privacy policy of the apps and the website. See "Privacy policy" below |
 
+The default auto-lock time is stated on `/security/` (with the other choices) and `/mac/`: 3 minutes,
+with 1, 5, 15, 30 or 60 minutes or never to choose. The 3-minute default is newer than 0.0.9 (which
+locks after 5 minutes), so that change goes live only with the release that has it.
+
 Pages for features that are not released (Windows, Touch ID, Windows Hello, browser fill, sharing
 from the app) do not exist on the site. Add one only when the feature ships.
 
