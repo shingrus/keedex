@@ -119,6 +119,18 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [x] The sidebar says "Saved" instead of "File unchanged". On `feature/ui-quick-batch`.
 - [ ] File > Open… while a database is open: the question still talks about locking.
 - [ ] Auto-lock window test against the final generator dialog (needs the owner's approval).
+- [x] Idle lock: the pointer moving or resting over the window no longer resets the idle time;
+      only keys, mouse buttons, scrolls (by more than nothing), touches and typed text do. The
+      default is 3 minutes, and 3 minutes is a choice in Settings. On `fix/idle-lock`. Not checked
+      in a window; the edited self-tests were not run.
+- [ ] Idle lock: the site texts with the 3-minute default (`/security/`, `/mac/`) wait on
+      `fix/idle-lock-site` for the release that has it (0.0.9 locks after 5 minutes).
+- [ ] Idle lock: what is done in a file panel (Open, Save As, attach a file) does not count as
+      activity, so a database can lock behind a panel that is in use for longer than the idle time.
+- [ ] Idle lock: VoiceOver and Voice Control actions do not count as activity (only the toast's
+      Undo does); someone working only through them is locked while at work.
+- [ ] Idle lock: a key that is held or stuck (auto-repeat) keeps the database open. Decide
+      whether repeats count.
 - [x] Theme in Settings: System, Light, Dark; the title bar follows. Released in 0.0.8.
       Looked at by the owner on macOS ("looks right").
 - [ ] Theme, small: on Windows a forced title bar can show the system's look until the window
