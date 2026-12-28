@@ -109,7 +109,8 @@ removed when the script ends, however it ends.
 - **Architecture.** The host's by default (`arm64` on Apple Silicon). When rustup has both
   `aarch64-apple-darwin` and `x86_64-apple-darwin` installed (`rustup target add ...`, which the
   script never does for you) it builds both and joins them with `lipo` into one universal binary;
-  the dmg is then named `...-universal.dmg`.
+  the dmg is then named `...-universal.dmg`. So a Mac that has `x86_64-apple-darwin` installed for
+  the App Store build makes a universal Developer ID dmg too: `Keedex-<version>-universal.dmg`.
 - **Version.** From the crate version (`[workspace.package]` in `Cargo.toml`), into
   `CFBundleShortVersionString` and `CFBundleVersion`.
 - **Minimum macOS.** Read from the built binary (`vtool -show-build`) and written as
@@ -135,6 +136,37 @@ The same app, signed with these entitlements (without the variable the script si
 
 A real sandboxed run is **not verified**: it has only been built and signed. What is left for the
 store is in [backlog.md](backlog.md), "Mac App Store".
+
+### App Store package
+
+```
+KEEDEX_APP_STORE_PROFILE=~/.appstoreconnect/Keedex_App_Store.provisionprofile scripts/package-macos.sh
+```
+
+The variable is the path to the Mac App Store provisioning profile. It is read from there and put
+into the bundle as `Contents/embedded.provisionprofile`; it is never copied into the repository.
+The mode brings its own entitlements, so it cannot be combined with `KEEDEX_SIGN_IDENTITY`,
+`KEEDEX_NOTARY_PROFILE` or `KEEDEX_ENTITLEMENTS`.
+
+- **The profile** must be the Mac App Store distribution profile of
+  `37FL6WYKC4.app.keedex.desktop`, not expired (a development or Developer ID profile is refused),
+  and must contain the certificate of an Apple Distribution identity in the keychains.
+- **The build is universal**: both `aarch64-apple-darwin` and `x86_64-apple-darwin` must be
+  installed (`rustup target add x86_64-apple-darwin`), because App Store Connect refuses an
+  arm64-only Mac app whose minimum macOS is below 12. The crate version must be three numbers
+  (`X.Y.Z`).
+- **Checked before the build:** all of the above, the installer identity of team `37FL6WYKC4`, and
+  that both keys can sign (codesign and pkgbuild probes).
+- **Signed with:** the app with the *Apple Distribution* identity (hardened runtime, the four
+  sandbox entitlements plus the application and team identifiers), the package with the
+  *3rd Party Mac Developer Installer* (or *Mac Installer Distribution*) identity.
+- **Output:** `dist/Keedex.app` and `dist/Keedex-<version>-universal.pkg`. No dmg, no notarization
+  and no Gatekeeper check: Gatekeeper rejects Apple Distribution signatures by design. That
+  `dist/Keedex.app` is for the store and is not meant to run on this Mac.
+
+The script **does not upload**. Each upload to App Store Connect needs a higher `CFBundleVersion`
+than the last one. The script sets `CFBundleVersion` = `CFBundleShortVersionString` = the crate
+version, so every upload needs a new crate version (there is no separate build number).
 
 ## Skia binary verification
 

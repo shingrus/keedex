@@ -288,8 +288,13 @@ The sandboxed build exists (docs/packaging.md). Left:
 
 - [x] winit uses private API (`_CGSMainConnectionID`, `_CGSSetWindowBackgroundBlurRadius`): an App
       Review risk. Done with stand-ins that do nothing, in the app (`crates/desktop/src/no_blur.rs`).
-- [ ] Apple Distribution signing and a provisioning profile.
-- [ ] The `.pkg` and App Store Connect.
+- [x] Apple Distribution signing and a provisioning profile.
+- [x] The `.pkg` (docs/packaging.md, "App Store package").
+- [ ] Upload to App Store Connect.
+- [ ] The `DT*` keys (`DTXcode`, `DTSDKName`, …) are not set in `Info.plist`; unknown whether App
+      Store Connect needs them.
+- [ ] Each upload needs a higher version: `CFBundleVersion` is the crate version, there is no
+      separate build number.
 - [ ] The listing and the privacy label.
 - [x] `ITSAppUsesNonExemptEncryption`.
 - [x] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
