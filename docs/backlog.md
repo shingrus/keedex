@@ -87,13 +87,14 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] The menu self-test paused for 41 seconds before its check of Edit > Copy in the search box,
       cause not found.
 - [x] Left pane: its edge can be dragged, the width is remembered, and it starts at 260 instead of
-      224; a double click on the edge resets it. Asked for by the owner on 2026-12-27. In master.
-      Not checked in a window.
+      224 (now a third of the window, see below); a double click on the edge resets it. Asked for by
+      the owner on 2026-12-27. In master. Not checked in a window.
 - [ ] Left pane and list: Cmd+Q in the middle of a drag of either edge does not save that width;
       the left pane at its narrowest (180): the line "Click a group. Esc cancels." may be cut.
 - [x] The same for the list in the middle: its edge can be dragged, the width is remembered
-      (240–520, start 310), a double click on the edge resets it; in a small window the list gives
-      way before the sidebar. On branch `feature/list-width`, not merged. Not checked in a window.
+      (240–520, start 310, now a third of the window, see below), a double click on the edge resets
+      it; in a small window the list gives way before the sidebar. On branch `feature/list-width`,
+      not merged. Not checked in a window.
 - [ ] Notes editor: the owner asked about it; what is wanted is not yet said.
 - [x] Undo the last move to the Recycle Bin: an Undo button on the notice (6 seconds), Cmd+Z does
       the same while it shows; entries and groups. In local master. Not checked in a window.
@@ -112,6 +113,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [x] Unlock screen: the list of databases is above the password field, and Up and Down in the
       field move through it, Enter takes the highlighted one. On `feature/ui-quick-batch`. Not
       checked in a window.
+- [ ] No self-test covers Up, Down and Enter in the unlock field, or the tooltips.
 - [x] Tooltips with the shortcut on the lock and Settings buttons. The password generator's dice
       has no shortcut, so no tooltip. On `feature/ui-quick-batch`. Not checked in a window.
 - [x] The sidebar says "Saved" instead of "File unchanged". On `feature/ui-quick-batch`.

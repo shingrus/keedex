@@ -1163,8 +1163,8 @@ impl Runner {
                 .into(),
         );
         self.snap("04-unlock-largest").await;
-        // The most the screen above the list can hold at once: the longest lock note, the error,
-        // the second button and the Caps Lock line.
+        // The most the screen can hold at once besides the list: the longest lock note above it;
+        // the error, the second button and the Caps Lock line below it.
         self.app.test_show_lock_note(2);
         ui.set_caps_lock(true);
         self.settle().await;
@@ -2292,12 +2292,13 @@ impl Runner {
         }
     }
 
-    /// Whether the list of databases ends inside the window.
+    /// Whether the unlock screen ends inside the window with the list of databases on it: the
+    /// bottom of what comes after the list (the field, the buttons and the key file).
     async fn databases_list_fits(&self) -> bool {
         self.settle().await;
         let ui = self.ui();
         let probe = ui.global::<SelectProbe>();
-        probe.get_list_y() + probe.get_box_height() <= self.window_size().1 as f32
+        probe.get_below_bottom() <= self.window_size().1 as f32
     }
 
     /// The number of the first database other than the current one whose row is whole in view in
