@@ -39,7 +39,7 @@ text on the home page, and the pages listed under "What to update for a release"
 | `/features/kdbx/` | KDBX versions and ciphers, key files, round-trip tests |
 | `/security/` | What can be checked in the code, limits, how to report a vulnerability |
 | `/faq/` | Short answers; the only page with FAQ JSON-LD besides the guides. A question that is in its JSON-LD is not repeated as a question on any other page |
-| `/guides/` and `/guides/<slug>/` | Seven general KeePass how-tos |
+| `/guides/` and `/guides/<slug>/` | Nine general KeePass how-tos |
 | `/compare/` and `/compare/<slug>/` | Keedex next to KeePassXC, KeePass 2 and the Mac clients |
 | `/offline-password-manager/` | What an offline password manager is |
 | `/privacy/` | Privacy policy of the apps and the website. See "Privacy policy" below |

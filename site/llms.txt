@@ -26,7 +26,7 @@ Key facts:
 - [KDBX compatibility](https://keedex.app/features/kdbx/): opens KDBX 3.0, 3.1 and 4.x, saves KDBX 4.1
 - [Security](https://keedex.app/security/): what Keedex does with your data, and its limits
 - [FAQ](https://keedex.app/faq/): short answers, including what is not supported yet
-- [Guides](https://keedex.app/guides/): general KeePass how-tos (conflicted copies, syncing, .kdbx files, key files, backups)
+- [Guides](https://keedex.app/guides/): general KeePass how-tos (conflicted copies, syncing, .kdbx files, key files, backups, moving from 1Password or Bitwarden to KeePass, a .kdbx file that won’t open from iCloud Drive)
 - [Compare](https://keedex.app/compare/): Keedex next to KeePassXC, KeePass 2 and other KeePass clients for Mac
 - [Offline password managers](https://keedex.app/offline-password-manager/): what "offline" means and how to sync one
 - [Privacy policy](https://keedex.app/privacy/): the apps collect no data; what stays on your device and what the website does

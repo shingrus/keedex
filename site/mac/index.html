@@ -37,7 +37,7 @@
 <nav class="crumbs" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li aria-current="page">Mac</li></ol></nav>
 <div class="page-head">
 <h1>KeePass for Mac</h1>
-<p class="lead">Keedex is a free KeePass client for Macs with Apple silicon. Version 0.0.9 opens the .kdbx file you already have and merges a file that another program or device changed when it saves.</p>
+<p class="lead">Keedex is a free KeePass manager for macOS, for Macs with Apple silicon. Version 0.0.9 opens the .kdbx file you already have and merges a file that another program or device changed when it saves.</p>
 </div>
 
 <div class="prose">
@@ -73,7 +73,7 @@
 <h2>Sync through iCloud Drive or Dropbox</h2>
 <p>Keedex has no sync service of its own. Your database is one file, and you put that file in a folder you already sync: iCloud Drive, Dropbox or Syncthing. Keedex treats it as an ordinary file.</p>
 <p>If the file on disk has changed since Keedex read it, Keedex does not overwrite it. When it saves, it compares the two versions entry by entry and combines them. That helps to avoid conflicted copies. It does not remove the ones a sync service has already made: Keedex does not merge those yet, so you merge them by hand.</p>
-<div class="callout"><p><strong>iCloud Drive tip.</strong> macOS can move rarely used files out of iCloud Drive to save space. In Finder, Control-click your <code>.kdbx</code> file and choose <strong>Keep Downloaded</strong>, so the file is always on your Mac when you unlock. That option is in Finder on macOS 15 Sequoia or later. On earlier versions, turn off Optimize Mac Storage in System Settings, under your name › iCloud.</p></div>
+<div class="callout"><p><strong>iCloud Drive tip.</strong> macOS can move rarely used files out of iCloud Drive to save space. In Finder, Control-click your <code>.kdbx</code> file and choose <strong>Keep Downloaded</strong>, so the file is always on your Mac when you unlock. That option is in Finder on macOS 15 Sequoia or later. On earlier versions, turn off Optimize Mac Storage in System Settings, under your name › iCloud. If the file already won’t open, read <a href="/guides/kdbx-file-wont-open-icloud-mac/">how to download it from iCloud Drive</a>.</p></div>
 <p>Read how the merge works on <a href="/features/sync/">the merge page</a>, follow the <a href="/guides/sync-keepass-between-devices/">sync guide</a>, or see how to <a href="/guides/keepass-dropbox-conflicted-copy/">fix a conflicted copy</a> you already have.</p>
 
 <h2>What is not there yet</h2>
