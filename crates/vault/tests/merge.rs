@@ -23,8 +23,8 @@ use std::fs;
 use common::AddSimple;
 use harness::*;
 use vault::{
-    Credentials, EntryChanges, Error, Filter, HistoryLimits, NewEntry, NewGroup, SaveOptions,
-    SaveOutcome, TotpChange, Vault,
+    Credentials, EntryChanges, Error, Filter, HistoryLimits, NewEntry, NewGroup, SaveOutcome,
+    TotpChange, Vault,
 };
 
 mod harness {
@@ -2699,41 +2699,6 @@ fn a_created_vault_and_an_existing_file_is_still_file_changed() {
     ));
     assert!(created.last_merge().is_none());
     assert!(created.is_dirty());
-}
-
-/// Rule: with merging off the old behaviour stays: `FileChanged`, nothing written, vault dirty.
-#[test]
-fn with_merge_off_a_changed_file_is_file_changed_and_nothing_is_written() {
-    let mut pair = pair(one_entry);
-    at(2000, || {
-        pair.a.add_simple("from a", "u", "p");
-    });
-    at(SAVE_T, || pair.a.save().unwrap());
-    let file = fs::read(&pair.path).unwrap();
-    let names = pair.dir.names();
-
-    at(2001, || {
-        pair.b.add_simple("from b", "u", "p");
-    });
-    let options = pair.b.save_options().clone().with_merge(false);
-    assert!(!options.merge);
-    pair.b.set_save_options(options);
-    assert!(matches!(pair.b.save(), Err(Error::FileChanged)));
-    assert!(pair.b.is_dirty());
-    assert!(pair.b.last_merge().is_none());
-    assert_eq!(all_titles(&pair.b), ["from b", "one"]);
-    assert_eq!(fs::read(&pair.path).unwrap(), file);
-    assert_eq!(pair.dir.names(), names);
-    // and the explicit overwrite still works
-    assert_eq!(pair.b.save_overwriting().unwrap(), SaveOutcome::Saved);
-    // a clean vault with merging off: a changed file is still a changed file
-    let mut clean = Vault::open(&pair.path, &creds()).unwrap();
-    clean.set_save_options(SaveOptions::default().with_merge(false));
-    at(2002, || {
-        pair.b.add_simple("again", "u", "p");
-    });
-    at(SAVE_T + 2, || pair.b.save().unwrap());
-    assert!(matches!(clean.save(), Err(Error::FileChanged)));
 }
 
 /// Rule: the bytes core (no file system) merges too: `prepare_save(Some(current))` with a changed
