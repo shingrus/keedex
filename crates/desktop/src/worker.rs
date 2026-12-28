@@ -254,7 +254,9 @@ pub enum Command {
     /// Change the master password (the key file, if there is one, stays) and save, if `current`
     /// is the password the database has now; unsaved changes go out with that save. Answered by
     /// [`Event::PasswordChanged`] or [`Event::PasswordNotChanged`], in the latter case with the
-    /// old password still the one in force. Both texts are wiped when dropped.
+    /// old password still the one in force. Both texts are wiped when dropped. Changes that wait
+    /// in Keedex's own folder are taken in first ([`Event::Merged`] with nothing to tell, if they
+    /// brought something); one that cannot be read refuses the change.
     ChangePassword {
         current: Zeroizing<String>,
         new: Zeroizing<String>,
@@ -9290,6 +9292,243 @@ mod tests {
         );
         assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
         assert!(!session.has_unsaved());
+    }
+
+    /// Leave a copy that waits for the database at `path`, as a lock that cannot save does:
+    /// with an entry `title` that the file does not have. Returns the copy.
+    fn keep_copy_with(path: &Path, own: &Path, title: &str) -> PathBuf {
+        keep_copy_of(reopened(path), own, title)
+    }
+
+    /// [`keep_copy_with`] from a vault that is open already, under whatever key it has.
+    fn keep_copy_of(mut vault: Vault, own: &Path, title: &str) -> PathBuf {
+        let before = waiting_copies(own);
+        let options = vault.save_options().clone();
+        vault.set_save_options(options.with_own_folder(Some(own.to_path_buf())));
+        let root = vault.groups().root.id;
+        vault.add_entry(root, vault::NewEntry::new(title)).unwrap();
+        assert!(vault.keep_waiting_copy().unwrap());
+        let new: Vec<_> = waiting_copies(own)
+            .into_iter()
+            .filter(|copy| !before.contains(copy))
+            .collect();
+        assert_eq!(new.len(), 1, "{new:?}");
+        new.into_iter().next().unwrap()
+    }
+
+    /// Cut a copy short: its header opens with the password, its data does not, so it is not
+    /// taken for one of another key.
+    fn damage(copy: &Path) -> Vec<u8> {
+        let mut bytes = std::fs::read(copy).unwrap();
+        bytes.truncate(bytes.len() - 40);
+        std::fs::write(copy, &bytes).unwrap();
+        bytes
+    }
+
+    const COPY_UNREAD: &str =
+        "Earlier unsaved changes could not be read. The password was not changed.";
+
+    #[test]
+    fn a_password_change_is_refused_over_a_copy_that_cannot_be_read() {
+        let dir = temp_dir("change-password-damaged-copy");
+        let own = temp_dir("change-password-damaged-copy-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+        let copy = keep_copy_with(&f.path, &own, "Only in the copy");
+        let kept = damage(&copy);
+        let before = std::fs::read(&f.path).unwrap();
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Abandoned),
+                    Event::PasswordNotChanged(PasswordRefusal::Failed(message))
+                ] if message == COPY_UNREAD
+            ),
+            "{events:?}"
+        );
+        assert!(flushed(&mut session).is_empty());
+        assert!(!session.has_unsaved());
+        assert_eq!(std::fs::read(&f.path).unwrap(), before);
+        assert!(opens_with(&f.path, PASSWORD));
+        assert!(!opens_with(&f.path, "the new one"));
+        assert_eq!(waiting_copies(&own), std::slice::from_ref(&copy));
+        assert_eq!(std::fs::read(&copy).unwrap(), kept);
+        // The vault has the old password too.
+        let events = change_password(&mut session, "the new one", "another");
+        assert_eq!(refusal(&events), PasswordRefusal::WrongPassword);
+    }
+
+    #[test]
+    fn a_password_change_takes_in_a_waiting_copy_first() {
+        let dir = temp_dir("change-password-copy");
+        let own = temp_dir("change-password-copy-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+        keep_copy_with(&f.path, &own, "Only in the copy");
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Merged { notice, .. },
+                    Event::Save(SaveEvent::Saved),
+                    Event::PasswordChanged
+                ] if *notice == MergeNotice::default()
+            ),
+            "{events:?}"
+        );
+        assert!(flushed(&mut session).is_empty());
+        assert!(!session.has_unsaved());
+        assert!(waiting_copies(&own).is_empty(), "the copy is gone");
+        let vault = Vault::open(&f.path, &Credentials::password("the new one")).unwrap();
+        assert!(
+            vault
+                .entries(Filter::All)
+                .iter()
+                .any(|e| e.title == "Only in the copy")
+        );
+        assert!(!opens_with(&f.path, PASSWORD));
+    }
+
+    #[test]
+    fn a_password_change_with_no_copy_waiting_goes_on() {
+        let dir = temp_dir("change-password-no-copy");
+        let own = temp_dir("change-password-no-copy-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Saved),
+                    Event::PasswordChanged
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(opens_with(&f.path, "the new one"));
+    }
+
+    #[test]
+    fn a_refused_password_change_keeps_what_a_good_copy_brought() {
+        let dir = temp_dir("change-password-two-copies");
+        let own = temp_dir("change-password-two-copies-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+        keep_copy_with(&f.path, &own, "From the good copy");
+        let damaged = keep_copy_with(&f.path, &own, "From the damaged copy");
+        let kept = damage(&damaged);
+        let before = std::fs::read(&f.path).unwrap();
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Merged { .. },
+                    Event::Save(SaveEvent::Abandoned),
+                    Event::PasswordNotChanged(PasswordRefusal::Failed(message))
+                ] if message == COPY_UNREAD
+            ),
+            "{events:?}"
+        );
+        // The refusal writes nothing; the save after the batch writes what was taken in.
+        assert_eq!(std::fs::read(&f.path).unwrap(), before);
+        assert_eq!(waiting_copies(&own).len(), 2);
+        assert!(session.has_unsaved());
+        let listing = list(run(&mut session, view(Scope::All, "")));
+        assert!(titles(&listing).contains(&"From the good copy"));
+
+        assert_eq!(
+            saves(&flushed(&mut session)),
+            [SaveEvent::Saving, SaveEvent::Saved]
+        );
+        assert!(!session.has_unsaved());
+        assert!(has_entry(&f.path, "From the good copy"));
+        assert!(!opens_with(&f.path, "the new one"));
+        assert_eq!(waiting_copies(&own), std::slice::from_ref(&damaged));
+        assert_eq!(std::fs::read(&damaged).unwrap(), kept);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_password_change_that_cannot_be_saved_keeps_the_copy_it_took_in() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("change-password-copy-failed");
+        let own = temp_dir("change-password-copy-failed-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+        keep_copy_with(&f.path, &own, "Only in the copy");
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(dir.join("probe"), b"x").is_ok() {
+            return; // root writes anyway
+        }
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(refusal(&events), PasswordRefusal::Failed(_)),
+            "{events:?}"
+        );
+        assert!(session.has_unsaved());
+        assert_eq!(waiting_copies(&own).len(), 1);
+
+        // The save after the batch fails like any other.
+        let events = flushed(&mut session);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Failed(_))
+                ]
+            ),
+            "{events:?}"
+        );
+        assert!(session.has_unsaved());
+        assert_eq!(waiting_copies(&own).len(), 1);
+
+        // Once the folder can be written, the next save uses the old password.
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        run(&mut session, Command::Retry);
+        assert!(!session.has_unsaved());
+        assert!(has_entry(&f.path, "Only in the copy"));
+        assert!(waiting_copies(&own).is_empty());
+    }
+
+    #[test]
+    fn a_password_change_over_a_key_changed_elsewhere_leaves_the_waiting_copy() {
+        let dir = temp_dir("change-password-copy-new-key");
+        let own = temp_dir("change-password-copy-new-key-own");
+        let (mut session, _board, f) = unlocked_with(&dir, &own);
+        // Another program gives the file a new key, then keeps a copy under that key.
+        let mut other = reopened(&f.path);
+        other.change_password("another key").unwrap();
+        let theirs = std::fs::read(&f.path).unwrap();
+        let copy = keep_copy_of(other, &own, "Only in the copy");
+        let kept = std::fs::read(&copy).unwrap();
+
+        let events = change_password(&mut session, PASSWORD, "the new one");
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Save(SaveEvent::Saving),
+                    Event::Save(SaveEvent::Abandoned),
+                    Event::PasswordNotChanged(PasswordRefusal::Failed(message))
+                ] if message.contains("cannot be changed here")
+            ),
+            "{events:?}"
+        );
+        assert!(flushed(&mut session).is_empty());
+        assert!(!session.has_unsaved());
+        assert_eq!(waiting_copies(&own), std::slice::from_ref(&copy));
+        assert_eq!(std::fs::read(&copy).unwrap(), kept);
+        assert_eq!(std::fs::read(&f.path).unwrap(), theirs);
     }
 
     /// Another program adds an entry to the file.
