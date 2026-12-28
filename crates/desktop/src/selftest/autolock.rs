@@ -33,6 +33,8 @@ const SCREEN_SLEPT_NOTE: &str = "Locked when the screen went to sleep";
 const USER_NOTE: &str = "Locked when you switched user";
 const DRAFT_LINE: &str = "One entry you were editing could not be saved as it was. What you typed was kept as a separate draft entry.";
 const FORM_LOST_LINE: &str = "What you were typing in one entry could not be kept.";
+const KEY_NOTE: &str = "The master key was changed by another program. Unlock with the new one.";
+const NOT_SAVED_LINE: &str = "Your last change was not saved.";
 pub(super) const IDLE_NOTE: &str = "Locked after 4 seconds without activity";
 
 /// What the answer to a sleep notice said, and whether it came before the window heard of the lock.
@@ -1218,7 +1220,7 @@ impl Runner {
         );
         self.lock_now().await;
 
-        // ---- a master key changed by another program: a copy is kept, the file is left alone ------
+        // ---- a master key changed by another program: nothing is kept, and the person is told -----
         self.app.test_set_idle(None);
         self.check("unlocks", self.open_database().await);
         self.other_program(|other| {
@@ -1252,17 +1254,17 @@ impl Runner {
         self.settle().await;
         let note = ui.get_lock_note().to_string();
         self.check(
-            "the lock kept a copy of what it could not save, and locked; nothing is said about it",
+            "the lock locked without a copy of what it could not save, and the unlock screen says so",
             locked.is_some()
                 && ui.get_screen() == Screen::Unlock
-                && waiting_copies(&config).len() == 1
-                && note == IDLE_NOTE,
+                && waiting_copies(&config).is_empty()
+                && note == format!("{IDLE_NOTE}\n{KEY_NOTE}\n{NOT_SAVED_LINE}"),
         );
         self.check(
             "our text was taken off the clipboard",
             self.cleared_the_clipboard().await,
         );
-        self.snap("42-unlock-copy-waiting").await;
+        self.snap("42-unlock-key-changed-not-saved").await;
         self.check(
             "the other program's file was not overwritten",
             std::fs::read(&path).is_ok_and(|now| now == theirs),
@@ -1277,10 +1279,10 @@ impl Runner {
         self.check("unlocks", self.open_database().await);
         self.settle().await;
         self.check(
-            "the next unlock takes the waiting copy in without a word, and deletes it",
+            "the next unlock has the file as it is: the change that was not saved is not there",
             ui.get_banner().kind == 0
                 && waiting_copies(&config).is_empty()
-                && self
+                && !self
                     .file_now()
                     .entries(vault::Filter::All)
                     .iter()
@@ -1288,8 +1290,9 @@ impl Runner {
         );
 
         // ---- a lock or quit by hand that cannot save, and the computer goes to sleep behind it ---------
-        // The lock behind it keeps the copy and drops the vault; the question that the lock or
-        // quit by hand would have put up is moot, and a quit that was asked for is carried out.
+        // The lock behind it drops the vault (keeping nothing of a changed key); the question that
+        // the lock or quit by hand would have put up is moot, and a quit that was asked for is
+        // carried out.
         for quit in [false, true] {
             let what = if quit { "quit" } else { "lock" };
             self.other_program(|other| {
@@ -1297,7 +1300,6 @@ impl Runner {
                     .set_credentials(vault::Credentials::password(NEW_KEY))
                     .expect("the key is changed");
             });
-            let before = waiting_copies(&config);
             let taken = self.rename("Mailbox 2", "Mailbox 2 (lid)").await;
             let failed = self
                 .saw(Duration::from_secs(10), |o| {
@@ -1327,11 +1329,9 @@ impl Runner {
                     })
                     .await;
             self.settle().await;
-            let now = waiting_copies(&config);
-            let new: Vec<_> = now.iter().filter(|n| !before.contains(n)).collect();
             self.check(
                 &format!(
-                    "a {what} by hand that cannot save, then a sleep: no question was asked, the lock behind it kept a copy and dropped the vault before the notice was answered, and the unlock screen names the sleep{}",
+                    "a {what} by hand that cannot save, then a sleep: no question was asked, the lock behind it dropped the vault before the notice was answered, and the unlock screen names the sleep and what was not saved{}",
                     if quit { "; the quit was carried out" } else { "" }
                 ),
                 taken
@@ -1342,8 +1342,9 @@ impl Runner {
                     && answer.is_some_and(|a| a.waited_for_the_drop())
                     && !ui.get_has_confirm()
                     && ui.get_screen() == Screen::Unlock
-                    && new.len() == 1
-                    && ui.get_lock_note() == SLEEP_NOTE,
+                    && waiting_copies(&config).is_empty()
+                    && ui.get_lock_note()
+                        == format!("{SLEEP_NOTE}\n{KEY_NOTE}\n{NOT_SAVED_LINE}"),
             );
             self.other_program_with(NEW_KEY, |other| {
                 other
@@ -1358,22 +1359,6 @@ impl Runner {
         // The sleep's lock is told apart by its origin, not by what happened before: a manual lock
         // that was held and then asked (the lock behind it blocked too) leaves nothing behind
         // that would make the later sleep wait or make its lock a question.
-        self.other_program(|other| {
-            other
-                .set_credentials(vault::Credentials::password(NEW_KEY))
-                .expect("the key is changed");
-        });
-        let taken = self.rename("Mailbox 2", "Mailbox 2 (held)").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { key_changed: true })
-            })
-            .await;
-        self.settle().await;
-        self.check(
-            "changes that cannot be saved (the key changed), for the held-and-blocked sequence",
-            taken && failed,
-        );
         {
             // No copy can be made: the folder is not writable and the app's own place is a file.
             let _restore = Restore {
@@ -1382,6 +1367,17 @@ impl Runner {
             };
             block_copies(&config);
             set_writable(&folder, false);
+            let taken = self.rename("Mailbox 2", "Mailbox 2 (held)").await;
+            let failed = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::SaveFailed { key_changed: false })
+                })
+                .await;
+            self.settle().await;
+            self.check(
+                "changes that cannot be saved (the folder), for the held-and-blocked sequence",
+                taken && failed,
+            );
             self.forget_seen();
             ui.invoke_lock();
             self.app.system_notice(Reason::Sleep);
@@ -1422,9 +1418,14 @@ impl Runner {
                     && !ui.get_form_busy(),
             );
         }
-        // The folder can be written again (the key is still the other program's): a quit by hand
-        // and a sleep behind it, in the same session, is the lock behind: the copy is kept, the
-        // vault is dropped, the quit is carried out, and the note names the sleep.
+        // The folder still cannot be written, but the app's own place for copies is free again: a
+        // quit by hand and a sleep behind it, in the same session, is the lock behind: the copy
+        // is kept, the vault is dropped, the quit is carried out, and the note names the sleep.
+        let restore = Restore {
+            folder: folder.clone(),
+            blockers: Vec::new(),
+        };
+        set_writable(&folder, false);
         let before = waiting_copies(&config);
         self.forget_seen();
         self.app.test_keep_window_on_quit();
@@ -1457,11 +1458,7 @@ impl Runner {
                 && ui.get_lock_note() == SLEEP_NOTE,
         );
         // And a lock by hand after it says nothing about a sleep (nothing was left behind).
-        self.other_program_with(NEW_KEY, |other| {
-            other
-                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
-                .expect("the key is changed back");
-        });
+        drop(restore);
         self.check("unlocks", self.open_database().await);
         self.settle().await;
         self.forget_seen();
@@ -1545,18 +1542,6 @@ impl Runner {
         self.settle().await;
 
         // ---- a question for a quit is dismissed by an automatic lock: the quit is not forgotten ----------
-        self.other_program(|other| {
-            other
-                .set_credentials(vault::Credentials::password(NEW_KEY))
-                .expect("the key is changed");
-        });
-        let taken = self.rename("Mailbox 2", "Mailbox 2 (dismissed)").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { key_changed: true })
-            })
-            .await;
-        self.settle().await;
         {
             // The lock cannot keep a copy: it ends blocked, and the quit asks again.
             let _restore = Restore {
@@ -1565,6 +1550,13 @@ impl Runner {
             };
             block_copies(&config);
             set_writable(&folder, false);
+            let taken = self.rename("Mailbox 2", "Mailbox 2 (dismissed)").await;
+            let failed = self
+                .saw(Duration::from_secs(10), |o| {
+                    matches!(o, Observed::SaveFailed { key_changed: false })
+                })
+                .await;
+            self.settle().await;
             self.app.test_keep_window_on_quit();
             self.forget_seen();
             self.app.test_quit();
@@ -1598,8 +1590,14 @@ impl Runner {
             ui.invoke_confirm_answer(0);
             self.settle().await;
         }
-        // The folder can be written again: the same question, and this time the lock keeps a copy
-        // and drops the vault, and the quit is carried out.
+        // The app's own place for copies is free again (the folder still cannot be written): the
+        // same question, and this time the lock keeps a copy and drops the vault, and the quit is
+        // carried out.
+        let restore = Restore {
+            folder: folder.clone(),
+            blockers: Vec::new(),
+        };
+        set_writable(&folder, false);
         let before = waiting_copies(&config);
         self.app.test_keep_window_on_quit();
         self.forget_seen();
@@ -1631,11 +1629,7 @@ impl Runner {
                 && new.len() == 1
                 && ui.get_lock_note() == SLEEP_NOTE,
         );
-        self.other_program_with(NEW_KEY, |other| {
-            other
-                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
-                .expect("the key is changed back");
-        });
+        drop(restore);
         self.check("unlocks", self.open_database().await);
         self.settle().await;
 
@@ -1645,14 +1639,13 @@ impl Runner {
         // as after any blocked automatic lock (the banner; nothing is closing; Cmd+Q asks), and
         // when it succeeds the note names the sleep.
         {
-            // The mild variant: the copy of the lock by hand is refused (a switch of the
-            // self-test), the lock behind makes its own copy and drops the vault.
+            // The copy of the lock by hand is refused (a switch of the self-test), the lock
+            // behind drops the vault and keeps nothing.
             self.other_program(|other| {
                 other
                     .set_credentials(vault::Credentials::password(NEW_KEY))
                     .expect("the key is changed");
             });
-            let before = waiting_copies(&config);
             let taken = self.rename("Mailbox 2", "Mailbox 2 (copy refused)").await;
             let failed = self
                 .saw(Duration::from_secs(10), |o| {
@@ -1676,18 +1669,17 @@ impl Runner {
             let locked = self.locks_within(Duration::from_secs(10)).await;
             self.settle().await;
             crate::worker::refuse_save_copy_for_selftest(false);
-            let now = waiting_copies(&config);
-            let new: Vec<_> = now.iter().filter(|n| !before.contains(n)).collect();
             self.check(
-                "\"Save a copy and lock\" whose copy fails, and a sleep behind it: the lock behind keeps its own copy and drops the vault before the notice is answered; the unlock screen names the sleep",
+                "\"Save a copy and lock\" whose copy fails, and a sleep behind it: the lock behind drops the vault before the notice is answered; the unlock screen names the sleep and what was not saved",
                 taken
                     && failed
                     && asked
                     && locked.is_some()
                     && answer.is_some_and(|a| a.waited_for_the_drop())
                     && ui.get_screen() == Screen::Unlock
-                    && new.len() == 1
-                    && ui.get_lock_note() == SLEEP_NOTE,
+                    && waiting_copies(&config).is_empty()
+                    && ui.get_lock_note()
+                        == format!("{SLEEP_NOTE}\n{KEY_NOTE}\n{NOT_SAVED_LINE}"),
             );
             self.other_program_with(NEW_KEY, |other| {
                 other
@@ -1697,107 +1689,8 @@ impl Runner {
             self.check("unlocks", self.open_database().await);
             self.settle().await;
         }
-        {
-            // The severe variant: no copy can be written anywhere. The copy fails, the lock
-            // behind it is blocked too, and what is left is a vault that is open, with the banner.
-            self.other_program(|other| {
-                other
-                    .set_credentials(vault::Credentials::password(NEW_KEY))
-                    .expect("the key is changed");
-            });
-            let taken = self.rename("Mailbox 2", "Mailbox 2 (nothing works)").await;
-            let failed = self
-                .saw(Duration::from_secs(10), |o| {
-                    matches!(o, Observed::SaveFailed { key_changed: true })
-                })
-                .await;
-            self.settle().await;
-            let _restore = Restore {
-                folder: folder.clone(),
-                blockers: vec![config.join("unsaved"), config.join("recovered")],
-            };
-            block_copies(&config);
-            set_writable(&folder, false);
-            self.forget_seen();
-            ui.invoke_lock();
-            let asked = self
-                .saw(Duration::from_secs(10), |o| {
-                    matches!(o, Observed::CloseBlocked)
-                })
-                .await;
-            self.settle().await;
-            self.forget_seen();
-            ui.invoke_confirm_answer(1);
-            self.app.system_notice(Reason::Sleep);
-            let answer = self.sleep_answer(Duration::from_secs(25)).await;
-            let quiet = self
-                .until(Duration::from_secs(15), || !self.app.test_closing())
-                .await;
-            self.settle().await;
-            let banner = ui.get_banner();
-            self.check(
-                "\"Save a copy and lock\" whose copy fails, the lock behind it blocked too: the banner says the database could not be locked, nothing is closing, no question is up, the form side is free",
-                taken
-                    && failed
-                    && asked
-                    && quiet
-                    && answer.is_some_and(|a| a.outcome == Some(LockOutcome::Blocked))
-                    && ui.get_screen() == Screen::Main
-                    && !ui.get_has_confirm()
-                    && banner.kind == 2
-                    && banner.message.starts_with("Keedex could not lock the database.")
-                    && !ui.get_form_busy(),
-            );
-            // Cmd+Q asks as usual (the window is not stuck).
-            self.forget_seen();
-            self.app.test_quit();
-            let asked = self
-                .saw(Duration::from_secs(10), |o| {
-                    matches!(o, Observed::CloseBlocked)
-                })
-                .await;
-            self.settle().await;
-            self.check(
-                "Cmd+Q after that asks as usual, and the window stays",
-                asked && ui.get_has_confirm() && ui.get_screen() == Screen::Main,
-            );
-            ui.invoke_confirm_answer(0);
-            self.settle().await;
-            // Put everything back: the folder can be written, and the key is the person's.
-            set_writable(&folder, true);
-            unblock_copies(&config);
-            self.other_program_with(NEW_KEY, |other| {
-                other
-                    .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
-                    .expect("the key is changed back");
-            });
-            self.forget_seen();
-            ui.invoke_banner_action(2);
-            let saved = self
-                .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
-                .await;
-            self.check("Try again with the key as it was saves", saved);
-            self.settle().await;
-        }
-
         // ---- not even a copy can be written: the vault stays, the screen is emptied of secrets -------
-        self.other_program(|other| {
-            other
-                .set_credentials(vault::Credentials::password(NEW_KEY))
-                .expect("the key is changed");
-        });
         let theirs = std::fs::read(&path).expect("the file can be read");
-        let taken = self.rename("Mailbox 3", "Mailbox 3 (blocked)").await;
-        let failed = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::SaveFailed { key_changed: true })
-            })
-            .await;
-        self.settle().await;
-        self.check(
-            "changes that cannot be saved again",
-            taken && failed && ui.get_banner().kind == 2,
-        );
         // The folder cannot take a copy, and neither can the app's own place for copies.
         let _restore = Restore {
             folder: folder.clone(),
@@ -1805,6 +1698,17 @@ impl Runner {
         };
         block_copies(&config);
         set_writable(&folder, false);
+        let taken = self.rename("Mailbox 3", "Mailbox 3 (blocked)").await;
+        let failed = self
+            .saw(Duration::from_secs(10), |o| {
+                matches!(o, Observed::SaveFailed { key_changed: false })
+            })
+            .await;
+        self.settle().await;
+        self.check(
+            "changes that cannot be saved again",
+            taken && failed && ui.get_banner().kind == 2,
+        );
         let before_copies = waiting_copies(&config).len();
         self.check(
             "an entry is chosen, its password shown, copied; a question is up",
@@ -1828,8 +1732,8 @@ impl Runner {
                 && banner.kind == 2
                 && banner.message.starts_with("Keedex could not lock the database.")
                 && !self.app.test_auto_masked()
-                && banner.action1 == "Save a copy…"
-                && banner.action2 == "Try again",
+                && banner.action1 == "Retry"
+                && banner.action2.is_empty(),
         );
         self.check(
             "the entry view is empty, nothing is revealed, no row is chosen",
@@ -1847,7 +1751,7 @@ impl Runner {
             self.app.rows().len() == rows && rows > 0,
         );
         self.check(
-            "the other program's file was not overwritten, and no copy was made",
+            "the file was not overwritten, and no copy was made",
             std::fs::read(&path).is_ok_and(|now| now == theirs)
                 && waiting_copies(&config).len() == before_copies,
         );
@@ -2114,21 +2018,15 @@ impl Runner {
             "the form with a code is given up",
             !ui.get_editing() && !ui.get_has_confirm(),
         );
-        // The folder can be written again and the other program puts the key back: Try again saves,
-        // and the next idle lock is a plain one.
+        // The folder can be written again: Retry saves, and the next idle lock is a plain one.
         set_writable(&folder, true);
         unblock_copies(&config);
-        self.other_program_with(NEW_KEY, |other| {
-            other
-                .set_credentials(vault::Credentials::password(self.plan.password.as_str()))
-                .expect("the key is changed back");
-        });
         self.forget_seen();
-        ui.invoke_banner_action(2);
+        ui.invoke_banner_action(1);
         let saved = self
             .saw(Duration::from_secs(10), |o| matches!(o, Observed::Saved))
             .await;
-        self.check("Try again with the key as it was saves", saved);
+        self.check("Retry saves", saved);
         self.forget_seen();
         self.press(Key::Shift);
         let locked = self.locks_within(LOCKED_BY).await;

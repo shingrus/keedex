@@ -28,10 +28,30 @@ use crate::worker::{Intent, Origin};
 /// What the answers of one automatic close said, for the unlock screen.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Report {
-    /// A draft was made of the form.
-    pub draft: bool,
+    /// The draft that was made of the form.
+    pub draft: Option<EntryId>,
     /// What was typed in the form could not be kept.
     pub form_lost: bool,
+    /// The save found the master key of the file changed, and the lock kept nothing.
+    pub key_changed: bool,
+    /// Changes of the person's own were dropped with it.
+    pub not_saved: bool,
+}
+
+impl Report {
+    /// Nothing of the form was kept, whatever was said before. The draft that had been reported,
+    /// which is not to be announced.
+    pub fn lose_form(&mut self) -> Option<EntryId> {
+        self.form_lost = true;
+        self.draft.take()
+    }
+
+    /// The vault was dropped over a changed master key with something unsaved; `owed_only`: only
+    /// what a merge owed to the file.
+    pub fn dropped_for_key(&mut self, owed_only: bool) {
+        self.key_changed = true;
+        self.not_saved = !owed_only;
+    }
 }
 
 /// What to do with a close that ended blocked.
@@ -580,10 +600,11 @@ mod tests {
         let mut closes = Closes::default();
         let first = closes.ask(Intent::Lock, sleep());
         let second = closes.ask(Intent::Lock, sleep());
-        closes.report(first.serial).unwrap().draft = true;
+        let entry = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        closes.report(first.serial).unwrap().draft = Some(entry);
         closes.report(second.serial).unwrap().form_lost = true;
         let done = closes.closed(second).unwrap();
-        assert!(done.report.form_lost && !done.report.draft);
+        assert!(done.report.form_lost && done.report.draft.is_none());
         // A serial that is not asked has no report.
         assert!(closes.report(first.serial).is_none());
     }

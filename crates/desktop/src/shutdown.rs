@@ -21,9 +21,10 @@
 //! Those cannot be stopped to ask anything, so [`now`] does the most it can without a person:
 //! the worker saves what is unsaved (a file that another program changed is merged and written,
 //! like at any save; only when the save does not work, for instance because the folder cannot be
-//! written or the master key was changed elsewhere, does a copy wait in Keedex's own folder to
-//! be taken in when the database is opened again, and the file is never overwritten), clears the
-//! clipboard if the text on it is ours and drops the vault. [`now`] is safe to call more than once
+//! written, does a copy wait in Keedex's own folder to be taken in when the database is opened
+//! again; a master key that was changed elsewhere keeps no copy, which no next unlock could
+//! open; the file is never overwritten), clears the clipboard if the text on it is ours and drops
+//! the vault. [`now`] is safe to call more than once
 //! and from any thread. It waits for the worker for [`WAIT`], or for `SAVE_WAIT` when something is
 //! unsaved, so a stuck worker cannot keep the process from leaving for ever.
 

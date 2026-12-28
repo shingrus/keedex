@@ -50,7 +50,14 @@ pub enum Reason {
     ScreenSlept,
     /// Another user's session came forward (fast user switching).
     UserSwitched,
+    /// Another program changed the master key of the open file and nothing was unsaved (the
+    /// shell's own reason: no system notice and no idle clock gives it).
+    KeyChanged,
 }
+
+/// What the unlock screen says about a master key that another program changed.
+pub const KEY_CHANGED_NOTE: &str =
+    "The master key was changed by another program. Unlock with the new one.";
 
 impl Reason {
     /// The one quiet line of the unlock screen.
@@ -61,6 +68,7 @@ impl Reason {
             Reason::ScreenLocked => "Locked when the screen was locked".into(),
             Reason::ScreenSlept => "Locked when the screen went to sleep".into(),
             Reason::UserSwitched => "Locked when you switched user".into(),
+            Reason::KeyChanged => KEY_CHANGED_NOTE.into(),
         }
     }
 }
