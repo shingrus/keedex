@@ -1,5 +1,5 @@
-//! Key derivation, encryption and decryption: `deriveSecretKey`, `deriveAuthToken`,
-//! `encryptSecretBytes`, `decryptSecretBytes` and their text wrappers from `protocol.mjs`.
+//! Key derivation and encryption: `deriveSecretKey`, `deriveAuthToken`, `encryptSecretBytes` and
+//! its text wrapper from `protocol.mjs`.
 //!
 //! * HKDF-SHA256, input = UTF-8 of the "full secret key" string, salt = UTF-8 of a version
 //!   string, info = `encrypt` (AES-256 key, 32 bytes) or `auth` (read token, 32 bytes, hex).
@@ -7,17 +7,15 @@
 //! * Bytes wire format: `iv || ciphertext || tag`. Text wire format:
 //!   `base64url(iv) + "." + base64url(ciphertext || tag)`.
 
-use crate::encoding::{fill_random, from_base64url, to_base64url, to_hex};
+use crate::encoding::{fill_random, to_base64url, to_hex};
 use crate::error::{Error, Result};
-use crate::secret::{SecretBytes, SecretString};
+use crate::secret::SecretString;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// HKDF salt of the legacy 42-character links (and of request answers).
-pub const LEGACY_SALT: &str = "onetimelink:v2";
 /// HKDF salt of the short 24-character links.
 pub const SHORT_SALT: &str = "onetimelink:v4";
 const INFO_ENCRYPT: &str = "encrypt";
@@ -57,7 +55,7 @@ fn hkdf_expand(full_secret_key: &str, salt: &str, info: &str) -> Zeroizing<[u8; 
     out
 }
 
-fn cipher(full_secret_key: &str, salt: &str) -> Aes256Gcm {
+pub(crate) fn cipher(full_secret_key: &str, salt: &str) -> Aes256Gcm {
     // Built from the slice of the wiped-on-drop buffer: no second copy of the key on the stack.
     let key = hkdf_expand(full_secret_key, salt, INFO_ENCRYPT);
     Aes256Gcm::new_from_slice(key.as_slice()).expect("HKDF output is a valid AES-256 key")
@@ -122,24 +120,6 @@ fn seal_bytes(
     })
 }
 
-/// `decryptSecretBytes`. Fails with [`Error::MalformedPayload`] when the payload is no longer than
-/// the IV, and with [`Error::DecryptionFailed`] when the tag does not verify.
-pub fn decrypt_secret_bytes(
-    encrypted_payload: &[u8],
-    full_secret_key: &str,
-    salt: &str,
-) -> Result<SecretBytes> {
-    if encrypted_payload.len() <= IV_LEN {
-        return Err(Error::MalformedPayload);
-    }
-    let (iv, body) = encrypted_payload.split_at(IV_LEN);
-    let iv: [u8; IV_LEN] = iv.try_into().map_err(|_| Error::MalformedPayload)?;
-    cipher(full_secret_key, salt)
-        .decrypt(&Nonce::from(iv), body)
-        .map(SecretBytes::new)
-        .map_err(|_| Error::DecryptionFailed)
-}
-
 /// `encryptSecretMessage` with a random IV.
 pub fn encrypt_secret_message(
     message: &str,
@@ -172,39 +152,13 @@ fn into_message(sealed: SealedBytes) -> SealedMessage {
     }
 }
 
-/// `decryptSecretMessage`. The plaintext must be UTF-8 ([`Error::InvalidUtf8`] otherwise; the
-/// JavaScript would substitute U+FFFD, which would silently change a secret).
-pub fn decrypt_secret_message(
-    crypted_message: &str,
-    full_secret_key: &str,
-    salt: &str,
-) -> Result<SecretString> {
-    let mut parts = crypted_message.split('.');
-    let (Some(iv), Some(body), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(Error::MalformedPayload);
-    };
-    if iv.is_empty() || body.is_empty() {
-        return Err(Error::MalformedPayload);
-    }
-    let iv = from_base64url(iv)?;
-    if iv.len() != IV_LEN {
-        return Err(Error::MalformedPayload);
-    }
-    let body = from_base64url(body)?;
-    let mut payload = Zeroizing::new(Vec::with_capacity(IV_LEN + body.len()));
-    payload.extend_from_slice(&iv);
-    payload.extend_from_slice(&body);
-
-    let plain = decrypt_secret_bytes(&payload, full_secret_key, salt)?;
-    let text = std::str::from_utf8(plain.expose()).map_err(|_| Error::InvalidUtf8)?;
-    Ok(SecretString::new(text.to_owned()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const KEY: &str = "K7bQ2mXp9vRt4nLw8zYc";
+    /// The salt of the protocol's older links, for its spec vectors.
+    const LEGACY_SALT: &str = "onetimelink:v2";
 
     #[test]
     fn spec_vectors_v1_v2() {
@@ -225,111 +179,11 @@ mod tests {
     }
 
     #[test]
-    fn spec_vector_v3_decrypts() {
-        let plain = decrypt_secret_message(
-            "9uCJlv0mLOve6cWh.-Z5xKVVauhg2NAM1n-AjlKZsT4m5sWjAYgKGql9AIl0",
-            KEY,
-            LEGACY_SALT,
-        )
-        .unwrap();
-        assert_eq!(plain.expose(), "hello from 1time");
-    }
-
-    #[test]
-    fn round_trip_text_and_bytes() {
-        let sealed = encrypt_secret_message("héllo 🔐", KEY, SHORT_SALT).unwrap();
-        assert_eq!(
-            decrypt_secret_message(&sealed.encrypted_message, KEY, SHORT_SALT)
-                .unwrap()
-                .expose(),
-            "héllo 🔐"
-        );
-        let bytes = [0u8, 1, 2, 250, 251, 252, 253, 254, 255];
-        let sealed = encrypt_secret_bytes(&bytes, KEY, SHORT_SALT).unwrap();
-        assert_eq!(
-            decrypt_secret_bytes(&sealed.encrypted_bytes, KEY, SHORT_SALT)
-                .unwrap()
-                .expose(),
-            bytes
-        );
-        // The v2 salt cannot open a v4 secret.
-        assert_eq!(
-            decrypt_secret_bytes(&sealed.encrypted_bytes, KEY, LEGACY_SALT).unwrap_err(),
-            Error::DecryptionFailed
-        );
-    }
-
-    #[test]
     fn two_encryptions_differ() {
         let a = encrypt_secret_message("same", KEY, SHORT_SALT).unwrap();
         let b = encrypt_secret_message("same", KEY, SHORT_SALT).unwrap();
         assert_ne!(a.encrypted_message, b.encrypted_message);
         assert_eq!(a.read_token.expose(), b.read_token.expose());
-    }
-
-    #[test]
-    fn tampering_is_rejected() {
-        let sealed = encrypt_secret_bytes(b"secret", KEY, SHORT_SALT).unwrap();
-        for i in 0..sealed.encrypted_bytes.len() {
-            let mut bad = sealed.encrypted_bytes.clone();
-            bad[i] ^= 0x01;
-            assert_eq!(
-                decrypt_secret_bytes(&bad, KEY, SHORT_SALT).unwrap_err(),
-                Error::DecryptionFailed
-            );
-        }
-        let mut truncated = sealed.encrypted_bytes.clone();
-        truncated.pop();
-        assert_eq!(
-            decrypt_secret_bytes(&truncated, KEY, SHORT_SALT).unwrap_err(),
-            Error::DecryptionFailed
-        );
-        assert_eq!(
-            decrypt_secret_bytes(&sealed.encrypted_bytes, "wrong", SHORT_SALT).unwrap_err(),
-            Error::DecryptionFailed
-        );
-    }
-
-    #[test]
-    fn malformed_payloads_are_errors_not_panics() {
-        assert_eq!(
-            decrypt_secret_bytes(&[], KEY, SHORT_SALT).unwrap_err(),
-            Error::MalformedPayload
-        );
-        assert_eq!(
-            decrypt_secret_bytes(&[0; 12], KEY, SHORT_SALT).unwrap_err(),
-            Error::MalformedPayload
-        );
-        for bad in [
-            "",
-            ".",
-            "a",
-            "a.",
-            ".b",
-            "a.b.c",
-            "AAAA.AAAA",
-            "AAECAwQFBgcICQoL.",
-            "AAECAwQFBgcICQoL.!!!!",
-            "AAECAwQFBgcICQoL.AA==",
-            "AAECAwQFBgcICQo.AAAAAAAAAAAAAAAAAAAAAAAA",
-            "é.é",
-        ] {
-            assert!(
-                decrypt_secret_message(bad, KEY, SHORT_SALT).is_err(),
-                "{bad:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn non_utf8_plaintext_is_an_error() {
-        let sealed = encrypt_secret_bytes(&[0xff, 0xfe], KEY, SHORT_SALT).unwrap();
-        let (iv, body) = sealed.encrypted_bytes.split_at(IV_LEN);
-        let text = format!("{}.{}", to_base64url(iv), to_base64url(body));
-        assert_eq!(
-            decrypt_secret_message(&text, KEY, SHORT_SALT).unwrap_err(),
-            Error::InvalidUtf8
-        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Short-link scheme (save scheme v4) and the legacy read path.
+//! Short-link scheme (save scheme v4).
 //!
 //! A short link is `{origin}/v/#{token}`, `token = key(22 random) + marker(2)`. Everything else is
 //! derived: the server id is `marker + base64url(HKDF(token, "id", 16 bytes))`, the AES key and
@@ -7,14 +7,13 @@
 #[cfg(any(test, feature = "test-vectors"))]
 use crate::crypto::{IV_LEN, encrypt_secret_bytes_with_iv, encrypt_secret_message_with_iv};
 use crate::crypto::{
-    LEGACY_SALT, SHORT_SALT, SealedBytes, SealedMessage, decrypt_secret_bytes,
-    decrypt_secret_message, encrypt_secret_bytes, encrypt_secret_message, hash_read_token,
-    hash_secret_key,
+    SHORT_SALT, SealedBytes, SealedMessage, encrypt_secret_bytes, encrypt_secret_message,
+    hash_read_token,
 };
 use crate::encoding::{fill_random, random_string, to_base64url, to_hex};
 use crate::error::{Error, Result};
-use crate::link::{LinkFormat, SHORT_KEY_LEN, expiry_code, link_format};
-use crate::secret::{SecretBytes, SecretString};
+use crate::link::{SHORT_KEY_LEN, expiry_code, is_short_token};
+use crate::secret::SecretString;
 use hkdf::Hkdf;
 use sha2::Sha256;
 use zeroize::Zeroizing;
@@ -31,24 +30,15 @@ pub fn create_short_token(duration_secs: u64, now_ms: u64) -> Result<SecretStrin
     Ok(SecretString::new(token))
 }
 
-/// What the server and the reader derive from a short token.
-#[derive(Debug)]
-pub struct ShortLink {
-    /// The 24-character server id (marker + 22 characters). Independent of the passphrase.
-    pub id: String,
-    /// 64 hex characters; presented to `/api/get`. Depends on the passphrase.
-    pub read_token: SecretString,
-}
-
 fn require_short_token(token: &str) -> Result<()> {
-    if link_format(token) == Some(LinkFormat::Short) {
+    if is_short_token(token) {
         Ok(())
     } else {
         Err(Error::InvalidToken)
     }
 }
 
-fn full_key(token: &str, passphrase: &str) -> Zeroizing<String> {
+pub(crate) fn full_key(token: &str, passphrase: &str) -> Zeroizing<String> {
     let mut full = Zeroizing::new(String::with_capacity(token.len() + passphrase.len()));
     full.push_str(token);
     full.push_str(passphrase);
@@ -67,13 +57,6 @@ pub fn short_id(token: &str) -> Result<String> {
         &token[SHORT_KEY_LEN..],
         to_base64url(bits.as_slice())
     ))
-}
-
-/// `deriveShortLink`: the id (passphrase-independent) and the read token (`token + passphrase`).
-pub fn derive_short_link(token: &str, passphrase: &str) -> Result<ShortLink> {
-    let id = short_id(token)?;
-    let read_token = hash_secret_key(&full_key(token, passphrase), SHORT_SALT);
-    Ok(ShortLink { id, read_token })
 }
 
 /// A sealed short secret plus the id to save it under.
@@ -146,51 +129,6 @@ pub fn encrypt_short_secret_bytes_with_iv(
     Ok(ShortSealedBytes { id, sealed })
 }
 
-/// `decryptShortSecretMessage`.
-pub fn decrypt_short_secret_message(
-    crypted_message: &str,
-    token: &str,
-    passphrase: &str,
-) -> Result<SecretString> {
-    require_short_token(token)?;
-    decrypt_secret_message(crypted_message, &full_key(token, passphrase), SHORT_SALT)
-}
-
-/// `decryptShortSecretBytes`.
-pub fn decrypt_short_secret_bytes(
-    encrypted_payload: &[u8],
-    token: &str,
-    passphrase: &str,
-) -> Result<SecretBytes> {
-    require_short_token(token)?;
-    decrypt_secret_bytes(encrypted_payload, &full_key(token, passphrase), SHORT_SALT)
-}
-
-// ----- legacy links (read only) ------------------------------------------------------------
-
-/// Legacy full key: the passphrase first, then the 20-character random key.
-fn legacy_full_key(random_key: &str, passphrase: &str) -> Zeroizing<String> {
-    full_key(passphrase, random_key)
-}
-
-/// Read token of a legacy link (salt v2, `passphrase + random_key`).
-pub fn derive_legacy_read_token(random_key: &str, passphrase: &str) -> SecretString {
-    hash_secret_key(&legacy_full_key(random_key, passphrase), LEGACY_SALT)
-}
-
-/// Decrypts a legacy text secret.
-pub fn decrypt_legacy_secret_message(
-    crypted_message: &str,
-    random_key: &str,
-    passphrase: &str,
-) -> Result<SecretString> {
-    decrypt_secret_message(
-        crypted_message,
-        &legacy_full_key(random_key, passphrase),
-        LEGACY_SALT,
-    )
-}
-
 // ----- burn token --------------------------------------------------------------------------
 
 /// A burn token lets its holder delete a secret early. Keep it; the link holder does not get it.
@@ -214,21 +152,22 @@ pub fn create_burn_token() -> Result<BurnToken> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::open_short_message;
 
     const TOKEN: &str = "AbCdEfGhIjKlMnOpQrStUvBa";
 
     #[test]
     fn spec_vector_v6_derivation() {
-        let plain = derive_short_link(TOKEN, "").unwrap();
+        let plain = encrypt_short_secret_message("x", TOKEN, "").unwrap();
         assert_eq!(plain.id, "Ba2PbF8oDTGswHDoAF9jkS-g");
         assert_eq!(
-            plain.read_token.expose(),
+            plain.sealed.read_token.expose(),
             "93cd872a75f87f25e162e516b450e698381eb831ed5027f93069315c9baa2482"
         );
-        let protected = derive_short_link(TOKEN, "correct horse").unwrap();
+        let protected = encrypt_short_secret_message("x", TOKEN, "correct horse").unwrap();
         assert_eq!(protected.id, plain.id);
         assert_eq!(
-            protected.read_token.expose(),
+            protected.sealed.read_token.expose(),
             "d417b1252ce098160c2cb90034ee253172d9aae982dae4bd1664debb01928209"
         );
     }
@@ -263,27 +202,24 @@ mod tests {
     #[test]
     fn passphrase_round_trip_and_wrong_passphrase() {
         let sealed = encrypt_short_secret_message("héllo 🔐", TOKEN, "pass phrase").unwrap();
+        let message = &sealed.sealed.encrypted_message;
         assert_eq!(
-            decrypt_short_secret_message(&sealed.sealed.encrypted_message, TOKEN, "pass phrase")
-                .unwrap()
-                .expose(),
-            "héllo 🔐"
+            open_short_message(message, TOKEN, "pass phrase").as_deref(),
+            Some("héllo 🔐")
         );
         for wrong in ["", "pass", "Pass phrase"] {
-            assert_eq!(
-                decrypt_short_secret_message(&sealed.sealed.encrypted_message, TOKEN, wrong)
-                    .unwrap_err(),
-                Error::DecryptionFailed
-            );
-            assert_eq!(derive_short_link(TOKEN, wrong).unwrap().id, sealed.id);
+            assert_eq!(open_short_message(message, TOKEN, wrong), None);
+            let other = encrypt_short_secret_message("x", TOKEN, wrong).unwrap();
+            assert_eq!(other.id, sealed.id);
             assert_ne!(
-                derive_short_link(TOKEN, wrong).unwrap().read_token.expose(),
+                other.sealed.read_token.expose(),
                 sealed.sealed.read_token.expose()
             );
         }
         assert_eq!(
-            derive_short_link(TOKEN, "pass phrase")
+            encrypt_short_secret_message("x", TOKEN, "pass phrase")
                 .unwrap()
+                .sealed
                 .read_token
                 .expose(),
             sealed.sealed.read_token.expose()
@@ -299,13 +235,8 @@ mod tests {
             "AbCdEfGhIjKlMnOpQrStUvBaX",
             "ééééééééééééééééééééééé",
         ] {
-            assert_eq!(
-                derive_short_link(bad, "").unwrap_err(),
-                Error::InvalidToken,
-                "{bad:?}"
-            );
+            assert_eq!(short_id(bad).unwrap_err(), Error::InvalidToken, "{bad:?}");
             assert!(encrypt_short_secret_message("x", bad, "").is_err());
-            assert!(decrypt_short_secret_message("a.b", bad, "").is_err());
         }
     }
 
@@ -315,33 +246,10 @@ mod tests {
         let token = create_short_token(3600, now).unwrap();
         assert_eq!(token.expose().len(), 24);
         assert_eq!(&token.expose()[22..], expiry_code(now, 3600));
-        assert_eq!(link_format(token.expose()), Some(LinkFormat::Short));
+        assert!(is_short_token(token.expose()));
         assert_ne!(
             create_short_token(3600, now).unwrap().expose(),
             token.expose()
-        );
-    }
-
-    #[test]
-    fn legacy_read_path() {
-        let key = "K7bQ2mXp9vRt4nLw8zYc";
-        assert_eq!(
-            derive_legacy_read_token(key, "").expose(),
-            "5e6c13f429c1e6eb0c69bc2e67e98e7aa18db0a4bac73f943858694ac3fbe957"
-        );
-        assert_eq!(
-            derive_legacy_read_token(key, "correct horse").expose(),
-            "236c0385cdff9e6707c0ab1d20f936c0e6ab75dc5ce09170ca528cd39cc3a10f"
-        );
-        assert_eq!(
-            decrypt_legacy_secret_message(
-                "9uCJlv0mLOve6cWh.-Z5xKVVauhg2NAM1n-AjlKZsT4m5sWjAYgKGql9AIl0",
-                key,
-                ""
-            )
-            .unwrap()
-            .expose(),
-            "hello from 1time"
         );
     }
 

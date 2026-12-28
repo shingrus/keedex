@@ -48,14 +48,6 @@ pub fn to_base64url(bytes: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Inverse of [`to_base64url`]. Stricter than the JavaScript `atob` path: padding, characters
-/// outside the URL-safe alphabet and non-canonical trailing bits are rejected.
-pub fn from_base64url(text: &str) -> Result<Vec<u8>> {
-    URL_SAFE_NO_PAD
-        .decode(text)
-        .map_err(|_| Error::MalformedPayload)
-}
-
 /// Lowercase hexadecimal.
 pub fn to_hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
@@ -83,15 +75,8 @@ mod tests {
     }
 
     #[test]
-    fn base64url_round_trips_and_rejects_garbage() {
-        for len in 0..40 {
-            let data: Vec<u8> = (0..len as u8).map(|b| b.wrapping_mul(37)).collect();
-            assert_eq!(from_base64url(&to_base64url(&data)).unwrap(), data);
-        }
-        assert!(from_base64url("AAAA=").is_err());
-        assert!(from_base64url("AA+/").is_err());
-        assert!(from_base64url("A").is_err());
-        assert!(from_base64url("A!AA").is_err());
+    fn base64url_is_url_safe_and_unpadded() {
+        assert_eq!(to_base64url(&[0xfb, 0xff]), "-_8");
     }
 
     #[test]

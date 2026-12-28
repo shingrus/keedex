@@ -114,8 +114,7 @@ impl Vault {
         credentials: &Credentials,
         options: &OpenOptions,
     ) -> Result<Self> {
-        let (db, credentials) =
-            kdbx::open_resolved_with_limits(data, credentials, &options.into())?;
+        let (db, credentials) = kdbx::open_resolved_with_limits(data, credentials, options)?;
         let save = crate::save::SaveState::read_from(data, &credentials, &db);
         Ok(Self {
             db,
@@ -159,31 +158,6 @@ impl Vault {
         })
     }
 
-    /// Read the file again and replace what is in memory with it: for "reload from disk" after
-    /// the file was changed by another program. Unsaved changes are dropped; the vault is clean
-    /// afterwards and remembers the file it just read, so the next save compares against it.
-    ///
-    /// The credentials, the [`OpenOptions`] and the [`SaveOptions`](crate::SaveOptions) the vault
-    /// has are used, so nothing is asked again. If the file cannot be read, opened with them
-    /// (another password now, damaged, over a limit) or the vault has no file, the vault is left
-    /// exactly as it was, unsaved changes included.
-    ///
-    /// Errors: [`Error::NoPath`], and what [`Vault::open_with`] returns.
-    pub fn reload(&mut self) -> Result<()> {
-        let path = self.path.clone().ok_or(Error::NoPath)?;
-        let data = crate::save::read_regular_file(&path)?;
-        let fresh = Self::from_bytes_with(&data, &self.credentials, &self.options)?;
-        let save_options = self.save.options.clone();
-        let real_path = std::fs::canonicalize(&path).ok();
-        *self = Self {
-            path: Some(path),
-            ..fresh
-        };
-        self.save.options = save_options;
-        self.save.real_path = real_path;
-        Ok(())
-    }
-
     /// Encrypt the database into the bytes of a `.kdbx` file. Does not touch the dirty flag.
     ///
     /// Uses the [`OpenOptions`] the vault was opened with: a database opened with a raised group
@@ -200,8 +174,7 @@ impl Vault {
     /// The writer leaves out of the file the characters XML 1.0 cannot hold, from unprotected
     /// text (protected values keep them). The vault's own operations refuse such characters, but a
     /// database that another program wrote can hold them: they stay in memory until the file is
-    /// read again, while the bytes made here (and the saved file) have none. [`Vault::text_issues`]
-    /// lists the texts concerned, for a shell to warn before saving. Two names of one
+    /// read again, while the bytes made here (and the saved file) have none. Two names of one
     /// entry (field names, attachment names), group or the metadata that differ but would become
     /// equal that way are refused with [`Error::NameCollision`], which says which entry and which
     /// name; the vault's own operations refuse such characters, so it comes from a file another
@@ -212,7 +185,7 @@ impl Vault {
         Ok(kdbx::save_with_limits(
             &self.db,
             &self.credentials,
-            &(&self.options).into(),
+            &self.options,
         )?)
     }
 

@@ -200,7 +200,7 @@ pub enum Error {
     #[error("the {what} holds a character a database cannot store (a control character)")]
     InvalidText { what: TextInput },
 
-    /// A move or reorder the tree does not allow.
+    /// A move the tree does not allow.
     #[error("cannot move: {0}")]
     InvalidMove(#[from] MoveError),
 
@@ -265,16 +265,13 @@ pub enum Error {
     ///
     /// - A field name or attachment name of an entry: rename or remove one of the two
     ///   ([`Vault::update_entry`](crate::Vault::update_entry),
-    ///   [`Vault::rename_attachment`](crate::Vault::rename_attachment),
     ///   [`Vault::remove_attachment`](crate::Vault::remove_attachment)). Such an edit of an entry
     ///   with colliding names files no history version, since it would hold both names too. If
     ///   the history versions hold both, they have to be deleted as well
     ///   ([`Vault::delete_history`](crate::Vault::delete_history),
     ///   [`Vault::clear_history`](crate::Vault::clear_history)): the next save names the version.
     /// - A history version: delete that version (the same two functions).
-    /// - A custom data key of an entry, a group or the database: remove one of the two with
-    ///   [`Vault::remove_custom_data`](crate::Vault::remove_custom_data), which takes the key as
-    ///   it is stored; [`Vault::text_issues`](crate::Vault::text_issues) lists those keys.
+    /// - A custom data key of an entry, a group or the database: one of the two has to be removed.
     #[error(
         "cannot save: two {kind} names of {location} are the same once the characters XML 1.0 \
          cannot hold are left out ({name:?}); {}",
@@ -321,11 +318,11 @@ pub enum NameLocation {
     Database,
 }
 
-/// Why a group cannot be moved or reordered; see [`Error::InvalidMove`].
+/// Why a group cannot be moved; see [`Error::InvalidMove`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
 pub enum MoveError {
-    /// The root group has no parent to move it out of and no position among siblings.
+    /// The root group has no parent to move it out of.
     #[error("the root group cannot be moved or reordered")]
     Root,
     /// A group cannot go into itself or one of its own subgroups.
@@ -351,10 +348,10 @@ fn verification_hint(reason: &Error) -> &'static str {
 fn collision_advice(kind: NameKind, location: NameLocation) -> &'static str {
     match (kind, location) {
         (NameKind::CustomDataKey, NameLocation::Group(_) | NameLocation::Database) => {
-            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored)"
+            "remove one of them"
         }
         (NameKind::CustomDataKey, NameLocation::Entry(_)) => {
-            "remove one of them (remove_custom_data; text_issues lists the keys as they are stored); \
+            "remove one of them; \
              a history version of the entry that holds both has to be deleted as well \
              (delete_history, clear_history)"
         }
@@ -401,13 +398,10 @@ impl From<kdbx::Error> for Error {
             kdbx::Error::WrongCredentials => Error::WrongCredentials,
             kdbx::Error::KeyFile(source) => Error::KeyFile(source),
             kdbx::Error::Open(error) => Error::InvalidFile(error.to_string()),
-            kdbx::Error::KdfTooExpensive { request, limit } => Error::KdfTooExpensive {
-                request: request.into(),
-                limit: limit.into(),
-            },
-            kdbx::Error::UnsupportedKdf { request } => Error::UnsupportedKdf {
-                request: request.into(),
-            },
+            kdbx::Error::KdfTooExpensive { request, limit } => {
+                Error::KdfTooExpensive { request, limit }
+            }
+            kdbx::Error::UnsupportedKdf { request } => Error::UnsupportedKdf { request },
             other @ kdbx::Error::UnknownKdf => Error::InvalidFile(other.to_string()),
             kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
             kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },

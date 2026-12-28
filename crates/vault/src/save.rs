@@ -260,13 +260,6 @@ impl Default for SaveOptions {
 }
 
 impl SaveOptions {
-    /// Set [`SaveOptions::lock_timeout`].
-    #[must_use]
-    pub fn with_lock_timeout(mut self, timeout: Duration) -> Self {
-        self.lock_timeout = timeout;
-        self
-    }
-
     /// Set [`SaveOptions::merge`].
     #[must_use]
     pub fn with_merge(mut self, merge: bool) -> Self {
@@ -919,9 +912,8 @@ impl Vault {
     /// written file leaves them out of unprotected text (protected values keep them): a database
     /// another program wrote can have them, the vault's own operations refuse them. The vault in
     /// memory keeps them until the file is read again, so after a save it differs from what it
-    /// would read back. [`Vault::text_issues`] lists the texts concerned, for a shell to warn
-    /// ("saving will remove unsupported characters from N texts") before saving. Two names that
-    /// become equal that way are refused instead ([`Error::NameCollision`]).
+    /// would read back. Two names that become equal that way are refused instead
+    /// ([`Error::NameCollision`]).
     pub fn save(&mut self) -> Result<SaveOutcome> {
         let path = self.path.clone().ok_or(Error::NoPath)?;
         self.write_to(&path, false)
@@ -1210,7 +1202,7 @@ pub(crate) fn verify_bytes_settling(
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
     };
-    let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, &options.into())
+    let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, options)
         .map_err(|error| verification(Error::from(error)))?;
     expected.expect(&Shape::of(&db)).map_err(verification)?;
     let settled = owed.map_or_else(Owed::default, |(owed, memory)| owed.settled_by(&db, memory));

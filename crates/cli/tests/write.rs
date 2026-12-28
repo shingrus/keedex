@@ -1349,7 +1349,6 @@ impl Mock {
         let stop = Arc::new(AtomicBool::new(false));
         let (seen_in, stop_in) = (seen.clone(), stop.clone());
         let handle = thread::spawn(move || {
-            let mut stored = String::new();
             while !stop_in.load(Ordering::SeqCst) {
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => stream,
@@ -1364,10 +1363,7 @@ impl Mock {
                     .unwrap();
                 let request = read_request(&mut stream);
                 let body = if request.starts_with("POST /api/saveSecret") {
-                    stored = field(&request, "secretMessage");
                     format!(r#"{{"status":"ok","newId":"{}"}}"#, field(&request, "id"))
-                } else if request.starts_with("POST /api/get") {
-                    format!(r#"{{"status":"ok","cryptedMessage":"{stored}","viewsLeft":0}}"#)
                 } else {
                     r#"{"status":"error"}"#.to_string()
                 };
@@ -1456,17 +1452,14 @@ fn share(database: &Path, mock: &Mock, rest: &[&str], env: &[(&str, &str)]) -> O
     cmd.output().unwrap()
 }
 
-/// What a reader of the link gets, asking the mock the way 1time.io would be asked.
-fn read_link(mock: &Mock, link: &str, passphrase: &str) -> Result<String, share::Error> {
-    let client = share::Client::new(
-        share::UreqTransport::new("keedex-tests/1.0"),
-        &mock.url(),
-        "keedextests",
-    )
-    .unwrap();
-    client
-        .read_text(link, passphrase)
-        .map(|revealed| revealed.text.expose().to_string())
+/// What a reader of the link gets out of what was saved last.
+fn read_link(mock: &Mock, link: &str, passphrase: &str) -> Option<String> {
+    let requests = mock.requests();
+    let saved = requests
+        .iter()
+        .rfind(|r| r.starts_with("POST /api/saveSecret"))?;
+    let (_, token) = link.split_once("/v/#")?;
+    share::test_support::open_short_message(&field(saved, "secretMessage"), token, passphrase)
 }
 
 #[test]
@@ -1559,7 +1552,7 @@ fn share_sends_another_field_for_the_time_and_views_asked_and_with_a_passphrase(
     );
     assert!(!request.contains("pass-phrase-Zq1") && !request.contains("old-pin-Zq6"));
     // Without the passphrase the reader cannot open it; with it, they get the field.
-    assert!(read_link(&mock, link, "wrong").is_err());
+    assert_eq!(read_link(&mock, link, "wrong"), None);
     assert_eq!(
         read_link(&mock, link, "pass-phrase-Zq1").unwrap(),
         "old-pin-Zq6"

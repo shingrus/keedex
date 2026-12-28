@@ -3,7 +3,7 @@
 //! The tokens printed here are throwaway test values.
 
 use serde_json::json;
-use share::crypto::{LEGACY_SALT, encrypt_secret_message};
+use share::crypto::encrypt_secret_message;
 use share::short::{create_short_token, encrypt_short_secret_bytes, encrypt_short_secret_message};
 
 fn main() -> Result<(), share::Error> {
@@ -33,7 +33,9 @@ fn main() -> Result<(), share::Error> {
         "readTokenHash": sealed.sealed.read_token_hash,
     }));
     let key = "K7bQ2mXp9vRt4nLw8zYc";
-    let sealed = encrypt_secret_message("legacy from rust", &format!("pw{key}"), LEGACY_SALT)?;
+    // the salt of the protocol's older links
+    let salt = "onetimelink:v2";
+    let sealed = encrypt_secret_message("legacy from rust", &format!("pw{key}"), salt)?;
     rows.push(json!({
         "kind": "legacy", "randomKey": key, "passphrase": "pw", "plaintext": "legacy from rust",
         "encryptedMessage": sealed.encrypted_message, "readToken": sealed.read_token.expose(),

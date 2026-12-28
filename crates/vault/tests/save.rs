@@ -1826,7 +1826,8 @@ fn hold_locks(own: &TempDir) -> Vec<fs::File> {
 fn the_lock_wait_has_a_limit_and_a_busy_save_changes_nothing() {
     let defaults = SaveOptions::default();
     assert_eq!(defaults.lock_timeout, Duration::from_secs(30));
-    let short = defaults.with_lock_timeout(Duration::from_millis(200));
+    let mut short = defaults;
+    short.lock_timeout = Duration::from_millis(200);
     assert_eq!(short.lock_timeout, Duration::from_millis(200));
     assert!(short.merge, "the other option is untouched");
 
@@ -1870,7 +1871,8 @@ fn a_save_that_waits_gets_the_lock_when_it_is_released_in_time() {
     let (path, credentials) = cheap_copy(&dir);
     let mut vault = Vault::open(&path, &credentials).unwrap();
     let own = TempDir::new("busy-released-own");
-    let options = SaveOptions::default().with_lock_timeout(Duration::from_secs(30));
+    let mut options = SaveOptions::default();
+    options.lock_timeout = Duration::from_secs(30);
     vault.set_save_options(options.with_own_folder(Some(own.path().to_path_buf())));
     vault.add_simple("patient", "u", "p");
     let lock = hold_locks(&own);

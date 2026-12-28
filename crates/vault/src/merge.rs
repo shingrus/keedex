@@ -434,7 +434,7 @@ impl Vault {
 
     /// Merge `current`, which is not the file the vault knows, into the database.
     pub(crate) fn merge_changed(&mut self, current: &[u8]) -> Result<MergeSummary> {
-        let limits = (&self.options).into();
+        let limits = self.options.clone();
         let file_credentials = self
             .save
             .file_credentials

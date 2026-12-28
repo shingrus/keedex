@@ -11,7 +11,6 @@ pub mod generator;
 mod groups;
 mod history;
 mod ids;
-mod issues;
 mod leftovers;
 mod merge;
 mod model;
@@ -31,7 +30,8 @@ mod waiting;
 mod weburl;
 
 pub use edit::{
-    Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_usable_field_name,
+    Deletion, EntryChanges, ExpiryChange, NewEntry, NewField, TotpChange, is_reserved_field_name,
+    is_usable_field_name,
 };
 pub use error::{Error, MoveError, NameKind, NameLocation, Result};
 pub use generator::{
@@ -41,7 +41,6 @@ pub use generator::{
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
-pub use issues::{CustomDataOwner, TextIssue, TextPart};
 pub use kdbx::Credentials;
 pub use merge::MergeSummary;
 pub use model::{

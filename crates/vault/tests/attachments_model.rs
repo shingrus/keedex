@@ -307,7 +307,7 @@ fn run_seed(seed: u64, steps: usize) {
                     Err(x) => run.fail(step, &format!("{desc}: {x}")),
                 }
             }
-            18..=31 => {
+            18..=41 => {
                 let r = vault.replace_attachment(e, name, d);
                 desc = format!("replace_attachment({e}, {name}, {}) -> {r:?}", short(d));
                 let current = model[&e].cur.atts.iter().find(|(n, _)| n == name);
@@ -319,23 +319,6 @@ fn run_seed(seed: u64, steps: usize) {
                     }
                     Ok(false) => assert!(current.is_some_and(|(_, old)| old == d), "{desc}"),
                     Err(vault::Error::AttachmentNotFound(_)) => assert!(current.is_none()),
-                    Err(x) => run.fail(step, &format!("{desc}: {x}")),
-                }
-            }
-            32..=41 => {
-                let to = *rng.pick(NAMES);
-                let r = vault.rename_attachment(e, name, to);
-                desc = format!("rename_attachment({e}, {name}, {to}) -> {r:?}");
-                match r {
-                    Ok(true) => {
-                        let atts = &mut model.get_mut(&e).unwrap().cur.atts;
-                        atts.iter_mut().find(|(n, _)| n == name).unwrap().0 = to.into();
-                        tracked = true;
-                    }
-                    Ok(false) => assert_eq!(name, to),
-                    Err(
-                        vault::Error::AttachmentNotFound(_) | vault::Error::AttachmentExists(_),
-                    ) => {}
                     Err(x) => run.fail(step, &format!("{desc}: {x}")),
                 }
             }
