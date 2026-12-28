@@ -29,9 +29,11 @@
 //!    options and compare the shape (groups, entries, history versions, attachments). A file
 //!    that cannot be reopened never reaches the disk ([`Error::SaveVerification`]). This costs one
 //!    more key derivation, so a save takes about twice as long as [`Vault::to_bytes`] alone.
-//! 5. **Write the temporary file** `.keedex-<16 hex>-<16 hex>.tmp` in the target's directory (a
-//!    hash of the target's file name, then random; created exclusively and owner-only, never
-//!    through an existing link), `write_all`, `sync_all`.
+//! 5. **Write the temporary file** `.keedex-<16 hex>-<16 hex>.tmp` (a hash of the target's file
+//!    name, then random; created exclusively and owner-only, never through an existing link),
+//!    `write_all`, `sync_all`. On macOS it is in the system's replacement directory for the
+//!    target (same volume, removed after the save); elsewhere, and if that fails, in the
+//!    target's directory.
 //! 6. **Re-inspect** the target: it must still be what was judged.
 //! 7. **Commit**: rename the temporary file over the target, then fsync the directory (unix).
 //!
@@ -1636,8 +1638,30 @@ pub(crate) fn create_exclusive(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// A new temporary file next to `target`, with the guard that removes it.
-fn create_temp(target: &Path) -> Result<(File, PathBuf, Cleanup)> {
+/// Removes the replacement directory when dropped, if it is empty by then.
+struct RemoveDir(Option<PathBuf>);
+
+impl Drop for RemoveDir {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_dir(path);
+        }
+    }
+}
+
+/// A new temporary file in `folder`, or next to `target` if there is no folder or the file cannot
+/// be made there, with the guard that removes it.
+fn create_temp(target: &Path, folder: Option<&Path>) -> Result<(File, PathBuf, Cleanup)> {
+    if let Some(folder) = folder
+        && let Ok(name) = sibling(target)
+        && let Some(name) = name.file_name()
+    {
+        let path = folder.join(name);
+        if let Ok(file) = create_exclusive(&path) {
+            let guard = Cleanup(Some(path.clone()));
+            return Ok((file, path, guard));
+        }
+    }
     let mut last = None;
     for _ in 0..16 {
         let path = sibling(target).map_err(|source| Error::Io {
@@ -1703,8 +1727,9 @@ fn commit(
     };
     let written = Fingerprint::of(bytes);
 
-    // 5. The temporary file.
-    let (mut file, temp, mut temp_guard) = create_temp(target)?;
+    // 5. The temporary file. The folder is declared first: it is removed after the file.
+    let folder = RemoveDir(crate::replacement::directory(target));
+    let (mut file, temp, mut temp_guard) = create_temp(target, folder.0.as_deref())?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions).map_err(io(&temp))?;
     }
@@ -1723,10 +1748,14 @@ fn commit(
         match inspect_fingerprint(target) {
             Ok(Some(now)) if now == written => {}
             _ => {
-                return Err(Error::Io {
-                    path: target.to_path_buf(),
-                    source,
-                });
+                // With the temporary file elsewhere, a folder that cannot be written shows
+                // only here: it is named as a temporary file in it would be, which is how the
+                // shells know to speak of the folder.
+                let path = match temp.file_name() {
+                    Some(name) if folder.0.is_some() => target.with_file_name(name),
+                    _ => target.to_path_buf(),
+                };
+                return Err(Error::Io { path, source });
             }
         }
     }
@@ -1766,6 +1795,36 @@ mod tests {
     /// settled only when the file's history has as many versions as memory's (the writer
     /// changed it, nothing was dropped); one that the file lacks because a version was dropped is
     /// not.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_leaves_only_the_database_and_no_replacement_folder() {
+        let dir = std::env::temp_dir().join(format!("keedex-replace-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("a.kdbx");
+        let replaced = || crate::replacement::LAST.with_borrow(Clone::clone).unwrap();
+
+        // A new file, one that is replaced, and a commit that is refused.
+        for (judged, bytes) in [(None, b"one"), (Some(Fingerprint::of(b"one")), b"two")] {
+            commit(&target, bytes, None, judged.as_ref(), true).unwrap();
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+            assert!(!replaced().exists());
+        }
+        assert!(commit(&target, b"three", None, None, true).is_err());
+        assert!(!replaced().exists());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn without_a_replacement_folder_the_temporary_file_is_beside_the_target() {
+        let target = std::env::temp_dir().join("keedex-fallback.kdbx");
+        let missing = std::env::temp_dir().join("keedex-no-such-folder");
+        for folder in [None, Some(missing.as_path())] {
+            let (_file, path, _guard) = create_temp(&target, folder).unwrap();
+            assert_eq!(path.parent(), target.parent());
+        }
+    }
+
     #[test]
     fn owed_versions_are_settled_by_the_file_or_when_nothing_was_dropped() {
         use crate::{EntryChanges, NewEntry};

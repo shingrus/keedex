@@ -39,7 +39,8 @@ slint = { version = "1.19.1", default-features = false, features = ["std", "back
 rfd = "0.18"
 arboard = { version = "3.7", default-features = false }
 dirs.workspace = true
-open = "5"
+# The bookmarks in the list of recent databases (see `recent.rs`).
+base64 = "0.22"
 sha2.workspace = true
 getrandom.workspace = true
 
@@ -61,9 +62,15 @@ skia-bindings = { version = "=0.157.0", optional = true, default-features = fals
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSWorkspace", "NSApplication", "NSEvent", "NSWindow", "NSResponder", "NSView"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSObject", "NSProcessInfo"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSDistributedNotificationCenter", "NSNotification", "NSOperation", "NSString", "NSObject", "NSProcessInfo", "NSArray", "NSData", "NSError", "NSURL"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFString", "CFNumber"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGSession"] }
+# Web addresses as `NSURL` takes them (non-ASCII ones encoded); already in the tree, through vault.
+url = "2"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Web addresses (macOS asks `NSWorkspace` itself, see `open_address` in `app.rs`).
+open = "5"
 
 [target.'cfg(windows)'.dependencies]
 # Sleep, screen lock and display notices and the end of the session (see `system_events/win.rs`), the keyboard layout and Caps

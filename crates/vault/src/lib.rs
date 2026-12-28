@@ -17,6 +17,7 @@ mod merge;
 mod model;
 mod options;
 mod read;
+mod replacement;
 mod reveal;
 mod save;
 mod search;

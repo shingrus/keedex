@@ -21,6 +21,11 @@ zeroize.workspace = true
 url = "2"
 psl = "2"
 
+# The replacement directory a save writes its temporary file in (see `replacement.rs`).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSFileManager", "NSPathUtilities", "NSString", "NSURL"] }
+
 [dev-dependencies]
 kdbx = { workspace = true, features = ["test-clock"] }
 roxmltree = "0.20"

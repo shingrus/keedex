@@ -10,6 +10,7 @@
 
 mod app;
 mod autolock;
+mod bookmark;
 mod clipboard;
 mod form;
 mod keyboard;
