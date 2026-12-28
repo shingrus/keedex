@@ -398,13 +398,10 @@ impl From<kdbx::Error> for Error {
             kdbx::Error::WrongCredentials => Error::WrongCredentials,
             kdbx::Error::KeyFile(source) => Error::KeyFile(source),
             kdbx::Error::Open(error) => Error::InvalidFile(error.to_string()),
-            kdbx::Error::KdfTooExpensive { request, limit } => Error::KdfTooExpensive {
-                request: request.into(),
-                limit: limit.into(),
-            },
-            kdbx::Error::UnsupportedKdf { request } => Error::UnsupportedKdf {
-                request: request.into(),
-            },
+            kdbx::Error::KdfTooExpensive { request, limit } => {
+                Error::KdfTooExpensive { request, limit }
+            }
+            kdbx::Error::UnsupportedKdf { request } => Error::UnsupportedKdf { request },
             other @ kdbx::Error::UnknownKdf => Error::InvalidFile(other.to_string()),
             kdbx::Error::DecompressedTooLarge { limit } => Error::TooLarge { limit },
             kdbx::Error::GroupNestingTooDeep { limit } => Error::TooDeeplyNested { limit },

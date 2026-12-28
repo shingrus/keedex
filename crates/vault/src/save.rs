@@ -1202,7 +1202,7 @@ pub(crate) fn verify_bytes_settling(
     let verification = |reason: Error| Error::SaveVerification {
         reason: Box::new(reason),
     };
-    let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, &options.into())
+    let (db, _) = kdbx::open_resolved_with_limits(bytes, credentials, options)
         .map_err(|error| verification(Error::from(error)))?;
     expected.expect(&Shape::of(&db)).map_err(verification)?;
     let settled = owed.map_or_else(Owed::default, |(owed, memory)| owed.settled_by(&db, memory));

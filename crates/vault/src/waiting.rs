@@ -132,7 +132,7 @@ impl Vault {
                     continue;
                 }
             };
-            let limits = (&self.options).into();
+            let limits = self.options.clone();
             match kdbx::open_resolved_with_limits(&bytes, &self.credentials, &limits) {
                 // The master key was changed since: the copy cannot be opened any more.
                 Err(kdbx::Error::WrongCredentials) => {
