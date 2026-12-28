@@ -17,6 +17,7 @@ mod keyboard;
 #[cfg(target_os = "macos")]
 mod no_blur;
 mod panel;
+mod panes;
 mod present;
 mod recent;
 mod rows;
@@ -24,7 +25,6 @@ mod rows;
 mod selftest;
 mod settings;
 mod shutdown;
-mod sidebar;
 mod system_events;
 mod window_mode;
 mod worker;

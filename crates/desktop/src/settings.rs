@@ -10,6 +10,7 @@
 //! clipboard_seconds = 30
 //! theme = system
 //! sidebar_width = 260
+//! list_width = 310
 //! ```
 //!
 //! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
@@ -24,9 +25,9 @@
 //! `theme` is the look: `system` (follow the operating system), `light` or `dark`. Anything else
 //! (or no such line) gives `system`.
 //!
-//! `sidebar_width` is the width of the sidebar as it was last dragged, in whole pixels (see
-//! `sidebar.rs`). A number outside the limits is the nearest limit; anything else (or no such
-//! line) gives the default.
+//! `sidebar_width` and `list_width` are the widths of the sidebar and of the entry list as they
+//! were last dragged, in whole pixels (see `panes.rs`). A number outside the pane's limits is the
+//! nearest limit; anything else (or no such line) gives the default.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -34,7 +35,7 @@ use std::time::Duration;
 
 use crate::autolock::DEFAULT_IDLE;
 use crate::clipboard::CLEAR_AFTER;
-use crate::sidebar;
+use crate::panes::Pane;
 
 const FILE_NAME: &str = "settings.txt";
 
@@ -87,6 +88,8 @@ pub struct Settings {
     pub theme: Theme,
     /// The width the sidebar is to have.
     pub sidebar: u32,
+    /// The width the entry list is to have.
+    pub list: u32,
 }
 
 impl Default for Settings {
@@ -95,7 +98,8 @@ impl Default for Settings {
             idle: Some(DEFAULT_IDLE),
             clipboard: CLEAR_AFTER,
             theme: Theme::default(),
-            sidebar: sidebar::DEFAULT,
+            sidebar: Pane::Sidebar.limits().start,
+            list: Pane::List.limits().start,
         }
     }
 }
@@ -133,7 +137,8 @@ impl Settings {
                 "idle_minutes" => settings.idle = idle_from(value.trim()),
                 "clipboard_seconds" => settings.clipboard = clipboard_from(value.trim()),
                 "theme" => settings.theme = theme_from(value.trim()),
-                "sidebar_width" => settings.sidebar = sidebar_from(value.trim()),
+                "sidebar_width" => settings.sidebar = width_from(Pane::Sidebar, value.trim()),
+                "list_width" => settings.list = width_from(Pane::List, value.trim()),
                 _ => {}
             }
         }
@@ -165,9 +170,17 @@ pub fn with_theme(old: &[u8], theme: Theme) -> Vec<u8> {
     with_line(old, "theme", theme.word())
 }
 
-/// The same for the sidebar's width.
-pub fn with_sidebar(old: &[u8], width: u32) -> Vec<u8> {
-    with_line(old, "sidebar_width", width)
+/// The same for a pane's width.
+pub fn with_width(old: &[u8], pane: Pane, width: u32) -> Vec<u8> {
+    with_line(old, width_key(pane), width)
+}
+
+/// The key a pane's width is written under.
+fn width_key(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Sidebar => "sidebar_width",
+        Pane::List => "list_width",
+    }
 }
 
 fn with_line(old: &[u8], name: &str, value: impl std::fmt::Display) -> Vec<u8> {
@@ -219,9 +232,9 @@ pub fn save_theme(dir: &Path, theme: Theme) -> std::io::Result<()> {
     save(dir, |old| with_theme(old, theme))
 }
 
-/// The same for the sidebar's width.
-pub fn save_sidebar(dir: &Path, width: u32) -> std::io::Result<()> {
-    save(dir, |old| with_sidebar(old, width))
+/// The same for a pane's width.
+pub fn save_width(dir: &Path, pane: Pane, width: u32) -> std::io::Result<()> {
+    save(dir, |old| with_width(old, pane, width))
 }
 
 fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
@@ -326,14 +339,14 @@ fn theme_from(value: &str) -> Theme {
         .unwrap_or_default()
 }
 
-/// The sidebar's width a value stands for: digits only, brought into the limits. Anything else is
-/// the default.
-fn sidebar_from(value: &str) -> u32 {
+/// The width of a pane a value stands for: digits only, brought into the pane's limits. Anything
+/// else is the default.
+fn width_from(pane: Pane, value: &str) -> u32 {
     if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return sidebar::DEFAULT;
+        return pane.limits().start;
     }
     // More digits than a u32 holds is a huge number: the maximum.
-    sidebar::within(value.parse().unwrap_or(u32::MAX))
+    pane.within(value.parse().unwrap_or(u32::MAX))
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
@@ -679,10 +692,14 @@ mod tests {
 
     #[test]
     fn the_sidebar_line_is_written_in_place_and_the_rest_stays() {
-        assert_eq!(text(with_sidebar(b"", 300)), "sidebar_width = 300\n");
         assert_eq!(
-            with_sidebar(
+            text(with_width(b"", Pane::Sidebar, 300)),
+            "sidebar_width = 300\n"
+        );
+        assert_eq!(
+            with_width(
                 b"# sidebar_width = 1\nsidebar_width = 200\n  other =  y \r\n\xff\n",
+                Pane::Sidebar,
                 300
             ),
             b"# sidebar_width = 1\nsidebar_width = 300\n  other =  y \r\n\xff\n"
@@ -694,7 +711,7 @@ mod tests {
         let dir = scratch("sidebar");
         save_idle(&dir, minutes(15)).unwrap();
         save_theme(&dir, Theme::Dark).unwrap();
-        save_sidebar(&dir, 300).unwrap();
+        save_width(&dir, Pane::Sidebar, 300).unwrap();
         let read = Settings::load(&dir);
         assert_eq!(
             (read.idle, read.theme, read.sidebar),
@@ -779,6 +796,64 @@ mod tests {
         assert_eq!(at_limit.len() as u64, MAX_FILE);
         std::fs::write(dir.join(FILE_NAME), &at_limit).unwrap();
         assert_eq!(Settings::load(&dir).idle, minutes(15));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn list_width(text: &str) -> u32 {
+        Settings::parse(text.as_bytes()).list
+    }
+
+    #[test]
+    fn the_list_width_is_a_number_within_the_limits_or_the_default() {
+        assert_eq!(Settings::default().list, 310);
+        assert_eq!(list_width(""), 310);
+        // A file from before the setting.
+        assert_eq!(
+            list_width(
+                "sidebar_width = 300
+"
+            ),
+            310
+        );
+        assert_eq!(list_width("list_width = 400"), 400);
+        assert_eq!(list_width("  list_width=0300  \r\n"), 300);
+        assert_eq!(list_width("list_width = 0"), 240);
+        assert_eq!(list_width("list_width = 239"), 240);
+        assert_eq!(list_width("list_width = 521"), 520);
+        assert_eq!(list_width("list_width = 99999999999999999999999999"), 520);
+        for bad in ["", "-300", "+300", "300.5", "300px", "wide"] {
+            assert_eq!(list_width(&format!("list_width = {bad}")), 310, "{bad:?}");
+        }
+        assert_eq!(list_width("# list_width = 300\n"), 310);
+        assert_eq!(list_width("list_width = 300\nlist_width = 400\n"), 400);
+        assert_eq!(list_width("list_width = 300\nlist_width = x\n"), 310);
+    }
+
+    #[test]
+    fn the_list_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_width(b"", Pane::List, 400)), "list_width = 400\n");
+        assert_eq!(
+            text(with_width(
+                b"# list_width = 1\nlist_width = 250\nsidebar_width = 200\n",
+                Pane::List,
+                400
+            )),
+            "# list_width = 1\nlist_width = 400\nsidebar_width = 200\n"
+        );
+    }
+
+    #[test]
+    fn the_two_widths_are_saved_beside_each_other() {
+        let dir = scratch("widths");
+        save_width(&dir, Pane::Sidebar, 300).unwrap();
+        save_width(&dir, Pane::List, 400).unwrap();
+        save_width(&dir, Pane::Sidebar, 200).unwrap();
+        let read = Settings::load(&dir);
+        assert_eq!((read.sidebar, read.list), (200, 400));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "sidebar_width = 200\nlist_width = 400\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

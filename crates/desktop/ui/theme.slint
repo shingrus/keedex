@@ -207,11 +207,10 @@ export global Theme {
     /// The width of the space between a word and the icon after it (12 px text).
     out property <length> form-space: 3.3px;
 
-    // The main window (the mockups' screens 3, 9 and 15). The sidebar's width is dragged by its
-    // edge (`sidebar.rs` has the limits), the list is 310 pt wide with its 1 pt rule; the entry
-    // takes the rest. The CSS lengths that have a fraction are kept (a line of 13 px text at a
+    // The main window (the mockups' screens 3, 9 and 15). The widths of the sidebar and the list
+    // are dragged by their edges (`panes.rs` has the limits); the entry takes the rest. The CSS
+    // lengths that have a fraction are kept (a line of 13 px text at a
     // line height of 1.4 is 18.2 px).
-    out property <length> list-width: 309px;
     /// Space round the sidebar's rows: 10 px above and below, 8 px at the sides.
     out property <length> side-pad-y: 10px;
     out property <length> side-pad-x: 8px;

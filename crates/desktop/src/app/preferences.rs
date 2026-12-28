@@ -13,8 +13,9 @@
 //!   `App::apply_native_theme`). While it is forced the window system may not say that the
 //!   system's look changed, so choosing System asks for it again and keeps
 //!   the answer in `system-scheme`.
-//! - The sidebar's width is not on the sheet: it is read with the theme, and written when a drag
-//!   of the sidebar's edge ends (or a double click puts the start width back).
+//! - The widths of the sidebar and of the entry list are not on the sheet: they are read with the
+//!   theme, and one is written when a drag of that pane's edge ends (or a double click puts the
+//!   start width back).
 //! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
 //!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
@@ -33,8 +34,8 @@ use slint::winit_030::winit::window::Theme as WinitTheme;
 use super::editing::bump_refocus;
 use super::*;
 use crate::autolock::FormStatus;
+use crate::panes::Pane;
 use crate::settings;
-use crate::sidebar;
 
 /// Where the settings are written, and the thread that writes them.
 pub(super) struct SettingsWriter {
@@ -47,7 +48,7 @@ enum Change {
     Idle(Option<Duration>),
     Clipboard(Duration),
     Theme(settings::Theme),
-    Sidebar(u32),
+    Width(Pane, u32),
 }
 
 impl SettingsWriter {
@@ -62,7 +63,7 @@ impl SettingsWriter {
                             Change::Idle(idle) => settings::save_idle(&dir, idle),
                             Change::Clipboard(time) => settings::save_clipboard(&dir, time),
                             Change::Theme(theme) => settings::save_theme(&dir, theme),
-                            Change::Sidebar(width) => settings::save_sidebar(&dir, width),
+                            Change::Width(pane, width) => settings::save_width(&dir, pane, width),
                         }
                         .map_err(|e| e.to_string()),
                         None => Err("there is no folder for the settings".to_owned()),
@@ -229,30 +230,41 @@ impl App {
         self.write_setting(Change::Theme(choice));
     }
 
-    /// The width the file has for the sidebar, given to the window.
-    pub(super) fn set_sidebar(&self, width: u32) {
-        self.sidebar_saved.set(width);
+    /// The width the file has for a pane, given to the window.
+    pub(super) fn set_pane_width(&self, pane: Pane, width: u32) {
+        self.width_saved(pane).set(width);
         if let Some(ui) = self.ui.upgrade() {
-            ui.set_sidebar_wished(width as f32);
+            set_wished(&ui, pane, width as f32);
         }
     }
 
-    /// The sidebar may have a new width: write it if it is not the one in the file.
-    pub(super) fn sidebar_resized(&self) {
+    /// A pane may have a new width: write it if it is not the one in the file.
+    pub(super) fn pane_resized(&self, pane: Pane) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let width = sidebar::within(ui.get_sidebar_wished().round() as u32);
-        if width == self.sidebar_saved.get() {
+        let wished = match pane {
+            Pane::Sidebar => ui.get_sidebar_wished(),
+            Pane::List => ui.get_list_wished(),
+        };
+        let width = pane.within(wished.round() as u32);
+        if width == self.width_saved(pane).get() {
             return;
         }
-        self.sidebar_saved.set(width);
-        self.write_setting(Change::Sidebar(width));
+        self.width_saved(pane).set(width);
+        self.write_setting(Change::Width(pane, width));
     }
 
-    /// Put the start width back.
-    pub(super) fn reset_sidebar(&self) {
+    /// Put a pane's start width back.
+    pub(super) fn reset_pane(&self, pane: Pane) {
         let Some(ui) = self.ui.upgrade() else { return };
-        ui.set_sidebar_wished(sidebar::DEFAULT as f32);
-        self.sidebar_resized();
+        set_wished(&ui, pane, pane.limits().start as f32);
+        self.pane_resized(pane);
+    }
+
+    fn width_saved(&self, pane: Pane) -> &Cell<u32> {
+        match pane {
+            Pane::Sidebar => &self.sidebar_saved,
+            Pane::List => &self.list_saved,
+        }
     }
 
     pub(super) fn set_theme(&self, theme: settings::Theme) {
@@ -352,6 +364,14 @@ impl App {
                 self.observe(Observed::SettingsNotSaved);
             }
         }
+    }
+}
+
+/// The width the window is to want for a pane.
+fn set_wished(ui: &MainWindow, pane: Pane, width: f32) {
+    match pane {
+        Pane::Sidebar => ui.set_sidebar_wished(width),
+        Pane::List => ui.set_list_wished(width),
     }
 }
 
