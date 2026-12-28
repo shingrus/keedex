@@ -43,7 +43,7 @@
 <p class="note">Updated <time datetime="2026-12-28">28 December 2026</time></p>
 </div>
 <div class="prose">
-<p class="callout">Keedex 0.0.9 has no import. Do the import in KeePassXC. The <code>.kdbx</code> file it makes then opens in any KeePass app, Keedex included.</p>
+<p class="callout">Keedex 0.0.9 has no import. Do the import in KeePassXC. The <code>.kdbx</code> file it makes then opens in Keedex and in other current KeePass apps.</p>
 <p>The short answer:</p>
 <ol>
 <li>From 1Password, export a <code>.1pux</code> file.</li>
@@ -60,18 +60,18 @@
 <thead><tr><th scope="col">Data</th><th scope="col">1Password (.1pux)</th><th scope="col">Bitwarden (.json)</th></tr></thead>
 <tbody>
 <tr><th scope="row">Usernames, passwords, websites, notes</th><td>Yes</td><td>Yes</td></tr>
-<tr><th scope="row">Organization</th><td>Vaults become groups</td><td>Folders or collections become groups</td></tr>
+<tr><th scope="row">Folders and vaults</th><td>Vaults become groups</td><td>Folders or collections become groups</td></tr>
 <tr><th scope="row">One-time codes (TOTP)</th><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Custom fields</th><td>Yes</td><td>Yes</td></tr>
 <tr><th scope="row">Cards and identities</th><td>As entries with custom fields</td><td>As entries with custom fields</td></tr>
 <tr><th scope="row">Tags and favorites</th><td>Tags kept, favorites tagged</td><td>Favorites tagged</td></tr>
-<tr><th scope="row">File attachments</th><td>Yes</td><td>No</td></tr>
+<tr><th scope="row">File attachments</th><td>Yes, but check each one</td><td>No</td></tr>
 <tr><th scope="row">Password history</th><td>No</td><td>Yes</td></tr>
 <tr><th scope="row">Passkeys</th><td>No: the desktop export has none</td><td>Yes</td></tr>
 </tbody>
 </table>
 </div>
-<p>Also left behind: Bitwarden exports contain no trash items or Sends, and KeePassXC does not read the key data of Bitwarden SSH key items. Copy any SSH keys over by hand.</p>
+<p>Also left behind: KeePassXC does not import the keys in SSH key items, from 1Password or from Bitwarden, and it does not warn you. Copy those keys over by hand. Bitwarden exports contain no trash items or Sends.</p>
 
 <h2>Before you start</h2>
 <ul>
@@ -88,7 +88,7 @@
 <li><strong>Unlock 1Password</strong> Open the app on your computer.</li>
 <li><strong>Start the export</strong> On a Mac, choose <em>File › Export</em> in the menu bar. On Windows or Linux, select the ellipsis at the top of the sidebar, then <em>Export</em>. Choose the account.</li>
 <li><strong>Confirm it is you</strong> Enter your account password, or sign in with your identity provider if you use SSO.</li>
-<li><strong>Choose 1PUX</strong> Select the 1PUX format, then <em>Export Data</em>, and choose a folder that does not sync to the cloud.</li>
+<li><strong>Choose 1PUX</strong> Select the 1PUX format, then <em>Export Data</em>, and choose a folder that does not sync to the cloud. Use a folder and file name with English letters only.</li>
 </ol>
 <p>Do not pick CSV. 1Password's CSV holds only Login and Password items, with a limited set of fields and no custom fields. If you have more than one account, export each one.</p>
 
@@ -97,7 +97,7 @@
 <ol class="steps">
 <li><strong>Open the export page</strong> Select <em>Settings › Export</em>.</li>
 <li><strong>Pick the vault</strong> Under <em>Export from</em>, choose <em>My vault</em>, or the name of a shared vault.</li>
-<li><strong>Pick the format</strong> Choose <em>.json (Encrypted)</em>, then the <em>Password protected</em> export type, and set a password for the file. Plain <em>.json</em> also works, but it is readable by anyone.</li>
+<li><strong>Pick the format</strong> Choose <em>.json (Encrypted)</em>, then the <em>Password protected</em> export type, and set a password for the file. Plain <em>.json</em> also works, but it is not encrypted: anyone who gets the file can read your passwords.</li>
 <li><strong>Export</strong> Select <em>Export</em> and confirm with your master password or an email verification code. The file usually lands in your Downloads folder.</li>
 </ol>
 <p>Do not choose <em>Account restricted</em>: KeePassXC cannot decrypt it. CSV leaves out cards, identities and passkeys. Attachments are only in the <em>.zip</em> export, which KeePassXC does not import, so download the files you need and add them to their entries by hand.</p>
@@ -117,7 +117,7 @@
 <ul>
 <li>Compare the number of entries with your old vault.</li>
 <li>Open a few logins, a card and a secure note, and check the custom fields.</li>
-<li>Test one or two one-time codes and, with 1Password, open an attached file.</li>
+<li>Test one or two one-time codes. With 1Password, check that every attached file is there: KeePassXC can skip a file without a warning, for example when its name has non-English letters. Add missing files by hand.</li>
 <li>Close KeePassXC and open the database again with your new master password.</li>
 </ul>
 <p>Then make a second copy of the <code>.kdbx</code> file. See <a href="/guides/keepass-backup/">how to back up a KeePass database</a>.</p>
@@ -125,15 +125,15 @@
 <h2>Delete the unencrypted export safely</h2>
 <p>A <code>.1pux</code>, CSV or plain <code>.json</code> export is not encrypted. Anyone who gets the file can read your passwords.</p>
 <ul>
-<li>Keep it out of synced folders such as Dropbox, iCloud Drive or OneDrive.</li>
+<li>Keep it out of synced folders such as Dropbox, iCloud Drive or OneDrive. On a Mac, your Desktop and Documents folders may be in iCloud Drive too.</li>
 <li>Do not email it or upload it anywhere.</li>
 <li>Delete it as soon as the check is done, then empty the Trash or Recycle Bin.</li>
-<li>Look for extra copies, for example in your Downloads folder.</li>
+<li>Look for extra copies, for example in your Downloads folder and in backups. If Time Machine ran while the file was on your Mac, the backup may hold a copy.</li>
 </ul>
 <p>Deleting does not promise that the data is gone for good, especially on an SSD. Disk encryption, such as FileVault or BitLocker, protects what is left on a lost computer. A password protected Bitwarden export is encrypted, but delete it too.</p>
 
 <h2>Open the new database in Keedex</h2>
-<p>Keedex is a free KeePass client for Macs with Apple silicon: <a href="/download/">install it</a>, choose <em>Open a database</em> and pick your new <code>.kdbx</code> file. To see how the two apps differ, read <a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a>.</p>
+<p>Keedex is a free KeePass client for Macs with Apple silicon: <a href="/download/">install it</a>, choose <em>Open a database</em> on the first screen, or <em>File › Open…</em>, and pick your new <code>.kdbx</code> file. To see how the two apps differ, read <a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a>.</p>
 
 <h2 id="faq">Frequently asked questions</h2>
 <h3>Can KeePassXC import an encrypted Bitwarden export?</h3>
@@ -162,7 +162,7 @@
   <div class="wrap wide">
   <div class="foot-cols">
     <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
-    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li><li><a href="/guides/import-1password-bitwarden-to-keepass/">Move from 1Password or Bitwarden</a></li><li><a href="/guides/kdbx-file-wont-open-icloud-mac/">A .kdbx file in iCloud Drive</a></li></ul></div>
     <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
     <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="/releases/">Release notes</a></li><li><a href="/privacy/">Privacy policy</a></li></ul></div>
   </div>

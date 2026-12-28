@@ -257,8 +257,8 @@ footer).
   any file of this repository.
 - **Links:** every page links to at least two related pages and ends with the download
   call-to-action, except `/privacy/` and the 404 page. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
-- **Add each new page** to `site/sitemap.xml`, to the hub page of its section, and, if it is listed
-  there, to the footer. It must have the Web Analytics snippet just before `</body>`, once.
+- **Add each new page** to `site/sitemap.xml`, and to the hub page of its section. Every guide also goes in the footer's
+  Guides column; any other page goes in the footer only if its section is listed there. It must have the Web Analytics snippet just before `</body>`, once.
 
 ### Head
 
