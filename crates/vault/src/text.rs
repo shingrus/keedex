@@ -148,8 +148,11 @@ mod tests {
 /// Text a file cannot hold that the database already has, from a file another program wrote.
 #[cfg(test)]
 mod stored_tests {
-    use kdbx::db::{CustomDataItem, CustomDataValue, Value};
+    use std::collections::HashMap;
 
+    use kdbx::db::{CustomDataItem, CustomDataValue, EntryRef, Value};
+
+    use super::is_xml_char;
     use crate::error::{Error, NameLocation, Result};
     use crate::ids::{EntryId, GroupId};
     use crate::vault::Vault;
@@ -226,6 +229,72 @@ mod stored_tests {
             vault.reveal(id, &FieldRef::Notes).unwrap().expose(),
             "secret\u{1}notes"
         );
+
+        // The protected field keeps its character, like the password.
+        assert_eq!(
+            again
+                .reveal(id, &FieldRef::Custom("Hidden".into()))
+                .unwrap()
+                .expose(),
+            "h\u{2}"
+        );
+        for (name, value) in [("Field", "fine"), ("Plain", "plain")] {
+            assert_eq!(
+                again
+                    .reveal(id, &FieldRef::Custom(name.into()))
+                    .unwrap()
+                    .expose(),
+                value
+            );
+        }
+        let entry = again.db().entry(id.to_kdbx()).unwrap();
+        assert_unprotected_text_is_stored_clean(&entry);
+        assert_eq!(entry.get("Title"), Some("title"));
+        assert_eq!(entry.tags, ["tag", "good"]);
+        // The version is the entry as it was when `track_changes` was called: everything set
+        // above, with the title the entry had before it was changed.
+        let version = entry.historical(0).unwrap();
+        assert_unprotected_text_is_stored_clean(&version);
+        assert_eq!(version.get("Title"), Some("Entry"));
+        assert_eq!(
+            again
+                .reveal_history(id, 0, &FieldRef::Notes)
+                .unwrap()
+                .expose(),
+            "secretnotes"
+        );
+
+        let group = again.db().group(group.to_kdbx()).unwrap();
+        assert_eq!(group.name, "group");
+        assert_eq!(group.notes.as_deref(), Some("notes"));
+        assert_eq!(text_of(&group.custom_data, "gk"), "g");
+        assert_eq!(again.database_name(), "db");
+        assert_eq!(text_of(&again.db().meta.custom_data, "dk"), "ok");
+    }
+
+    /// The text of a custom data item.
+    fn text_of<'a>(data: &'a HashMap<String, CustomDataItem>, key: &str) -> &'a str {
+        match data.get(key).and_then(|item| item.value.as_ref()) {
+            Some(CustomDataValue::String(text)) => text,
+            _ => panic!("no text under {key:?} in {:?}", data.keys()),
+        }
+    }
+
+    /// Field names, unprotected values, attachment names, tags and custom data of a version of
+    /// an entry hold only characters a file can store.
+    fn assert_unprotected_text_is_stored_clean(entry: &EntryRef<'_>) {
+        let clean = |text: &str| assert!(text.chars().all(is_xml_char), "{text:?}");
+        for (name, value) in &entry.fields {
+            clean(name);
+            if !value.is_protected() {
+                clean(value.get());
+            }
+        }
+        let attachments: Vec<&str> = entry.attachments_named().map(|(name, _)| name).collect();
+        assert_eq!(attachments, ["a.txt"]);
+        assert_eq!(entry.tags, ["tag", "good"]);
+        assert_eq!(entry.custom_data.len(), 1);
+        assert_eq!(text_of(&entry.custom_data, "k"), "v");
     }
 
     #[test]
