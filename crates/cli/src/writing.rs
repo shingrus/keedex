@@ -1,7 +1,8 @@
 //! The commands that change a database: `add`, `edit`, `rm`, `rmdir`, `mkdir`, `mv` and
 //! `passwd`. Each opens the database, resolves what it was asked about, reads the secrets it
 //! needs (see `secrets`), makes the change through the vault in memory, and only then saves
-//! once. A command that changes nothing does not save, and says so.
+//! once. A command that changes nothing does not save, and says so, unless copies that waited
+//! were taken in: then they are saved.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -383,16 +384,30 @@ fn warning_text(message: &str) -> String {
 
 /// Save the vault, which has been changed.
 fn save(vault: &mut Vault) -> Result<(), Failure> {
+    if save_telling_of_merge(vault)? == SaveOutcome::NothingToSave {
+        note("keedex: there was nothing to save\n");
+    }
+    Ok(())
+}
+
+/// The line of a command that changed nothing itself but did save what waited.
+const WAITING_SAVED: &str = "nothing changed; unsaved changes from the app were saved\n";
+
+/// For a command that turned out to change nothing: what was taken in of the waiting copies is
+/// saved all the same. Whether that wrote the file; when it did not (nothing was taken in, or the
+/// file held it already), the command says what it says of nothing changed.
+fn save_waiting(vault: &mut Vault) -> Result<bool, Failure> {
+    Ok(vault.has_waiting_copies_taken() && save_telling_of_merge(vault)? == SaveOutcome::Saved)
+}
+
+fn save_telling_of_merge(vault: &mut Vault) -> Result<SaveOutcome, Failure> {
     let result = vault.save();
     // The file had been changed by somebody else: say what was taken over from it, also when the
     // save failed after that (the merge stays in memory).
     if let Some(merge) = vault.last_merge().filter(|merge| !merge.is_empty()) {
         note(&merge_line(merge, result.is_ok()));
     }
-    if result.map_err(write_failure)? == SaveOutcome::NothingToSave {
-        note("keedex: there was nothing to save\n");
-    }
-    Ok(())
+    result.map_err(write_failure)
 }
 
 /// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
@@ -776,8 +791,8 @@ fn duplicate_failure(
 /// app could not save are kept in copies in Keedex's own folder, and a save is what may delete
 /// them, so the command works on the database together with them. `passwd` must take them in
 /// before the key changes (it does so itself, just before the change): under the new key they could
-/// never be opened again. A command that turns out to change nothing does not save, and the
-/// copies stay where they are for the next one.
+/// never be opened again. A command that turns out to change nothing saves what was taken in (see
+/// `save_waiting`).
 fn open_for_writing(open: &Open) -> Result<Vault, Failure> {
     let mut vault = open_vault(open)?;
     vault.take_in_waiting_copies();
@@ -1084,6 +1099,9 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
         None => false,
     };
     if !(updated || moved) {
+        if save_waiting(&mut vault)? {
+            return emit(WAITING_SAVED, None, true);
+        }
         return emit("nothing changed; the database was not saved\n", None, false);
     }
     save(&mut vault)?;
@@ -1251,8 +1269,15 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
         id
     };
     if created.is_empty() {
-        note("keedex: the group exists already; nothing changed, so the database was not saved\n");
-        return emit(&format!("{id}\n"), None, false);
+        let saved = save_waiting(&mut vault)?;
+        if saved {
+            note(&format!("keedex: {WAITING_SAVED}"));
+        } else {
+            note(
+                "keedex: the group exists already; nothing changed, so the database was not saved\n",
+            );
+        }
+        return emit(&format!("{id}\n"), None, saved);
     }
     save(&mut vault)?;
     for path in &created {
@@ -1269,7 +1294,7 @@ pub fn mv(args: MvArgs) -> Result<(), Failure> {
     let group = resolve_group(&mut vault, &args.group, &names, true)?;
     let summary = vault.entry(id)?.summary;
     if group == summary.group {
-        return emit("nothing changed; the entry is there already\n", None, false);
+        return already_there(&mut vault);
     }
     if !args.allow_duplicate {
         let title = title_of(&vault, &summary);
@@ -1284,7 +1309,7 @@ pub fn mv(args: MvArgs) -> Result<(), Failure> {
         }
     }
     if !vault.move_entry(id, group).map_err(write_failure)? {
-        return emit("nothing changed; the entry is there already\n", None, false);
+        return already_there(&mut vault);
     }
     save(&mut vault)?;
     emit(
@@ -1292,6 +1317,14 @@ pub fn mv(args: MvArgs) -> Result<(), Failure> {
         None,
         true,
     )
+}
+
+/// The end of an `mv` to the group the entry is in.
+fn already_there(vault: &mut Vault) -> Result<(), Failure> {
+    if save_waiting(vault)? {
+        return emit(WAITING_SAVED, None, true);
+    }
+    emit("nothing changed; the entry is there already\n", None, false)
 }
 
 // ---- passwd --------------------------------------------------------------------------------
@@ -1462,7 +1495,14 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     // As late as it can be, so that a copy written while the command waited for the new password
     // is taken in too, and still before the key changes: the copies were made with the current
     // credentials.
-    vault.take_in_waiting_copies();
+    // A copy that was left behind could not be opened under the new key either, so the key stays.
+    if vault.take_in_waiting_copies_or_report().left {
+        return Err(Failure::new(
+            exit::OTHER,
+            "unsaved changes from the app could not be read; the password was not changed. Open \
+             the database in Keedex and try again.",
+        ));
+    }
     vault
         .set_credentials(build_credentials(password, key_file))
         .map_err(write_failure)?;

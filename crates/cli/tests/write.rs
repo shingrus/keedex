@@ -3389,22 +3389,217 @@ fn passwd_takes_in_what_was_kept_while_it_waited_for_the_new_password() {
     assert_eq!(copies(&own), Vec::<PathBuf>::new());
 }
 
+/// A command, its arguments, and what it says on standard output and standard error when nothing
+/// waits and when a copy waited.
+type Unchanged = (
+    &'static str,
+    &'static [&'static str],
+    [&'static str; 2],
+    [&'static str; 2],
+);
+
+/// The commands that turn out to change nothing. `mkdir` prints the group's ID besides.
+const UNCHANGED: [Unchanged; 3] = [
+    (
+        "edit",
+        &["Saved", "--title", "Saved"],
+        ["nothing changed; the database was not saved\n", ""],
+        [
+            "nothing changed; unsaved changes from the app were saved\n",
+            "",
+        ],
+    ),
+    (
+        "mv",
+        &["Saved", "/"],
+        ["nothing changed; the entry is there already\n", ""],
+        [
+            "nothing changed; unsaved changes from the app were saved\n",
+            "",
+        ],
+    ),
+    (
+        "mkdir",
+        &["-p", "Here"],
+        [
+            "",
+            "keedex: the group exists already; nothing changed, so the database was not saved\n",
+        ],
+        [
+            "",
+            "keedex: nothing changed; unsaved changes from the app were saved\n",
+        ],
+    ),
+];
+
+/// A database with the entry "Saved" and the group "Here"; the group's ID and the own folder.
+fn database_with_saved_and_group(scratch: &Scratch) -> (PathBuf, PathBuf, String) {
+    let (database, own) = database_with_saved(scratch);
+    let mut vault = open(&database);
+    let root = vault.groups().root.id;
+    let group = vault.add_group(root, NewGroup::new("Here")).unwrap();
+    vault.save().unwrap();
+    (database, own, group.to_string())
+}
+
+/// Run one of [`UNCHANGED`] and compare both outputs exactly.
+fn run_unchanged(
+    own: &Path,
+    database: &Path,
+    group: &str,
+    command: &str,
+    rest: &[&str],
+    [out, err]: [&str; 2],
+) {
+    let output = run_with_own(own, command, database, rest);
+    let out = match command {
+        "mkdir" => format!("{group}\n"),
+        _ => out.to_string(),
+    };
+    assert_eq!(ok(&output), out, "{command}");
+    assert_eq!(text(&output.stderr), err, "{command}");
+}
+
 #[test]
-fn a_writing_command_that_changes_nothing_leaves_what_waits() {
-    let scratch = Scratch::new("waiting-unchanged");
-    let (database, own) = waiting_copy(&scratch);
+fn a_writing_command_that_changes_nothing_saves_what_waits() {
+    for (command, rest, _, lines) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-unchanged-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        keep_copy(&database, &own);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        let list = ok(&run_with_own(&own, "list", &database, &[]));
+        assert!(list.contains("Unsaved in the app"), "{command}: {list}");
+        assert_eq!(copies(&own), Vec::<PathBuf>::new(), "{command}");
+    }
+}
+
+#[test]
+fn with_nothing_waiting_a_command_that_changes_nothing_leaves_the_file() {
+    for (command, rest, lines, _) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-none-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        let before = bytes(&database);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        assert_eq!(bytes(&database), before, "{command}");
+    }
+}
+
+#[test]
+fn a_copy_that_the_file_holds_already_goes_and_the_old_line_stays() {
+    for (command, rest, lines, _) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-held-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        keep_copy(&database, &own);
+        // A command saves what the copy holds and deletes it; the copy is then put back.
+        let waiting = copies(&own);
+        let kept = bytes(&waiting[0]);
+        ok(&run_with_own(&own, "mkdir", &database, &["Other"]));
+        std::fs::write(&waiting[0], kept).unwrap();
+        let before = bytes(&database);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        assert_eq!(bytes(&database), before, "{command}");
+        assert_eq!(copies(&own), Vec::<PathBuf>::new(), "{command}");
+    }
+}
+
+/// Keep a copy and cut it short: the header opens with this password, the data does not, so it
+/// is not taken for one of another key.
+fn keep_damaged_copy(database: &Path, own: &Path) -> PathBuf {
+    keep_copy(database, own);
+    let copy = copies(own).remove(0);
+    let mut short = bytes(&copy);
+    short.truncate(short.len() - 40);
+    std::fs::write(&copy, short).unwrap();
+    copy
+}
+
+/// `passwd` to "the-new-one" is refused and changes nothing.
+fn refused_passwd(own: &Path, database: &Path) {
+    let before = bytes(database);
+    let waiting: Vec<_> = copies(own).iter().map(|c| (c.clone(), bytes(c))).collect();
+    let output = keedex(&["passwd", db(database)])
+        .env("KEEDEX_CONFIG_DIR", own)
+        .env("KEEDEX_NEW_PASSWORD", "the-new-one")
+        .output()
+        .unwrap();
+    assert_eq!(
+        failed(&output, 1),
+        "keedex: unsaved changes from the app could not be read; the password was not changed. \
+         Open the database in Keedex and try again.\n"
+    );
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(bytes(database), before);
+    open(database);
+    assert!(Vault::open(database, &Credentials::password("the-new-one")).is_err());
+    assert_eq!(copies(own).len(), waiting.len());
+    for (copy, kept) in waiting {
+        assert_eq!(bytes(&copy), kept);
+    }
+}
+
+#[test]
+fn passwd_refuses_over_a_copy_that_cannot_be_read() {
+    let scratch = Scratch::new("waiting-passwd-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    keep_damaged_copy(&database, &own);
+    refused_passwd(&own, &database);
+}
+
+#[test]
+fn passwd_refuses_when_one_of_the_copies_cannot_be_read() {
+    let scratch = Scratch::new("waiting-passwd-one-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    let damaged = keep_damaged_copy(&database, &own);
+    // A good one beside it, made while the damaged one is out of the way.
+    let aside = scratch.path("aside");
+    std::fs::rename(&damaged, &aside).unwrap();
+    keep_copy(&database, &own);
+    let good = copies(&own).remove(0);
+    let name = good.file_name().unwrap().to_str().unwrap();
+    let second = good.with_file_name(name.replace("-0000000001-", "-0000000002-"));
+    std::fs::rename(&good, second).unwrap();
+    std::fs::rename(&aside, &damaged).unwrap();
+    assert_eq!(copies(&own).len(), 2);
+    refused_passwd(&own, &database);
+}
+
+#[test]
+fn another_writing_command_goes_on_over_a_copy_that_cannot_be_read() {
+    let scratch = Scratch::new("waiting-add-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    let damaged = keep_damaged_copy(&database, &own);
+    let kept = bytes(&damaged);
+    ok(&run_with_own(
+        &own,
+        "add",
+        &database,
+        &["From the CLI", "--empty-password"],
+    ));
+    find(&open(&database), &[], "From the CLI");
+    assert_eq!(bytes(&damaged), kept);
+}
+
+#[test]
+fn a_command_that_changes_nothing_fails_when_what_waited_cannot_be_saved() {
+    let scratch = Scratch::new("waiting-unchanged-read-only");
+    let (database, own, _) = database_with_saved_and_group(&scratch);
+    keep_copy(&database, &own);
     let before = bytes(&database);
     let waiting = copies(&own);
     let kept = bytes(&waiting[0]);
-    let out = ok(&run_with_own(&own, "mv", &database, &["Saved", "/"]));
-    assert!(out.contains("nothing changed"), "{out}");
-    let out = ok(&run_with_own(
-        &own,
-        "edit",
-        &database,
-        &["Saved", "--title", "Saved"],
-    ));
-    assert!(out.contains("nothing changed"), "{out}");
+    let writable = std::fs::metadata(&database).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    // The save refuses a file without write permission, whoever runs it.
+    std::fs::set_permissions(&database, read_only).unwrap();
+    let output = run_with_own(&own, "mkdir", &database, &["-p", "Here"]);
+    std::fs::set_permissions(&database, writable).unwrap();
+
+    // The code of a file that cannot be read or written.
+    let error = failed(&output, 4);
+    assert!(error.starts_with("keedex: cannot access "), "{error}");
+    assert!(error.ends_with(": the file is read-only\n"), "{error}");
+    assert_eq!(text(&output.stdout), "");
     assert_eq!(bytes(&database), before);
     assert_eq!(copies(&own), waiting);
     assert_eq!(bytes(&waiting[0]), kept);

@@ -31,9 +31,9 @@
 //!    more key derivation, so a save takes about twice as long as [`Vault::to_bytes`] alone.
 //! 5. **Write the temporary file** `.keedex-<16 hex>-<16 hex>.tmp` (a hash of the target's file
 //!    name, then random; created exclusively and owner-only, never through an existing link),
-//!    `write_all`, `sync_all`. On macOS it is in the system's replacement directory for the
-//!    target (same volume, removed after the save); elsewhere, and if that fails, in the
-//!    target's directory.
+//!    `write_all`, sync (`sync_all`, and a plain `fsync` where that is refused). On macOS it is
+//!    in the system's replacement directory for the target (same volume, removed after the
+//!    save); elsewhere, and if that fails, in the target's directory.
 //! 6. **Re-inspect** the target: it must still be what was judged.
 //! 7. **Commit**: rename the temporary file over the target, then fsync the directory (unix).
 //!
@@ -51,12 +51,14 @@
 //! Every file Keedex writes besides the database is temporary, and nobody is told about it:
 //! either the database is not updated yet, or no other file is left. After a save that wrote the
 //! file ([`SaveOutcome::Saved`]), still under the lock, what earlier saves left beside it is
-//! removed, silently and as far as it can be: the lock files that versions up to 0.0.8 made
-//! there (only empty ones that nobody holds), and temporary files older than a day (see
-//! `leftovers.rs`). A crash in the middle of a save leaves such a temporary file until then.
+//! removed, silently and as far as it can be: temporary files older than a day, this database's
+//! beside it and half-written waiting copies in the own folder (see `leftovers.rs`). A crash in
+//! the middle of a save leaves such a temporary file until then.
 //!
 //! What cannot be saved where it belongs waits in Keedex's own folder ([`Vault::keep_waiting_copy`],
-//! in `waiting.rs`) and is taken into the database when it is opened again.
+//! in `waiting.rs`) and is taken into the database when it is opened again. A save whose file the
+//! filesystem could not sync at all does not delete the copies that were taken in, and a save
+//! that finds nothing to write syncs the file before it deletes them.
 //!
 //! # The lock
 //!
@@ -185,10 +187,11 @@
 //! * Two users of one computer no longer share a lock (the folder is per user).
 //! * Versions up to 0.0.8 lock another file, so they and this version do not exclude each other.
 //! * The file that a save replaces is gone: there is no backup to go back to.
-//! * Where the filesystem refuses to sync at all (`Unsupported` or `InvalidInput`, which some
-//!   network and FAT volumes answer on macOS), that refusal is ignored: the file is renamed into
-//!   place without having been fully synced, so a power loss shortly after can lose the save, or
-//!   leave a damaged file with no copy of the previous one.
+//! * Where the filesystem refuses a full flush (which some network and FAT volumes do on macOS),
+//!   a plain `fsync` is made instead. Only where that is refused too does the save go on
+//!   unsynced: the file is renamed into place all the same, so a power loss shortly after can
+//!   lose the save, or leave a damaged file with no copy of the previous one. Waiting copies
+//!   that were taken in are kept then.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -904,10 +907,10 @@ impl Vault {
     /// refused. Owner, group, extended attributes and ACLs of the existing file are not carried
     /// over to the new file.
     ///
-    /// Durability: the new file is `fsync`ed before it replaces the old one. Where the
-    /// filesystem cannot sync at all (macOS asks for a full flush, which some filesystems
-    /// refuse; the error kind is `Unsupported` or `InvalidInput`), that single failure is
-    /// ignored and the save goes on; any other error from syncing stops the save.
+    /// Durability: the new file is synced before it replaces the old one. Where a full flush is
+    /// refused (macOS asks for one, which some filesystems cannot do), a plain `fsync` is made
+    /// instead. Where the filesystem cannot sync at all, the save goes on unsynced, and the
+    /// waiting copies that were taken in are kept; any other error from syncing stops the save.
     ///
     /// On any failure before the new file is in place the original file is intact and no
     /// temporary file is left behind.
@@ -1136,8 +1139,10 @@ impl Vault {
             let judgement = self.judge(current.as_ref().map(OnDisk::bytes), replace)?;
             if judgement == Judgement::NothingToSave {
                 // The file was looked at and lacks nothing: it holds the copies that were taken
-                // in. A save that overwrites does not look.
-                if !overwrite {
+                // in. A save that overwrites does not look. Whoever wrote the file, another
+                // process maybe, may not have been able to sync it: the copies go only once it
+                // is synced now, and stay without failing the save when it cannot be.
+                if !overwrite && !self.save.taken.is_empty() && sync_target(&target) {
                     self.delete_taken_copies();
                 }
                 return Ok(SaveOutcome::NothingToSave);
@@ -1160,15 +1165,15 @@ impl Vault {
         let judged = current.as_ref().map(|c| &c.fingerprint);
         let permissions = current.as_ref().map(|c| c.metadata.permissions());
 
-        commit(&target, prepared.bytes(), permissions, judged, own)?;
+        let synced = commit(&target, prepared.bytes(), permissions, judged, own)?;
 
         self.record_saved(&prepared);
         self.path = Some(requested);
-        if own {
-            self.delete_taken_copies();
-        } else {
+        if !own {
             // The file the database was in still lacks what they hold: they stay.
             self.save.taken.clear();
+        } else if synced {
+            self.delete_taken_copies();
         }
         // Still under the lock.
         crate::leftovers::remove(&target, self.save.options.own_folder.as_deref());
@@ -1695,25 +1700,83 @@ fn sync_unsupported(error: &io::Error) -> bool {
     ) || (cfg!(target_vendor = "apple") && error.raw_os_error() == Some(25))
 }
 
-/// `sync_all`, except that a filesystem that cannot sync at all is not an error.
-pub(crate) fn sync_file(file: &File) -> io::Result<()> {
-    match file.sync_all() {
-        Err(e) if sync_unsupported(&e) => Ok(()),
-        other => other,
+#[cfg(test)]
+thread_local! {
+    /// Makes [`sync_file`] on this thread answer as on a filesystem that cannot sync.
+    static INJECTED_UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Sync the file as well as its filesystem can. `false`: it cannot sync at all, which is not an
+/// error, but nothing is known to be on the disk.
+pub(crate) fn sync_file(file: &File) -> io::Result<bool> {
+    #[cfg(test)]
+    if INJECTED_UNSYNCED.get() {
+        return Ok(false);
     }
+    sync_with(|| file.sync_all(), || plain_sync(file))
+}
+
+/// Sync the file that is at `target` now; whether that was done.
+fn sync_target(target: &Path) -> bool {
+    // `fsync` takes a descriptor that only reads; the flush on Windows asks for write access.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(target)
+        .and_then(|file| sync_file(&file))
+        .is_ok_and(|synced| synced)
+}
+
+/// `full`, and `plain` where the filesystem refuses that one (see [`sync_unsupported`]).
+fn sync_with(
+    full: impl FnOnce() -> io::Result<()>,
+    plain: impl FnOnce() -> io::Result<()>,
+) -> io::Result<bool> {
+    match full() {
+        Ok(()) => Ok(true),
+        Err(e) if sync_unsupported(&e) => match plain() {
+            Ok(()) => Ok(true),
+            Err(e) if sync_unsupported(&e) => Ok(false),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// `fsync(2)`, which std does not offer on macOS.
+#[cfg(unix)]
+fn plain_sync(file: &File) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    loop {
+        // SAFETY: the descriptor is open for as long as `file` is borrowed.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// Elsewhere `sync_all` is all there is.
+#[cfg(not(unix))]
+fn plain_sync(_file: &File) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
 }
 
 /// Steps 5 to 7 of the module documentation. `judged` is the fingerprint of the file that was
 /// judged (`None`: there was none), which must still be on disk when the new file goes in. `own` is
 /// whether the target is the vault's own file, which decides between [`Error::FileChanged`] and
-/// [`Error::FileExists`].
+/// [`Error::FileExists`]. `Ok(false)`: the file is in place, but could not be synced (see
+/// [`sync_file`]).
 fn commit(
     target: &Path,
     bytes: &[u8],
     permissions: Option<fs::Permissions>,
     judged: Option<&Fingerprint>,
     own: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let io = |path: &Path| {
         let path = path.to_path_buf();
         move |source| Error::Io { path, source }
@@ -1734,7 +1797,7 @@ fn commit(
         file.set_permissions(permissions).map_err(io(&temp))?;
     }
     file.write_all(bytes).map_err(io(&temp))?;
-    sync_file(&file).map_err(io(&temp))?;
+    let synced = sync_file(&file).map_err(io(&temp))?;
     drop(file);
 
     // 6. The key derivations took time: is the target still what was judged?
@@ -1762,11 +1825,11 @@ fn commit(
     temp_guard.disarm();
     sync_directory(target);
 
-    Ok(())
+    Ok(synced)
 }
 
-/// Make the rename durable. Best effort: the file itself is already synced, and some
-/// filesystems cannot sync a directory.
+/// Make the rename durable. Best effort: the file itself has been synced as well as its
+/// filesystem can, and some filesystems cannot sync a directory.
 pub(crate) fn sync_directory(target: &Path) {
     #[cfg(unix)]
     if let Some(parent) = target.parent()
@@ -2096,6 +2159,95 @@ mod tests {
             assert!(sync_unsupported(&io::Error::from_raw_os_error(25)));
             assert!(!sync_unsupported(&io::Error::from_raw_os_error(5))); // EIO
         }
+    }
+
+    #[test]
+    fn a_plain_sync_stands_in_for_a_refused_full_one() {
+        let ok = || Ok(());
+        let unsupported = || Err(io::Error::from(io::ErrorKind::Unsupported));
+        let broken = || Err(io::Error::other("disk on fire"));
+        let not_asked = || -> io::Result<()> { panic!("the plain sync was not needed") };
+        assert!(sync_with(ok, not_asked).unwrap());
+        assert!(sync_with(unsupported, ok).unwrap());
+        assert!(!sync_with(unsupported, unsupported).unwrap());
+        assert!(sync_with(broken, not_asked).is_err());
+        assert!(sync_with(unsupported, broken).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_plain_sync_works_on_a_file() {
+        let dir = Dir::new("plain-sync");
+        let file = File::create(dir.0.join("file")).unwrap();
+        plain_sync(&file).unwrap();
+    }
+
+    /// A filesystem that cannot sync, injected: what the taken copies hold is not known to be on
+    /// the disk until the file is synced, by this vault or a later one.
+    #[test]
+    fn an_unsynced_save_keeps_the_taken_copies_until_a_synced_one() {
+        use crate::NewEntry;
+        let dir = Dir::new("unsynced");
+        let path = dir.0.join("db.kdbx");
+        let own = dir.0.join("own");
+        let credentials = Credentials::password(PASSWORD);
+        let options = || SaveOptions::default().with_own_folder(Some(own.clone()));
+        let copies = || fs::read_dir(own.join("unsaved")).unwrap().count();
+        let open = || {
+            let mut vault = Vault::open(&path, &credentials).unwrap();
+            vault.set_save_options(options());
+            vault
+        };
+        let add = |vault: &mut Vault, title: &str| {
+            let root = vault.groups().root.id;
+            vault.add_entry(root, NewEntry::new(title)).unwrap();
+        };
+        Vault::create(&credentials, "Unsynced")
+            .unwrap()
+            .save_as(&path)
+            .unwrap();
+        let mut first = open();
+        add(&mut first, "waits");
+        assert!(first.keep_waiting_copy().unwrap());
+
+        let mut vault = open();
+        assert!(vault.take_in_waiting_copies());
+        INJECTED_UNSYNCED.set(true);
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(copies(), 1);
+        // A save that finds nothing to write does not know more.
+        assert_eq!(vault.save().unwrap(), SaveOutcome::NothingToSave);
+        assert_eq!(copies(), 1);
+        assert!(vault.has_waiting_copies_taken());
+        // A new copy that was not synced does not replace the one that was.
+        add(&mut vault, "later");
+        assert!(vault.keep_waiting_copy().unwrap());
+        assert_eq!(copies(), 2);
+        assert!(vault.has_waiting_copies_taken());
+
+        INJECTED_UNSYNCED.set(false);
+        assert_eq!(vault.save().unwrap(), SaveOutcome::Saved);
+        assert!(!vault.has_waiting_copies_taken());
+        // The one that was never taken in is left for the next open.
+        assert_eq!(copies(), 1);
+
+        // An unsynced save, and then another vault, as another process has it: the file lacks
+        // nothing, but was never synced.
+        let mut writer = open();
+        writer.take_in_waiting_copies();
+        add(&mut writer, "again");
+        INJECTED_UNSYNCED.set(true);
+        assert_eq!(writer.save().unwrap(), SaveOutcome::Saved);
+        assert_eq!(copies(), 1);
+        drop(writer);
+        let mut reader = open();
+        assert!(!reader.take_in_waiting_copies());
+        assert!(reader.has_waiting_copies_taken());
+        assert_eq!(reader.save().unwrap(), SaveOutcome::NothingToSave);
+        assert_eq!(copies(), 1);
+        INJECTED_UNSYNCED.set(false);
+        assert_eq!(reader.save().unwrap(), SaveOutcome::NothingToSave);
+        assert_eq!(copies(), 0);
     }
 
     // `commit` after partial progress: the temporary file is written, then something is wrong.

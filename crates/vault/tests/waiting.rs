@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use common::*;
 use vault::{
-    Credentials, EntryChanges, EntryId, Filter, HistoryLimits, SaveOptions, SaveOutcome, Vault,
+    Credentials, EntryChanges, EntryId, Filter, HistoryLimits, SaveOptions, SaveOutcome, TakenIn,
+    Vault,
 };
 
 const PASSWORD: &str = "waiting-test";
@@ -443,4 +444,91 @@ fn a_folder_of_copies_that_others_can_use_is_tightened() {
     assert_eq!(mode(&folder), 0o700);
     // The own folder itself is left as it is.
     assert_eq!(mode(&own.join("")), 0o755);
+}
+
+#[test]
+fn a_copy_that_cannot_be_read_is_reported_as_left() {
+    let dir = TempDir::new("left");
+    let own = TempDir::new("left-own");
+    let path = dir.join("db.kdbx");
+    make(&path);
+    let report = |own: &TempDir| open(&path, own).take_in_waiting_copies_or_report();
+    let nothing = TakenIn::default();
+    let left = TakenIn {
+        changed: false,
+        left: true,
+    };
+    // No folder of copies, and no own folder.
+    assert_eq!(report(&own), nothing);
+    let mut without = Vault::open(&path, &creds()).unwrap();
+    assert_eq!(without.take_in_waiting_copies_or_report(), nothing);
+
+    keep(&path, &own, "unsaved");
+    let copy = own.join("unsaved").join(&copies(&own)[0]);
+    let good = fs::read(&copy).unwrap();
+    let mut vault = open(&path, &own);
+    let taken = TakenIn {
+        changed: true,
+        left: false,
+    };
+    assert_eq!(vault.take_in_waiting_copies_or_report(), taken);
+    // One that was taken in already is not left.
+    assert_eq!(vault.take_in_waiting_copies_or_report(), nothing);
+
+    for damaged in [&b"not a database"[..], &good[..good.len() - 40], &[]] {
+        fs::write(&copy, damaged).unwrap();
+        assert_eq!(report(&own), left, "{} bytes", damaged.len());
+        assert_eq!(fs::read(&copy).unwrap(), damaged);
+    }
+
+    // Another key: deleted, not left.
+    let other = Credentials::password("another");
+    let mut theirs = Vault::open(&path, &creds()).unwrap();
+    let bytes = {
+        theirs.set_credentials(other).unwrap();
+        theirs.to_bytes().unwrap()
+    };
+    fs::write(&copy, bytes).unwrap();
+    assert_eq!(report(&own), nothing);
+    assert!(copies(&own).is_empty());
+
+    // A link and a folder with the name of a copy are not copies.
+    #[cfg(unix)]
+    {
+        let target = dir.join("target");
+        fs::write(&target, &good).unwrap();
+        std::os::unix::fs::symlink(&target, &copy).unwrap();
+        assert_eq!(report(&own), nothing);
+        fs::remove_file(&copy).unwrap();
+    }
+    fs::create_dir(&copy).unwrap();
+    assert_eq!(report(&own), nothing);
+
+    // A folder of copies that cannot be read may hold one. (Windows may answer that a file in
+    // the folder's place is not found.)
+    #[cfg(unix)]
+    {
+        fs::remove_dir_all(own.join("unsaved")).unwrap();
+        fs::write(own.join("unsaved"), b"not a folder").unwrap();
+        assert_eq!(report(&own), left);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_copy_without_read_permission_is_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new("denied");
+    let own = TempDir::new("denied-own");
+    let path = dir.join("db.kdbx");
+    make(&path);
+    keep(&path, &own, "unsaved");
+    let copy = own.join("unsaved").join(&copies(&own)[0]);
+    fs::set_permissions(&copy, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root reads it all the same.
+    if fs::read(&copy).is_ok() {
+        return;
+    }
+    assert!(open(&path, &own).take_in_waiting_copies_or_report().left);
+    assert!(copy.exists());
 }
