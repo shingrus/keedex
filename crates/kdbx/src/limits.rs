@@ -44,12 +44,12 @@ pub struct OpenLimits {
 
 impl Default for OpenLimits {
     fn default() -> Self {
-        Self::from(&ForkLimits::default())
+        Self::from_fork(&ForkLimits::default())
     }
 }
 
-impl From<&ForkLimits> for OpenLimits {
-    fn from(limits: &ForkLimits) -> Self {
+impl OpenLimits {
+    pub(crate) fn from_fork(limits: &ForkLimits) -> Self {
         Self {
             max_kdf_memory_bytes: limits.kdf.max_argon2_memory,
             max_kdf_parallelism: limits.kdf.max_argon2_parallelism,
@@ -59,9 +59,7 @@ impl From<&ForkLimits> for OpenLimits {
             max_group_depth: depth_to_u32(limits.max_group_depth),
         }
     }
-}
 
-impl OpenLimits {
     #[must_use]
     pub fn with_max_kdf_memory_bytes(mut self, bytes: u64) -> Self {
         self.max_kdf_memory_bytes = bytes;
