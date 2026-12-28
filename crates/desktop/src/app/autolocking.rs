@@ -629,7 +629,7 @@ impl App {
     #[cfg(feature = "selftest")]
     pub fn test_show_lock_note(&self, which: u8) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let reason = Reason::Idle(Duration::from_secs(300));
+        let reason = Reason::Idle(Duration::from_secs(180));
         let note = match which {
             1 => lock_note(reason, None, &Report::default()),
             // (No draft is at hand here: its line is put under, as `lock_note` puts it.)

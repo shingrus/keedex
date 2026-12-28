@@ -8,7 +8,7 @@ export component UnlockView inherits Rectangle {
     in property <string> file-name;
     /// "Dropbox · changed 2 hours ago", or the folder.
     in property <string> where-line;
-    /// "Locked after 5 minutes without activity": why the database was locked by itself.
+    /// "Locked after 3 minutes without activity": why the database was locked by itself.
     in property <string> lock-note;
     /// The same note, a line each (the first has a small lock before it).
     in property <[string]> lock-note-lines;

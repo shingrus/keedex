@@ -260,13 +260,13 @@ impl Runner {
             return;
         }
         self.overlay_at(860.0, 640.0).await;
-        self.app.test_set_idle(Some(Duration::from_secs(5 * 60)));
+        self.app.test_set_idle(Some(Duration::from_secs(3 * 60)));
         ui.invoke_open_settings();
         self.settle().await;
         self.check("the settings open", ui.get_has_settings());
         self.check(
             "the choices are the mockup's 13a",
-            ui.get_idle_selected() == 2
+            ui.get_idle_selected() == 1
                 && self.idle_label_list()
                     == [
                         "1 minute",

@@ -55,6 +55,7 @@ export component MainWindow inherits Window {
                 role: preferences;
                 enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
                 activated => {
+                    root.activity();
                     root.open-settings();
                 }
             }
@@ -224,7 +225,7 @@ export component MainWindow inherits Window {
     // unlock
     in property <string> file-name;
     in property <string> where-line;
-    /// Why the database locked by itself ("Locked after 5 minutes without activity"), or empty.
+    /// Why the database locked by itself ("Locked after 3 minutes without activity"), or empty.
     in property <string> lock-note;
     /// The same note, a line each (the unlock screen sets them out one under the other).
     in property <[string]> lock-note-lines;

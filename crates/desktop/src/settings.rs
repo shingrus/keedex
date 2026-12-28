@@ -13,11 +13,11 @@
 //! list_width = 393
 //! ```
 //!
-//! `idle_minutes` is how many minutes without a key, a mouse press or a scroll lock
-//! the open database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
-//! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
-//! default of three; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
-//! keys that are not known are skipped, and when a key is given twice the last one counts.
+//! `idle_minutes` is how many minutes without a key, a mouse press or a scroll lock the open
+//! database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is
+//! missing, unreadable, too big, not text, or a value that is not a whole number of minutes gives
+//! the default of three; more than 24 hours is 24 hours. Lines that start with `#`, empty lines
+//! and keys that are not known are skipped, and when a key is given twice the last one counts.
 //!
 //! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
 //! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
