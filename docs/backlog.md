@@ -290,9 +290,10 @@ The sandboxed build exists (docs/packaging.md). Left:
       Review risk. Done with stand-ins that do nothing, in the app (`crates/desktop/src/no_blur.rs`).
 - [x] Apple Distribution signing and a provisioning profile.
 - [x] The `.pkg` (docs/packaging.md, "App Store package").
-- [ ] Upload to App Store Connect.
+- [x] Upload to App Store Connect. Done 2026-12-28: 0.0.9 validated, uploaded and processed (VALID)
+      with `xcrun altool` and the App Store Connect API key.
 - [ ] The `DT*` keys (`DTXcode`, `DTSDKName`, …) are not set in `Info.plist`; unknown whether App
-      Store Connect needs them.
+      Store Connect needs them. The 0.0.9 upload passed validation and processing without them.
 - [ ] Each upload needs a higher version: `CFBundleVersion` is the crate version, there is no
       separate build number.
 - [ ] The listing and the privacy label.
