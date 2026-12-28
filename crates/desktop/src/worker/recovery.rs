@@ -9,6 +9,10 @@
 //! taken (a second copy in the same second) gets `-2`, `-3`, … after the seconds: a copy never
 //! replaces a copy, and a taken name is not a reason to go to the other folder. Nothing here ever
 //! deletes a file.
+//!
+//! The sandboxed Mac app cannot write next to the database, so there the person picks the path in
+//! the system's Save panel. The copy goes to exactly that path, or nowhere: a file that is there is
+//! not replaced, and no other name or folder is tried.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -22,8 +26,19 @@ const MARK: &str = ".recovered-";
 pub struct Recovered {
     /// The file's name.
     pub name: String,
-    /// It is next to the database (and not in the app's own folder).
-    pub beside: bool,
+    /// Where it is.
+    pub place: Place,
+}
+
+/// The folder a copy is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// The database's folder.
+    Beside,
+    /// Keedex's own folder.
+    Own,
+    /// Another folder, that the person picked. Holds the copy's path.
+    Picked(PathBuf),
 }
 
 /// Where a copy goes that cannot be next to its database, in Keedex's own folder `own`.
@@ -54,6 +69,12 @@ fn name_for(stem: &str, seconds: u64, n: u32) -> String {
     } else {
         format!("{stem}{MARK}{seconds}-{n}.kdbx")
     }
+}
+
+/// The name that a first copy of `database` made now has: what the Save panel is filled with.
+pub fn first_name(database: &Path) -> Option<String> {
+    let stem = database.file_stem()?.to_string_lossy();
+    Some(name_for(&stem, seconds(), 1))
 }
 
 /// Write a copy into `folder` under the first free name. `write` makes the file at the path it is
@@ -96,7 +117,10 @@ fn place(
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf);
     let first = match place_in(&beside, &stem, seconds, &mut write) {
-        Ok((path, name)) => return Ok((path, Recovered { name, beside: true })),
+        Ok((path, name)) => {
+            let place = Place::Beside;
+            return Ok((path, Recovered { name, place }));
+        }
         Err(why) => why,
     };
     let Some(folder) = fallback else {
@@ -105,36 +129,59 @@ fn place(
     std::fs::create_dir_all(folder)
         .map_err(|e| format!("{first}; and {}: {e}", folder.display()))?;
     match place_in(folder, &stem, seconds, &mut write) {
-        Ok((path, name)) => Ok((
-            path,
-            Recovered {
-                name,
-                beside: false,
-            },
-        )),
+        Ok((path, name)) => {
+            let place = Place::Own;
+            Ok((path, Recovered { name, place }))
+        }
         Err(why) => Err(format!("{first}; and {why}")),
     }
 }
 
 /// Keep what is unsaved in a copy of its own, and leave the vault as it is (still open, still
 /// unsaved, still the database's own file). The bytes are the vault's own verified ones (the same
-/// that a save would write), put in a new file that only the owner can read.
-pub fn keep_copy(vault: &mut Vault, fallback: Option<&Path>) -> Result<Recovered, String> {
+/// that a save would write), put in a new file that only the owner can read. With `to`, the copy
+/// is that file; else its name and folder are chosen here, with `fallback` for a database whose
+/// folder cannot be written.
+pub fn keep_copy(
+    vault: &mut Vault,
+    fallback: Option<&Path>,
+    to: Option<&Path>,
+) -> Result<Recovered, String> {
     let path = vault.path().map(Path::to_path_buf).ok_or("no file")?;
     let prepared = vault
         .prepare_save_overwriting()
         .map_err(|e| super::edit::plain_message(&e))?
         .ok_or("There is nothing unsaved to keep.")?;
-    place(&path, fallback, |to| {
+    let write = |to: &Path| {
         write_new(to, prepared.bytes()).map_err(|e| {
+            let why = format!("Cannot write {}: {}", to.display(), e.kind());
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                Refused::Exists
+                (Refused::Exists, why)
             } else {
-                Refused::Other(format!("Cannot write {}: {}", to.display(), e.kind()))
+                (Refused::Other(why.clone()), why)
             }
         })
-    })
-    .map(|(_, recovered)| recovered)
+    };
+    let Some(to) = to else {
+        return place(&path, fallback, |to| {
+            write(to).map_err(|(refused, _)| refused)
+        })
+        .map(|(_, recovered)| recovered);
+    };
+    // A picked path is never written over, so it cannot be the database itself either.
+    write(to).map_err(|(_, why)| why)?;
+    let name = to
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or("no file name")?;
+    let place = if to.parent() == path.parent() {
+        Place::Beside
+    } else if to.parent() == fallback {
+        Place::Own
+    } else {
+        Place::Picked(to.to_path_buf())
+    };
+    Ok(Recovered { name, place })
 }
 
 /// Make a file that does not exist yet, readable by the owner only, and put `bytes` in it. A file

@@ -237,8 +237,8 @@ The sandboxed build exists (docs/packaging.md). Left:
 - [ ] The `.pkg` and App Store Connect.
 - [ ] The listing and the privacy label.
 - [ ] `ITSAppUsesNonExemptEncryption`.
-- [ ] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
-      container folder.
+- [x] "Save a copy…" in the sandbox cannot write beside the database: it falls back to the hidden
+      container folder. Done: the sandboxed build asks where with the Save panel.
 - [ ] `~` labels in the sandbox show paths against the container, not the user's home.
 - [ ] A real sandboxed run.
 - [ ] A crash mid-save leaves the replacement folder (and `.TemporaryItems` stays on external
