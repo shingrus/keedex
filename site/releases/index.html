@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.9 to 0.0.1, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.10 to 0.0.1, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.9 to 0.0.1, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.10 to 0.0.1, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,25 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-10" aria-labelledby="v0-0-10-title">
+<h2 id="v0-0-10-title">Keedex 0.0.10 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-29">29 December 2026</time> · macOS 11 or later, Apple silicon or Intel</p>
+<ul>
+<li>Keedex now also runs on Intel Macs: the disk image is universal.</li>
+<li>Drag the right edge of the entry list to make it wider or narrower. Keedex remembers the width, and a double click on the edge resets it.</li>
+<li>The left pane and the entry list each start at a third of the window.</li>
+<li>On the unlock screen, the list of databases is above the password field. Up and Down in the field move through the list, and Return switches to the highlighted database.</li>
+<li>The lock and Settings buttons show their shortcut when you hold the pointer over them.</li>
+<li>The left pane says &#8220;Saved&#8221; instead of &#8220;File unchanged&#8221;.</li>
+<li>Moving the pointer no longer counts as activity for the idle lock: only keys, clicks, scrolls and typing do.</li>
+<li>By default Keedex now locks after 3 minutes without activity instead of 5, and 3 minutes is a new choice in Settings.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.10/Keedex-0.0.10-universal.dmg">Download the 0.0.10 DMG (27.3 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.10">0.0.10 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-9" aria-labelledby="v0-0-9-title">
-<h2 id="v0-0-9-title">Keedex 0.0.9 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-9-title">Keedex 0.0.9</h2>
 <p><time datetime="2026-12-28">28 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>An entry&#8217;s notes are text you can select, so you can copy part of them. A click no longer copies all of the notes.</li>
@@ -198,9 +215,9 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.9 for Mac</h2>
-      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
-      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+      <h2 id="cta-title">Get Keedex 0.0.10 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon or Intel. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
 </section>

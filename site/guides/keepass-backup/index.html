@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Back up a KeePass database","item":"https://keedex.app/guides/keepass-backup/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KeePass backup: how to back up and restore","description":"How to back up a KeePass database: the 3-2-1 rule, built-in options in KeePass 2 and KeePassXC, cloud version history, testing a restore and recovering a file.","datePublished":"2026-12-21","dateModified":"2026-12-28","mainEntityOfPage":"https://keedex.app/guides/keepass-backup/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"KeePass backup: how to back up and restore","description":"How to back up a KeePass database: the 3-2-1 rule, built-in options in KeePass 2 and KeePassXC, cloud version history, testing a restore and recovering a file.","datePublished":"2026-12-21","dateModified":"2026-12-29","mainEntityOfPage":"https://keedex.app/guides/keepass-backup/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"How often should I back up my KeePass database?","acceptedAnswer":{"@type":"Answer","text":"Once a month is a minimum, and after any big change, such as adding many entries or changing the master password. An app that keeps a backup on every save, or a trigger that copies the file, covers the days in between."}},{"@type":"Question","name":"Is Dropbox a good backup for KeePass?","acceptedAnswer":{"@type":"Answer","text":"It helps, because it keeps older versions for 30 days or more depending on the plan. But it is a sync service, and a bad change reaches every device. Keep at least one copy somewhere else."}},{"@type":"Question","name":"Can I back up a KeePass database to a USB stick?","acceptedAnswer":{"@type":"Answer","text":"Yes. The file is encrypted, so a copy is safe to carry, though only as safe as your master password. Keep the key file on a different stick, and test that the copy opens."}},{"@type":"Question","name":"What if I lose the master password or the key file?","acceptedAnswer":{"@type":"Answer","text":"The database cannot be opened. Nobody can reset it. A backup helps only if you also still have the password and key file that go with it, so protect those too."}}]}</script>
 </head>
 <body>
@@ -40,7 +40,7 @@
 <div class="page-head">
 <h1>KeePass backup: how to back up and restore</h1>
 <p class="lead">A KeePass backup is a copy of your <code>.kdbx</code> file, and of your key file if you use one, stored somewhere other than the original. Sync is not a backup. This guide shows how to make good copies, how to check them, and how to recover when a database goes wrong.</p>
-<p class="note">Updated <time datetime="2026-12-28">28 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-29">29 December 2026</time></p>
 </div>
 <div class="prose">
 <p>Your whole password vault is one file. If it is deleted, overwritten by an old copy, or damaged by a failed save, everything in it goes. A backup is cheap, and when you need one, nothing replaces it.</p>
@@ -123,8 +123,8 @@
   <div class="wrap">
     <div class="box">
       <h2 id="cta-title">Save safely with Keedex</h2>
-      <p>Keedex checks the new file and writes it in one step. That is not a replacement for real backups. Free, for Macs with Apple silicon.</p>
-      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+      <p>Keedex checks the new file and writes it in one step. That is not a replacement for real backups. Free, for Macs with Apple silicon or Intel.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
 </section>

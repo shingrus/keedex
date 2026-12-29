@@ -20,7 +20,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.9, Apple silicon, signed and
+The site states that the macOS desktop app is released (version 0.0.10, Apple silicon or Intel, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -61,9 +61,9 @@ index), `/guides/open-kdbx-file/` and `site/llms.txt`.
 
 ## Releases
 
-The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
+The "Download for Mac" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.9/Keedex-0.0.9-arm64.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.10/Keedex-0.0.10-universal.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
@@ -81,7 +81,7 @@ release must exist before the site change is pushed. Order:
 ## What to update for a release
 
 1. Every hit of the previous release's version and size, plus the architecture and minimum macOS:
-   `grep -rn '<old version>\|<old size>\|arm64\|Apple silicon\|macOS 11' site/` (escape the dots
+   `grep -rn '<old version>\|<old size>\|arm64\|Apple silicon\|Intel\|universal\|macOS 11' site/` (escape the dots
    in the version). That includes the DMG URL and the SHA-256 on `/download/`, the DMG
    URL in `site/index.html` (button, roadmap link and `SoftwareApplication` JSON-LD:
    `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`. Run the same grep on
@@ -286,7 +286,7 @@ footer).
 All JSON-LD sits in the `<head>`, one `<script type="application/ld+json">` per block, as valid JSON.
 
 - **Home page:** one `SoftwareApplication` block (`applicationCategory` "SecurityApplication",
-  `operatingSystem` "macOS 11 or later (Apple silicon)", `softwareVersion`, `downloadUrl` (the
+  `operatingSystem` "macOS 11 or later (Apple silicon or Intel)", `softwareVersion`, `downloadUrl` (the
   versioned DMG URL), `offers` price 0, `license`, `url`). No `aggregateRating`, no `review`.
   Update `softwareVersion`, `downloadUrl` and `operatingSystem` with every release.
 - **Guides:** `BreadcrumbList` plus `Article` (or `TechArticle` for how-to material) with
@@ -329,7 +329,7 @@ A comparison table looks like this:
 <caption>Keedex and KeePassXC compared, feature by feature</caption>
 <thead><tr><th scope="col">Feature</th><th scope="col">Keedex</th><th scope="col">KeePassXC</th></tr></thead>
 <tbody>
-<tr><th scope="row">Platforms</th><td>macOS 11 or later, Apple silicon</td><td>Windows, macOS, Linux</td></tr>
+<tr><th scope="row">Platforms</th><td>macOS 11 or later, Apple silicon or Intel</td><td>Windows, macOS, Linux</td></tr>
 </tbody>
 </table>
 </div>
@@ -401,9 +401,9 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.9 for Mac</h2>
-      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
-      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+      <h2 id="cta-title">Get Keedex 0.0.10 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon or Intel. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
 </section>
