@@ -66,6 +66,10 @@ final class AppModel {
     private(set) var endedChecks = 0
     /// The unlock screen is to ask by itself, the next time it is active.
     private var isCheckDue = true
+    /// The unlock under way is with the stored password.
+    private var isStoredUnlock = false
+    /// The first time the app was active has passed.
+    private var wasActive = false
     /// What "Yes" to "Use Face ID?" would store: a typed password that just opened the database.
     /// Never readable by a view.
     private var offer: (password: String, account: String)?
@@ -77,11 +81,6 @@ final class AppModel {
     init() {
         database = DatabaseFile.atLaunch()
         unchecked = database
-        // Keychain items outlive the app, and a delete may have failed.
-        if biometryAnswer != true {
-            StoredPassword.delete()
-        }
-        refreshBiometry()
     }
 
     /// A file that another app handed over, through the share sheet or "Open in". Whatever was
@@ -91,6 +90,9 @@ final class AppModel {
     func receive(_ url: URL) {
         guard url.isFileURL else { return }
         lock()
+        // A file that cannot be taken must not be followed by a check that opens the one before
+        // and wipes the line that says so.
+        isCheckDue = false
         guard Inbox.isCopy(url) else {
             open(url)
             return
@@ -188,6 +190,7 @@ final class AppModel {
     /// With the typed password, or with the stored one.
     private func unlock(_ database: DatabaseFile, with secret: String, isStored: Bool) {
         isUnlocking = true
+        isStoredUnlock = isStored
         problem = nil
         // Taken here, on the thread that locks: see `prepareUnlock` in Rust.
         let ticket = session.prepareUnlock()
@@ -299,8 +302,29 @@ final class AppModel {
 
     var usesBiometry: Bool { biometryAnswer == true }
 
-    /// It may have been set up, locked out or refused while the app was away.
-    func refreshBiometry() {
+    /// The app is active.
+    func becameActive() {
+        if !wasActive {
+            wasActive = true
+            deleteLeftover()
+        }
+        // It may have been set up, locked out or refused while the app was away.
+        refreshBiometry()
+    }
+
+    /// Keychain items outlive the app, and a delete may have failed. Not at init: a process that
+    /// started before the iPhone was first unlocked after a restart reads empty UserDefaults,
+    /// which must not be taken for "off". An answer given in this run is kept.
+    private func deleteLeftover() {
+        if biometryAnswer == nil {
+            biometryAnswer = UserDefaults.standard.object(forKey: Self.biometryKey) as? Bool
+        }
+        if biometryAnswer != true {
+            StoredPassword.delete()
+        }
+    }
+
+    private func refreshBiometry() {
         Task {
             biometry = await Task.detached(priority: .userInitiated) { Biometry.name() }.value
         }
@@ -350,8 +374,12 @@ final class AppModel {
     var isChecking: Bool { check != nil }
 
     /// The system's prompt makes the app inactive. The cover would flash over the unlock screen,
-    /// which shows nothing secret while the field is empty.
-    var isCoverOff: Bool { isChecking && !isUnlocked && password.isEmpty }
+    /// which shows nothing secret unless a typed password is shown: not during the check, nor
+    /// during the unlock with what it read, which may start before the app is active again.
+    var isCoverOff: Bool {
+        (isChecking || (isUnlocking && isStoredUnlock)) && !isUnlocked
+            && (password.isEmpty || !isPasswordShown)
+    }
 
     /// The unlock screen is active. It asks once after a launch or a return from the background,
     /// also when nothing came of it; the prompt going away makes the app active again, which must
@@ -364,9 +392,14 @@ final class AppModel {
         }
     }
 
-    /// Read the stored password, which brings up Face ID, and unlock with it. When there is none
-    /// or it fails, a check that was asked for goes on with the empty password, as without Face
-    /// ID; one the app started itself leaves just the field.
+    /// Do not ask by itself after all.
+    func skipDueCheck() {
+        isCheckDue = false
+    }
+
+    /// Read the stored password, which brings up Face ID, and unlock with it. When there is none,
+    /// a check that was asked for goes on with the empty password, as without Face ID. Else, and
+    /// for one the app started itself, just the field is left.
     private func startCheck(isAutomatic: Bool) {
         guard let database, check == nil, !isUnlocking, !isOpening else { return }
         let context = LAContext()
@@ -379,11 +412,11 @@ final class AppModel {
             switch answer {
             case .password(let stored):
                 unlock(database, with: stored, isStored: true)
-            case .notFound, .failed:
+            case .notFound:
                 if !isAutomatic {
                     unlock(database, with: "", isStored: false)
                 }
-            case .cancelled:
+            case .cancelled, .failed:
                 break
             }
         }

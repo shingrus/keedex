@@ -17,8 +17,13 @@ struct KeedexApp: App {
             if phase == .background {
                 model.lockForBackground()
                 Inbox.empty()
-            } else if phase == .active {
-                model.refreshBiometry()
+            }
+        }
+        // Also when the app is active already at the first look. Apart from the lock above,
+        // which must not run at launch.
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            if phase == .active {
+                model.becameActive()
             }
         }
     }

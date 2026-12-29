@@ -118,6 +118,14 @@ struct UnlockView: View {
                 focusPassword()
             }
         }
+        // A check that the picker held back must not come up later, out of nowhere.
+        .onChange(of: picking) { _, isPicking in
+            guard !isPicking, scenePhase == .active else { return }
+            model.skipDueCheck()
+            if !model.isOpening {
+                focusPassword()
+            }
+        }
         // And after a check that did not lead to an unlock.
         .onChange(of: model.endedChecks) {
             if !model.isUnlocking && !picking {
