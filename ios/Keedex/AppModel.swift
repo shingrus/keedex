@@ -1,8 +1,16 @@
 import Foundation
+import LocalAuthentication
 import Observation
 
+/// What is pushed on the entry list.
+enum Screen: Hashable {
+    case entry(id: String)
+    case settings
+}
+
 /// The state of the screens. The open database itself is in Rust (`VaultSession`); here is only
-/// what is on screen, and `lock()` clears all of it. No secret is ever logged or stored.
+/// what is on screen, and `lock()` clears all of it. No secret is ever logged. The one that is
+/// stored is the master password, and only when Face ID or Touch ID is on (`StoredPassword`).
 @MainActor
 @Observable
 final class AppModel {
@@ -32,8 +40,8 @@ final class AppModel {
     var query = "" {
         didSet { refreshRows() }
     }
-    /// The ids of the opened entry screens.
-    var path: [String] = []
+    /// The opened entry or settings screen.
+    var path: [Screen] = []
     private(set) var details: EntryDetails?
     /// The password while its eye is open.
     private(set) var revealedPassword: String?
@@ -42,11 +50,33 @@ final class AppModel {
     private(set) var notice: String?
     private var noticeTask: Task<Void, Never>?
 
+    /// "Face ID" or "Touch ID"; nil when neither can be used, or before it is known.
+    private(set) var biometry: String?
+    /// The answer to "Use Face ID?" or the switch in Settings; nil if never answered.
+    private var biometryAnswer = UserDefaults.standard.object(forKey: biometryKey) as? Bool
+    private static let biometryKey = "useBiometry"
+    /// The Face ID check under way. Its result counts only while this is still its context.
+    private var check: LAContext?
+    /// Counts the checks that ended. A flag alone could go on and off between two redraws.
+    private(set) var endedChecks = 0
+    /// The unlock screen is to ask by itself, the next time it is active.
+    private var isCheckDue = true
+    /// What "Yes" to "Use Face ID?" would store: a typed password that just opened the database.
+    /// Never readable by a view.
+    private var offer: (password: String, account: String)?
+    /// The name in the question. Kept after the answer, for the alert as it fades out.
+    private(set) var offeredName = ""
+
     // MARK: - The database file
 
     init() {
         database = DatabaseFile.atLaunch()
         unchecked = database
+        // Keychain items outlive the app, and a delete may have failed.
+        if biometryAnswer != true {
+            StoredPassword.delete()
+        }
+        refreshBiometry()
     }
 
     /// A file that another app handed over, through the share sheet or "Open in". Whatever was
@@ -75,6 +105,7 @@ final class AppModel {
     }
 
     func open(_ url: URL) {
+        endCheck()
         picks += 1
         let pick = picks
         isOpening = true
@@ -94,8 +125,10 @@ final class AppModel {
     }
 
     /// Remember this database instead of the one before, and only then delete a copy that is no
-    /// longer the remembered one.
+    /// longer the remembered one. The stored password was the one before's.
     private func remember(_ file: DatabaseFile) {
+        endCheck()
+        StoredPassword.delete()
         file.save()
         Received.prune(keeping: file.copyName)
         database = file
@@ -117,6 +150,7 @@ final class AppModel {
             }
         } else if unchecked == file {
             // What was remembered leads nowhere any more: the first screen.
+            endCheck()
             database = nil
             // What an arriving or a picked file had to say stays, for the first screen.
             if isUnlockProblem {
@@ -130,32 +164,54 @@ final class AppModel {
 
     func unlock() {
         guard let database, !isUnlocking, !isOpening else { return }
+        if check != nil {
+            // Typing wins over a check under way; an empty field leaves it be.
+            guard !password.isEmpty else { return }
+            endCheck()
+        } else if password.isEmpty, usesBiometry {
+            startCheck(isAutomatic: false)
+            return
+        }
+        unlock(database, with: password, isStored: false)
+    }
+
+    private enum Outcome: Sendable {
+        case opened, wrongPassword
+        case failed(String)
+    }
+
+    /// With the typed password, or with the stored one.
+    private func unlock(_ database: DatabaseFile, with secret: String, isStored: Bool) {
         isUnlocking = true
         problem = nil
         // Taken here, on the thread that locks: see `prepareUnlock` in Rust.
         let ticket = session.prepareUnlock()
         let attempt = locks
         let session = session
-        // A lock cannot stop an unlock that is under way: the typed password stays in memory (this
+        // A lock cannot stop an unlock that is under way: the password stays in memory (this
         // task's copy and the credentials in Rust) until the key derivation ends, even if a lock
         // overtook it, and the result is then discarded.
-        let typed = password
         Task {
             // Reading (which may download) and the key derivation are slow: not on the main thread.
-            let failure = await Task.detached(priority: .userInitiated) { () -> String? in
+            let (outcome, name) = await Task.detached(priority: .userInitiated) {
+                () -> (Outcome, String?) in
+                // Asked here too, so that it is known when the first unlock ends.
+                let name = Biometry.name()
                 let data: Data
                 do {
                     data = try database.read()
                 } catch {
-                    return "The file cannot be read"
+                    return (.failed("The file cannot be read"), name)
                 }
                 do {
-                    try session.unlock(ticket: ticket, data: data, password: typed)
-                    return nil
+                    try session.unlock(ticket: ticket, data: data, password: secret)
+                    return (.opened, name)
+                } catch VaultError.WrongPassword {
+                    return (.wrongPassword, name)
                 } catch let error as VaultError {
-                    return Self.message(for: error)
+                    return (.failed(Self.message(for: error)), name)
                 } catch {
-                    return "The database cannot be opened"
+                    return (.failed("The database cannot be opened"), name)
                 }
             }.value
 
@@ -167,21 +223,36 @@ final class AppModel {
                 return
             }
             isUnlocking = false
-            if let failure {
-                // What was typed stays.
-                problem = failure
-                isUnlockProblem = true
-            } else {
+            biometry = name
+            switch outcome {
+            case .opened:
                 password = ""
                 isUnlocked = true
+                if !isStored {
+                    keep(secret, for: database)
+                }
                 refreshRows()
+            case .wrongPassword:
+                // The stored password is no longer the database's. Only this says so: a file
+                // that cannot be read says nothing about it.
+                if isStored {
+                    StoredPassword.delete()
+                }
+                show(problem: "Wrong password")
+            case .failed(let line):
+                show(problem: line)
             }
         }
     }
 
+    /// What was typed stays.
+    private func show(problem line: String) {
+        problem = line
+        isUnlockProblem = true
+    }
+
     nonisolated private static func message(for error: VaultError) -> String {
         switch error {
-        case .WrongPassword: "Wrong password"
         case .NotADatabase: "This is not a KeePass database"
         default: "The database cannot be opened"
         }
@@ -191,6 +262,9 @@ final class AppModel {
     func lock() {
         locks += 1
         session.lock()
+        endCheck()
+        // An unanswered question is not an answer: it comes again after the next typed unlock.
+        offer = nil
         isUnlocked = false
         isUnlocking = false
         password = ""
@@ -202,6 +276,120 @@ final class AppModel {
         clearEntry()
         noticeTask?.cancel()
         notice = nil
+    }
+
+    /// The Lock button: the unlock screen does not ask by itself, or it would open again at once.
+    func lockByButton() {
+        isCheckDue = false
+        lock()
+    }
+
+    /// Auto-lock. Back from the background, the unlock screen asks by itself again.
+    func lockForBackground() {
+        lock()
+        isCheckDue = true
+    }
+
+    // MARK: - Face ID and Touch ID
+
+    var usesBiometry: Bool { biometryAnswer == true }
+
+    /// It may have been set up, locked out or refused while the app was away.
+    func refreshBiometry() {
+        Task {
+            biometry = await Task.detached(priority: .userInitiated) { Biometry.name() }.value
+        }
+    }
+
+    /// The switch in Settings. Turned on, the password is stored by the next typed unlock.
+    func setUsesBiometry(_ on: Bool) {
+        answer(on)
+        if !on {
+            StoredPassword.delete()
+        }
+    }
+
+    private func answer(_ use: Bool) {
+        biometryAnswer = use
+        UserDefaults.standard.set(use, forKey: Self.biometryKey)
+    }
+
+    /// A typed password has just opened the database: store it, or ask whether to.
+    private func keep(_ typed: String, for database: DatabaseFile) {
+        guard let biometry, !typed.isEmpty else { return }
+        switch biometryAnswer {
+        case true?:
+            StoredPassword.store(typed, account: database.id)
+        case false?:
+            break
+        case nil:
+            offeredName = biometry
+            offer = (typed, database.id)
+        }
+    }
+
+    var isOffering: Bool { offer != nil }
+
+    func acceptOffer() {
+        guard let offer else { return }
+        self.offer = nil
+        answer(true)
+        StoredPassword.store(offer.password, account: offer.account)
+    }
+
+    func declineOffer() {
+        offer = nil
+        answer(false)
+    }
+
+    var isChecking: Bool { check != nil }
+
+    /// The system's prompt makes the app inactive. The cover would flash over the unlock screen,
+    /// which shows nothing secret while the field is empty.
+    var isCoverOff: Bool { isChecking && !isUnlocked && password.isEmpty }
+
+    /// The unlock screen is active. It asks once after a launch or a return from the background,
+    /// also when nothing came of it; the prompt going away makes the app active again, which must
+    /// not ask again.
+    func checkIfDue() {
+        guard isCheckDue else { return }
+        isCheckDue = false
+        if usesBiometry {
+            startCheck(isAutomatic: true)
+        }
+    }
+
+    /// Read the stored password, which brings up Face ID, and unlock with it. When there is none
+    /// or it fails, a check that was asked for goes on with the empty password, as without Face
+    /// ID; one the app started itself leaves just the field.
+    private func startCheck(isAutomatic: Bool) {
+        guard let database, check == nil, !isUnlocking, !isOpening else { return }
+        let context = LAContext()
+        check = context
+        StoredPassword.read(account: database.id, context: context) { [weak self] answer in
+            // A lock, another database or a typed password may have overtaken it.
+            guard let self, check === context else { return }
+            endCheck()
+            guard self.database == database else { return }
+            switch answer {
+            case .password(let stored):
+                unlock(database, with: stored, isStored: true)
+            case .notFound, .failed:
+                if !isAutomatic {
+                    unlock(database, with: "", isStored: false)
+                }
+            case .cancelled:
+                break
+            }
+        }
+    }
+
+    /// Drop the check under way, if any, and take its prompt away.
+    func endCheck() {
+        guard let context = check else { return }
+        check = nil
+        endedChecks += 1
+        context.invalidate()
     }
 
     // MARK: - Entries

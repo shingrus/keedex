@@ -15,8 +15,10 @@ struct KeedexApp: App {
         // Auto-lock: going to the background always locks.
         .onChange(of: scenePhase) { _, phase in
             if phase == .background {
-                model.lock()
+                model.lockForBackground()
                 Inbox.empty()
+            } else if phase == .active {
+                model.refreshBiometry()
             }
         }
     }
@@ -32,9 +34,9 @@ struct RootView: View {
             // switcher shows an inactive app live (a revealed password, notes, a code), and the
             // system takes its picture on the way to the background, maybe before what `lock()`
             // changes is redrawn. The lock itself stays at `.background`: Control Center, a
-            // system alert or the file picker must not lock.
+            // system alert or the file picker must not lock. No cover under the Face ID prompt.
             .overlay {
-                if scenePhase != .active {
+                if scenePhase != .active && !model.isCoverOff {
                     PrivacyCover()
                 }
             }

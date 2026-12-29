@@ -11,10 +11,12 @@ import Foundation
 struct DatabaseFile: Sendable, Equatable {
     enum Source: Sendable, Equatable {
         case original(bookmark: Data)
-        /// The id tells a copy from an earlier one of the same name.
-        case copy(id: String)
+        case copy
     }
 
+    /// Made anew for every file that is taken, so that it tells this database from any other,
+    /// also from an earlier copy of the same name. The stored password is filed under it.
+    let id: String
     let source: Source
     let name: String
 
@@ -33,22 +35,25 @@ struct DatabaseFile: Sendable, Equatable {
         let defaults = UserDefaults.standard
         if let saved = defaults.dictionary(forKey: key) {
             guard let name = saved["name"] as? String else { return nil }
-            if let id = saved["copy"] as? String {
-                return DatabaseFile(source: .copy(id: id), name: name)
+            // Saved without one: `atLaunch` saves the one made here.
+            let id = saved["id"] as? String ?? UUID().uuidString
+            if saved["copy"] != nil {
+                return DatabaseFile(id: id, source: .copy, name: name)
             }
             guard let bookmark = saved["bookmark"] as? Data else { return nil }
-            return DatabaseFile(source: .original(bookmark: bookmark), name: name)
+            return DatabaseFile(id: id, source: .original(bookmark: bookmark), name: name)
         }
         guard let bookmark = defaults.data(forKey: oldBookmarkKey) else { return nil }
         let name = defaults.string(forKey: oldNameKey) ?? ""
-        return DatabaseFile(source: .original(bookmark: bookmark), name: name)
+        return DatabaseFile(
+            id: UUID().uuidString, source: .original(bookmark: bookmark), name: name)
     }
 
     func save() {
-        var saved: [String: Any] = ["name": name]
+        var saved: [String: Any] = ["id": id, "name": name]
         switch source {
         case .original(let bookmark): saved["bookmark"] = bookmark
-        case .copy(let id): saved["copy"] = id
+        case .copy: saved["copy"] = true
         }
         let defaults = UserDefaults.standard
         defaults.set(saved, forKey: Self.key)
@@ -62,13 +67,16 @@ struct DatabaseFile: Sendable, Equatable {
     /// remembered copy is gone and there is one file there, that is the one.
     static func atLaunch() -> DatabaseFile? {
         let file = remembered()
+        // An id that was only just made has to be there the next time.
+        file?.save()
         guard let file, let name = file.copyName else { return file }
         if Received.holds(name) {
             Received.prune(keeping: name)
             return file
         }
         guard let only = Received.onlyName() else { return file }
-        let found = DatabaseFile(source: file.source, name: only)
+        // It may be another database than the one remembered: a new id.
+        let found = DatabaseFile(id: UUID().uuidString, source: .copy, name: only)
         found.save()
         return found
     }
@@ -76,14 +84,16 @@ struct DatabaseFile: Sendable, Equatable {
     /// For a file that was just picked. It is remembered by `save`.
     static func make(_ url: URL) throws -> DatabaseFile {
         let bookmark = try withAccess(url) { try url.bookmarkData() }
-        return DatabaseFile(source: .original(bookmark: bookmark), name: url.lastPathComponent)
+        return DatabaseFile(
+            id: UUID().uuidString, source: .original(bookmark: bookmark),
+            name: url.lastPathComponent)
     }
 
     /// For a file that was handed over as a copy, which is taken into `Received`. It is
     /// remembered by `save`. Only the app's own container is touched.
     static func keep(_ copy: URL) -> DatabaseFile? {
         guard Received.keep(copy) else { return nil }
-        return DatabaseFile(source: .copy(id: UUID().uuidString), name: copy.lastPathComponent)
+        return DatabaseFile(id: UUID().uuidString, source: .copy, name: copy.lastPathComponent)
     }
 
     private func resolve() throws -> (url: URL, isStale: Bool) {
@@ -156,7 +166,7 @@ struct DatabaseFile: Sendable, Equatable {
             }
             return Facts(
                 line: parts.joined(separator: " · "),
-                current: DatabaseFile(source: current, name: url.lastPathComponent))
+                current: DatabaseFile(id: id, source: current, name: url.lastPathComponent))
         }
     }
 
