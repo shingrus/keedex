@@ -275,6 +275,14 @@ impl VaultSession {
         self.copy(&id, &FieldRef::Password)
     }
 
+    pub fn copy_url(&self, id: String) -> Result<u32, VaultError> {
+        self.copy(&id, &FieldRef::Url)
+    }
+
+    pub fn copy_notes(&self, id: String) -> Result<u32, VaultError> {
+        self.copy(&id, &FieldRef::Notes)
+    }
+
     pub fn copy_code(&self, id: String) -> Result<u32, VaultError> {
         self.with_vault(|vault| {
             let code = vault
