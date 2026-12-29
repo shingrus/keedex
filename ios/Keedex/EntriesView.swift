@@ -9,7 +9,7 @@ struct EntriesView: View {
             List(model.rows, id: \.id) { row in
                 HStack {
                     Button {
-                        model.path = [row.id]
+                        model.path = [.entry(id: row.id)]
                     } label: {
                         VStack(alignment: .leading) {
                             Text(row.title.isEmpty ? "Untitled" : row.title)
@@ -40,7 +40,14 @@ struct EntriesView: View {
                             Color(.secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 10))
                     Button {
-                        model.lock()
+                        model.path = [.settings]
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.title3)
+                    }
+                    .accessibilityLabel("Settings")
+                    Button {
+                        model.lockByButton()
                     } label: {
                         Image(systemName: "lock")
                             .font(.title3)
@@ -54,9 +61,21 @@ struct EntriesView: View {
             // The title names the back button of the entry screen.
             .navigationTitle("Entries")
             .toolbar(.hidden, for: .navigationBar)
-            .navigationDestination(for: String.self) { id in
-                EntryView(id: id)
+            .navigationDestination(for: Screen.self) { screen in
+                switch screen {
+                case .entry(let id): EntryView(id: id)
+                case .settings: SettingsView()
+                }
             }
+        }
+        // The setter does nothing: SwiftUI may call it before the button's action, which still
+        // needs the password. The buttons and `lock()` are the ways out, and each drops it.
+        .alert(
+            "Use \(model.offeredName)?",
+            isPresented: Binding(get: { model.isOffering }, set: { _ in })
+        ) {
+            Button("No", role: .cancel) { model.declineOffer() }
+            Button("Yes") { model.acceptOffer() }
         }
         .overlay(alignment: .bottom) {
             if let notice = model.notice {

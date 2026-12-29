@@ -81,6 +81,8 @@ struct UnlockView: View {
             .disabled(model.isUnlocking || model.isOpening)
 
             Button("Open another database") {
+                // Its prompt must not come up over the file picker.
+                model.endCheck()
                 picking = true
             }
             .font(.footnote)
@@ -99,7 +101,11 @@ struct UnlockView: View {
         .task(id: FactsRequest(file: model.database, isActive: scenePhase == .active)) {
             guard scenePhase == .active else { return }
             if !picking {
-                focusPassword()
+                model.checkIfDue()
+                // No keyboard under the Face ID prompt, nor once it has started an unlock.
+                if !model.isChecking && !model.isUnlocking {
+                    focusPassword()
+                }
             }
             let found = await model.databaseFacts()
             if !Task.isCancelled {
@@ -109,6 +115,20 @@ struct UnlockView: View {
         // The keyboard's Go key drops the focus; after a failed try it comes back.
         .onChange(of: model.isUnlocking) { _, isUnlocking in
             if !isUnlocking {
+                focusPassword()
+            }
+        }
+        // A check that the picker held back must not come up later, out of nowhere.
+        .onChange(of: picking) { _, isPicking in
+            guard !isPicking, scenePhase == .active else { return }
+            model.skipDueCheck()
+            if !model.isOpening {
+                focusPassword()
+            }
+        }
+        // And after a check that did not lead to an unlock.
+        .onChange(of: model.endedChecks) {
+            if !model.isUnlocking && !picking {
                 focusPassword()
             }
         }

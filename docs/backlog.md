@@ -269,8 +269,11 @@ Next:
 - [x] A tap anywhere on a field in the entry view copies its content, notes and URL too. The URL
       opens from its own icon. Tried in the Simulator; VoiceOver and very long values were not.
       For 0.0.11.
-- [ ] Face ID. Leaving the app always locks, so every paste into another app needs the master
-      password again.
+- [x] Face ID and Touch ID: asked once after the first unlock, a switch in Settings, the master
+      password in this iPhone's Keychain. In 0.0.11. Tried in the Simulator, not on an iPhone.
+- [x] Settings page with a theme: System, Light, Dark. In 0.0.11.
+- [ ] Face ID, left open by the review: when its permission is refused later, the switch goes but the
+      stored password stays; picking the same file again asks for the master password once more.
 - [ ] AutoFill (the system password extension).
 - [ ] Editing and saving.
 - [ ] Key files, groups and tags, several remembered databases.
