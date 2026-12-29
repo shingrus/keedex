@@ -50,6 +50,11 @@ final class AppModel {
     private(set) var notice: String?
     private var noticeTask: Task<Void, Never>?
 
+    /// The choice in Settings. A lock leaves it.
+    var theme = Theme.saved() {
+        didSet { theme.save() }
+    }
+
     /// "Face ID" or "Touch ID"; nil when neither can be used, or before it is known.
     private(set) var biometry: String?
     /// The answer to "Use Face ID?" or the switch in Settings; nil if never answered.

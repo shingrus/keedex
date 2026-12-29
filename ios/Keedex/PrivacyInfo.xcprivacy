@@ -11,7 +11,7 @@
 	<key>NSPrivacyAccessedAPITypes</key>
 	<array>
 		<!-- The bookmark, the name and the id of the remembered database, and whether Face ID or
-		     Touch ID is used: the app's own. -->
+		     Touch ID is used, and the theme: the app's own. -->
 		<dict>
 			<key>NSPrivacyAccessedAPIType</key>
 			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>

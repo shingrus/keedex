@@ -39,15 +39,13 @@ struct EntriesView: View {
                         .background(
                             Color(.secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 10))
-                    if model.biometry != nil {
-                        Button {
-                            model.path = [.settings]
-                        } label: {
-                            Image(systemName: "gearshape")
-                                .font(.title3)
-                        }
-                        .accessibilityLabel("Settings")
+                    Button {
+                        model.path = [.settings]
+                    } label: {
+                        Image(systemName: "gearshape")
+                            .font(.title3)
                     }
+                    .accessibilityLabel("Settings")
                     Button {
                         model.lockByButton()
                     } label: {

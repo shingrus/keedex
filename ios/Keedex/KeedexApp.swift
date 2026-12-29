@@ -30,6 +30,7 @@ struct RootView: View {
 
     var body: some View {
         screen
+            .background(WindowTheme(theme: model.theme))
             // Covered as soon as the app is not active, not only in the background: the app
             // switcher shows an inactive app live (a revealed password, notes, a code), and the
             // system takes its picture on the way to the background, maybe before what `lock()`
