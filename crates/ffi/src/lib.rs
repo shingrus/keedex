@@ -83,7 +83,8 @@ pub struct EntryRow {
 pub struct EntryDetails {
     pub id: String,
     pub title: String,
-    /// Empty when `username_hidden`: the file protects it. It can still be copied.
+    /// Empty when `username_hidden`: the file protects it. It can still be copied. The same
+    /// goes for `url` with `url_hidden` and `notes` with `notes_hidden`.
     pub username: String,
     pub username_hidden: bool,
     pub url: String,

@@ -8,7 +8,8 @@ struct EntryView: View {
 
     private static let mask = "••••••••"
 
-    /// How the field of a row is copied: by its icon, and by a tap anywhere else on the row.
+    /// How the field of a row is copied: by its icon, and by a tap on the row outside its other
+    /// icons (eye, open).
     private struct RowCopy {
         let label: String
         let action: () -> Void
@@ -155,6 +156,7 @@ struct EntryView: View {
                         .foregroundStyle(Color.primary)
                         .multilineTextAlignment(.leading)
                 }
+                .accessibilityHint(copy.label)
             } else {
                 field
             }
