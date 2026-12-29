@@ -83,7 +83,8 @@ pub struct EntryRow {
 pub struct EntryDetails {
     pub id: String,
     pub title: String,
-    /// Empty when `username_hidden`: the file protects it. It can still be copied.
+    /// Empty when `username_hidden`: the file protects it. It can still be copied. The same
+    /// goes for `url` with `url_hidden` and `notes` with `notes_hidden`.
     pub username: String,
     pub username_hidden: bool,
     pub url: String,
@@ -273,6 +274,14 @@ impl VaultSession {
 
     pub fn copy_password(&self, id: String) -> Result<u32, VaultError> {
         self.copy(&id, &FieldRef::Password)
+    }
+
+    pub fn copy_url(&self, id: String) -> Result<u32, VaultError> {
+        self.copy(&id, &FieldRef::Url)
+    }
+
+    pub fn copy_notes(&self, id: String) -> Result<u32, VaultError> {
+        self.copy(&id, &FieldRef::Notes)
     }
 
     pub fn copy_code(&self, id: String) -> Result<u32, VaultError> {

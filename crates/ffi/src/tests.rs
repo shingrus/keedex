@@ -185,6 +185,39 @@ fn copying_puts_the_value_on_the_pasteboard_for_30_seconds() {
     assert_eq!(session.copy_code(id.clone()), Ok(30));
     let (code, _) = pasteboard.last().unwrap();
     assert_eq!(code.len(), 6);
+    assert_eq!(session.copy_url(id.clone()), Ok(30));
+    assert_eq!(
+        pasteboard.last(),
+        Some(("https://login.example.com".into(), half_minute))
+    );
+    // The sample protects its notes: they are not shown, and can be copied.
+    let direct = Vault::from_bytes(&sample(RICH), &Credentials::password(RICH_PASSWORD)).unwrap();
+    let notes = direct
+        .reveal(entry_id(&id).unwrap(), &FieldRef::Notes)
+        .unwrap();
+    assert_eq!(session.copy_notes(id), Ok(30));
+    assert_eq!(
+        pasteboard.last(),
+        Some((notes.expose().to_owned(), half_minute))
+    );
+}
+
+#[test]
+fn an_empty_or_missing_address_and_notes_are_not_copied() {
+    for empty in [false, true] {
+        let (session, pasteboard, id) = built(|db| {
+            let mut root = db.root_mut();
+            let mut entry = root.add_entry();
+            entry.set_unprotected("Title", "Bare");
+            if empty {
+                entry.set_unprotected("URL", "");
+                entry.set_protected("Notes", "");
+            }
+        });
+        assert_eq!(session.copy_url(id.clone()), Err(VaultError::NothingToCopy));
+        assert_eq!(session.copy_notes(id), Err(VaultError::NothingToCopy));
+        assert_eq!(pasteboard.last(), None);
+    }
 }
 
 #[test]
@@ -212,7 +245,9 @@ fn locking_drops_the_data() {
     assert_eq!(session.code(id.clone()).err(), locked);
     assert_eq!(session.copy_username(id.clone()).err(), locked);
     assert_eq!(session.copy_password(id.clone()).err(), locked);
-    assert_eq!(session.copy_code(id).err(), locked);
+    assert_eq!(session.copy_code(id.clone()).err(), locked);
+    assert_eq!(session.copy_url(id.clone()).err(), locked);
+    assert_eq!(session.copy_notes(id).err(), locked);
     assert!(session.state().vault.is_none());
     assert_eq!(pasteboard.last(), None);
 }
@@ -268,8 +303,25 @@ fn a_protected_user_name_and_address_are_not_shown() {
     assert_eq!(details.notes, "plain notes\nsecond line");
     assert!(!details.has_password && !details.has_code);
     // It can still be copied.
-    assert_eq!(session.copy_username(id), Ok(30));
+    assert_eq!(session.copy_username(id.clone()), Ok(30));
     assert_eq!(pasteboard.last().unwrap().0, "hidden.user");
+    assert_eq!(session.copy_url(id.clone()), Ok(30));
+    assert_eq!(pasteboard.last().unwrap().0, "https://hidden.example");
+    assert_eq!(session.copy_notes(id), Ok(30));
+    assert_eq!(pasteboard.last().unwrap().0, "plain notes\nsecond line");
+}
+
+#[test]
+fn protected_notes_are_not_shown_and_can_be_copied() {
+    let (session, pasteboard, id) = built(|db| {
+        db.root_mut()
+            .add_entry()
+            .set_protected("Notes", "hidden notes");
+    });
+    let details = session.entry(id.clone()).unwrap();
+    assert!(details.notes_hidden && details.notes.is_empty());
+    assert_eq!(session.copy_notes(id), Ok(30));
+    assert_eq!(pasteboard.last().unwrap().0, "hidden notes");
 }
 
 #[test]

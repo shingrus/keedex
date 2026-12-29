@@ -14,7 +14,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] 3. Desktop for Windows and macOS. macOS is published (0.0.8). Windows is in master with an
       installer (`scripts/package-windows.ps1`), not published.
 - [ ] 4. Android.
-- [ ] 5. iOS. The read-only app (0.0.10) waits for Apple's review. Editing is not built.
+- [ ] 5. iOS. The read-only app (0.0.10) is on the App Store. Editing is not built.
 
 ## Desktop: done
 
@@ -237,8 +237,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 The first, read-only app is in master and on GitHub: open one `.kdbx` from Files or the share
 sheet, unlock with the master password, search, view an entry, copy user name, password and
-one-time code. Version 0.0.10 (`a6ff9dc`) was sent to Apple on 2026-12-27 and waits for review. It
-goes public only when the owner presses Release.
+one-time code. Version 0.0.10 (`a6ff9dc`) is on the App Store (told by the owner on 2026-12-29).
 
 Asked for by the owner:
 
@@ -267,9 +266,9 @@ Left open by the review of the first app:
 
 Next:
 
-- [ ] Next fix: a tap anywhere on a field in the entry view copies its content, not only the small
-      copy icon. Asked for by the owner on 2026-12-27. Open: what a tap on the URL does, which
-      opens the browser today.
+- [x] A tap anywhere on a field in the entry view copies its content, notes and URL too. The URL
+      opens from its own icon. Tried in the Simulator; VoiceOver and very long values were not.
+      For 0.0.11.
 - [ ] Face ID. Leaving the app always locks, so every paste into another app needs the master
       password again.
 - [ ] AutoFill (the system password extension).

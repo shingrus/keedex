@@ -259,12 +259,21 @@ final class AppModel {
         copy("Code") { try session.copyCode(id: id) }
     }
 
-    private func copy(_ what: String, _ action: () throws -> UInt32) {
+    func copyUrl(_ id: String) {
+        copy("URL", inSentence: "URL") { try session.copyUrl(id: id) }
+    }
+
+    func copyNotes(_ id: String) {
+        copy("Notes") { try session.copyNotes(id: id) }
+    }
+
+    /// `inSentence` is the name as written inside a sentence, when it is not just lowercase.
+    private func copy(_ what: String, inSentence: String? = nil, _ action: () throws -> UInt32) {
         do {
             let seconds = try action()
             show("\(what) copied · cleared in \(seconds) s")
         } catch VaultError.NothingToCopy {
-            show("No \(what.lowercased()) to copy")
+            show("No \(inSentence ?? what.lowercased()) to copy")
         } catch {
             show("\(what) not copied")
         }
