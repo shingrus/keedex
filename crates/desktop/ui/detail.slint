@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Btn, FitLabel, Glyph, Icon, IconBtn, Label, ThinScroll } from "components.slint";
 import { DetailData } from "types.slint";
+import { Shortcuts } from "shortcuts.slint";
 
 /// A labelled value (the mockup's `.f`): the label above the value, a line under them, and the
 /// small buttons at the right. Clicking the row copies it. The texts start where the pane's
@@ -17,6 +18,9 @@ component FieldRow inherits Rectangle {
     in property <bool> revealed: false;
     in property <bool> can-copy: true;
     in property <bool> can-open: false;
+    /// The shortcuts of the copy and open buttons (empty: none).
+    in property <string> copy-tip;
+    in property <string> open-tip;
     callback copy;
     callback toggle-reveal;
     callback open;
@@ -118,6 +122,7 @@ component FieldRow inherits Rectangle {
         width: root.hit;
         source: @image-url("icons/external-link.svg");
         label: "Open in the browser";
+        tip: root.open-tip;
         clicked => {
             root.open();
         }
@@ -128,6 +133,7 @@ component FieldRow inherits Rectangle {
         width: root.hit;
         source: @image-url("icons/copy.svg");
         label: "Copy";
+        tip: root.copy-tip;
         clicked => {
             root.copy();
         }
@@ -340,6 +346,7 @@ export component EntryView inherits Rectangle {
                 label: "Username";
                 value: root.data.username;
                 mono: true;
+                copy-tip: Shortcuts.copy-username;
                 copy => {
                     root.copy(3);
                 }
@@ -350,6 +357,7 @@ export component EntryView inherits Rectangle {
                 mono: true;
                 can-reveal: true;
                 revealed: root.data.password-shown;
+                copy-tip: Shortcuts.copy-password;
                 copy => {
                     root.copy(1);
                 }
@@ -360,6 +368,7 @@ export component EntryView inherits Rectangle {
             if root.data.has-code: FieldRow {
                 label: "One-time code";
                 value: root.data.code-text;
+                copy-tip: Shortcuts.copy-code;
                 suffix: root.data.code-seconds > 0 ? "· " + root.data.code-seconds + " s" : "";
                 mono: true;
                 copy => {
@@ -372,6 +381,7 @@ export component EntryView inherits Rectangle {
                 mono: true;
                 link: root.data.can-open-url;
                 can-open: root.data.can-open-url;
+                open-tip: Shortcuts.open-url;
                 copy => {
                     root.copy(4);
                 }
@@ -474,6 +484,7 @@ export component EntryView inherits Rectangle {
                     height: 32px;
                     pad: Theme.button-pad;
                     text: "Delete permanently";
+                    tip: Shortcuts.delete;
                     clicked => {
                         root.delete-forever();
                     }
@@ -488,6 +499,7 @@ export component EntryView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     icon-drop: Theme.lift-small;
                     text: "Delete";
+                    tip: Shortcuts.delete;
                     accessible-description: "Move to the Recycle Bin";
                     icon: @image-url("icons/trash.svg");
                     clicked => {
@@ -501,6 +513,7 @@ export component EntryView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     icon-drop: Theme.lift-small;
                     text: "Edit";
+                    tip: Shortcuts.edit;
                     icon: @image-url("icons/edit.svg");
                     clicked => {
                         root.edit();

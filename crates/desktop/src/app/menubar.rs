@@ -309,6 +309,7 @@ impl App {
             || ui.get_editing()
             || ui.get_has_confirm()
             || ui.get_has_settings()
+            || ui.get_has_shortcuts()
             || ui.get_generator().open
             || ui.get_has_password_change()
         {

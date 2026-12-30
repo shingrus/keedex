@@ -4,8 +4,9 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog } from "overlays.slint";
-import { AreaProbe, Frame, Label, SelectProbe } from "components.slint";
+import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog, ShortcutsDialog } from "overlays.slint";
+import { AreaProbe, Frame, Label, SelectProbe, Tooltip } from "components.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
 export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, PasswordChangeFields, RecentItem, SelectProbe, SideRow, Theme }
@@ -198,6 +199,17 @@ export component MainWindow inherits Window {
                 }
             }
         }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Shortcuts";
+                enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
+                activated => {
+                    root.activity();
+                    root.open-shortcuts();
+                }
+            }
+        }
     }
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
@@ -242,6 +254,8 @@ export component MainWindow inherits Window {
     in property <int> hide-reveal-ticket;
     // first run / create
     in property <bool> drag-over;
+    /// The file held over the window would be attached to the entry shown if dropped.
+    in property <bool> attach-over;
     in-out property <string> new-path;
     /// The field that the error on the create screen is about (1 place, 2 password, 3 repeat).
     in property <int> create-error-field;
@@ -289,6 +303,8 @@ export component MainWindow inherits Window {
     out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
+    /// The Help > Shortcuts dialog is up.
+    in property <bool> has-shortcuts;
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
@@ -310,11 +326,11 @@ export component MainWindow inherits Window {
     out property <bool> create-revealed-both;
     /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
     /// settings, password generator or change of the master password over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open && !root.has-password-change;
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && !root.has-password-change;
     /// Another database may be opened now.
-    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
+    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts);
     /// A screen with a field to type in, and nothing in the way.
-    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// The light or dark look: the Theme setting's (and the self-test's, for its snapshots).
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// The system's look, for the System choice (see `Theme.system-scheme`).
@@ -368,6 +384,8 @@ export component MainWindow inherits Window {
     callback menu-edit(which: int);
     callback menu-window(which: int);
     callback close-settings;
+    callback open-shortcuts;
+    callback close-shortcuts;
     callback choose-idle(index: int);
     callback choose-clipboard(index: int);
     callback choose-theme(index: int);
@@ -421,6 +439,7 @@ export component MainWindow inherits Window {
     callback banner-action(which: int);
     callback confirm-answer(which: int);
     callback form-save;
+    callback form-copy-password;
     callback form-cancel;
     callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
@@ -629,6 +648,7 @@ export component MainWindow inherits Window {
             count-text: root.count-text;
             empty-text: root.empty-text;
             has-detail: root.has-detail;
+            attach-over: root.attach-over;
             detail: root.detail;
             editing: root.editing;
             form <=> root.form;
@@ -637,7 +657,7 @@ export component MainWindow inherits Window {
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
             refocus-target <=> root.refocus-target;
-            has-confirm: root.has-confirm || root.has-settings || root.generator.open || root.has-password-change;
+            has-confirm: root.has-confirm || root.has-settings || root.has-shortcuts || root.generator.open || root.has-password-change;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
@@ -717,6 +737,8 @@ export component MainWindow inherits Window {
                     root.menu-save-as();
                 } else if (what == 2) {
                     root.menu-change-password();
+                } else if (what == 3) {
+                    root.open-shortcuts();
                 }
             }
             new-entry => {
@@ -749,6 +771,9 @@ export component MainWindow inherits Window {
             }
             form-save => {
                 root.form-save();
+            }
+            form-copy-password => {
+                root.form-copy-password();
             }
             form-cancel => {
                 root.form-cancel();
@@ -929,6 +954,15 @@ export component MainWindow inherits Window {
                 root.close-settings();
             }
         }
+
+        if root.has-shortcuts: ShortcutsDialog {
+            init => {
+                self.focus-first();
+            }
+            close => {
+                root.close-shortcuts();
+            }
+        }
     }
 
     // A short notice in the middle of the window, over everything. Only its Undo button takes
@@ -989,12 +1023,20 @@ export component MainWindow inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
+            undo-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     root.activity();
                     root.undo-delete();
                 }
+            }
+
+            Tooltip {
+                x: parent.width - self.width;
+                y: -self.height - 4px;
+                text: Shortcuts.undo;
+                hovered: undo-touch.has-hover;
+                pressed: undo-touch.pressed;
             }
         }
     }

@@ -429,7 +429,7 @@ export component StrengthLine inherits Rectangle {
 
 /// The small box that names a button's shortcut, after the pointer has rested on the button. It
 /// takes no clicks and no keys, and is not in the accessibility tree; its owner places it.
-component Tooltip inherits Rectangle {
+export component Tooltip inherits Rectangle {
     in property <string> text;
     /// The pointer is on the owner; a press of it.
     in property <bool> hovered;
@@ -791,6 +791,9 @@ export component Btn inherits Rectangle {
     /// round the box): the ring is outside the button's box, which keeps its size. Off: a frame
     /// of 2 px inside the box.
     in property <bool> ring-outside: false;
+    /// The button's keyboard shortcut, shown in a tooltip over it with their right edges level
+    /// (empty: no tooltip).
+    in property <string> tip;
     callback clicked;
     out property <bool> has-focus: key-focus.has-focus;
 
@@ -867,6 +870,14 @@ export component Btn inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+
+    if root.tip != "": Tooltip {
+        x: parent.width - self.width;
+        y: -self.height - 4px;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
     }
 }
 
@@ -1176,6 +1187,8 @@ export component SquareBtn inherits Rectangle {
     /// 36 px button half a point lower than the middle).
     in property <length> icon-drop: 0px;
     in property <color> tint: Theme.text-2;
+    /// The button's keyboard shortcut, shown in a tooltip to its left (empty: no tooltip).
+    in property <string> tip;
     callback clicked;
     width: root.size;
     height: root.size;
@@ -1220,6 +1233,14 @@ export component SquareBtn inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+
+    if root.tip != "": Tooltip {
+        x: -self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
     }
 }
 

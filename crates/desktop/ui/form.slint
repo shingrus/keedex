@@ -2,6 +2,7 @@ import { Theme } from "theme.slint";
 import { Area, Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, Label, Select, Snap, SquareBtn, ThinScroll } from "components.slint";
 import { FormData } from "types.slint";
 import { Banner } from "overlays.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { FormBtn } from "generator.slint";
 
 /// A caption above a field (the mockup's `.ef label`).
@@ -57,6 +58,8 @@ component FormSquare inherits Snap {
     in property <string> label;
     in property <bool> enabled: true;
     in property <color> tint: Theme.text;
+    /// See `SquareBtn.tip`.
+    in property <string> tip;
     callback clicked;
     width: Theme.form-control;
     height: Theme.form-control;
@@ -68,6 +71,7 @@ component FormSquare inherits Snap {
         label: root.label;
         enabled: root.enabled;
         tint: root.tint;
+        tip: root.tip;
         clicked => {
             root.clicked();
         }
@@ -240,6 +244,8 @@ export component FormView inherits Rectangle {
     /// The dice of the password (0) or of custom field n (1 + n): the password generator's dialog
     /// (over the window, see `main.slint`).
     callback open-generator(target: int);
+    /// Copy the password the form has, or the stored one it has not fetched.
+    callback copy-password;
     /// 1 set up or replace, 2 remove, 3 undo the removal, 4 stop entering.
     callback otp-action(what: int);
     /// The text of the one-time code field changed.
@@ -467,9 +473,19 @@ export component FormView inherits Rectangle {
                     }
 
                     FormSquare {
+                        source: @image-url("icons/copy.svg");
+                        label: "Copy";
+                        enabled: (root.data.password-loaded ? root.data.password != "" : root.data.password-stored) && !root.busy;
+                        clicked => {
+                            root.copy-password();
+                        }
+                    }
+
+                    FormSquare {
                         enabled: !root.busy;
                         source: @image-url("icons/dice.svg");
                         label: "Password generator";
+                        tip: Shortcuts.generator;
                         clicked => {
                             root.open-generator(0);
                         }
@@ -950,6 +966,7 @@ export component FormView inherits Rectangle {
 
             FormBtn {
                 text: "Cancel";
+                tip: Shortcuts.cancel;
                 enabled: !root.busy;
                 clicked => {
                     root.cancel();
@@ -958,6 +975,7 @@ export component FormView inherits Rectangle {
 
             FormBtn {
                 text: root.busy ? "Saving…" : "Save";
+                tip: Shortcuts.save;
                 primary: true;
                 enabled: !root.busy && root.data.stale == "";
                 clicked => {

@@ -1,8 +1,9 @@
 import { Theme, Icons } from "theme.slint";
-import { Btn, EdgeGrab, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
+import { Btn, DashedFrame, EdgeGrab, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
 
 /// The field a group's name is typed in, in its sidebar row. It takes the keyboard by itself (from
@@ -45,6 +46,8 @@ export component BrowserView inherits Rectangle {
     in property <string> empty-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
+    /// A file is held over the window that a drop would attach to the entry shown.
+    in property <bool> attach-over;
     /// Changed by the owner to empty the search field.
     in property <int> clear-search-ticket;
     /// Changed by the owner to focus the search field.
@@ -108,7 +111,7 @@ export component BrowserView inherits Rectangle {
     callback group-move-to-top;
 
     /// The menu button beside Lock, where there is no menu bar (everywhere but macOS), and a row
-    /// of its menu: 0 Open, 1 Save As, 2 Change master password.
+    /// of its menu: 0 Open, 1 Save As, 2 Change master password, 3 Shortcuts.
     property <bool> has-menu-button: Platform.os != OperatingSystemType.macos;
     callback window-menu-chosen(what: int);
 
@@ -142,6 +145,7 @@ export component BrowserView inherits Rectangle {
     callback banner-action(which: int);
     callback form-stale-answer(which: int);
     callback form-save;
+    callback form-copy-password;
     callback form-cancel;
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
@@ -382,6 +386,13 @@ export component BrowserView inherits Rectangle {
                         root.lock();
                         return accept;
                     }
+                    // The dice of the password field.
+                    if (event.text == "g") {
+                        if (!event.repeat && !root.form-busy && !root.has-confirm) {
+                            root.generator-open(0);
+                        }
+                        return accept;
+                    }
                 }
                 if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                     root.form-cancel();
@@ -408,6 +419,13 @@ export component BrowserView inherits Rectangle {
                     if (!event.repeat) {
                         root.undo-key-held = true;
                         root.undo-delete();
+                    }
+                    return accept;
+                }
+                // The dice of the sidebar's footer.
+                if (event.text == "g") {
+                    if (!event.repeat && !root.has-confirm) {
+                        root.generator-open(-1);
                     }
                     return accept;
                 }
@@ -607,7 +625,7 @@ export component BrowserView inherits Rectangle {
                             enabled: !root.editing && !root.form-busy && !root.has-confirm;
                             tab-stop: true;
                             clicked => {
-                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…"]);
+                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…", "Shortcuts"]);
                             }
                         }
 
@@ -618,7 +636,7 @@ export component BrowserView inherits Rectangle {
                             source: @image-url("icons/lock.svg");
                             tint: Theme.text;
                             label: "Lock";
-                            tip: Platform.os == OperatingSystemType.macos ? "⌘L" : "Ctrl+L";
+                            tip: Shortcuts.lock;
                             clicked => {
                                 root.refocus-pending = false;
                                 root.lock();
@@ -663,6 +681,7 @@ export component BrowserView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/x.svg");
                             label: "Cancel";
+                            tip: Shortcuts.cancel;
                             clicked => {
                                 root.group-move-cancelled();
                             }
@@ -938,6 +957,8 @@ export component BrowserView inherits Rectangle {
                             source: @image-url("icons/dice.svg");
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Password generator";
+                            tip: Shortcuts.generator;
+                            tip-above: true;
                             tab-stop: true;
                             clicked => {
                                 root.generator-open(-1);
@@ -951,7 +972,7 @@ export component BrowserView inherits Rectangle {
                             // The mockup colours every icon of a footer that says "not saved" red.
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
-                            tip: Platform.os == OperatingSystemType.macos ? "⌘," : "Ctrl+,";
+                            tip: Shortcuts.settings;
                             tip-above: true;
                             tab-stop: true;
                             clicked => {
@@ -993,6 +1014,9 @@ export component BrowserView inherits Rectangle {
                 }
                 toggle-reveal(w) => {
                     root.form-toggle-reveal(w);
+                }
+                copy-password => {
+                    root.form-copy-password();
                 }
                 open-generator(n) => {
                     root.generator-open(n);
@@ -1060,6 +1084,7 @@ export component BrowserView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     tint: Theme.text;
                     label: "New entry";
+                    tip: Shortcuts.new-entry;
                     clicked => {
                         root.new-entry();
                     }
@@ -1232,6 +1257,45 @@ export component BrowserView inherits Rectangle {
                     }
                     open-url => {
                         root.open-url();
+                    }
+                }
+                if root.attach-over && root.has-detail && !root.detail.in-bin && !root.has-confirm: Rectangle {
+                    x: Theme.list-pad;
+                    y: Theme.list-pad;
+                    width: parent.width - 2 * Theme.list-pad;
+                    height: parent.height - 2 * Theme.list-pad;
+                    border-radius: Theme.radius-large;
+                    // Opaque: the word is not read over the entry's own text. The tint over it.
+                    background: Theme.surface;
+                    Rectangle {
+                        border-radius: Theme.radius-large;
+                        background: Theme.hover;
+                    }
+
+                    DashedFrame {
+                        width: parent.width;
+                        height: parent.height;
+                        radius: Theme.radius-large;
+                        line-color: Theme.accent;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Icon {
+                            source: @image-url("icons/paperclip.svg");
+                            size: 24px;
+                            tint: Theme.accent;
+                            x: (parent.width - self.width) / 2;
+                        }
+
+                        FitLabel {
+                            text: "Attach";
+                            color: Theme.text-2;
+                            font-size: Theme.text-body;
+                            line-ratio: Theme.line-ratio;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
                 if !root.has-detail: Label {

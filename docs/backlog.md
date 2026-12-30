@@ -115,7 +115,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       checked in a window.
 - [ ] No self-test covers Up, Down and Enter in the unlock field, or the tooltips.
 - [x] Tooltips with the shortcut on the lock and Settings buttons. The password generator's dice
-      has no shortcut, so no tooltip. On `feature/ui-quick-batch`. Not checked in a window.
+      had no shortcut then; it has one now (Cmd+G, see Everyday use). On `feature/ui-quick-batch`. Not checked in a window.
 - [x] The sidebar says "Saved" instead of "File unchanged". On `feature/ui-quick-batch`.
 - [ ] File > Open… while a database is open: the question still talks about locking.
 - [ ] Auto-lock window test against the final generator dialog (needs the owner's approval).
@@ -138,12 +138,18 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 ## Everyday use
 
-- [ ] Small: in the edit form of a new entry, copy the generated password straight from the
-      masked field (a copy button on the field; the password stays hidden). Asked for by the
-      owner on 2026-12-25. Open: also when editing an existing entry? A picture first.
-- [ ] Show the keyboard shortcuts somewhere in the app. Asked for by the owner on 2026-12-27.
-      Open: where (a sheet, the menu bar, hints beside the buttons). A picture first.
-      The lock and Settings buttons have tooltips with theirs; the rest is not shown.
+- [x] A copy button on the password field of the edit form, new and existing entries: copies the
+      current password while it stays masked. Built, not released.
+- [x] The keyboard shortcuts are listed in Help > Shortcuts, and the buttons that have one show
+      it in a tooltip. The password generator has one (Cmd+G, Ctrl+G). The first version of the
+      list was in Settings; the owner removed it on 2026-12-30. Built, not released, not seen in a
+      window.
+- [ ] Keyboard shortcuts: the keys that copy the password, the username and the code are not in
+      the dialog; the wording is the owner's to decide.
+- [ ] Off macOS, Shortcuts is in the "⋯" menu of the main screen only (not on the unlock screen,
+      not while the form is open).
+- [ ] The rows of Help > Shortcuts scroll with the mouse or trackpad only, and on the unlock
+      screen (a 620 px window) the last group is always below the fold.
 - [x] Right-click menu on a group. Released in 0.0.5.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.
@@ -152,8 +158,12 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       saved with the entry (standard or custom). Today the tile is the first letter or an icon
       guessed from the title and URL (`rows::tile_icon_of`). Never downloaded from a website.
       Asked for by the owner on 2026-12-27, after a look at MacPass. A picture first.
-- [ ] Drop a file on an entry to attach it. Asked for by the owner on 2026-12-27. Open: on the
-      entry view only, or also on a row of the list. A picture first.
+- [x] Drop a file on the entry view (or the open form) to attach it. Built, not released.
+- [ ] Drop a file on a row of the list to attach it to that entry.
+- [ ] A file dropped anywhere in the window is attached to the entry on view, also when it is let
+      go over a list row or the sidebar: the system gives no position with the drop.
+- [ ] An error about a dropped file starts with its full path, so a long path can hide the reason
+      in the one-line toast.
 - [ ] Duplicate an entry (the core has it, the window does not).
 - [ ] Entry history: see earlier versions and restore one (the core keeps them).
 - [ ] Sorting the list (title, changed date).

@@ -84,9 +84,13 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
-/// Whether the settings, the generator or the change of the master password are over the window.
+/// Whether the settings, the list of shortcuts, the generator or the change of the master password
+/// are over the window.
 fn dialog_open(ui: &MainWindow) -> bool {
-    ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
+    ui.get_has_settings()
+        || ui.get_has_shortcuts()
+        || ui.get_generator().open
+        || ui.get_has_password_change()
 }
 
 /// Whether a quit waits for the Save panel. If so it is taken from the panel, whose answer is then
@@ -610,6 +614,24 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
     }
 }
 
+/// What the form's Copy of the password sends, if anything. A password the form holds (`loaded`)
+/// is the current one, even when empty (then there is nothing to copy); otherwise the stored one
+/// of the entry is copied by the worker.
+fn form_password_copy(
+    entry: Option<EntryId>,
+    loaded: bool,
+    stored: bool,
+    text: &str,
+) -> Option<Command> {
+    if loaded {
+        return (!text.is_empty()).then(|| Command::CopyGenerated(vault::Secret::from(text)));
+    }
+    entry.filter(|_| stored).map(|entry| Command::Copy {
+        entry,
+        field: Field::Password,
+    })
+}
+
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
@@ -729,6 +751,24 @@ impl App {
         e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && !self.closing()
     }
 
+    /// Whether a file dropped now must not be attached: a dialog or a question is up, or a form
+    /// is on its way, a copy is being saved, or a lock or quit is under way.
+    pub(super) fn attach_blocked(&self) -> bool {
+        let e = self.editing.borrow();
+        self.under_dialog()
+            || e.confirm.is_some()
+            || e.opening.is_some()
+            || e.copying
+            || self.closing()
+    }
+
+    /// Attach files to an entry, outside the form. Counted and answered like an entry action.
+    pub(super) fn send_attach(&self, entry: EntryId, paths: Vec<PathBuf>) {
+        self.drop_move();
+        self.editing.borrow_mut().actions += 1;
+        self.worker.send(Command::AttachFile { entry, paths });
+    }
+
     /// Send an entry action. The window counts it as under way until its answer comes.
     fn send_action(&self, action: EntryAction) {
         self.drop_move();
@@ -829,6 +869,7 @@ impl App {
             data
         };
         // The form takes the keyboard: no dialog stays over it.
+        self.close_settings_quietly(ui);
         self.shut_generator(ui);
         ui.set_form(data);
         ui.set_form_busy(false);
@@ -1509,6 +1550,35 @@ impl App {
         }
     }
 
+    // ---- copying ---------------------------------------------------------------------------
+
+    /// The password field's Copy: what the form has (typed, generated or fetched), else the
+    /// stored password of the entry, which is read by the worker and never comes to the window.
+    /// The same clipboard path as the entry view's Copy either way.
+    pub(super) fn form_copy_password(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let entry = {
+            let e = self.editing.borrow();
+            let Some(form) = e.form.as_ref() else { return };
+            form.entry()
+        };
+        self.list_sync.borrow_mut().drop_pending();
+        let d = ui.get_form();
+        if let Some(command) = form_password_copy(
+            entry,
+            d.password_loaded,
+            d.password_stored,
+            d.password.as_str(),
+        ) {
+            self.worker.send(command);
+        }
+    }
+
+    /// Which form is open, for a file dropped on it.
+    pub(super) fn form_serial(&self) -> u64 {
+        self.editing.borrow().serial
+    }
+
     // ---- attachments -------------------------------------------------------------------------
 
     pub(super) fn form_attach(&self) {
@@ -1536,7 +1606,7 @@ impl App {
         self.attachment_chosen_for(self.editing.borrow().serial, path);
     }
 
-    fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
+    pub(super) fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !self.form_is_open() || self.editing.borrow().serial != serial {
             return;
@@ -1578,13 +1648,37 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("attachment-size".into())
             .spawn(move || {
-                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+                let meta = std::fs::metadata(&path).ok();
+                let folder = meta.as_ref().is_some_and(|m| !m.is_file());
+                let size = meta.map(|m| m.len());
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = current() {
-                        app.attachment_known(serial, path, size);
+                        if folder {
+                            app.attachment_refused(serial, &path);
+                        } else {
+                            app.attachment_known(serial, path, size);
+                        }
                     }
                 });
             });
+    }
+
+    /// A folder (or anything else that is not a file) does not stay in the form's list.
+    fn attachment_refused(&self, serial: u64, path: &Path) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.form_is_open() || self.editing.borrow().serial != serial {
+            return;
+        }
+        let source: SharedString = path.to_string_lossy().as_ref().into();
+        let attachments = ui.get_form().attachments;
+        if let Some(model) = attachments
+            .as_any()
+            .downcast_ref::<VecModel<FormAttachItem>>()
+            && let Some(i) = model.iter().position(|a| a.added && a.source == source)
+        {
+            model.remove(i);
+            self.toast(&crate::worker::not_a_regular_file(path));
+        }
     }
 
     fn attachment_known(&self, serial: u64, path: PathBuf, size: Option<u64>) {
@@ -3587,6 +3681,26 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_form_copies_what_it_holds_and_leaves_the_stored_password_to_the_worker() {
+        let id = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        // Typed or generated, saved or not (a new entry has no id).
+        for entry in [None, Some(id)] {
+            assert!(matches!(
+                form_password_copy(entry, true, entry.is_some(), "made-up"),
+                Some(Command::CopyGenerated(s)) if s.expose() == "made-up"
+            ));
+            // Cleared in the form: the stored one is not copied in its place.
+            assert!(form_password_copy(entry, true, true, "").is_none());
+        }
+        assert!(matches!(
+            form_password_copy(Some(id), false, true, ""),
+            Some(Command::Copy { entry, field: Field::Password }) if entry == id
+        ));
+        assert!(form_password_copy(Some(id), false, false, "").is_none());
+        assert!(form_password_copy(None, false, false, "").is_none());
+    }
 
     #[test]
     fn only_a_quit_that_waits_for_the_save_panel_is_taken_by_the_automatic_lock() {

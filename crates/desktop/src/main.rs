@@ -215,7 +215,7 @@ mod window_events {
                     // The window is hidden (minimised, or covered by the system): what is shown
                     // of the master password goes.
                     WindowEvent::Occluded(true) => app.hide_unlock_reveal(),
-                    WindowEvent::HoveredFile(_) => app.set_drag_over(true),
+                    WindowEvent::HoveredFile(path) => app.hovered(path),
                     WindowEvent::HoveredFileCancelled => app.set_drag_over(false),
                     WindowEvent::DroppedFile(path) => {
                         app.set_drag_over(false);
