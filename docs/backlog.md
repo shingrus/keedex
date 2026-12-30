@@ -257,8 +257,10 @@ Left open by the review of the first app:
       traps. Needs a number.
 - [ ] Key derivation may use up to 1 GiB, and iOS may kill the app before the error line shows.
       A lower limit on iPhone.
-- [ ] A database that needs a key file reports "Wrong password". Say that key files are not
-      supported yet.
+- [x] A database that needs a key file reported "Wrong password". It opens with its key file now
+      ("Add key file" under the password field), and the line says "Wrong password or key file".
+      Unit tests in Rust and a compile for the Simulator; not tried in the Simulator nor on an
+      iPhone.
 - [ ] Place label: only iCloud Drive and Dropbox are told apart; the rest shows "Files". A copy kept
       from the share sheet also shows "Files", though it does not follow the original (the
       owner's choice on 2026-12-27).
@@ -277,7 +279,10 @@ Next:
       stored password stays; picking the same file again asks for the master password once more.
 - [ ] AutoFill (the system password extension).
 - [ ] Editing and saving.
-- [ ] Key files, groups and tags, several remembered databases.
+- [x] Key files: one is chosen for the database, remembered with it (where it is and its name,
+      never its content) and read at every unlock. With or without a password. Unit tests in Rust
+      and a compile for the Simulator; not tried in the Simulator nor on an iPhone.
+- [ ] Groups and tags, several remembered databases.
 - [ ] Idle auto-lock in the foreground.
 - [x] Upload from the command line: `scripts/archive-ios.sh --upload` works.
 - [ ] Privacy manifest: the `C617.1` reason for the Rust standard library's `fstat` is a reading,
