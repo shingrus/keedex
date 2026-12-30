@@ -259,8 +259,7 @@ Left open by the review of the first app:
       A lower limit on iPhone.
 - [x] A database that needs a key file reported "Wrong password". It opens with its key file now
       ("Add key file" under the password field), and the line says "Wrong password or key file".
-      Unit tests in Rust and a compile for the Simulator; not tried in the Simulator nor on an
-      iPhone.
+      Unit tests in Rust; tried in the Simulator, not on an iPhone.
 - [ ] Place label: only iCloud Drive and Dropbox are told apart; the rest shows "Files". A copy kept
       from the share sheet also shows "Files", though it does not follow the original (the
       owner's choice on 2026-12-27).
@@ -284,8 +283,10 @@ Next:
 - [ ] AutoFill (the system password extension).
 - [ ] Editing and saving.
 - [x] Key files: one is chosen for the database, remembered with it (where it is and its name,
-      never its content) and read at every unlock. With or without a password. Unit tests in Rust
-      and a compile for the Simulator; not tried in the Simulator nor on an iPhone.
+      never its content) and read at every unlock. With or without a password. Unit tests in Rust;
+      tried in the Simulator on 2026-12-30, with Face ID too. Not tried on an iPhone, with iCloud
+      Drive or Dropbox, nor with VoiceOver. A key file that is deleted and put back has to be
+      picked again.
 - [ ] Groups and tags, several remembered databases.
 - [ ] Idle auto-lock in the foreground.
 - [x] Upload from the command line: `scripts/archive-ios.sh --upload` works.
