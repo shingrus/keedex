@@ -14,7 +14,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] 3. Desktop for Windows and macOS. macOS is published (0.0.8). Windows is in master with an
       installer (`scripts/package-windows.ps1`), not published.
 - [ ] 4. Android.
-- [ ] 5. iOS. The read-only app (0.0.10) is on the App Store. Editing is not built.
+- [ ] 5. iOS. The read-only app (0.0.11) is on the App Store. Editing is not built.
 
 ## Desktop: done
 
@@ -237,7 +237,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 The first, read-only app is in master and on GitHub: open one `.kdbx` from Files or the share
 sheet, unlock with the master password, search, view an entry, copy user name, password and
-one-time code. Version 0.0.10 (`a6ff9dc`) is on the App Store (told by the owner on 2026-12-29).
+one-time code. Version 0.0.11 (`a6901e5`) adds Face ID and Touch ID, tap to copy, and Settings with a
+theme; released on the App Store (told by the owner on 2026-12-30).
 
 Asked for by the owner:
 
@@ -268,7 +269,7 @@ Next:
 
 - [x] A tap anywhere on a field in the entry view copies its content, notes and URL too. The URL
       opens from its own icon. Tried in the Simulator; VoiceOver and very long values were not.
-      For 0.0.11.
+      In 0.0.11.
 - [x] Face ID and Touch ID: asked once after the first unlock, a switch in Settings, the master
       password in this iPhone's Keychain. In 0.0.11. Tried in the Simulator, not on an iPhone.
 - [x] Settings page with a theme: System, Light, Dark. In 0.0.11.
