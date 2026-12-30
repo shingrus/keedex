@@ -311,8 +311,9 @@ final class AppModel {
                 }
                 refreshRows()
             case .wrongPassword:
-                // The stored password is no longer the database's. Only this says so: a file
-                // that cannot be read says nothing about it.
+                // The stored password did not open it. It may be out of date, or the key file the
+                // wrong one; this cannot be told apart, and it is deleted. A file that cannot be
+                // read says nothing about it, so it does not come here.
                 if isStored {
                     StoredPassword.delete()
                 }
@@ -469,8 +470,10 @@ final class AppModel {
     }
 
     /// Read the stored password, which brings up Face ID, and unlock with it. When there is none,
-    /// a check that was asked for goes on with the empty password, as without Face ID. Else, and
-    /// for one the app started itself, just the field is left.
+    /// a check that was asked for goes on with the empty password, as without Face ID. So does
+    /// one that failed because Face ID cannot be used any more, if there is a key file, which may
+    /// be all the database needs; the stored password stays. Else, and for a check the app
+    /// started itself, just the field is left.
     private func startCheck(isAutomatic: Bool) {
         guard let database, check == nil, !isUnlocking, !isOpening else { return }
         let context = LAContext()
@@ -488,7 +491,12 @@ final class AppModel {
                 if !isAutomatic {
                     unlock(current, with: "", isStored: false)
                 }
-            case .cancelled, .failed:
+            case .failed:
+                // A lockout or a face that did not match leaves `biometry` set.
+                if !isAutomatic, biometry == nil, current.keyFile != nil {
+                    unlock(current, with: "", isStored: false)
+                }
+            case .cancelled:
                 break
             }
         }

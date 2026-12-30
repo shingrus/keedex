@@ -264,7 +264,9 @@ Left open by the review of the first app:
 - [ ] Place label: only iCloud Drive and Dropbox are told apart; the rest shows "Files". A copy kept
       from the share sheet also shows "Files", though it does not follow the original (the
       owner's choice on 2026-12-27).
-- [ ] Stuck unlock: if a file provider hangs, the only way out is to leave the app.
+- [ ] Stuck unlock: if a file provider hangs, the only way out is to leave the app. The same while
+      a key file or a database is being picked: a hanging provider keeps the unlock screen's
+      buttons disabled, and a lock does not release them.
 - [ ] A lost bookmark silently returns to the first-run screen.
 
 Next:
@@ -277,6 +279,8 @@ Next:
 - [x] Settings page with a theme: System, Light, Dark. In 0.0.11.
 - [ ] Face ID, left open by the review: when its permission is refused later, the switch goes but the
       stored password stays; picking the same file again asks for the master password once more.
+- [ ] A wrong, removed or changed key file with Face ID deletes a right stored password, so the
+      master password has to be typed once more. As specified; decide whether to keep it.
 - [ ] AutoFill (the system password extension).
 - [ ] Editing and saving.
 - [x] Key files: one is chosen for the database, remembered with it (where it is and its name,
