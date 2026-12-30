@@ -21,7 +21,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/styles.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Home","item":"https://keedex.app/"},{"@type":"ListItem","position":2,"name":"Guides","item":"https://keedex.app/guides/"},{"@type":"ListItem","position":3,"name":"Move to KeePass","item":"https://keedex.app/guides/import-1password-bitwarden-to-keepass/"}]}</script>
-<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"How to move from 1Password or Bitwarden to KeePass","description":"Export from 1Password or Bitwarden, import the file with KeePassXC, and save a KeePass .kdbx database. What comes over, what does not, and cleanup.","datePublished":"2026-12-28","dateModified":"2026-12-29","mainEntityOfPage":"https://keedex.app/guides/import-1password-bitwarden-to-keepass/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","headline":"How to move from 1Password or Bitwarden to KeePass","description":"Export from 1Password or Bitwarden, import the file with KeePassXC, and save a KeePass .kdbx database. What comes over, what does not, and cleanup.","datePublished":"2026-12-28","dateModified":"2026-12-30","mainEntityOfPage":"https://keedex.app/guides/import-1password-bitwarden-to-keepass/","inLanguage":"en-US","author":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"},"publisher":{"@type":"Organization","name":"Keedex","url":"https://keedex.app/"}}</script>
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[{"@type":"Question","name":"Can KeePassXC import an encrypted Bitwarden export?","acceptedAnswer":{"@type":"Answer","text":"Yes, if it is password protected: type the export password in the Import Wizard. An account restricted export does not work, because only the Bitwarden account or organization that made it can read it."}},{"@type":"Question","name":"Do my two-factor (TOTP) codes move to KeePass?","acceptedAnswer":{"@type":"Answer","text":"Yes. KeePassXC reads the one-time code secrets from a 1Password .1pux file and from a Bitwarden .json file. Check a few codes against your old app before you stop using it."}},{"@type":"Question","name":"Can I import into a KeePass database I already have?","acceptedAnswer":{"@type":"Answer","text":"Yes. Unlock that database in KeePassXC first. Then, in the Import Wizard, choose Existing Database under Import Into and pick the database or one of its groups."}},{"@type":"Question","name":"What happens to my passkeys?","acceptedAnswer":{"@type":"Answer","text":"1Password desktop apps do not export passkeys, so create new ones on those websites. KeePassXC does import passkeys from a Bitwarden .json export. Keedex cannot use passkeys yet."}}]}</script>
 </head>
 <body>
@@ -40,10 +40,10 @@
 <div class="page-head">
 <h1>How to move from 1Password or Bitwarden to KeePass</h1>
 <p class="lead">Export your vault from 1Password or Bitwarden, import that file with KeePassXC, and save the result as a <code>.kdbx</code> database. KeePassXC is free and runs on Mac, Windows and Linux.</p>
-<p class="note">Updated <time datetime="2026-12-29">29 December 2026</time></p>
+<p class="note">Updated <time datetime="2026-12-30">30 December 2026</time></p>
 </div>
 <div class="prose">
-<p class="callout">Keedex 0.0.10 has no import. Do the import in KeePassXC. The <code>.kdbx</code> file it makes then opens in Keedex and in other current KeePass apps.</p>
+<p class="callout">Keedex 0.0.11 has no import. Do the import in KeePassXC. The <code>.kdbx</code> file it makes then opens in Keedex and in other current KeePass apps.</p>
 <p>The short answer:</p>
 <ol>
 <li>From 1Password, export a <code>.1pux</code> file.</li>

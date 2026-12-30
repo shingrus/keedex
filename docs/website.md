@@ -20,7 +20,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.10, Apple silicon or Intel, signed and
+The site states that the macOS desktop app is released (version 0.0.11, Apple silicon or Intel, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -45,8 +45,8 @@ text on the home page, and the pages listed under "What to update for a release"
 | `/privacy/` | Privacy policy of the apps and the website. See "Privacy policy" below |
 
 The default auto-lock time is stated on `/security/` (with the other choices) and `/mac/`: 3 minutes,
-with 1, 5, 15, 30 or 60 minutes or never to choose. The 3-minute default is newer than 0.0.9 (which
-locks after 5 minutes), so that change goes live only with the release that has it.
+with 1, 5, 15, 30 or 60 minutes or never to choose. The 3-minute default came with 0.0.10; 0.0.9 and
+earlier lock after 5 minutes.
 
 Pages for features that are not released (Windows, Touch ID, Windows Hello, browser fill, sharing
 from the app) do not exist on the site. Add one only when the feature ships.
@@ -67,7 +67,7 @@ index), `/guides/open-kdbx-file/` and `site/llms.txt`.
 
 The "Download for Mac" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.10/Keedex-0.0.10-universal.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.11/Keedex-0.0.11-universal.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
