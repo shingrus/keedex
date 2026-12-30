@@ -41,7 +41,7 @@ fn open(name: &str, password: &str) -> (VaultSession, Fake) {
     let (session, pasteboard) = session();
     let ticket = session.prepare_unlock();
     session
-        .unlock(ticket, sample(name), password.to_owned())
+        .unlock(ticket, sample(name), password.to_owned(), None)
         .unwrap();
     (session, pasteboard)
 }
@@ -56,13 +56,13 @@ fn the_right_password_opens_and_a_wrong_one_does_not() {
     let (session, _) = session();
     let ticket = session.prepare_unlock();
     assert_eq!(
-        session.unlock(ticket, sample(RICH), "not it".into()),
+        session.unlock(ticket, sample(RICH), "not it".into(), None),
         Err(VaultError::WrongPassword)
     );
     assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
     // The same ticket serves a second try: nothing was locked in between.
     session
-        .unlock(ticket, sample(RICH), RICH_PASSWORD.into())
+        .unlock(ticket, sample(RICH), RICH_PASSWORD.into(), None)
         .unwrap();
     assert!(!session.rows(String::new()).unwrap().is_empty());
 }
@@ -72,7 +72,7 @@ fn a_file_that_is_no_database_is_refused() {
     let (session, _) = session();
     let ticket = session.prepare_unlock();
     assert_eq!(
-        session.unlock(ticket, b"not a database".to_vec(), "x".into()),
+        session.unlock(ticket, b"not a database".to_vec(), "x".into(), None),
         Err(VaultError::NotADatabase)
     );
 }
@@ -225,7 +225,7 @@ fn without_a_pasteboard_a_copy_says_so() {
     let session = VaultSession::new();
     let ticket = session.prepare_unlock();
     session
-        .unlock(ticket, sample(RICH), RICH_PASSWORD.into())
+        .unlock(ticket, sample(RICH), RICH_PASSWORD.into(), None)
         .unwrap();
     let id = id_of(&session, RICH_ENTRY);
     // On the computer the tests run on there is none.
@@ -258,7 +258,7 @@ fn a_lock_before_the_key_derivation_wins() {
     let ticket = session.prepare_unlock();
     session.lock();
     assert_eq!(
-        session.unlock(ticket, sample(RICH), RICH_PASSWORD.into()),
+        session.unlock(ticket, sample(RICH), RICH_PASSWORD.into(), None),
         Err(VaultError::Locked)
     );
     assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
@@ -281,7 +281,9 @@ fn built(edit: impl FnOnce(&mut kdbx::Database)) -> (VaultSession, Fake, String)
     let bytes = kdbx::save(&db, &kdbx::Credentials::password("built-test")).unwrap();
     let (session, pasteboard) = session();
     let ticket = session.prepare_unlock();
-    session.unlock(ticket, bytes, "built-test".into()).unwrap();
+    session
+        .unlock(ticket, bytes, "built-test".into(), None)
+        .unwrap();
     let id = session.rows(String::new()).unwrap()[0].id.clone();
     (session, pasteboard, id)
 }
@@ -361,4 +363,96 @@ fn a_poisoned_mutex_still_answers_and_locks() {
     assert!(!session.rows(String::new()).unwrap().is_empty());
     session.lock();
     assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
+}
+
+/// Raw bytes, which the core hashes: what any file is as a key file.
+const KEY_FILE: &[u8] = b"a throwaway key file";
+
+/// A database made here that needs `credentials`, with one entry.
+fn locked_with(credentials: &kdbx::Credentials) -> Vec<u8> {
+    let mut db = kdbx::new_database("Keyed");
+    db.root_mut().add_entry().set_unprotected("Title", "Inside");
+    kdbx::save(&db, credentials).unwrap()
+}
+
+/// Unlock in a new session. The titles listed afterwards, or why it did not open.
+fn titles(data: &[u8], password: &str, key_file: Option<&[u8]>) -> Result<Vec<String>, VaultError> {
+    let (session, _) = session();
+    let ticket = session.prepare_unlock();
+    let opened = session.unlock(
+        ticket,
+        data.to_vec(),
+        password.to_owned(),
+        key_file.map(<[u8]>::to_vec),
+    );
+    if let Err(error) = opened {
+        assert_eq!(session.rows(String::new()).err(), Some(VaultError::Locked));
+        return Err(error);
+    }
+    let rows = session.rows(String::new()).unwrap();
+    Ok(rows.into_iter().map(|row| row.title).collect())
+}
+
+#[test]
+fn a_password_and_a_key_file_open_only_together() {
+    let data =
+        locked_with(&kdbx::Credentials::password("built-test").with_key_file(KEY_FILE.to_vec()));
+    let inside = Ok(vec!["Inside".to_owned()]);
+    let wrong = Err(VaultError::WrongPassword);
+    assert_eq!(titles(&data, "built-test", Some(KEY_FILE)), inside);
+    assert_eq!(titles(&data, "built-test", Some(b"another file")), wrong);
+    assert_eq!(titles(&data, "built-test", None), wrong);
+    assert_eq!(titles(&data, "not it", Some(KEY_FILE)), wrong);
+    assert_eq!(titles(&data, "", Some(KEY_FILE)), wrong);
+}
+
+#[test]
+fn a_key_file_alone_opens_with_an_empty_password() {
+    let data = locked_with(&kdbx::Credentials::key_file(KEY_FILE.to_vec()));
+    let wrong = Err(VaultError::WrongPassword);
+    assert_eq!(
+        titles(&data, "", Some(KEY_FILE)),
+        Ok(vec!["Inside".to_owned()])
+    );
+    assert_eq!(titles(&data, "not it", Some(KEY_FILE)), wrong);
+    assert_eq!(titles(&data, "", Some(b"another file")), wrong);
+    assert_eq!(titles(&data, "", None), wrong);
+}
+
+#[test]
+fn a_lock_wins_over_an_unlock_with_a_key_file() {
+    let credentials = kdbx::Credentials::key_file(KEY_FILE.to_vec());
+    let data = locked_with(&credentials);
+    // Before the key derivation.
+    let (session, _) = session();
+    let ticket = session.prepare_unlock();
+    session.lock();
+    assert_eq!(
+        session.unlock(ticket, data.clone(), String::new(), Some(KEY_FILE.to_vec())),
+        Err(VaultError::Locked)
+    );
+    // After it.
+    let ticket = session.prepare_unlock();
+    let derived = Vault::from_bytes(&data, &Credentials::key_file(KEY_FILE.to_vec())).unwrap();
+    session.lock();
+    assert_eq!(session.store(ticket, derived), Err(VaultError::Locked));
+    assert!(session.state().vault.is_none());
+}
+
+#[test]
+fn a_damaged_or_empty_key_file_is_just_a_wrong_one() {
+    let data = locked_with(&kdbx::Credentials::key_file(KEY_FILE.to_vec()));
+    // The core refuses no bytes on unlock: what it cannot parse as a key file it hashes.
+    for bytes in [&b"<KeyFile><Key><Data>"[..], b"<KeyFile></Meta>", b""] {
+        assert_eq!(
+            titles(&data, "", Some(bytes)),
+            Err(VaultError::WrongPassword)
+        );
+    }
+}
+
+#[test]
+fn a_key_file_the_vault_refuses_has_its_own_error() {
+    let refused = vault::Error::KeyFile(std::io::ErrorKind::InvalidData.into());
+    assert_eq!(VaultError::from(refused), VaultError::KeyFile);
 }

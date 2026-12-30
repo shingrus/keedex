@@ -17,6 +17,10 @@
 //! that return the results of [`VaultSession::reveal_password`] and [`VaultSession::code`], and
 //! the `NSString` handed to the pasteboard. They are freed when dropped, not wiped, and
 //! [`VaultSession::lock`] cannot reach them.
+//!
+//! The same goes for a key file on its way in: the Swift `Data` it was read into and the
+//! temporary buffers UniFFI copies it through. The bytes that arrive here are moved into
+//! [`Credentials`], which wipes its copy.
 
 mod pasteboard;
 #[cfg(test)]
@@ -34,8 +38,11 @@ uniffi::setup_scaffolding!();
 pub enum VaultError {
     #[error("the database is locked")]
     Locked,
-    #[error("wrong password")]
+    /// The password or the key file does not match the database.
+    #[error("wrong password or key file")]
     WrongPassword,
+    #[error("the key file cannot be read")]
+    KeyFile,
     #[error("not a readable KeePass database")]
     NotADatabase,
     #[error("the key derivation of this database needs more than this app allows")]
@@ -57,6 +64,7 @@ impl From<vault::Error> for VaultError {
         use vault::Error;
         match error {
             Error::WrongCredentials | Error::NoCredentials => Self::WrongPassword,
+            Error::KeyFile(_) => Self::KeyFile,
             Error::InvalidFile(_) => Self::NotADatabase,
             Error::KdfTooExpensive { .. }
             | Error::UnsupportedKdf { .. }
@@ -187,10 +195,22 @@ impl VaultSession {
         self.state().locks
     }
 
-    /// Open the database held in `data`. Slow (key derivation): call it off the main thread.
-    pub fn unlock(&self, ticket: u64, data: Vec<u8>, password: String) -> Result<(), VaultError> {
-        // Takes over the buffer, which is wiped when the credentials are dropped.
-        let credentials = Credentials::password(password);
+    /// Open the database held in `data`, with the bytes of its key file if it needs one. An
+    /// empty password next to a key file also opens a database that has no password. Slow (key
+    /// derivation): call it off the main thread.
+    pub fn unlock(
+        &self,
+        ticket: u64,
+        data: Vec<u8>,
+        password: String,
+        key_file: Option<Vec<u8>>,
+    ) -> Result<(), VaultError> {
+        // Takes over the buffers, which are wiped when the credentials are dropped. Before the
+        // check of the lock, so that this holds on that way out too.
+        let mut credentials = Credentials::password(password);
+        if let Some(key_file) = key_file {
+            credentials = credentials.with_key_file(key_file);
+        }
         if self.state().locks != ticket {
             return Err(VaultError::Locked);
         }
