@@ -81,38 +81,66 @@ impl SettingsWriter {
 }
 
 impl App {
-    /// Open the settings, if this is a moment for it (see the module docs).
-    pub(super) fn open_settings(&self) {
-        let Some(ui) = self.ui.upgrade() else { return };
-        if ui.get_has_settings() || ui.get_has_password_change() {
-            return;
+    /// Whether this is a moment for the settings or the list of shortcuts.
+    fn can_open_sheet(&self, ui: &MainWindow) -> bool {
+        if ui.get_has_password_change() {
+            return false;
         }
         match ui.get_screen() {
             Screen::Main => {
-                if !matches!(*self.phase.borrow(), Phase::Open)
-                    || self.leaving_or_asking()
-                    || matches!(
-                        self.auto_situation(&ui).form,
+                matches!(*self.phase.borrow(), Phase::Open)
+                    && !self.leaving_or_asking()
+                    && !matches!(
+                        self.auto_situation(ui).form,
                         FormStatus::Changed | FormStatus::Saving
                     )
-                {
-                    return;
-                }
             }
-            Screen::Unlock if !ui.get_busy() => {}
-            _ => return,
+            Screen::Unlock => !ui.get_busy(),
+            _ => false,
+        }
+    }
+
+    /// What goes before a sheet comes up: the other one, the generator, what was half done.
+    fn clear_for_sheet(&self, ui: &MainWindow) {
+        self.close_settings_quietly(ui);
+        self.shut_generator(ui);
+        self.drop_group_edit();
+        self.drop_undo();
+        // A copy key of the list that was waiting for a listing is not carried out behind it.
+        self.list_sync.borrow_mut().drop_pending();
+    }
+
+    /// Help > Shortcuts: at the moments the settings can open.
+    pub(super) fn open_shortcuts(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_has_shortcuts() || !self.can_open_sheet(&ui) {
+            return;
+        }
+        self.clear_for_sheet(&ui);
+        ui.set_has_shortcuts(true);
+    }
+
+    pub(super) fn close_shortcuts(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_has_shortcuts() {
+            ui.set_has_shortcuts(false);
+            bump_refocus(&ui);
+        }
+    }
+
+    /// Open the settings, if this is a moment for it (see the module docs).
+    pub(super) fn open_settings(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if ui.get_has_settings() || !self.can_open_sheet(&ui) {
+            return;
         }
         let current = self.auto.borrow().idle();
         let choices = settings::idle_choices(current);
         self.show_idle_choices(&ui, choices, current);
         self.show_clipboard_choices(&ui);
         self.show_theme_choices(&ui);
-        self.shut_generator(&ui);
-        self.drop_group_edit();
-        self.drop_undo();
+        self.clear_for_sheet(&ui);
         ui.set_has_settings(true);
-        // A copy key of the list that was waiting for a listing is not carried out behind it.
-        self.list_sync.borrow_mut().drop_pending();
         self.observe(Observed::SettingsOpened);
     }
 
@@ -171,11 +199,14 @@ impl App {
         self.observe(Observed::SettingsClosed);
     }
 
-    /// Close the sheet because something else is about to take the screen (a question, a lock, a
-    /// quit): the focus is that something's to give.
+    /// Close the sheet (the settings, or the list of shortcuts) because something else is about to
+    /// take the screen (a question, a lock, a quit): the focus is that something's to give.
     pub(super) fn close_settings_quietly(&self, ui: &MainWindow) {
         if ui.get_has_settings() {
             ui.set_has_settings(false);
+        }
+        if ui.get_has_shortcuts() {
+            ui.set_has_shortcuts(false);
         }
     }
 

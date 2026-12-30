@@ -4,7 +4,7 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog } from "overlays.slint";
+import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog, ShortcutsDialog } from "overlays.slint";
 import { AreaProbe, Frame, Label, SelectProbe, Tooltip } from "components.slint";
 import { Shortcuts } from "shortcuts.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
@@ -199,6 +199,17 @@ export component MainWindow inherits Window {
                 }
             }
         }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Shortcuts";
+                enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
+                activated => {
+                    root.activity();
+                    root.open-shortcuts();
+                }
+            }
+        }
     }
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
@@ -292,6 +303,8 @@ export component MainWindow inherits Window {
     out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
+    /// The Help > Shortcuts dialog is up.
+    in property <bool> has-shortcuts;
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
@@ -313,11 +326,11 @@ export component MainWindow inherits Window {
     out property <bool> create-revealed-both;
     /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
     /// settings, password generator or change of the master password over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open && !root.has-password-change;
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && !root.has-password-change;
     /// Another database may be opened now.
-    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
+    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts);
     /// A screen with a field to type in, and nothing in the way.
-    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
     /// The light or dark look: the Theme setting's (and the self-test's, for its snapshots).
     in-out property <int> force-scheme <=> Theme.force-scheme;
     /// The system's look, for the System choice (see `Theme.system-scheme`).
@@ -371,6 +384,8 @@ export component MainWindow inherits Window {
     callback menu-edit(which: int);
     callback menu-window(which: int);
     callback close-settings;
+    callback open-shortcuts;
+    callback close-shortcuts;
     callback choose-idle(index: int);
     callback choose-clipboard(index: int);
     callback choose-theme(index: int);
@@ -642,7 +657,7 @@ export component MainWindow inherits Window {
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
             refocus-target <=> root.refocus-target;
-            has-confirm: root.has-confirm || root.has-settings || root.generator.open || root.has-password-change;
+            has-confirm: root.has-confirm || root.has-settings || root.has-shortcuts || root.generator.open || root.has-password-change;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
@@ -935,6 +950,15 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.close-settings();
+            }
+        }
+
+        if root.has-shortcuts: ShortcutsDialog {
+            init => {
+                self.focus-first();
+            }
+            close => {
+                root.close-shortcuts();
             }
         }
     }

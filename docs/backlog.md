@@ -115,7 +115,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       checked in a window.
 - [ ] No self-test covers Up, Down and Enter in the unlock field, or the tooltips.
 - [x] Tooltips with the shortcut on the lock and Settings buttons. The password generator's dice
-      has no shortcut, so no tooltip. On `feature/ui-quick-batch`. Not checked in a window.
+      had no shortcut then; it has one now (Cmd+G, see Everyday use). On `feature/ui-quick-batch`. Not checked in a window.
 - [x] The sidebar says "Saved" instead of "File unchanged". On `feature/ui-quick-batch`.
 - [ ] File > Open… while a database is open: the question still talks about locking.
 - [ ] Auto-lock window test against the final generator dialog (needs the owner's approval).
@@ -140,9 +140,13 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 - [x] A copy button on the password field of the edit form, new and existing entries: copies the
       current password while it stays masked. Built, not released.
-- [x] The buttons that have a keyboard shortcut show it in a tooltip. Only the tooltips: the
-      owner removed the list of shortcuts from Settings on 2026-12-30 because of how it looked.
-      Built, not released.
+- [x] The keyboard shortcuts are listed in Help > Shortcuts, and the buttons that have one show
+      it in a tooltip. The password generator has one (Cmd+G, Ctrl+G). The first version of the
+      list was in Settings; the owner removed it on 2026-12-30. Built, not released, not seen in a
+      window.
+- [ ] Keyboard shortcuts: the keys that copy the password, the username and the code are not in
+      the dialog; the wording is the owner's to decide.
+- [ ] Help > Shortcuts is in the menu bar, so only macOS can open it.
 - [x] Right-click menu on a group. Released in 0.0.5.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.

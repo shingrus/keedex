@@ -667,6 +667,8 @@ impl App {
         wire!(ui.on_lock, app, || app.lock());
         wire!(ui.on_open_settings, app, || app.open_settings());
         wire!(ui.on_close_settings, app, || app.close_settings());
+        wire!(ui.on_open_shortcuts, app, || app.open_shortcuts());
+        wire!(ui.on_close_shortcuts, app, || app.close_shortcuts());
         wire!(ui.on_choose_idle, app, |index| app.choose_idle(index));
         wire!(ui.on_choose_clipboard, app, |index| app
             .choose_clipboard(index));
@@ -1840,6 +1842,7 @@ impl App {
         // not what the person is using.
         if ui.get_editing()
             || ui.get_has_settings()
+            || ui.get_has_shortcuts()
             || ui.get_has_confirm()
             || ui.get_generator().open
             || ui.get_has_password_change()

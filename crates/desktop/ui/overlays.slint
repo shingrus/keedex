@@ -1,7 +1,7 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine } from "components.slint";
+import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine, ThinScroll } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
 import { Shortcuts } from "shortcuts.slint";
@@ -435,6 +435,159 @@ export component SettingsDialog inherits Rectangle {
                     choose(index) => {
                         root.choose-clipboard(index);
                     }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                height: 36px;
+                Snap {
+                    width: done.min-width;
+                    height: 36px;
+                    done := Btn {
+                        text: "Done";
+                        tip: Shortcuts.cancel;
+                        primary: true;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One line of the list of shortcuts: the action's name, and its keys at the right.
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> keys;
+    spacing: 16px;
+    height: 28px;
+    Label {
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.text-normal;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+
+    Label {
+        text: root.keys;
+        color: Theme.text-2;
+        font-size: Theme.text-normal;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+/// The hairline between two groups of shortcuts.
+component ShortcutRule inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        y: 4px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+/// Help > Shortcuts: a dialog like the settings' (the same card, scrim, title and "Done"; Esc and
+/// "Done" close it). The rows scroll only in a window too low for all of them.
+export component ShortcutsDialog inherits Rectangle {
+    callback close;
+
+    background: Theme.scrim-settings;
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
+    accessible-role: groupbox;
+    accessible-label: "Shortcuts";
+
+    public function focus-first() {
+        done.focus();
+    }
+
+    scope := FocusScope {
+        // "Done" is the only control: Tab stays on it.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                done.focus();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { }
+
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
+
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 14px;
+            alignment: start;
+            FitLabel {
+                text: "Shortcuts";
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
+
+            Rectangle {
+                // What is left of the window beside the title, "Done" and the card's padding.
+                height: min(rows.preferred-height, max(56px, root.height - 150px));
+                flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: rows.preferred-height;
+                    mouse-drag-pan-enabled: false;
+                    rows := VerticalLayout {
+                        width: flick.width;
+                        height: self.preferred-height;
+                        ShortcutRow { name: "New entry"; keys: Shortcuts.new-entry; }
+                        ShortcutRow { name: "Edit"; keys: Shortcuts.edit; }
+                        ShortcutRow { name: "Delete"; keys: Shortcuts.delete; }
+                        ShortcutRow { name: "Find"; keys: Shortcuts.find; }
+                        ShortcutRow { name: "Open in the browser"; keys: Shortcuts.open-url; }
+                        ShortcutRow { name: "Undo"; keys: Shortcuts.undo; }
+                        ShortcutRow { name: "Password generator"; keys: Shortcuts.generator; }
+                        ShortcutRule { }
+                        ShortcutRow { name: "Open…"; keys: Shortcuts.open; }
+                        ShortcutRow { name: "Save"; keys: Shortcuts.save; }
+                        ShortcutRow { name: "Save As…"; keys: Shortcuts.save-as; }
+                        ShortcutRow { name: "Lock"; keys: Shortcuts.lock; }
+                        ShortcutRow { name: "Settings"; keys: Shortcuts.settings; }
+                        ShortcutRule { }
+                        ShortcutRow { name: "Cut"; keys: Shortcuts.cut; }
+                        ShortcutRow { name: "Copy"; keys: Shortcuts.copy; }
+                        ShortcutRow { name: "Paste"; keys: Shortcuts.paste; }
+                        ShortcutRow { name: "Select All"; keys: Shortcuts.select-all; }
+                        if Shortcuts.mac: ShortcutRule { }
+                        if Shortcuts.mac: ShortcutRow { name: "Minimize"; keys: Shortcuts.minimize; }
+                        if Shortcuts.mac: ShortcutRow { name: "Close Window"; keys: Shortcuts.close-window; }
+                        if Shortcuts.mac: ShortcutRow { name: "Quit Keedex"; keys: Shortcuts.quit; }
+                    }
+                }
+
+                ThinScroll {
+                    // In the card's padding, beside the keys.
+                    width: parent.width + 14px;
+                    height: parent.height;
+                    content-height: rows.preferred-height;
+                    view-height: flick.height;
+                    content-y <=> flick.content-y;
                 }
             }
 

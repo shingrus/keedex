@@ -386,6 +386,13 @@ export component BrowserView inherits Rectangle {
                         root.lock();
                         return accept;
                     }
+                    // The dice of the password field.
+                    if (event.text == "g") {
+                        if (!event.repeat && !root.form-busy && !root.has-confirm) {
+                            root.generator-open(0);
+                        }
+                        return accept;
+                    }
                 }
                 if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                     root.form-cancel();
@@ -412,6 +419,13 @@ export component BrowserView inherits Rectangle {
                     if (!event.repeat) {
                         root.undo-key-held = true;
                         root.undo-delete();
+                    }
+                    return accept;
+                }
+                // The dice of the sidebar's footer.
+                if (event.text == "g") {
+                    if (!event.repeat && !root.has-confirm) {
+                        root.generator-open(-1);
                     }
                     return accept;
                 }
@@ -943,6 +957,8 @@ export component BrowserView inherits Rectangle {
                             source: @image-url("icons/dice.svg");
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Password generator";
+                            tip: Shortcuts.generator;
+                            tip-above: true;
                             tab-stop: true;
                             clicked => {
                                 root.generator-open(-1);

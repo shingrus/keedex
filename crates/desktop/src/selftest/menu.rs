@@ -56,6 +56,7 @@ const STRUCTURE: &[(&str, &[&str])] = &[
         ],
     ),
     ("Window", &["Minimize ⌘M", "Zoom"]),
+    ("Help", &["Shortcuts"]),
 ];
 
 /// The items that are on where a field takes keys.
@@ -250,8 +251,8 @@ impl Runner {
         let bar = nativemenu::bar();
         let titles: Vec<&str> = bar.iter().map(|m| m.title.as_str()).collect();
         self.check(
-            "the menu bar has the application menu, File, Edit and Window",
-            titles.len() == 4 && titles[1..] == ["File", "Edit", "Window"],
+            "the menu bar has the application menu, File, Edit, Window and Help",
+            titles.len() == 5 && titles[1..] == ["File", "Edit", "Window", "Help"],
         );
         let line = |i: &Item| {
             if i.separator {

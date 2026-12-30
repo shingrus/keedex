@@ -84,9 +84,13 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
-/// Whether the settings, the generator or the change of the master password are over the window.
+/// Whether the settings, the list of shortcuts, the generator or the change of the master password
+/// are over the window.
 fn dialog_open(ui: &MainWindow) -> bool {
-    ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
+    ui.get_has_settings()
+        || ui.get_has_shortcuts()
+        || ui.get_generator().open
+        || ui.get_has_password_change()
 }
 
 /// Whether a quit waits for the Save panel. If so it is taken from the panel, whose answer is then
