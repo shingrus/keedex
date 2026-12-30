@@ -43,6 +43,7 @@ pub use edit::{
     BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
     FormTarget, GroupAction, GroupChoice, GroupDeleteWhy, Intent, Kept, LockForm, Origin,
     Rejection, SaveEvent, SaveFailure, Stale, Submit, SubmitField, TotpEdit, capitalised,
+    not_a_regular_file,
 };
 pub use merge::MergeNotice;
 pub use recovery::{Place, Recovered, first_name as first_copy_name};
@@ -231,11 +232,11 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
-    /// Attach a file to an entry, outside the form (a drop on the entry's view). Answered like an
+    /// Attach files to an entry, outside the form (a drop on the entry's view). Answered like an
     /// entry action: by [`Event::Mutated`], [`Event::ActionDone`] or [`Event::EditFailed`].
     AttachFile {
         entry: EntryId,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
     },
     /// Add, rename, move, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
     /// [`Event::ActionDone`] or [`Event::EditFailed`].
@@ -942,7 +943,7 @@ impl Session {
                 field,
             } => self.read_form_field(serial, entry, field, emit),
             Command::Action(action) => self.entry_action(action, emit),
-            Command::AttachFile { entry, path } => self.attach_file(entry, path, emit),
+            Command::AttachFile { entry, paths } => self.attach_file(entry, paths, emit),
             Command::Group(action) => self.group_action(action, emit),
             Command::CheckForm {
                 serial,
@@ -3446,14 +3447,20 @@ mod tests {
         std::fs::write(&file, [1u8, 2, 3]).unwrap();
         let attach = |entry, path: &std::path::Path| Command::AttachFile {
             entry,
-            path: path.to_path_buf(),
+            paths: vec![path.to_path_buf()],
         };
         // A file that is not there, and an entry in the recycle bin.
         let events = run(&mut session, attach(f.wiki, &dir.join("not-there")));
         assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
         assert!(!session.open.as_ref().unwrap().vault.is_dirty());
 
+        let versions = |session: &Session| {
+            let open = session.open.as_ref().unwrap();
+            open.vault.entry(f.wiki).unwrap().history.len()
+        };
+        let before = versions(&session);
         let events = run(&mut session, attach(f.wiki, &file));
+        assert_eq!(versions(&session), before + 1);
         assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
         assert_eq!(
             saves(&flushed(&mut session)).last(),
@@ -3477,6 +3484,53 @@ mod tests {
         let events = run(&mut session, attach(f.wiki, &other));
         assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
         assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+    }
+
+    #[test]
+    fn files_dropped_together_are_one_version_and_a_folder_or_a_large_file_refuses_them_all() {
+        let dir = temp_dir("drop-many");
+        let (mut session, _, f) = unlocked(&dir);
+        let (one, two, folder) = (dir.join("one.bin"), dir.join("two.bin"), dir.join("folder"));
+        std::fs::write(&one, [1u8]).unwrap();
+        std::fs::write(&two, [2u8; 32]).unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        let attach = |paths: &[&PathBuf]| Command::AttachFile {
+            entry: f.wiki,
+            paths: paths.iter().map(|p| (*p).clone()).collect(),
+        };
+        let versions = |session: &Session| {
+            let open = session.open.as_ref().unwrap();
+            open.vault.entry(f.wiki).unwrap().history.len()
+        };
+        let before = versions(&session);
+        let refused = |session: &mut Session, command| {
+            let events = run(session, command);
+            assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+            assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+            assert_eq!(versions(session), before);
+        };
+        refused(&mut session, attach(&[&one, &folder]));
+        // A limit that the second file is over.
+        let open = session.open.as_mut().unwrap();
+        let options = open.vault.open_options().clone();
+        let mut small = options.clone();
+        small.max_decompressed_bytes = 16;
+        open.vault.set_open_options(small);
+        refused(&mut session, attach(&[&one, &two]));
+        session
+            .open
+            .as_mut()
+            .unwrap()
+            .vault
+            .set_open_options(options);
+
+        let events = run(&mut session, attach(&[&one, &two]));
+        assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
+        assert_eq!(versions(&session), before + 1);
+        let view = session.open.as_ref().unwrap().vault.entry(f.wiki).unwrap();
+        for name in ["one.bin", "two.bin"] {
+            assert!(view.attachments.iter().any(|a| a.name == name), "{name}");
+        }
     }
 
     #[test]

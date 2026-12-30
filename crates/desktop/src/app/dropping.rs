@@ -53,6 +53,18 @@ fn decide(path: &Path, state: State) -> Drop {
     }
 }
 
+/// The files of each entry, in the order they came.
+fn batches(dropped: Vec<(EntryId, PathBuf)>) -> Vec<(EntryId, Vec<PathBuf>)> {
+    let mut out: Vec<(EntryId, Vec<PathBuf>)> = Vec::new();
+    for (entry, path) in dropped {
+        match out.iter_mut().find(|(id, _)| *id == entry) {
+            Some((_, paths)) => paths.push(path),
+            None => out.push((entry, vec![path])),
+        }
+    }
+    out
+}
+
 impl App {
     fn drop_state(&self, ui: &MainWindow) -> State {
         let unlocked =
@@ -76,7 +88,32 @@ impl App {
             Drop::Refuse => self.toast("That is not a .kdbx file"),
             Drop::Ignore => {}
             Drop::Form => self.attachment_chosen_for(self.form_serial(), path),
-            Drop::Entry(entry) => self.send_attach(entry, path),
+            Drop::Entry(entry) => self.queue_attach(entry, path),
+        }
+    }
+
+    /// The system sends one event for each file of a drop: they are gathered until this turn of
+    /// the event loop is over, and attached together, as one change of the entry.
+    fn queue_attach(&self, entry: EntryId, path: PathBuf) {
+        let first = self.pending_drop.borrow().is_empty();
+        self.pending_drop.borrow_mut().push((entry, path));
+        if first {
+            Timer::single_shot(Duration::ZERO, || {
+                if let Some(app) = current() {
+                    app.flush_drops();
+                }
+            });
+        }
+    }
+
+    fn flush_drops(&self) {
+        let pending = std::mem::take(&mut *self.pending_drop.borrow_mut());
+        // Nothing for a database that was locked, or is being, meanwhile.
+        if !matches!(*self.phase.borrow(), Phase::Open) || self.closing() {
+            return;
+        }
+        for (entry, paths) in batches(pending) {
+            self.send_attach(entry, paths);
         }
     }
 
@@ -84,8 +121,7 @@ impl App {
     pub fn hovered(&self, path: &Path) {
         self.set_drag_over(true);
         let Some(ui) = self.ui.upgrade() else { return };
-        // A folder cannot be attached.
-        if matches!(decide(path, self.drop_state(&ui)), Drop::Entry(_)) && !path.is_dir() {
+        if matches!(decide(path, self.drop_state(&ui)), Drop::Entry(_)) {
             ui.set_attach_over(true);
         }
     }
@@ -159,6 +195,20 @@ mod tests {
             ..form
         };
         assert_eq!(decide(file, blocked), Drop::Ignore);
+    }
+
+    #[test]
+    fn the_files_of_one_drop_go_together() {
+        let other = EntryId::from_uuid(uuid::Uuid::from_bytes([2; 16]));
+        let path = |name: &str| PathBuf::from(name);
+        assert_eq!(
+            batches(vec![
+                (id(), path("a")),
+                (other, path("b")),
+                (id(), path("c"))
+            ]),
+            [(id(), vec![path("a"), path("c")]), (other, vec![path("b")])]
+        );
     }
 
     #[test]

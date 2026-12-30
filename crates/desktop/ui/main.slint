@@ -5,7 +5,8 @@ import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
 import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog } from "overlays.slint";
-import { AreaProbe, Frame, Label, SelectProbe } from "components.slint";
+import { AreaProbe, Frame, Label, SelectProbe, Tooltip } from "components.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
 export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, PasswordChangeFields, RecentItem, SelectProbe, SideRow, Theme }
@@ -996,12 +997,20 @@ export component MainWindow inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
+            undo-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     root.activity();
                     root.undo-delete();
                 }
+            }
+
+            Tooltip {
+                x: parent.width - self.width;
+                y: -self.height - 4px;
+                text: Shortcuts.undo;
+                hovered: undo-touch.has-hover;
+                pressed: undo-touch.pressed;
             }
         }
     }

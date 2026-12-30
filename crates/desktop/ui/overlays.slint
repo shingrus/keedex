@@ -206,6 +206,7 @@ export component ConfirmDialog inherits Rectangle {
                     height: 36px;
                     cancel := Btn {
                         text: root.data.cancel;
+                        tip: Shortcuts.cancel;
                         pad: Theme.button-pad;
                         ring-outside: true;
                         text-lift: frame.button-lift(root.button-y);
@@ -252,7 +253,6 @@ export component ConfirmDialog inherits Rectangle {
     }
 }
 
-/// A group of settings under a quiet caption. Put rows in it; more sections go beside it.
 /// One line of the list of shortcuts: the action's name, and its keys at the right.
 component ShortcutRow inherits HorizontalLayout {
     in property <string> name;
@@ -276,6 +276,7 @@ component ShortcutRow inherits HorizontalLayout {
     }
 }
 
+/// A group of settings under a quiet caption. Put rows in it; more sections go beside it.
 export component SettingsSection inherits Rectangle {
     in property <string> title;
     min-height: group.min-height;
@@ -485,6 +486,11 @@ export component SettingsDialog inherits Rectangle {
                             ShortcutRow { name: "Open in the browser"; keys: Shortcuts.open-url; }
                             ShortcutRow { name: "Undo"; keys: Shortcuts.undo; }
                             ShortcutRow { name: "Cancel"; keys: Shortcuts.cancel; }
+                            ShortcutRow { name: "Cut"; keys: Shortcuts.cut; }
+                            ShortcutRow { name: "Copy"; keys: Shortcuts.copy; }
+                            ShortcutRow { name: "Paste"; keys: Shortcuts.paste; }
+                            ShortcutRow { name: "Select All"; keys: Shortcuts.select-all; }
+                            if Shortcuts.mac: ShortcutRow { name: "Minimize"; keys: Shortcuts.minimize; }
                             if Shortcuts.mac: ShortcutRow { name: "Close Window"; keys: Shortcuts.close-window; }
                             if Shortcuts.mac: ShortcutRow { name: "Quit Keedex"; keys: Shortcuts.quit; }
                         }
@@ -508,6 +514,7 @@ export component SettingsDialog inherits Rectangle {
                     height: 36px;
                     done := Btn {
                         text: "Done";
+                        tip: Shortcuts.cancel;
                         primary: true;
                         pad: Theme.button-pad;
                         ring-outside: true;
@@ -904,6 +911,7 @@ export component ChangePasswordDialog inherits Rectangle {
                     height: 36px;
                     cancel-button := Btn {
                         text: "Cancel";
+                        tip: Shortcuts.cancel;
                         pad: Theme.button-pad;
                         ring-outside: true;
                         enabled: !root.busy;

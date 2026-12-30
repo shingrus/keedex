@@ -429,7 +429,7 @@ export component StrengthLine inherits Rectangle {
 
 /// The small box that names a button's shortcut, after the pointer has rested on the button. It
 /// takes no clicks and no keys, and is not in the accessibility tree; its owner places it.
-component Tooltip inherits Rectangle {
+export component Tooltip inherits Rectangle {
     in property <string> text;
     /// The pointer is on the owner; a press of it.
     in property <bool> hovered;

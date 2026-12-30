@@ -2,6 +2,7 @@
 // own: the entry form uses `FormBtn` too, and it imports `overlays.slint`, which cannot import it.
 
 import { Theme } from "theme.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { Btn, FitLabel, Frame, IconBtn, Label, Pill, Slider, Snap, StrengthLine } from "components.slint";
 
 /// A button of the form (36 px high unless said otherwise), on whole pixels.
@@ -279,6 +280,7 @@ export component GeneratorPanel inherits Snap {
             height: Theme.form-control + 6px;
             done := FormBtn {
                 text: "Done";
+                tip: Shortcuts.cancel;
                 clicked => {
                     root.close();
                 }

@@ -16,10 +16,15 @@ export global Shortcuts {
     out property <string> open-url: root.mac ? "⇧⌘O" : "Ctrl+Shift+O";
     out property <string> undo: root.mac ? "⌘Z" : "Ctrl+Z";
     out property <string> cancel: "Esc";
+    out property <string> cut: root.mac ? "⌘X" : "Ctrl+X";
+    out property <string> copy: root.mac ? "⌘C" : "Ctrl+C";
+    out property <string> paste: root.mac ? "⌘V" : "Ctrl+V";
+    out property <string> select-all: root.mac ? "⌘A" : "Ctrl+A";
     out property <string> copy-password: root.mac ? "⌘C" : "Ctrl+C";
     out property <string> copy-username: root.mac ? "⌘B" : "Ctrl+B";
     out property <string> copy-code: root.mac ? "⌘T" : "Ctrl+T";
     // macOS only: the menu bar has them.
     out property <string> close-window: "⌘W";
     out property <string> quit: "⌘Q";
+    out property <string> minimize: "⌘M";
 }

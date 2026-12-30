@@ -455,6 +455,8 @@ pub struct App {
     /// The password generator's settings, for the whole run (see `generator`).
     generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
+    /// Files dropped on the entry's view in this turn of the event loop (see `dropping`).
+    pending_drop: RefCell<Vec<(EntryId, PathBuf)>>,
     /// What the Undo button of the notice on screen restores: the last move to the Recycle Bin,
     /// for as long as its notice shows.
     undo: Cell<Option<BinItem>>,
@@ -603,6 +605,7 @@ impl App {
             editing: RefCell::default(),
             generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
+            pending_drop: RefCell::default(),
             undo: Cell::new(None),
             undoing: Cell::new(None),
             reselect: Cell::new(None),

@@ -155,6 +155,11 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       Asked for by the owner on 2026-12-27, after a look at MacPass. A picture first.
 - [x] Drop a file on the entry view (or the open form) to attach it. Built, not released.
 - [ ] Drop a file on a row of the list to attach it to that entry.
+- [ ] A file dropped anywhere in the window is attached to the entry on view, also when it is let
+      go over a list row or the sidebar: the system gives no position with the drop.
+- [ ] The Shortcuts list in Settings cannot be scrolled with the keyboard.
+- [ ] An error about a dropped file starts with its full path, so a long path can hide the reason
+      in the one-line toast.
 - [ ] Duplicate an entry (the core has it, the window does not).
 - [ ] Entry history: see earlier versions and restore one (the core keeps them).
 - [ ] Sorting the list (title, changed date).

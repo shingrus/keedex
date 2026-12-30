@@ -667,6 +667,7 @@ export component BrowserView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/x.svg");
                             label: "Cancel";
+                            tip: Shortcuts.cancel;
                             clicked => {
                                 root.group-move-cancelled();
                             }
@@ -1248,7 +1249,13 @@ export component BrowserView inherits Rectangle {
                     width: parent.width - 2 * Theme.list-pad;
                     height: parent.height - 2 * Theme.list-pad;
                     border-radius: Theme.radius-large;
-                    background: Theme.hover;
+                    // Opaque: the word is not read over the entry's own text. The tint over it.
+                    background: Theme.surface;
+                    Rectangle {
+                        border-radius: Theme.radius-large;
+                        background: Theme.hover;
+                    }
+
                     DashedFrame {
                         width: parent.width;
                         height: parent.height;
