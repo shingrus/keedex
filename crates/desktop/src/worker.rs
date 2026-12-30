@@ -231,6 +231,12 @@ pub enum Command {
         field: Field,
     },
     Action(EntryAction),
+    /// Attach a file to an entry, outside the form (a drop on the entry's view). Answered like an
+    /// entry action: by [`Event::Mutated`], [`Event::ActionDone`] or [`Event::EditFailed`].
+    AttachFile {
+        entry: EntryId,
+        path: PathBuf,
+    },
     /// Add, rename, move, delete or restore a group. Answered by [`Event::GroupAdded`], [`Event::Mutated`],
     /// [`Event::ActionDone`] or [`Event::EditFailed`].
     Group(GroupAction),
@@ -936,6 +942,7 @@ impl Session {
                 field,
             } => self.read_form_field(serial, entry, field, emit),
             Command::Action(action) => self.entry_action(action, emit),
+            Command::AttachFile { entry, path } => self.attach_file(entry, path, emit),
             Command::Group(action) => self.group_action(action, emit),
             Command::CheckForm {
                 serial,
@@ -1633,6 +1640,7 @@ fn changes_vault(command: &Command) -> bool {
         command,
         Command::SaveEntry { .. }
             | Command::Action(_)
+            | Command::AttachFile { .. }
             | Command::Group(_)
             | Command::FileChecked { .. }
             | Command::SaveAs { .. }
@@ -3428,6 +3436,47 @@ mod tests {
             saved.attachment(f.wiki, "fresh.bin").unwrap().expose(),
             &[1u8, 2, 3]
         );
+    }
+
+    #[test]
+    fn a_file_dropped_on_an_entry_is_attached_and_saved_and_a_refused_one_changes_nothing() {
+        let dir = temp_dir("drop-attach");
+        let (mut session, _, f) = unlocked(&dir);
+        let file = dir.join("scan.bin");
+        std::fs::write(&file, [1u8, 2, 3]).unwrap();
+        let attach = |entry, path: &std::path::Path| Command::AttachFile {
+            entry,
+            path: path.to_path_buf(),
+        };
+        // A file that is not there, and an entry in the recycle bin.
+        let events = run(&mut session, attach(f.wiki, &dir.join("not-there")));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
+
+        let events = run(&mut session, attach(f.wiki, &file));
+        assert!(matches!(&events[..], [Event::Mutated { .. }]), "{events:?}");
+        assert_eq!(
+            saves(&flushed(&mut session)).last(),
+            Some(&SaveEvent::Saved)
+        );
+        assert_eq!(
+            reopened(&f.path)
+                .attachment(f.wiki, "scan.bin")
+                .unwrap()
+                .expose(),
+            &[1u8, 2, 3]
+        );
+        // The same name again is refused, as in the form.
+        let events = run(&mut session, attach(f.wiki, &file));
+        assert!(matches!(&events[..], [Event::EditFailed(_)]), "{events:?}");
+
+        run(&mut session, Command::Action(EntryAction::Delete(f.wiki)));
+        flushed(&mut session);
+        let other = dir.join("other.bin");
+        std::fs::write(&other, [4u8]).unwrap();
+        let events = run(&mut session, attach(f.wiki, &other));
+        assert!(matches!(&events[..], [Event::ActionDone]), "{events:?}");
+        assert!(!session.open.as_ref().unwrap().vault.is_dirty());
     }
 
     #[test]

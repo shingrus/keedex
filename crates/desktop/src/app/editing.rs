@@ -610,6 +610,24 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
     }
 }
 
+/// What the form's Copy of the password sends, if anything. A password the form holds (`loaded`)
+/// is the current one, even when empty (then there is nothing to copy); otherwise the stored one
+/// of the entry is copied by the worker.
+fn form_password_copy(
+    entry: Option<EntryId>,
+    loaded: bool,
+    stored: bool,
+    text: &str,
+) -> Option<Command> {
+    if loaded {
+        return (!text.is_empty()).then(|| Command::CopyGenerated(vault::Secret::from(text)));
+    }
+    entry.filter(|_| stored).map(|entry| Command::Copy {
+        entry,
+        field: Field::Password,
+    })
+}
+
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
@@ -727,6 +745,20 @@ impl App {
     pub(super) fn can_ask(&self) -> bool {
         let e = self.editing.borrow();
         e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && !self.closing()
+    }
+
+    /// Whether a file dropped now must not be attached: a dialog or a question is up, or a form
+    /// is on its way, or a lock or quit is under way.
+    pub(super) fn attach_blocked(&self) -> bool {
+        let e = self.editing.borrow();
+        self.under_dialog() || e.confirm.is_some() || e.opening.is_some() || self.closing()
+    }
+
+    /// Attach a file to an entry, outside the form. Counted and answered like an entry action.
+    pub(super) fn send_attach(&self, entry: EntryId, path: PathBuf) {
+        self.drop_move();
+        self.editing.borrow_mut().actions += 1;
+        self.worker.send(Command::AttachFile { entry, path });
     }
 
     /// Send an entry action. The window counts it as under way until its answer comes.
@@ -1509,6 +1541,35 @@ impl App {
         }
     }
 
+    // ---- copying ---------------------------------------------------------------------------
+
+    /// The password field's Copy: what the form has (typed, generated or fetched), else the
+    /// stored password of the entry, which is read by the worker and never comes to the window.
+    /// The same clipboard path as the entry view's Copy either way.
+    pub(super) fn form_copy_password(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let entry = {
+            let e = self.editing.borrow();
+            let Some(form) = e.form.as_ref() else { return };
+            form.entry()
+        };
+        self.list_sync.borrow_mut().drop_pending();
+        let d = ui.get_form();
+        if let Some(command) = form_password_copy(
+            entry,
+            d.password_loaded,
+            d.password_stored,
+            d.password.as_str(),
+        ) {
+            self.worker.send(command);
+        }
+    }
+
+    /// Which form is open, for a file dropped on it.
+    pub(super) fn form_serial(&self) -> u64 {
+        self.editing.borrow().serial
+    }
+
     // ---- attachments -------------------------------------------------------------------------
 
     pub(super) fn form_attach(&self) {
@@ -1536,7 +1597,7 @@ impl App {
         self.attachment_chosen_for(self.editing.borrow().serial, path);
     }
 
-    fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
+    pub(super) fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !self.form_is_open() || self.editing.borrow().serial != serial {
             return;
@@ -3587,6 +3648,26 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_form_copies_what_it_holds_and_leaves_the_stored_password_to_the_worker() {
+        let id = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        // Typed or generated, saved or not (a new entry has no id).
+        for entry in [None, Some(id)] {
+            assert!(matches!(
+                form_password_copy(entry, true, entry.is_some(), "made-up"),
+                Some(Command::CopyGenerated(s)) if s.expose() == "made-up"
+            ));
+            // Cleared in the form: the stored one is not copied in its place.
+            assert!(form_password_copy(entry, true, true, "").is_none());
+        }
+        assert!(matches!(
+            form_password_copy(Some(id), false, true, ""),
+            Some(Command::Copy { entry, field: Field::Password }) if entry == id
+        ));
+        assert!(form_password_copy(Some(id), false, false, "").is_none());
+        assert!(form_password_copy(None, false, false, "").is_none());
+    }
 
     #[test]
     fn only_a_quit_that_waits_for_the_save_panel_is_taken_by_the_automatic_lock() {

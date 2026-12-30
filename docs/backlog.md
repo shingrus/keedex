@@ -138,12 +138,13 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 ## Everyday use
 
-- [ ] Small: in the edit form of a new entry, copy the generated password straight from the
-      masked field (a copy button on the field; the password stays hidden). Asked for by the
-      owner on 2026-12-25. Open: also when editing an existing entry? A picture first.
-- [ ] Show the keyboard shortcuts somewhere in the app. Asked for by the owner on 2026-12-27.
-      Open: where (a sheet, the menu bar, hints beside the buttons). A picture first.
-      The lock and Settings buttons have tooltips with theirs; the rest is not shown.
+- [x] A copy button on the password field of the edit form, new and existing entries: copies the
+      current password while it stays masked. Built, not released.
+- [x] The keyboard shortcuts are listed in Settings, and the buttons that have one show it in a
+      tooltip. Built, not released.
+- [ ] Keyboard shortcuts: copy password (Return, Cmd+C), copy username (Shift+Return, Cmd+B) and
+      copy code (Cmd+T) are not in the list in Settings: no menu item or button names them. Needs
+      the owner's wording.
 - [x] Right-click menu on a group. Released in 0.0.5.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.
@@ -152,8 +153,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       saved with the entry (standard or custom). Today the tile is the first letter or an icon
       guessed from the title and URL (`rows::tile_icon_of`). Never downloaded from a website.
       Asked for by the owner on 2026-12-27, after a look at MacPass. A picture first.
-- [ ] Drop a file on an entry to attach it. Asked for by the owner on 2026-12-27. Open: on the
-      entry view only, or also on a row of the list. A picture first.
+- [x] Drop a file on the entry view (or the open form) to attach it. Built, not released.
+- [ ] Drop a file on a row of the list to attach it to that entry.
 - [ ] Duplicate an entry (the core has it, the window does not).
 - [ ] Entry history: see earlier versions and restore one (the core keeps them).
 - [ ] Sorting the list (title, changed date).

@@ -242,6 +242,8 @@ export component MainWindow inherits Window {
     in property <int> hide-reveal-ticket;
     // first run / create
     in property <bool> drag-over;
+    /// The file held over the window would be attached to the entry shown if dropped.
+    in property <bool> attach-over;
     in-out property <string> new-path;
     /// The field that the error on the create screen is about (1 place, 2 password, 3 repeat).
     in property <int> create-error-field;
@@ -421,6 +423,7 @@ export component MainWindow inherits Window {
     callback banner-action(which: int);
     callback confirm-answer(which: int);
     callback form-save;
+    callback form-copy-password;
     callback form-cancel;
     callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
@@ -629,6 +632,7 @@ export component MainWindow inherits Window {
             count-text: root.count-text;
             empty-text: root.empty-text;
             has-detail: root.has-detail;
+            attach-over: root.attach-over;
             detail: root.detail;
             editing: root.editing;
             form <=> root.form;
@@ -749,6 +753,9 @@ export component MainWindow inherits Window {
             }
             form-save => {
                 root.form-save();
+            }
+            form-copy-password => {
+                root.form-copy-password();
             }
             form-cancel => {
                 root.form-cancel();

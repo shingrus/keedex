@@ -1,9 +1,10 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine } from "components.slint";
+import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine, ThinScroll } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
+import { Shortcuts } from "shortcuts.slint";
 
 /// A bar at the top of the main screen: a notice or a problem, and up to two things to do about it.
 export component Banner inherits Rectangle {
@@ -252,6 +253,29 @@ export component ConfirmDialog inherits Rectangle {
 }
 
 /// A group of settings under a quiet caption. Put rows in it; more sections go beside it.
+/// One line of the list of shortcuts: the action's name, and its keys at the right.
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> keys;
+    spacing: 12px;
+    height: 22px;
+    Label {
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.text-small;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+
+    Label {
+        text: root.keys;
+        color: Theme.text-2;
+        font-size: Theme.text-small;
+        vertical-alignment: center;
+    }
+}
+
 export component SettingsSection inherits Rectangle {
     in property <string> title;
     min-height: group.min-height;
@@ -432,6 +456,46 @@ export component SettingsDialog inherits Rectangle {
                     selected <=> root.clipboard-selected;
                     choose(index) => {
                         root.choose-clipboard(index);
+                    }
+                }
+            }
+
+            // Scrolls on its own, so that the card stays in the window.
+            SettingsSection {
+                title: "Shortcuts";
+                Rectangle {
+                    height: min(keys.preferred-height, max(66px, root.height - 460px));
+                    keys-flick := Flickable {
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: keys.preferred-height;
+                        mouse-drag-pan-enabled: false;
+                        keys := VerticalLayout {
+                            width: keys-flick.width - 10px;
+                            height: self.preferred-height;
+                            ShortcutRow { name: "Open…"; keys: Shortcuts.open; }
+                            ShortcutRow { name: "Save"; keys: Shortcuts.save; }
+                            ShortcutRow { name: "Save As…"; keys: Shortcuts.save-as; }
+                            ShortcutRow { name: "Lock"; keys: Shortcuts.lock; }
+                            ShortcutRow { name: "Settings"; keys: Shortcuts.settings; }
+                            ShortcutRow { name: "Find"; keys: Shortcuts.find; }
+                            ShortcutRow { name: "New entry"; keys: Shortcuts.new-entry; }
+                            ShortcutRow { name: "Edit"; keys: Shortcuts.edit; }
+                            ShortcutRow { name: "Delete"; keys: Shortcuts.delete; }
+                            ShortcutRow { name: "Open in the browser"; keys: Shortcuts.open-url; }
+                            ShortcutRow { name: "Undo"; keys: Shortcuts.undo; }
+                            ShortcutRow { name: "Cancel"; keys: Shortcuts.cancel; }
+                            if Shortcuts.mac: ShortcutRow { name: "Close Window"; keys: Shortcuts.close-window; }
+                            if Shortcuts.mac: ShortcutRow { name: "Quit Keedex"; keys: Shortcuts.quit; }
+                        }
+                    }
+
+                    ThinScroll {
+                        width: parent.width;
+                        height: parent.height;
+                        content-height: keys.preferred-height;
+                        view-height: keys-flick.height;
+                        content-y <=> keys-flick.content-y;
                     }
                 }
             }

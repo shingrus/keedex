@@ -43,6 +43,7 @@ macro_rules! wire {
 
 mod autolocking;
 mod closes;
+mod dropping;
 mod editing;
 mod generator;
 mod grouping;
@@ -743,6 +744,7 @@ impl App {
         wire!(ui.on_banner_action, app, |a| app.banner_action(a));
         wire!(ui.on_confirm_answer, app, |a| app.confirm_answer(a));
         wire!(ui.on_form_save, app, || app.form_save());
+        wire!(ui.on_form_copy_password, app, || app.form_copy_password());
         wire!(ui.on_form_cancel, app, || app.form_cancel());
         wire!(ui.on_form_stale_answer, app, |a| app.form_stale_answer(a));
         wire!(ui.on_form_password_edited, app, |text| app
@@ -1217,24 +1219,6 @@ impl App {
         self.show_unlock(path);
     }
 
-    /// A file was dropped on the window.
-    pub fn dropped(&self, path: PathBuf) {
-        let is_database = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("kdbx"));
-        if is_database {
-            self.open_path(path);
-        } else {
-            self.toast("That is not a .kdbx file");
-        }
-    }
-
-    pub fn set_drag_over(&self, over: bool) {
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_drag_over(over);
-        }
-    }
-
     /// A row of the list of recent databases was clicked (the rows are `recent_items`, in the
     /// order of the list). The row of the database that is shown already does nothing.
     fn pick_recent(&self, index: i32) {
@@ -1456,6 +1440,7 @@ impl App {
 
     /// Forget everything about the open database on this side.
     fn close_main(&self, ui: &MainWindow) {
+        self.set_drag_over(false);
         *self.phase.borrow_mut() = Phase::Closed;
         self.open_after_lock.borrow_mut().take();
         self.rows.clear();

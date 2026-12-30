@@ -11,6 +11,8 @@ export component FormBtn inherits Snap {
     in property <bool> enabled: true;
     in property <length> text-size: Theme.text-normal;
     in property <length> text-lift: 0px;
+    /// See `Btn.tip`.
+    in property <string> tip;
     callback clicked;
     out property <bool> has-focus: btn.has-focus;
     forward-focus: btn;
@@ -24,6 +26,7 @@ export component FormBtn inherits Snap {
         text-size: root.text-size;
         text-lift: root.text-lift;
         pad: Theme.button-pad;
+        tip: root.tip;
         clicked => {
             root.clicked();
         }

@@ -1243,6 +1243,33 @@ impl Session {
         }
     }
 
+    /// Attach a file to an entry: read and checked as the form's files are, one history
+    /// version, saved by the same path as any change. An entry in the recycle bin takes none.
+    pub(super) fn attach_file(
+        &mut self,
+        entry: EntryId,
+        path: PathBuf,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            emit(Event::EditFailed("The database is not open.".into()));
+            return;
+        };
+        match open.attach_file(entry, path) {
+            Ok(true) => {
+                open.wants_save = true;
+                open.own_edits = true;
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: None,
+                    bin: None,
+                });
+            }
+            Ok(false) => emit(Event::ActionDone),
+            Err(message) => emit(Event::EditFailed(message)),
+        }
+    }
+
     // ---- group actions ------------------------------------------------------------------
 
     /// Answered like an entry action, and saved by the same path.
@@ -1948,6 +1975,22 @@ impl Open {
         } else {
             Kept::Maybe
         }
+    }
+
+    /// `Ok(false)`: the entry is in the recycle bin now, nothing was done.
+    fn attach_file(&mut self, id: EntryId, path: PathBuf) -> Result<bool, String> {
+        let say = |error: Error| capitalised(&error.to_string());
+        if self.vault.is_in_recycle_bin(id).map_err(say)? {
+            return Ok(false);
+        }
+        let mut changes = EntryChanges::new();
+        for (name, data) in self.read_attachments(&[path]).map_err(|e| e.message)? {
+            changes = changes.add_attachment(name, data);
+        }
+        self.vault
+            .update_entry(id, changes)
+            .map_err(|e| error_at(&e, &[]).message)?;
+        Ok(true)
     }
 
     // ---- save of the form ------------------------------------------------------------------
