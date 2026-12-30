@@ -2,8 +2,9 @@ import Foundation
 
 /// The one database the app remembers: a file from the Files app, by a security-scoped bookmark,
 /// or the app's own copy of one that was handed over (`Received`). With either goes the file's
-/// name, so that the unlock screen can show it at once. None of this is a secret, so it is kept
-/// in UserDefaults. The file is only ever read.
+/// name, so that the unlock screen can show it at once. The key file that goes with it, if one
+/// was chosen, is remembered in the same way (`KeyFile`). None of this is a secret, so it is kept
+/// in UserDefaults. The files are only ever read.
 ///
 /// `remembered` and `save` only touch UserDefaults, and `atLaunch` and `keep` only the app's own
 /// container besides: these are quick. Everything else here asks the app that provides the file,
@@ -19,6 +20,8 @@ struct DatabaseFile: Sendable, Equatable {
     let id: String
     let source: Source
     let name: String
+    /// A file that is taken anew has none, so taking another database forgets it.
+    var keyFile: KeyFile? = nil
 
     /// The name of the file in `Received` that this is, if it is a copy.
     var copyName: String? {
@@ -37,11 +40,18 @@ struct DatabaseFile: Sendable, Equatable {
             guard let name = saved["name"] as? String else { return nil }
             // Saved without one: `atLaunch` saves the one made here.
             let id = saved["id"] as? String ?? UUID().uuidString
+            var keyFile: KeyFile?
+            if let key = saved["keyFile"] as? [String: Any],
+                let bookmark = key["bookmark"] as? Data, let keyName = key["name"] as? String
+            {
+                keyFile = KeyFile(bookmark: bookmark, name: keyName)
+            }
             if saved["copy"] != nil {
-                return DatabaseFile(id: id, source: .copy, name: name)
+                return DatabaseFile(id: id, source: .copy, name: name, keyFile: keyFile)
             }
             guard let bookmark = saved["bookmark"] as? Data else { return nil }
-            return DatabaseFile(id: id, source: .original(bookmark: bookmark), name: name)
+            return DatabaseFile(
+                id: id, source: .original(bookmark: bookmark), name: name, keyFile: keyFile)
         }
         guard let bookmark = defaults.data(forKey: oldBookmarkKey) else { return nil }
         let name = defaults.string(forKey: oldNameKey) ?? ""
@@ -54,6 +64,9 @@ struct DatabaseFile: Sendable, Equatable {
         switch source {
         case .original(let bookmark): saved["bookmark"] = bookmark
         case .copy: saved["copy"] = true
+        }
+        if let keyFile {
+            saved["keyFile"] = ["bookmark": keyFile.bookmark, "name": keyFile.name]
         }
         let defaults = UserDefaults.standard
         defaults.set(saved, forKey: Self.key)
@@ -112,7 +125,7 @@ struct DatabaseFile: Sendable, Equatable {
         }
     }
 
-    private static func withAccess<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
+    static func withAccess<T>(_ url: URL, _ body: () throws -> T) rethrows -> T {
         let accessing = url.startAccessingSecurityScopedResource()
         defer {
             if accessing {
@@ -122,15 +135,19 @@ struct DatabaseFile: Sendable, Equatable {
         return try body()
     }
 
-    /// The encrypted bytes of the file, by a coordinated read, so that the app that provides it
-    /// brings the current version first.
+    /// The encrypted bytes of the file.
     func read() throws -> Data {
-        let url = try resolve().url
-        return try Self.withAccess(url) {
+        try Self.coordinatedRead(try resolve().url) { try Data(contentsOf: $0) }
+    }
+
+    /// Read a file from the Files app by a coordinated read, so that the app that provides it
+    /// brings the current version first.
+    static func coordinatedRead<T>(_ url: URL, _ body: (URL) throws -> T) throws -> T {
+        try withAccess(url) {
             var coordinationError: NSError?
-            var result: Result<Data, Error> = .failure(CocoaError(.fileReadUnknown))
+            var result: Result<T, Error> = .failure(CocoaError(.fileReadUnknown))
             NSFileCoordinator().coordinate(readingItemAt: url, error: &coordinationError) { current in
-                result = Result { try Data(contentsOf: current) }
+                result = Result { try body(current) }
             }
             if let coordinationError {
                 throw coordinationError

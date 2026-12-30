@@ -64,6 +64,9 @@ final class AppModel {
     private var check: LAContext?
     /// Counts the checks that ended. A flag alone could go on and off between two redraws.
     private(set) var endedChecks = 0
+    /// Counts the key file picks that came to an end. A flag could go on and off between two
+    /// redraws.
+    private(set) var endedKeyFilePicks = 0
     /// The unlock screen is to ask by itself, the next time it is active.
     private var isCheckDue = true
     /// The unlock under way is with the stored password.
@@ -149,13 +152,18 @@ final class AppModel {
         guard let file = database else { return nil }
         let facts = await Task.detached(priority: .userInitiated) { file.facts() }.value
         // Another database may have been picked meanwhile.
-        guard database == file else { return nil }
+        guard let now = database, now.id == file.id else { return nil }
         if let facts {
             unchecked = nil
-            if facts.current != file {
-                facts.current.save()
+            // Only where it is and its name: the key file may have changed meanwhile.
+            let current = DatabaseFile(
+                id: now.id, source: facts.current.source, name: facts.current.name,
+                keyFile: now.keyFile)
+            if current != now {
+                database = current
+                current.save()
             }
-        } else if unchecked == file {
+        } else if unchecked?.id == file.id {
             // What was remembered leads nowhere any more: the first screen.
             endCheck()
             database = nil
@@ -165,6 +173,60 @@ final class AppModel {
             }
         }
         return facts
+    }
+
+    // MARK: - The key file
+
+    /// Follow the key file when it was renamed or moved. Apart from `databaseFacts`, so that a
+    /// slow provider of the key file does not hold up the database's line.
+    func refreshKeyFile() async {
+        guard let file = database, let keyFile = file.keyFile else { return }
+        let fresh = await Task.detached(priority: .userInitiated) { keyFile.refreshed() }.value
+        // Another database or key file may have been picked meanwhile.
+        guard let fresh, var now = database, now.id == file.id, now.keyFile == keyFile,
+            fresh != keyFile
+        else { return }
+        now.keyFile = fresh
+        database = now
+        now.save()
+    }
+
+    /// The key file of the database on screen. No unlock starts while it is being taken, so that
+    /// none goes with the one before.
+    func pickKeyFile(_ url: URL) {
+        // A database that is being taken must not be overtaken by this.
+        guard let id = database?.id, !isUnlocking, !isOpening else { return }
+        endCheck()
+        isCheckDue = false
+        picks += 1
+        let pick = picks
+        isOpening = true
+        Task {
+            let keyFile = await Task.detached(priority: .userInitiated) {
+                try? KeyFile.make(url)
+            }.value
+            guard pick == picks else { return }
+            isOpening = false
+            endedKeyFilePicks += 1
+            guard var now = database, now.id == id else { return }
+            if let keyFile {
+                now.keyFile = keyFile
+                database = now
+                now.save()
+                problem = nil
+            } else {
+                show(problem: "The key file cannot be read")
+            }
+        }
+    }
+
+    func removeKeyFile() {
+        guard !isUnlocking, !isOpening, var now = database, now.keyFile != nil else { return }
+        endCheck()
+        now.keyFile = nil
+        database = now
+        now.save()
+        problem = nil
     }
 
     // MARK: - Lock and unlock
@@ -211,8 +273,16 @@ final class AppModel {
                 } catch {
                     return (.failed("The file cannot be read"), name)
                 }
+                // Read last, so that it is held for as short as can be.
+                let keyData: Data?
                 do {
-                    try session.unlock(ticket: ticket, data: data, password: secret)
+                    keyData = try database.keyFile?.read()
+                } catch {
+                    return (.failed("The key file cannot be read"), name)
+                }
+                do {
+                    try session.unlock(
+                        ticket: ticket, data: data, password: secret, keyFile: keyData)
                     return (.opened, name)
                 } catch VaultError.WrongPassword {
                     return (.wrongPassword, name)
@@ -223,7 +293,7 @@ final class AppModel {
                 }
             }.value
 
-            guard attempt == locks, self.database == database else {
+            guard attempt == locks, self.database?.id == database.id else {
                 if attempt == locks {
                     isUnlocking = false
                     session.lock()
@@ -246,7 +316,7 @@ final class AppModel {
                 if isStored {
                     StoredPassword.delete()
                 }
-                show(problem: "Wrong password")
+                show(problem: "Wrong password or key file")
             case .failed(let line):
                 show(problem: line)
             }
@@ -262,6 +332,7 @@ final class AppModel {
     nonisolated private static func message(for error: VaultError) -> String {
         switch error {
         case .NotADatabase: "This is not a KeePass database"
+        case .KeyFile: "The key file cannot be read"
         default: "The database cannot be opened"
         }
     }
@@ -408,13 +479,14 @@ final class AppModel {
             // A lock, another database or a typed password may have overtaken it.
             guard let self, check === context else { return }
             endCheck()
-            guard self.database == database else { return }
+            // As it is now: the key file's bookmark may have been renewed during the prompt.
+            guard let current = self.database, current.id == database.id else { return }
             switch answer {
             case .password(let stored):
-                unlock(database, with: stored, isStored: true)
+                unlock(current, with: stored, isStored: true)
             case .notFound:
                 if !isAutomatic {
-                    unlock(database, with: "", isStored: false)
+                    unlock(current, with: "", isStored: false)
                 }
             case .cancelled, .failed:
                 break
