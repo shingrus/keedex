@@ -869,6 +869,7 @@ impl App {
             data
         };
         // The form takes the keyboard: no dialog stays over it.
+        self.close_settings_quietly(ui);
         self.shut_generator(ui);
         ui.set_form(data);
         ui.set_form_busy(false);

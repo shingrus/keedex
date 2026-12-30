@@ -111,7 +111,7 @@ export component BrowserView inherits Rectangle {
     callback group-move-to-top;
 
     /// The menu button beside Lock, where there is no menu bar (everywhere but macOS), and a row
-    /// of its menu: 0 Open, 1 Save As, 2 Change master password.
+    /// of its menu: 0 Open, 1 Save As, 2 Change master password, 3 Shortcuts.
     property <bool> has-menu-button: Platform.os != OperatingSystemType.macos;
     callback window-menu-chosen(what: int);
 
@@ -625,7 +625,7 @@ export component BrowserView inherits Rectangle {
                             enabled: !root.editing && !root.form-busy && !root.has-confirm;
                             tab-stop: true;
                             clicked => {
-                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…"]);
+                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…", "Shortcuts"]);
                             }
                         }
 

@@ -146,7 +146,10 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
       window.
 - [ ] Keyboard shortcuts: the keys that copy the password, the username and the code are not in
       the dialog; the wording is the owner's to decide.
-- [ ] Help > Shortcuts is in the menu bar, so only macOS can open it.
+- [ ] Off macOS, Shortcuts is in the "⋯" menu of the main screen only (not on the unlock screen,
+      not while the form is open).
+- [ ] The rows of Help > Shortcuts scroll with the mouse or trackpad only, and on the unlock
+      screen (a 620 px window) the last group is always below the fold.
 - [x] Right-click menu on a group. Released in 0.0.5.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.
