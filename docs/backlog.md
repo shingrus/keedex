@@ -140,11 +140,9 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 
 - [x] A copy button on the password field of the edit form, new and existing entries: copies the
       current password while it stays masked. Built, not released.
-- [x] The keyboard shortcuts are listed in Settings, and the buttons that have one show it in a
-      tooltip. Built, not released.
-- [ ] Keyboard shortcuts: copy password (Return, Cmd+C), copy username (Shift+Return, Cmd+B) and
-      copy code (Cmd+T) are not in the list in Settings: no menu item or button names them. Needs
-      the owner's wording.
+- [x] The buttons that have a keyboard shortcut show it in a tooltip. Only the tooltips: the
+      owner removed the list of shortcuts from Settings on 2026-12-30 because of how it looked.
+      Built, not released.
 - [x] Right-click menu on a group. Released in 0.0.5.
 - [ ] Right-click menu on an entry.
 - [x] Open the URL (Shift+Cmd+O) and delete (Cmd+Backspace) from the keyboard.
@@ -157,7 +155,6 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] Drop a file on a row of the list to attach it to that entry.
 - [ ] A file dropped anywhere in the window is attached to the entry on view, also when it is let
       go over a list row or the sidebar: the system gives no position with the drop.
-- [ ] The Shortcuts list in Settings cannot be scrolled with the keyboard.
 - [ ] An error about a dropped file starts with its full path, so a long path can hide the reason
       in the one-line toast.
 - [ ] Duplicate an entry (the core has it, the window does not).
