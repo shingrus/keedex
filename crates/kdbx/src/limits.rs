@@ -9,34 +9,47 @@ use std::fmt;
 use keepass::config::KdfConfig;
 use keepass::limits::{KdfLimit as ForkKdfLimit, OpenLimits as ForkLimits};
 
-/// Limits on what opening (and saving) a database may cost. The defaults are those of `keepass`.
+/// How much a file may ask for when it is opened (`vault` calls it `OpenOptions`). The defaults
+/// are those of `keepass`; raise what the user agrees to.
+///
+/// The vault remembers the limits it opened a file with and saves with them: the group-depth
+/// limit also applies to saving, so a database opened with a raised depth can be saved again.
 ///
 /// `#[non_exhaustive]`: start from [`OpenLimits::default`] and use the `with_*` methods.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OpenLimits {
-    /// The most memory, in bytes, an Argon2 key derivation may use.
+    /// The most memory, in bytes, an Argon2 key derivation may use. Default 1 GiB.
     pub max_kdf_memory_bytes: u64,
-    /// The most lanes an Argon2 key derivation may use.
+    /// The most lanes an Argon2 key derivation may use. Default 64.
     pub max_kdf_parallelism: u32,
     /// The most work an Argon2 key derivation may do: memory in KiB times iterations.
+    /// Default 64 GiB·passes, which is 64 × 1024 × 1024.
     pub max_kdf_work: u64,
-    /// The most rounds an AES-KDF key derivation may do.
+    /// The most rounds an AES-KDF key derivation may do. Default 500 million.
     pub max_aes_rounds: u64,
-    /// The most data, in bytes, that decompressing the payload may produce.
+    /// The most data, in bytes, that decompressing the database may produce. Default 1 GiB.
+    ///
+    /// Checked when opening only. A database that grows past it afterwards (or a KDBX 3 file
+    /// that is upgraded when saved, which moves its attachments into the counted payload)
+    /// serialises without complaint; `Vault::save` then refuses to write it with
+    /// `Error::SaveVerification` (whose `reason` is `Error::TooLarge`), because the file would
+    /// not open again with these limits. `Vault::set_open_options` raises the limit of a vault
+    /// that is already open, so that its changes can be saved.
     pub max_decompressed_bytes: u64,
-    /// How deeply groups may be nested, the root group being level 1. Also applies when saving.
+    /// How deeply groups may be nested, the root group being level 1. Default 128. Also applies
+    /// when saving.
     pub max_group_depth: u32,
 }
 
 impl Default for OpenLimits {
     fn default() -> Self {
-        Self::from(&ForkLimits::default())
+        Self::from_fork(&ForkLimits::default())
     }
 }
 
-impl From<&ForkLimits> for OpenLimits {
-    fn from(limits: &ForkLimits) -> Self {
+impl OpenLimits {
+    pub(crate) fn from_fork(limits: &ForkLimits) -> Self {
         Self {
             max_kdf_memory_bytes: limits.kdf.max_argon2_memory,
             max_kdf_parallelism: limits.kdf.max_argon2_parallelism,
@@ -46,41 +59,46 @@ impl From<&ForkLimits> for OpenLimits {
             max_group_depth: depth_to_u32(limits.max_group_depth),
         }
     }
-}
 
-impl OpenLimits {
+    #[must_use]
     pub fn with_max_kdf_memory_bytes(mut self, bytes: u64) -> Self {
         self.max_kdf_memory_bytes = bytes;
         self
     }
 
+    #[must_use]
     pub fn with_max_kdf_parallelism(mut self, lanes: u32) -> Self {
         self.max_kdf_parallelism = lanes;
         self
     }
 
+    #[must_use]
     pub fn with_max_kdf_work(mut self, kib_times_iterations: u64) -> Self {
         self.max_kdf_work = kib_times_iterations;
         self
     }
 
+    #[must_use]
     pub fn with_max_aes_rounds(mut self, rounds: u64) -> Self {
         self.max_aes_rounds = rounds;
         self
     }
 
+    #[must_use]
     pub fn with_max_decompressed_bytes(mut self, bytes: u64) -> Self {
         self.max_decompressed_bytes = bytes;
         self
     }
 
+    #[must_use]
     pub fn with_max_group_depth(mut self, levels: u32) -> Self {
         self.max_group_depth = levels;
         self
     }
 
-    /// Raise (never lower) the key-derivation limits so that `request` is within them.
-    pub fn allowing(mut self, request: &KdfRequest) -> Self {
+    /// Raise (never lower) the key-derivation limits just enough to accept `request`: what a
+    /// shell does after the user agrees to what `Error::KdfTooExpensive` says.
+    pub fn allowing_kdf(mut self, request: &KdfRequest) -> Self {
         match *request {
             KdfRequest::Aes { rounds } => {
                 self.max_aes_rounds = self.max_aes_rounds.max(rounds);
@@ -128,9 +146,9 @@ pub(crate) fn depth_to_u32(depth: usize) -> u32 {
 
 /// The key derivation a file asks for, read from its unauthenticated header.
 ///
-/// Not `#[non_exhaustive]` on purpose: `vault` converts it to its own type and should fail to
-/// compile when a kind is added here.
+/// Memory is in bytes. For Argon2, "passes" are iterations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KdfRequest {
     /// AES-KDF.
     Aes { rounds: u64 },
@@ -279,6 +297,7 @@ pub fn format_bytes(bytes: u64) -> String {
 
 /// Which key-derivation limit a file exceeds, with the value of the limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KdfLimit {
     /// Argon2 memory above the limit, in bytes.
     Argon2Memory { max_bytes: u64 },

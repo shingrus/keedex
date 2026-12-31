@@ -17,8 +17,7 @@
 //! * `Window::set_size` takes an *inner* size, `Window::set_position` the *outer* corner, and
 //!   Slint knows neither the decorations nor the screen. The screen (`current_monitor`), the outer
 //!   size and the decorations come from the winit window, reached through the unstable
-//!   `with_winit_window` accessor, which is why this needs the `winit-hooks` feature (without it
-//!   the size changes in place, with no placement).
+//!   `with_winit_window` accessor.
 //! * winit 0.30 has no "work area": the monitor's rectangle includes the menu bar and the Dock
 //!   (macOS) or the taskbar (Windows). The usable area is approximated by fixed margins
 //!   ([`insets`]).
@@ -45,15 +44,17 @@
 //! wait the screen is drawn at whatever size the window has. The compact screens keep their
 //! content in a centred column of fixed maximum width, so that they look right in any size.
 //!
+//! On Windows the system shows what the window drew last, stretched over the new size (or with
+//! black beside it, as the graphics driver likes), until the next frame is there: 150 ms and more
+//! when the main screen is drawn for the first time. So the window is *cloaked* there (see
+//! [`set_cloaked`]) from before the resize until the new screen has been drawn at the new size
+//! (`App::frame_drawn`), or for `CLOAK_WAIT` at most.
+//!
 //! Leaving full screen (macOS) is an animation at whose end AppKit puts the window back where it
 //! was before full screen, over any size, place or limits given meanwhile. So the size and place
 //! are given only when the window system says the window is out of full screen (`is_fullscreen`,
 //! looked at on every resize and every 100 ms); until then the screen is shown in the window as
 //! it is. This needs a manual test: the self-test cannot enter native full screen.
-
-// Without the winit accessor there is no screen to place the window on: the geometry below is
-// then unused (the window is only resized in place).
-#![cfg_attr(not(feature = "winit-hooks"), allow(dead_code))]
 
 use slint::ComponentHandle;
 
@@ -182,12 +183,9 @@ pub fn current_main_size(ui: &MainWindow) -> Option<(f64, f64)> {
 
 /// Whether the window is in (native) full screen, as the window system says.
 pub fn is_fullscreen(ui: &MainWindow) -> bool {
-    #[cfg(feature = "winit-hooks")]
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        if let Some(full) = ui.window().with_winit_window(|w| w.fullscreen().is_some()) {
-            return full;
-        }
+    use slint::winit_030::WinitWindowAccessor;
+    if let Some(full) = ui.window().with_winit_window(|w| w.fullscreen().is_some()) {
+        return full;
     }
     ui.window().is_fullscreen()
 }
@@ -197,11 +195,8 @@ pub fn is_fullscreen(ui: &MainWindow) -> bool {
 /// the caller waits until [`is_fullscreen`] is false before calling [`switch`].
 pub fn leave_fullscreen(ui: &MainWindow) {
     ui.window().set_fullscreen(false);
-    #[cfg(feature = "winit-hooks")]
-    {
-        use slint::winit_030::WinitWindowAccessor;
-        ui.window().with_winit_window(|w| w.set_fullscreen(None));
-    }
+    use slint::winit_030::WinitWindowAccessor;
+    ui.window().with_winit_window(|w| w.set_fullscreen(None));
 }
 
 /// A self-test can ask for the next switches to be skipped, to see what the screens do when the
@@ -213,15 +208,50 @@ static SKIP_SWITCH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 pub fn skip_switch(ui: &MainWindow, skip: bool) {
     SKIP_SWITCH.store(skip, std::sync::atomic::Ordering::SeqCst);
     // The limits the `.slint` file declares would resize the window a turn later: hold it at
-    // the size it has, as a window system that refuses every resize would.
+    // the size it has, as a window system that refuses every resize would. The hold ends with the
+    // next switch, not here: with the main screen in the small window those limits would make it
+    // the smallest main window, a size that the app would then remember as the person's.
+    if !skip {
+        return;
+    }
     let size = ui.window().size().to_logical(ui.window().scale_factor());
     let compact =
         f64::from(size.width) < f64::from(ui.global::<crate::Theme>().get_compact_limit());
-    ui.set_pinned_size(match (skip, compact) {
-        (false, _) => 0,
-        (true, true) => 1,
-        (true, false) => 2,
-    });
+    ui.set_pinned_size(if compact { 1 } else { 2 });
+}
+
+/// Take the window off the screen, or put it back, without anything else noticing: a cloaked
+/// window keeps its place, its focus and its button in the taskbar, and goes on drawing. Whether
+/// the system did it.
+#[cfg(windows)]
+pub fn set_cloaked(ui: &MainWindow, cloaked: bool) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+
+    ui.window()
+        .with_winit_window(|w| {
+            let Ok(RawWindowHandle::Win32(handle)) = w.window_handle().map(|h| h.as_raw()) else {
+                return false;
+            };
+            let value = windows_sys::core::BOOL::from(cloaked);
+            // SAFETY: the window is alive (it is borrowed), and the attribute is one BOOL.
+            let result = unsafe {
+                DwmSetWindowAttribute(
+                    handle.hwnd.get() as *mut std::ffi::c_void,
+                    DWMWA_CLOAK as u32,
+                    (&raw const value).cast(),
+                    size_of_val(&value) as u32,
+                )
+            };
+            result >= 0
+        })
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn set_cloaked(_ui: &MainWindow, _cloaked: bool) -> bool {
+    false
 }
 
 /// Make the window the kind `to`: its size, its place and its limits (see the module notes).
@@ -231,6 +261,8 @@ pub fn switch(ui: &MainWindow, to: Mode, main: (f64, f64)) {
     if SKIP_SWITCH.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
+    #[cfg(feature = "selftest")]
+    ui.set_pinned_size(0);
     let window = ui.window();
     // A maximised window has no size of its own to change. (Full screen is left first, and
     // waited for, by the caller.)
@@ -253,23 +285,11 @@ pub fn switch(ui: &MainWindow, to: Mode, main: (f64, f64)) {
     if let Some(position) = position {
         window.set_position(position);
     }
-    #[cfg(feature = "winit-hooks")]
     set_limits(ui, to, min);
 }
 
 /// The inner size and the outer position the window gets, from the screen it is on. `None` when
-/// the window system does not say (not shown yet, no screen) or without the winit accessor.
-#[cfg(not(feature = "winit-hooks"))]
-fn place(
-    _ui: &MainWindow,
-    _to: Mode,
-    _min: (f64, f64),
-    _want: (f64, f64),
-) -> Option<((f64, f64), slint::PhysicalPosition)> {
-    None
-}
-
-#[cfg(feature = "winit-hooks")]
+/// the window system does not say (not shown yet, no screen).
 fn place(
     ui: &MainWindow,
     _to: Mode,
@@ -332,7 +352,6 @@ fn place(
 
 /// The limits of the new window, natively (see the module notes): the small one cannot be
 /// resized, the main one can, down to its minimum.
-#[cfg(feature = "winit-hooks")]
 fn set_limits(ui: &MainWindow, to: Mode, min: (f64, f64)) {
     use slint::winit_030::WinitWindowAccessor;
     use slint::winit_030::winit::dpi::{PhysicalSize, Size};
@@ -359,7 +378,7 @@ fn set_limits(ui: &MainWindow, to: Mode, min: (f64, f64)) {
 
 /// Whether the whole window (decorations included) lies inside the screen it is on. `None` when
 /// the window system does not say.
-#[cfg(all(feature = "selftest", feature = "winit-hooks"))]
+#[cfg(feature = "selftest")]
 pub fn inside_screen(ui: &MainWindow) -> Option<bool> {
     use slint::winit_030::WinitWindowAccessor;
 
@@ -377,11 +396,6 @@ pub fn inside_screen(ui: &MainWindow) -> Option<bool> {
             )
         })
         .flatten()
-}
-
-#[cfg(all(feature = "selftest", not(feature = "winit-hooks")))]
-pub fn inside_screen(_ui: &MainWindow) -> Option<bool> {
-    None
 }
 
 #[cfg(test)]

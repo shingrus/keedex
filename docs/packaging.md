@@ -83,7 +83,8 @@ What the signed build does, in order:
    microphone) and no `--deep` when signing (deprecated, and it would sign the helper again under
    another identifier). It verifies both signatures, prints their `Authority`, `TeamIdentifier`,
    `flags=0x10000(runtime)` and `Timestamp` lines of `codesign -dvv`, and stops unless each has
-   the runtime flag, a timestamp and `Authority=Developer ID Application: `.
+   the runtime flag, a timestamp and `Authority=Developer ID Application: `. With
+   `KEEDEX_ENTITLEMENTS` the app (not the helper) is signed with that file.
 3. **Notarizes the app** (profile set): zips it with `ditto -c -k --keepParent`, submits the zip
    with `notarytool submit --wait --timeout <KEEDEX_NOTARY_TIMEOUT>`. On `Invalid` or `Rejected` it
    prints Apple's log (`notarytool log`) and stops. If the wait runs out (status `In Progress`;
@@ -113,14 +114,67 @@ removed when the script ends, however it ends.
 - **Architecture.** The host's by default (`arm64` on Apple Silicon). When rustup has both
   `aarch64-apple-darwin` and `x86_64-apple-darwin` installed (`rustup target add ...`, which the
   script never does for you) it builds both and joins them with `lipo` into one universal binary;
-  the dmg is then named `...-universal.dmg`.
+  the dmg is then named `...-universal.dmg`. So a Mac that has `x86_64-apple-darwin` installed for
+  the App Store build makes a universal Developer ID dmg too: `Keedex-<version>-universal.dmg`.
 - **Version.** From the crate version (`[workspace.package]` in `Cargo.toml`), into
   `CFBundleShortVersionString` and `CFBundleVersion`.
-- **Minimum macOS.** Read from the built binary (`vtool -show-build`) and written as
+- **Minimum macOS.** Read from the built binaries (`vtool -show-build`) and written as
   `LSMinimumSystemVersion`.
 - **Icon.** `crates/desktop/packaging/macos/Keedex.icns` is committed, rendered from
   `site/favicon.svg` at 80% of a transparent canvas. After changing the favicon, run
   `crates/desktop/packaging/macos/make-icon.sh` and commit the two files it rewrites.
+
+## Sandboxed build (Mac App Store)
+
+```
+KEEDEX_ENTITLEMENTS=crates/desktop/packaging/macos/app-store.entitlements scripts/package-macos.sh
+```
+
+The same app, signed with these entitlements (without the variable the script signs as before):
+
+| Entitlement (`com.apple.security.`) | Why |
+|---|---|
+| `app-sandbox` | the App Store requires it |
+| `files.user-selected.read-write` | open and save the files picked in the Open and Save panels |
+| `files.bookmarks.app-scope` | open a remembered database again after a restart |
+| `network.client` | sharing through 1time.io |
+
+A real sandboxed run is **not verified**: it has only been built and signed. What is left for the
+store is in [backlog.md](backlog.md), "Mac App Store".
+
+### App Store package
+
+```
+KEEDEX_APP_STORE_PROFILE=~/.appstoreconnect/Keedex_App_Store.provisionprofile scripts/package-macos.sh
+```
+
+The variable is the path to the Mac App Store provisioning profile. It is read from there and put
+into the bundle as `Contents/embedded.provisionprofile`; it is never copied into the repository.
+The mode brings its own entitlements, so it cannot be combined with `KEEDEX_SIGN_IDENTITY`,
+`KEEDEX_NOTARY_PROFILE` or `KEEDEX_ENTITLEMENTS`.
+
+- **The profile** must be the Mac App Store distribution profile of
+  `37FL6WYKC4.app.keedex.desktop`, not expired (a development or Developer ID profile is refused),
+  and must contain the certificate of an Apple Distribution identity in the keychains.
+- **The build is universal**: both `aarch64-apple-darwin` and `x86_64-apple-darwin` must be
+  installed (`rustup target add x86_64-apple-darwin`), because App Store Connect refuses an
+  arm64-only Mac app whose minimum macOS is below 12. The crate version must be three numbers
+  (`X.Y.Z`).
+- **Checked before the build:** all of the above, the installer identity of team `37FL6WYKC4`, and
+  that both keys can sign (codesign and pkgbuild probes).
+- **No browser helper.** `keedex-browser-host` is neither built nor put into the bundle: the
+  sandboxed app cannot set browsers up, and the store takes no nested program without the sandbox.
+  Switching the [browser integration](browser-integration.md) on there says the helper is missing.
+- **Signed with:** the app with the *Apple Distribution* identity (hardened runtime, the four
+  sandbox entitlements plus the application and team identifiers), the package with the
+  *3rd Party Mac Developer Installer* (or *Mac Installer Distribution*) identity.
+- **Output:** `dist/Keedex.app` and `dist/Keedex-<version>-universal.pkg`. No dmg, no notarization
+  and no Gatekeeper check: Gatekeeper rejects Apple Distribution signatures by design. That
+  `dist/Keedex.app` is for the store and is not meant to run on this Mac.
+
+The script **does not upload**. Each upload to App Store Connect needs a higher `CFBundleVersion`
+than the last one. The script sets `CFBundleVersion` = `CFBundleShortVersionString` = the crate
+version, so every upload needs a new crate version (there is no separate build number).
 
 ## Skia binary verification
 

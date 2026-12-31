@@ -9,19 +9,22 @@
 //! it runs (winit 0.30 `app_state.rs`: `will_terminate` calls `internal_exit`, which delivers
 //! `LoopExiting`, which Slint hands to its `CustomApplicationHandler::exiting`). A signal
 //! (SIGTERM from `kill` or a shutdown, SIGINT, SIGHUP when a terminal closes) ends the process
-//! without any of that. Both ways are covered here:
+//! without any of that. On Windows a sign-out or a shutdown sends `WM_ENDSESSION` to the windows and
+//! then ends the process, without closing them. All of these are covered:
 //!
 //! - [`Exiting`] is given to Slint's winit backend and runs [`now`] when the event loop exits,
 //!   by whatever path (it is also what runs when the last window is closed).
 //! - [`install_signal_handlers`] starts a thread that waits for TERM, INT and HUP, runs [`now`],
 //!   and exits with the conventional status 128 + signal.
+//! - On Windows the hidden window of `system_events` runs [`now`] at `WM_ENDSESSION`, and exits.
 //!
 //! Those cannot be stopped to ask anything, so [`now`] does the most it can without a person:
 //! the worker saves what is unsaved (a file that another program changed is merged and written,
 //! like at any save; only when the save does not work, for instance because the folder cannot be
-//! written or the master key was changed elsewhere, is the database kept in a copy next to the
-//! file, and the file is never overwritten), clears the clipboard if the text on it is ours and
-//! drops the vault. [`now`] is safe to call more than once
+//! written, does a copy wait in Keedex's own folder to be taken in when the database is opened
+//! again; a master key that was changed elsewhere keeps no copy, which no next unlock could
+//! open; the file is never overwritten), clears the clipboard if the text on it is ours and drops
+//! the vault. [`now`] is safe to call more than once
 //! and from any thread. It waits for the worker for [`WAIT`], or for `SAVE_WAIT` when something is
 //! unsaved, so a stuck worker cannot keep the process from leaving for ever.
 
@@ -47,10 +50,8 @@ pub fn now() -> bool {
 }
 
 /// Given to Slint's winit backend: runs [`now`] when winit's event loop exits.
-#[cfg(feature = "winit-hooks")]
 pub struct Exiting;
 
-#[cfg(feature = "winit-hooks")]
 impl slint::winit_030::CustomApplicationHandler for Exiting {
     fn exiting(
         &mut self,

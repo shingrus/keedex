@@ -15,10 +15,13 @@ vault.workspace = true
 share = { path = "../share" }
 clap = { version = "4", features = ["derive"] }
 rpassword = "7"
+dirs.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
 kdbx.workspace = true
 sha2.workspace = true
+# Turns on the test-only reader of a shared link.
+share = { path = "../share", features = ["test-vectors"] }
 uuid.workspace = true

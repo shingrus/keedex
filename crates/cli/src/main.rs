@@ -80,9 +80,8 @@ missing one; a value that is not valid UTF-8 is an error. With --no-password the
 not read at all, so whatever it holds is ignored. There is deliberately no password option.
 
 The writing commands (add, edit, rm, rmdir, mkdir, mv, passwd) save the database when, and
-only when, they changed it: the file is replaced atomically, and the file it replaces is kept
-as `<name>.bak` (the first save after the database was opened; --no-backup turns that off). A
-command that changes nothing says so and does not save.
+only when, they changed it: the file is replaced atomically. A command that changes nothing
+says so and does not save.
 
 Secrets of the writing commands are never arguments either. Each has its own environment
 variable; when that is not set it is typed twice on the terminal (nothing is echoed), and when
@@ -341,15 +340,14 @@ enum Command {
     /// (exit code 2): --no-new-password is the way to have none, and it needs a key file.
     /// --keep-password keeps the current password, so that only the key file changes. The key
     /// file stays as it is unless --new-key-file PATH (an existing regular file of up to 16 MiB,
-    /// whatever its content, and not the database, its backup or its lock file) or
+    /// whatever its content, and not the database) or
     /// --remove-key-file (the database has to have been opened with one) says otherwise. What
     /// was done is told afterwards: the password changed, set or removed, the key file added,
     /// replaced or removed.
     ///
-    /// The old password still opens older copies of the database: the backup `<name>.bak` that
-    /// this save makes of the file it replaces, and the version history of any cloud or sync
-    /// service that holds the file. A warning says where the backup is. --delete-backup removes
-    /// it after the save; copies a service holds are out of reach and have to be deleted there.
+    /// The old password still opens older copies of the database: the version history of any
+    /// cloud or sync service that holds the file. A warning says so. Copies a service holds are
+    /// out of reach and have to be deleted there.
     Passwd(writing::PasswdArgs),
 
     /// Send one field of an entry to 1time.io and print the one-time link.
@@ -675,7 +673,29 @@ fn out_failure(error: OutError) -> Failure {
 fn open_vault(open: &Open) -> Result<Vault, Failure> {
     let (options, key_file, password) = prepare_open(open)?;
     let credentials = credentials(key_file, open.no_password, password)?;
-    Ok(Vault::open_with(&open.database, &credentials, &options)?)
+    open_saveable(&open.database, &credentials, &options)
+}
+
+/// Open a database that may be saved: the save takes its lock in Keedex's own folder.
+fn open_saveable(
+    database: &Path,
+    credentials: &Credentials,
+    options: &OpenOptions,
+) -> Result<Vault, Failure> {
+    let mut vault = Vault::open_with(database, credentials, options)?;
+    let save_options = vault.save_options().clone();
+    vault.set_save_options(save_options.with_own_folder(own_folder()));
+    Ok(vault)
+}
+
+/// Keedex's own folder, the same as the app's, so that the two lock each other out.
+fn own_folder() -> Option<PathBuf> {
+    // For the tests, and only in a debug build: a release can not be pointed elsewhere.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("KEEDEX_CONFIG_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    dirs::config_dir().map(|dir| dir.join(vault::OWN_FOLDER_NAME))
 }
 
 /// What opening a database needs besides the password prompt: the options, the bytes of the key
@@ -1970,7 +1990,6 @@ mod tests {
                     "KEEDEX_ENTRY_TOTP",
                     "--allow-duplicate",
                     "--create-groups",
-                    "--no-backup",
                     "--generate",
                     "--show",
                     "recycle bin",
@@ -1985,7 +2004,6 @@ mod tests {
                     "--no-tags",
                     "--no-totp",
                     "--move-to",
-                    "--no-backup",
                 ][..],
             ),
             (
@@ -1993,22 +2011,16 @@ mod tests {
                 &[
                     "--permanent",
                     "recycle bin",
-                    "--no-backup",
                     "turned off",
                     "refuses (exit code 2)",
                 ][..],
             ),
             (
                 "rmdir",
-                &[
-                    "--permanent",
-                    "--no-backup",
-                    "is inside it",
-                    "refuses (exit code 2",
-                ][..],
+                &["--permanent", "is inside it", "refuses (exit code 2"][..],
             ),
-            ("mkdir", &["-p", "--no-backup"][..]),
-            ("mv", &["--allow-duplicate", "--no-backup"][..]),
+            ("mkdir", &["-p"][..]),
+            ("mv", &["--allow-duplicate"][..]),
             (
                 "passwd",
                 &[
@@ -2017,9 +2029,7 @@ mod tests {
                     "the current password never comes from standard input",
                     "--new-key-file",
                     "--remove-key-file",
-                    "--delete-backup",
                     "version history",
-                    "--no-backup",
                 ][..],
             ),
             (
@@ -2116,7 +2126,6 @@ mod tests {
             "--totp",
             "--create-groups",
             "--allow-duplicate",
-            "--no-backup",
             "-k",
             "key",
         ])
@@ -2133,7 +2142,6 @@ mod tests {
         assert_eq!(args.protected_fields, ["PIN", "Code"]);
         assert_eq!(args.generate, Some(Some(30)));
         assert!(args.show && args.totp && args.create_groups && args.allow_duplicate);
-        assert!(args.save.no_backup);
 
         let Command::Add(args) = parse(&["add", "db", "T", "--generate"]).unwrap().command else {
             panic!()
@@ -2148,7 +2156,7 @@ mod tests {
             panic!()
         };
         assert_eq!(args.generate, None);
-        assert!(!args.save.no_backup && !args.allow_duplicate);
+        assert!(!args.allow_duplicate);
     }
 
     #[test]
@@ -2249,29 +2257,19 @@ mod tests {
             panic!()
         };
         assert!(args.parents);
-        let Command::Mv(args) = parse(&["mv", "db", "e", "/", "--no-backup"])
-            .unwrap()
-            .command
-        else {
+        let Command::Mv(args) = parse(&["mv", "db", "e", "/"]).unwrap().command else {
             panic!()
         };
         assert_eq!((args.entry.as_str(), args.group.as_str()), ("e", "/"));
-        assert!(args.save.no_backup);
-        let Command::Passwd(args) = parse(&[
-            "passwd",
-            "db",
-            "--new-key-file",
-            "k",
-            "--keep-password",
-            "--delete-backup",
-        ])
-        .unwrap()
-        .command
+        let Command::Passwd(args) =
+            parse(&["passwd", "db", "--new-key-file", "k", "--keep-password"])
+                .unwrap()
+                .command
         else {
             panic!()
         };
         assert_eq!(args.new_key_file, Some(PathBuf::from("k")));
-        assert!(args.keep_password && args.delete_backup && !args.remove_key_file);
+        assert!(args.keep_password && !args.remove_key_file);
         let Command::Share(args) = parse(&[
             "share",
             "db",

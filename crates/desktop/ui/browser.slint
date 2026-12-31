@@ -1,8 +1,9 @@
 import { Theme, Icons } from "theme.slint";
-import { Btn, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
+import { Btn, DashedFrame, EdgeGrab, Field, FitLabel, Glyph, Icon, IconBtn, LinkText, ListView, PointMenu, SquareBtn, ThinScroll, Label } from "components.slint";
 import { EntryView } from "detail.slint";
 import { FormView } from "form.slint";
 import { Banner } from "overlays.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { BannerData, DetailData, EntryRow, FormData, SideRow } from "types.slint";
 
 /// The field a group's name is typed in, in its sidebar row. It takes the keyboard by itself (from
@@ -45,6 +46,8 @@ export component BrowserView inherits Rectangle {
     in property <string> empty-text;
     in property <bool> has-detail;
     in property <DetailData> detail;
+    /// A file is held over the window that a drop would attach to the entry shown.
+    in property <bool> attach-over;
     /// Changed by the owner to empty the search field.
     in property <int> clear-search-ticket;
     /// Changed by the owner to focus the search field.
@@ -107,6 +110,25 @@ export component BrowserView inherits Rectangle {
     /// The pinned row of the top group was clicked: move there.
     callback group-move-to-top;
 
+    /// The menu button beside Lock, where there is no menu bar (everywhere but macOS), and a row
+    /// of its menu: 0 Open, 1 Save As, 2 Change master password, 3 Shortcuts.
+    property <bool> has-menu-button: Platform.os != OperatingSystemType.macos;
+    callback window-menu-chosen(what: int);
+
+    /// The sidebar's width, its 1 px line included.
+    in property <length> sidebar-shown;
+    /// The sidebar's edge was pressed, dragged `by` from there, let go of, double clicked.
+    callback sidebar-grabbed;
+    callback sidebar-dragged(by: length);
+    callback sidebar-released;
+    callback sidebar-reset;
+    /// The same for the list in the middle and its edge.
+    in property <length> list-shown;
+    callback list-grabbed;
+    callback list-dragged(by: length);
+    callback list-released;
+    callback list-reset;
+
     /// The gear at the bottom of the sidebar.
     callback open-settings;
     callback new-entry;
@@ -123,6 +145,7 @@ export component BrowserView inherits Rectangle {
     callback banner-action(which: int);
     callback form-stale-answer(which: int);
     callback form-save;
+    callback form-copy-password;
     callback form-cancel;
     callback form-password-edited(text: string);
     callback form-toggle-reveal(what: int);
@@ -156,6 +179,8 @@ export component BrowserView inherits Rectangle {
     /// clicks on one row copy its password.
     callback row-clicked(index: int);
     callback copy(what: int);
+    /// Copy what is selected in the notes.
+    callback copy-selection(text: string, anchor: int, cursor: int);
     /// A copy key of the list: 1 password, 2 code, 3 user name, of the highlighted row. With
     /// `first-if-none` (Enter) the first row is taken when none is highlighted. Says whether the
     /// key was taken.
@@ -164,6 +189,35 @@ export component BrowserView inherits Rectangle {
     callback find-key;
     callback toggle-reveal(what: int);
     callback open-url;
+
+    /// The notes of the entry view have the focus, and a selection.
+    property <bool> notes-focused;
+    property <bool> notes-selected;
+    /// The notes are what the keys would go to, also while the window (or a menu over it) has
+    /// the focus for the time being.
+    property <bool> notes-kept;
+    property <int> detail-serial: root.detail.serial;
+
+    // A text that is destroyed while it has the focus leaves the keys going nowhere: when the
+    // entry view is filled anew (which may be without notes) or goes, the search box gets them.
+    function release-notes() {
+        if (root.notes-focused || root.notes-kept) {
+            root.refocus-tries = 0;
+            root.refocus-pending = true;
+        }
+        root.forget-notes();
+    }
+    function forget-notes() {
+        root.notes-focused = false;
+        root.notes-selected = false;
+        root.notes-kept = false;
+    }
+    changed detail-serial => {
+        root.release-notes();
+    }
+    changed has-detail => {
+        root.release-notes();
+    }
 
     init => {
         search.focus();
@@ -204,16 +258,26 @@ export component BrowserView inherits Rectangle {
     // A menu does not stay over a lock, a quit, a question, a dialog or the form.
     changed form-busy => {
         if (root.form-busy) {
+            window-menu-popup.close();
             group-menu-popup.close();
         }
     }
     changed has-confirm => {
         if (root.has-confirm) {
+            window-menu-popup.close();
             group-menu-popup.close();
         }
     }
     changed editing => {
+        // The form takes the focus itself, and gives it back when it closes (`refocus-ticket`).
+        root.forget-notes();
+        window-menu-popup.close();
         group-menu-popup.close();
+        // A form opened in the middle of a drag of the list's edge takes the edge away with the
+        // button still down: what it was dragged to is kept.
+        if (root.editing) {
+            root.list-released();
+        }
     }
 
     function open-group-menu(index: int, x: length, y: length) {
@@ -254,7 +318,7 @@ export component BrowserView inherits Rectangle {
     property <int> refocus-tries: 0;
     Timer {
         interval: 50ms;
-        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing && !group-menu-popup.is-open;
+        running: root.refocus-pending && !root.editing && !root.has-confirm && !root.group-editing && !group-menu-popup.is-open && !window-menu-popup.is-open;
         triggered => {
             if (search.has-focus || sidebar.has-focus) {
                 root.refocus-pending = false;
@@ -267,6 +331,15 @@ export component BrowserView inherits Rectangle {
                 root.refocus-pending = false;
                 root.refocus-tries = 0;
             }
+        }
+    }
+
+    window-menu-popup := PointMenu {
+        x: 0px;
+        y: 0px;
+        menu-width: 210px;
+        chosen(what) => {
+            root.window-menu-chosen(what);
         }
     }
 
@@ -313,6 +386,13 @@ export component BrowserView inherits Rectangle {
                         root.lock();
                         return accept;
                     }
+                    // The dice of the password field.
+                    if (event.text == "g") {
+                        if (!event.repeat && !root.form-busy && !root.has-confirm) {
+                            root.generator-open(0);
+                        }
+                        return accept;
+                    }
                 }
                 if (event.text == Key.Escape && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
                     root.form-cancel();
@@ -339,6 +419,13 @@ export component BrowserView inherits Rectangle {
                     if (!event.repeat) {
                         root.undo-key-held = true;
                         root.undo-delete();
+                    }
+                    return accept;
+                }
+                // The dice of the sidebar's footer.
+                if (event.text == "g") {
+                    if (!event.repeat && !root.has-confirm) {
+                        root.generator-open(-1);
                     }
                     return accept;
                 }
@@ -374,7 +461,7 @@ export component BrowserView inherits Rectangle {
                     root.lock();
                     return accept;
                 }
-                if (event.text == "c" && !search.has-selection) {
+                if (event.text == "c" && !search.has-selection && !(root.notes-focused && root.notes-selected)) {
                     root.list-copy(1, false);
                     return accept;
                 }
@@ -387,7 +474,7 @@ export component BrowserView inherits Rectangle {
                     return accept;
                 }
             }
-            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window).
+            // Shift+Cmd+O: Cmd+O alone is File, Open… (the menu bar takes it before the window, or `main.slint` does).
             if (event.modifiers.control && event.modifiers.shift && !event.modifiers.alt && (event.text == "o" || event.text == "O")) {
                 root.open-url();
                 return accept;
@@ -396,6 +483,14 @@ export component BrowserView inherits Rectangle {
                 return reject;
             }
             if (event.text == Key.Escape) {
+                // Out of the notes; with a selection, dropping it is all that the press does.
+                if (root.notes-focused) {
+                    let had-selection = root.notes-selected;
+                    search.focus();
+                    if (had-selection) {
+                        return accept;
+                    }
+                }
                 if (search.text != "") {
                     search.text = "";
                     root.query-edited("");
@@ -407,6 +502,14 @@ export component BrowserView inherits Rectangle {
             }
             if (sidebar.has-focus) {
                 return reject;
+            }
+            // In the notes Shift+Up and Down extend the selection; without Shift they walk
+            // the list, from the search box.
+            if (root.notes-focused && (event.text == Key.UpArrow || event.text == Key.DownArrow)) {
+                if (event.modifiers.shift) {
+                    return reject;
+                }
+                search.focus();
             }
             // Left in an empty search box goes back to the sidebar, the other half of Right there.
             // With text in the box the key is the field's: it moves the text cursor.
@@ -444,10 +547,10 @@ export component BrowserView inherits Rectangle {
                 }
             }
 
-        HorizontalLayout {
+        panes := HorizontalLayout {
             // ---- sidebar ---------------------------------------------------------------
             sidebar := FocusScope {
-                width: Theme.side-width;
+                width: root.sidebar-shown - 1px;
                 key-pressed(event) => {
                     if (root.group-editing) {
                         return reject;
@@ -502,7 +605,7 @@ export component BrowserView inherits Rectangle {
 
                         Label {
                             x: Theme.side-inset + Theme.icon-size + Theme.side-gap;
-                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap;
+                            width: parent.width - self.x - Theme.side-inset - Theme.icon-size - Theme.side-gap - (root.has-menu-button ? 32px : 0px);
                             height: parent.height;
                             text: root.file-name;
                             font-weight: 500;
@@ -512,13 +615,28 @@ export component BrowserView inherits Rectangle {
                             overflow: elide;
                         }
 
-                        IconBtn {
+                        // (Not while the form is open: Save As and the password wait for it.)
+                        if root.has-menu-button: IconBtn {
+                            x: side-lock.x - 4px - self.width;
+                            y: side-lock.y;
+                            source: @image-url("icons/dots.svg");
+                            tint: self.enabled ? Theme.text : Theme.text-3;
+                            label: "Menu";
+                            enabled: !root.editing && !root.form-busy && !root.has-confirm;
+                            tab-stop: true;
+                            clicked => {
+                                window-menu-popup.open(self.absolute-position.x - root.absolute-position.x, self.absolute-position.y - root.absolute-position.y + self.height + 2px, ["Open…", "Save As…", "Change master password…", "Shortcuts"]);
+                            }
+                        }
+
+                        side-lock := IconBtn {
                             // The 16 px icon ends 8 px from the row's edge; the button is 28 px.
                             x: parent.width - Theme.side-inset - Theme.icon-size / 2 - self.width / 2;
                             y: (parent.height - self.height) / 2 - Theme.side-lock-lift;
                             source: @image-url("icons/lock.svg");
                             tint: Theme.text;
                             label: "Lock";
+                            tip: Shortcuts.lock;
                             clicked => {
                                 root.refocus-pending = false;
                                 root.lock();
@@ -563,6 +681,7 @@ export component BrowserView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             source: @image-url("icons/x.svg");
                             label: "Cancel";
+                            tip: Shortcuts.cancel;
                             clicked => {
                                 root.group-move-cancelled();
                             }
@@ -704,7 +823,8 @@ export component BrowserView inherits Rectangle {
 
                                     // The count is at the right edge; the name has the room that is left.
                                     count-label := Label {
-                                        visible: !row.editing;
+                                        // (Not over the icon, deep in the tree of a narrow sidebar.)
+                                        visible: !row.editing && self.x >= parent.lead + Theme.icon-size;
                                         x: parent.width - Theme.side-inset - self.width;
                                         y: -Theme.lift-small;
                                         width: self.preferred-width;
@@ -717,7 +837,7 @@ export component BrowserView inherits Rectangle {
 
                                     if !row.editing: Label {
                                         x: parent.lead + Theme.icon-size + Theme.side-gap;
-                                        width: parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap);
+                                        width: max(0px, parent.width - self.x - Theme.side-inset - (row.count == "" ? 0px : parent.count-width + Theme.side-gap));
                                         height: parent.height;
                                         text: row.label;
                                         font-size: Theme.text-normal;
@@ -754,7 +874,8 @@ export component BrowserView inherits Rectangle {
                                     }
 
                                     if row.editing: GroupNameField {
-                                        x: parent.lead + Theme.icon-size + 2px;
+                                        // Deep in the tree it starts further left, to stay wide enough to type in.
+                                        x: min(parent.lead + Theme.icon-size + 2px, parent.width - 64px);
                                         width: parent.width - self.x;
                                         height: parent.height;
                                         label: "Group name";
@@ -836,6 +957,8 @@ export component BrowserView inherits Rectangle {
                             source: @image-url("icons/dice.svg");
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Password generator";
+                            tip: Shortcuts.generator;
+                            tip-above: true;
                             tab-stop: true;
                             clicked => {
                                 root.generator-open(-1);
@@ -849,6 +972,8 @@ export component BrowserView inherits Rectangle {
                             // The mockup colours every icon of a footer that says "not saved" red.
                             tint: root.save-problem ? Theme.danger : Theme.text;
                             label: "Settings";
+                            tip: Shortcuts.settings;
+                            tip-above: true;
                             tab-stop: true;
                             clicked => {
                                 root.open-settings();
@@ -889,6 +1014,9 @@ export component BrowserView inherits Rectangle {
                 }
                 toggle-reveal(w) => {
                     root.form-toggle-reveal(w);
+                }
+                copy-password => {
+                    root.form-copy-password();
                 }
                 open-generator(n) => {
                     root.generator-open(n);
@@ -933,7 +1061,7 @@ export component BrowserView inherits Rectangle {
             // search box and the list.)
             Rectangle {
                 visible: !root.editing;
-                width: root.editing ? 0px : Theme.list-width;
+                width: root.editing ? 0px : root.list-shown - 1px;
                 // The search row (`.sr`) and the count line (`.cnt`).
                 search := Field {
                     x: Theme.list-pad;
@@ -956,6 +1084,7 @@ export component BrowserView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     tint: Theme.text;
                     label: "New entry";
+                    tip: Shortcuts.new-entry;
                     clicked => {
                         root.new-entry();
                     }
@@ -1105,11 +1234,68 @@ export component BrowserView inherits Rectangle {
                     copy(what) => {
                         root.copy(what);
                     }
+                    copy-selection(text, anchor, cursor) => {
+                        root.copy-selection(text, anchor, cursor);
+                    }
+                    notes-selection(selected) => {
+                        root.notes-selected = selected;
+                    }
+                    notes-focus(focused) => {
+                        if (focused) {
+                            root.notes-focused = true;
+                            root.notes-kept = true;
+                            root.refocus-pending = false;
+                        } else {
+                            root.notes-focused = false;
+                            if (root.window-active && !group-menu-popup.is-open && !window-menu-popup.is-open) {
+                                root.notes-kept = false;
+                            }
+                        }
+                    }
                     toggle-reveal(what) => {
                         root.toggle-reveal(what);
                     }
                     open-url => {
                         root.open-url();
+                    }
+                }
+                if root.attach-over && root.has-detail && !root.detail.in-bin && !root.has-confirm: Rectangle {
+                    x: Theme.list-pad;
+                    y: Theme.list-pad;
+                    width: parent.width - 2 * Theme.list-pad;
+                    height: parent.height - 2 * Theme.list-pad;
+                    border-radius: Theme.radius-large;
+                    // Opaque: the word is not read over the entry's own text. The tint over it.
+                    background: Theme.surface;
+                    Rectangle {
+                        border-radius: Theme.radius-large;
+                        background: Theme.hover;
+                    }
+
+                    DashedFrame {
+                        width: parent.width;
+                        height: parent.height;
+                        radius: Theme.radius-large;
+                        line-color: Theme.accent;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        Icon {
+                            source: @image-url("icons/paperclip.svg");
+                            size: 24px;
+                            tint: Theme.accent;
+                            x: (parent.width - self.width) / 2;
+                        }
+
+                        FitLabel {
+                            text: "Attach";
+                            color: Theme.text-2;
+                            font-size: Theme.text-body;
+                            line-ratio: Theme.line-ratio;
+                            horizontal-alignment: center;
+                        }
                     }
                 }
                 if !root.has-detail: Label {
@@ -1121,6 +1307,45 @@ export component BrowserView inherits Rectangle {
                 }
             }
         }
+        }
+
+        // The panes' edges, each 3 px left of its line (further left is the thumb of a scroll
+        // bar), the line, and 4 px right of it. They come last, to lie over the panes.
+        EdgeGrab {
+            x: root.sidebar-shown - 4px;
+            y: panes.y;
+            height: panes.height;
+            grabbed => {
+                root.sidebar-grabbed();
+            }
+            dragged(by) => {
+                root.sidebar-dragged(by);
+            }
+            released => {
+                root.sidebar-released();
+            }
+            reset => {
+                root.sidebar-reset();
+            }
+        }
+
+        // (Not there while the list is hidden.)
+        if !root.editing: EdgeGrab {
+            x: root.sidebar-shown + root.list-shown - 4px;
+            y: panes.y;
+            height: panes.height;
+            grabbed => {
+                root.list-grabbed();
+            }
+            dragged(by) => {
+                root.list-dragged(by);
+            }
+            released => {
+                root.list-released();
+            }
+            reset => {
+                root.list-reset();
+            }
         }
     }
 }

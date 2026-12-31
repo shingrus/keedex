@@ -20,7 +20,7 @@ note is in `docs/` on purpose, so that it is not published with the site.
 | `site/.assetsignore` | Files that `wrangler deploy` must not upload (`.DS_Store`) |
 | `wrangler.jsonc` | Worker config: name `keedex`, `assets.directory` `./site`, no `main`, custom domain `keedex.app`, `workers_dev` off, `preview_urls` on |
 
-The site states that the macOS desktop app is released (version 0.0.7, Apple silicon, signed and
+The site states that the macOS desktop app is released (version 0.0.11, Apple silicon or Intel, signed and
 notarized) and links straight to its download. Everything it says about the desktop app must
 match what `crates/desktop` really does: say "available" only for what the code shows, and say
 "not yet" for the rest. When a release changes, update the status badge, the roadmap and the hero
@@ -39,18 +39,35 @@ text on the home page, and the pages listed under "What to update for a release"
 | `/features/kdbx/` | KDBX versions and ciphers, key files, round-trip tests |
 | `/security/` | What can be checked in the code, limits, how to report a vulnerability |
 | `/faq/` | Short answers; the only page with FAQ JSON-LD besides the guides. A question that is in its JSON-LD is not repeated as a question on any other page |
-| `/guides/` and `/guides/<slug>/` | Seven general KeePass how-tos |
+| `/guides/` and `/guides/<slug>/` | Nine general KeePass how-tos |
 | `/compare/` and `/compare/<slug>/` | Keedex next to KeePassXC, KeePass 2 and the Mac clients |
 | `/offline-password-manager/` | What an offline password manager is |
+| `/privacy/` | Privacy policy of the apps and the website. See "Privacy policy" below |
+
+The default auto-lock time is stated on `/security/` (with the other choices) and `/mac/`: 3 minutes,
+with 1, 5, 15, 30 or 60 minutes or never to choose. The 3-minute default came with 0.0.10; 0.0.9 and
+earlier lock after 5 minutes.
 
 Pages for features that are not released (Windows, Touch ID, Windows Hello, browser fill, sharing
 from the app) do not exist on the site. Add one only when the feature ships.
 
+The iPhone app is not released. These pages say it is coming to the App Store or label it "Coming
+soon"; change them all when it is released: `/`, `/faq/` (and its JSON-LD), `/features/`, `/mac/`,
+`/download/`, `/offline-password-manager/`, the three pages under `/compare/` (not the `/compare/`
+index), `/guides/open-kdbx-file/` and `site/llms.txt`.
+
+## Privacy policy
+
+- `/privacy/` is the one page besides the 404 page without the download call-to-action: it is a policy.
+- Update it **before** any app version that stores or sends something new, network features such as
+  sharing included, and give it a new "Last updated" date and a new `lastmod` in the sitemap.
+- App Store Connect uses `https://keedex.app/privacy/` as the privacy policy URL, so keep the address.
+
 ## Releases
 
-The "Download for Mac (Apple silicon)" button is a plain link to the DMG asset of a GitHub release,
+The "Download for Mac" button is a plain link to the DMG asset of a GitHub release,
 by its versioned URL (now
-`https://github.com/shingrus/keedex/releases/download/v0.0.7/Keedex-0.0.7-arm64.dmg`). It does not
+`https://github.com/shingrus/keedex/releases/download/v0.0.11/Keedex-0.0.11-universal.dmg`). It does not
 follow "latest", so each new release must update that URL in `site/index.html` (the button, the
 roadmap link and the JSON-LD), on `/download/` and in `site/llms.txt`. The link is a navigation to github.com, not a load, so the
 Content-Security-Policy needs no change.
@@ -68,7 +85,7 @@ release must exist before the site change is pushed. Order:
 ## What to update for a release
 
 1. Every hit of the previous release's version and size, plus the architecture and minimum macOS:
-   `grep -rn '<old version>\|<old size>\|arm64\|Apple silicon\|macOS 11' site/` (escape the dots
+   `grep -rn '<old version>\|<old size>\|arm64\|Apple silicon\|Intel\|universal\|macOS 11' site/` (escape the dots
    in the version). That includes the DMG URL and the SHA-256 on `/download/`, the DMG
    URL in `site/index.html` (button, roadmap link and `SoftwareApplication` JSON-LD:
    `softwareVersion`, `downloadUrl`, `operatingSystem`) and in `site/llms.txt`. Run the same grep on
@@ -243,9 +260,9 @@ footer).
 - **Public repository:** no marketing, competitor or traffic plans and no goals in
   any file of this repository.
 - **Links:** every page links to at least two related pages and ends with the download
-  call-to-action. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
-- **Add each new page** to `site/sitemap.xml`, to the hub page of its section, and, if it is listed
-  there, to the footer. It must have the Web Analytics snippet just before `</body>`, once.
+  call-to-action, except `/privacy/` and the 404 page. Use absolute paths with a trailing slash (`/mac/`, not `mac` or `/mac/index.html`).
+- **Add each new page** to `site/sitemap.xml`, and to the hub page of its section. Every guide also goes in the footer's
+  Guides column; any other page goes in the footer only if its section is listed there. It must have the Web Analytics snippet just before `</body>`, once.
 
 ### Head
 
@@ -273,7 +290,7 @@ footer).
 All JSON-LD sits in the `<head>`, one `<script type="application/ld+json">` per block, as valid JSON.
 
 - **Home page:** one `SoftwareApplication` block (`applicationCategory` "SecurityApplication",
-  `operatingSystem` "macOS 11 or later (Apple silicon)", `softwareVersion`, `downloadUrl` (the
+  `operatingSystem` "macOS 11 or later (Apple silicon or Intel)", `softwareVersion`, `downloadUrl` (the
   versioned DMG URL), `offers` price 0, `license`, `url`). No `aggregateRating`, no `review`.
   Update `softwareVersion`, `downloadUrl` and `operatingSystem` with every release.
 - **Guides:** `BreadcrumbList` plus `Article` (or `TechArticle` for how-to material) with
@@ -305,7 +322,7 @@ component, add it to `styles.css` once and list it here.
 | `.table-wrap` | Wrapper for a comparison `<table>`; on screens wider than 720px it breaks out to 960px, centered on the page, and it scrolls sideways on narrow screens. Give the table a `<caption>` |
 | `ul.hub` with `a.card` | A grid of cards that are links: `<li><a class="card" href="..."><strong>Title</strong> <span>One line.</span></a></li>`. The hub pages use it |
 | `.hub-block` | Spacing for a card grid placed straight after `.page-head` |
-| `.cta` | The download band at the end of every page except the 404 page. The text can change; the primary button goes to `/download/`, except on `/download/` itself, where it goes to the DMG. No button may link to the page it is on |
+| `.cta` | The download band at the end of every page except `/privacy/` and the 404 page. The text can change; the primary button goes to `/download/`, except on `/download/` itself, where it goes to the DMG. No button may link to the page it is on |
 | `.btn`, `.btn.primary`, `.actions` | Buttons |
 
 A comparison table looks like this:
@@ -316,7 +333,7 @@ A comparison table looks like this:
 <caption>Keedex and KeePassXC compared, feature by feature</caption>
 <thead><tr><th scope="col">Feature</th><th scope="col">Keedex</th><th scope="col">KeePassXC</th></tr></thead>
 <tbody>
-<tr><th scope="row">Platforms</th><td>macOS 11 or later, Apple silicon</td><td>Windows, macOS, Linux</td></tr>
+<tr><th scope="row">Platforms</th><td>macOS 11 or later, Apple silicon or Intel</td><td>Windows, macOS, Linux</td></tr>
 </tbody>
 </table>
 </div>
@@ -329,7 +346,7 @@ Compare. The link whose URL is the current page carries `aria-current="page"` (`
 `/mac/`, `/features/`, `/guides/`, `/compare/`). On a page inside a section it is
 `aria-current="true"` on the section link: Features for `/features/…`, Guides for `/guides/…`,
 Compare for `/compare/…`. Every other page (the home page, `/security/`, `/faq/`,
-`/offline-password-manager/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
+`/offline-password-manager/`, `/privacy/`, `/releases/`, the 404 page) marks nothing. The breadcrumb's last item keeps
 `aria-current="page"`. On a narrow screen the nav wraps onto a second row; there is no menu and no
 menu script. The footer has four columns (Product, Guides, Compare, Project) and is the same on every
 page, the home page and the 404 page included.
@@ -388,9 +405,9 @@ the section (the skeleton shows it on Guides), or no marker on a standalone page
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.7 for Mac</h2>
-      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
-      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+      <h2 id="cta-title">Get Keedex 0.0.10 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon or Intel. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
 </section>

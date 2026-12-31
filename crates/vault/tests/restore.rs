@@ -5,9 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use vault::{
-    Credentials, Deletion, EntryChanges, EntryId, Error, Filter, GroupId, NewEntry, NewGroup, Vault,
-};
+use vault::{Credentials, Deletion, EntryId, Error, Filter, GroupId, NewEntry, NewGroup, Vault};
 
 const PASSWORD: &str = "restore-test-password";
 const KEEPASSXC_CLI: &str = "/Applications/KeePassXC.app/Contents/MacOS/keepassxc-cli";
@@ -157,82 +155,6 @@ fn a_group_goes_back_below_the_group_it_was_in() {
     assert_eq!(work_node.children.len(), 1);
     assert_eq!(work_node.children[0].id, sub);
     assert_eq!(group_of(&vault, id), sub);
-}
-
-#[test]
-fn reload_replaces_the_memory_with_the_file_and_drops_unsaved_changes() {
-    let scratch = Scratch::new("reload");
-    let path = scratch.file("db.kdbx");
-    let mut vault = fresh();
-    let id = vault
-        .add_entry(root(&vault), NewEntry::new("Original").with_password("pw"))
-        .unwrap();
-    vault.save_as(&path).unwrap();
-
-    vault
-        .update_entry(id, EntryChanges::new().with_title("Unsaved edit"))
-        .unwrap();
-    vault
-        .add_entry(root(&vault), NewEntry::new("Unsaved new"))
-        .unwrap();
-    assert!(vault.is_dirty());
-
-    // Another program writes the file.
-    let mut other = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
-    other
-        .update_entry(id, EntryChanges::new().with_title("From elsewhere"))
-        .unwrap();
-    other.save().unwrap();
-    // A save merges the changed file; with merging off it refuses (the old behaviour, kept for
-    // callers that do not want a merge), and a reload is what takes the file as it is.
-    let options = vault.save_options().clone();
-    vault.set_save_options(options.clone().with_merge(false));
-    assert!(matches!(vault.save(), Err(Error::FileChanged)));
-    vault.set_save_options(options);
-
-    vault.reload().unwrap();
-    assert!(!vault.is_dirty());
-    let titles: Vec<String> = vault
-        .entries(Filter::All)
-        .into_iter()
-        .map(|e| e.title)
-        .collect();
-    assert_eq!(titles, ["From elsewhere"]);
-    // It knows the file it just read: a clean vault has nothing to save, and a new edit saves.
-    assert!(matches!(
-        vault.save().unwrap(),
-        vault::SaveOutcome::NothingToSave
-    ));
-    vault
-        .update_entry(id, EntryChanges::new().with_title("After reload"))
-        .unwrap();
-    vault.save().unwrap();
-    let again = Vault::open(&path, &Credentials::password(PASSWORD)).unwrap();
-    assert_eq!(again.entries(Filter::All)[0].title, "After reload");
-}
-
-#[test]
-fn reload_that_fails_changes_nothing() {
-    let scratch = Scratch::new("reload-fail");
-    let path = scratch.file("db.kdbx");
-    let mut vault = fresh();
-    // No file yet.
-    assert!(matches!(vault.reload(), Err(Error::NoPath)));
-    vault.add_entry(root(&vault), NewEntry::new("One")).unwrap();
-    vault.save_as(&path).unwrap();
-    vault.add_entry(root(&vault), NewEntry::new("Two")).unwrap();
-
-    std::fs::write(&path, b"somebody wrote garbage here").unwrap();
-    assert!(vault.reload().is_err());
-    assert!(
-        vault.is_dirty(),
-        "unsaved changes are kept when reload fails"
-    );
-    assert_eq!(vault.entries(Filter::All).len(), 2);
-
-    std::fs::remove_file(&path).unwrap();
-    assert!(matches!(vault.reload(), Err(Error::Io { .. })));
-    assert_eq!(vault.entries(Filter::All).len(), 2);
 }
 
 // ---- another client ------------------------------------------------------------------------

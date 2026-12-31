@@ -2,7 +2,8 @@
 // own: the entry form uses `FormBtn` too, and it imports `overlays.slint`, which cannot import it.
 
 import { Theme } from "theme.slint";
-import { Btn, FitLabel, IconBtn, Label, Pill, Slider, Snap, StrengthLine } from "components.slint";
+import { Shortcuts } from "shortcuts.slint";
+import { Btn, FitLabel, Frame, IconBtn, Label, Pill, Slider, Snap, StrengthLine } from "components.slint";
 
 /// A button of the form (36 px high unless said otherwise), on whole pixels.
 export component FormBtn inherits Snap {
@@ -11,6 +12,8 @@ export component FormBtn inherits Snap {
     in property <bool> enabled: true;
     in property <length> text-size: Theme.text-normal;
     in property <length> text-lift: 0px;
+    /// See `Btn.tip`.
+    in property <string> tip;
     callback clicked;
     out property <bool> has-focus: btn.has-focus;
     forward-focus: btn;
@@ -24,6 +27,7 @@ export component FormBtn inherits Snap {
         text-size: root.text-size;
         text-lift: root.text-lift;
         pad: Theme.button-pad;
+        tip: root.tip;
         clicked => {
             root.clicked();
         }
@@ -121,10 +125,12 @@ export component GeneratorPanel inherits Snap {
         spacing: 8px;
         Rectangle {
             height: 36px;
-            border-radius: Theme.radius-small;
-            background: Theme.side;
-            border-width: 1px;
-            border-color: Theme.line;
+            Frame {
+                radius: Theme.radius-small;
+                line-color: Theme.line;
+                fill: Theme.side;
+            }
+
             Label {
                 x: 12px;
                 width: eye.x - self.x - 4px;
@@ -274,6 +280,7 @@ export component GeneratorPanel inherits Snap {
             height: Theme.form-control + 6px;
             done := FormBtn {
                 text: "Done";
+                tip: Shortcuts.cancel;
                 clicked => {
                     root.close();
                 }

@@ -18,7 +18,7 @@ struct Banner {
     buttons: [&'static str; 2],
 }
 
-const BANNERS: [Banner; 5] = [
+const BANNERS: [Banner; 3] = [
     Banner {
         state: "banner-save-failed",
         name: "72-banner-12a-save-failed",
@@ -38,21 +38,6 @@ const BANNERS: [Banner; 5] = [
         message: "The master key of this database was changed by another program, so your \
                   changes cannot be saved in it. Keedex does not overwrite it.",
         buttons: ["Save a copy…", "Try again"],
-    },
-    Banner {
-        state: "banner-key-changed-clean",
-        name: "72-banner-12e-key-changed-clean",
-        message: "The master key of this database was changed by another program. Lock the \
-                  database and unlock it again with the new key.",
-        buttons: ["Lock", ""],
-    },
-    Banner {
-        state: "banner-recovered",
-        name: "72-banner-12f-copy-kept",
-        message: "Unsaved changes from an earlier session were kept in \
-                  Work.recovered-1797893119.kdbx, next to the database. The copy opens with the \
-                  master key you used then (the old one, if it was changed since).",
-        buttons: ["Dismiss", ""],
     },
 ];
 
@@ -215,10 +200,6 @@ impl Runner {
                         && data.action1 == b.buttons[0]
                         && data.action2 == b.buttons[1],
                 );
-                if b.state == "banner-key-changed-clean" {
-                    // The sidebar says the file changed (what the window's look at the file says).
-                    ui.set_status_text("File changed on disk".into());
-                }
                 if b.state == "banner-save-failed" {
                     self.check(
                         "the sidebar says the changes are not saved",
@@ -266,7 +247,7 @@ impl Runner {
                 ("74-toast-12h-finish", "Finish editing this entry first."),
             ];
             self.app.test_show_state("saved");
-            ui.set_status_text("File unchanged".into());
+            ui.set_status_text("Saved".into());
             for (name, text) in toasts {
                 ui.set_toast(text.into());
                 self.overlay_snap(name).await;
@@ -279,7 +260,7 @@ impl Runner {
             return;
         }
         self.overlay_at(860.0, 640.0).await;
-        self.app.test_set_idle(Some(Duration::from_secs(5 * 60)));
+        self.app.test_set_idle(Some(Duration::from_secs(3 * 60)));
         ui.invoke_open_settings();
         self.settle().await;
         self.check("the settings open", ui.get_has_settings());
@@ -289,6 +270,7 @@ impl Runner {
                 && self.idle_label_list()
                     == [
                         "1 minute",
+                        "3 minutes",
                         "5 minutes",
                         "15 minutes",
                         "30 minutes",
@@ -305,8 +287,8 @@ impl Runner {
         self.check(
             "the file's own time is listed and chosen (13b)",
             ui.get_has_settings()
-                && ui.get_idle_selected() == 3
-                && self.idle_label_list()[3] == "Custom (20 minutes)",
+                && ui.get_idle_selected() == 4
+                && self.idle_label_list()[4] == "Custom (20 minutes)",
         );
         self.overlay_snap("75-settings-13b-custom").await;
         ui.invoke_close_settings();

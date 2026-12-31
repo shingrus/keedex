@@ -25,8 +25,9 @@ use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
 };
+use crate::worker::first_copy_name;
 use crate::worker::{
-    AutoForm, CodeDropped, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Recovered,
+    AutoForm, Draft, DraftReason, DraftSpot, LockForm, MergeNotice, Origin, Place, Recovered,
 };
 use crate::worker::{
     BinItem, BinMove, EntryAction, FailureKind, ForeverWhy, FormError, FormSeed, FormSpot,
@@ -35,37 +36,8 @@ use crate::worker::{
 };
 use crate::{BannerData, ConfirmData, FormAttachItem, FormData, FormFieldItem};
 
-/// Copies that were dismissed in this run of the app.
-static DISMISSED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
-
-/// What the banner says about copies that an earlier session kept (the newest is named).
-fn recovery_message(found: &[Recovered]) -> String {
-    let Some(last) = found.last() else {
-        return String::new();
-    };
-    let place = if last.beside {
-        "next to the database"
-    } else {
-        "in Keedex's own folder"
-    };
-    let more = match found.len() {
-        1 => String::new(),
-        n => format!(" ({} more copies were kept earlier)", n - 1),
-    };
-    format!(
-        "Unsaved changes from an earlier session were kept in {}, {place}. The copy opens with \
-         the master key you used then (the old one, if it was changed since).{more}",
-        last.name
-    )
-}
-
-/// What the banner says when the master key of the file was changed by another program and
-/// nothing is unsaved here.
 /// A request for the form's code that has had no answer for this long is asked again.
 const CODE_REASK: Duration = Duration::from_secs(10);
-
-const DISK_KEY_CHANGED: &str = "The master key of this database was changed by another program. \
-                                Lock the database and unlock it again with the new key.";
 
 /// What the form says about an entry that another program changed, binned or deleted, and
 /// whether the person has a choice ("Save mine anyway") or only the way out.
@@ -113,9 +85,37 @@ fn not_saved(owed_only: bool) -> &'static str {
     }
 }
 
-/// Whether the settings, the generator or the change of the master password are over the window.
+/// Whether the settings, the list of shortcuts, the generator or the change of the master password
+/// are over the window.
 fn dialog_open(ui: &MainWindow) -> bool {
-    ui.get_has_settings() || ui.get_generator().open || ui.get_has_password_change()
+    ui.get_has_settings()
+        || ui.get_has_shortcuts()
+        || ui.get_generator().open
+        || ui.get_has_password_change()
+}
+
+/// Whether a quit waits for the Save panel. If so it is taken from the panel, whose answer is then
+/// for nothing: the automatic lock carries the quit out.
+fn take_quit_from_panel(panel: &mut Option<Option<Intent>>) -> bool {
+    let quit = matches!(panel, Some(Some(Intent::Quit)));
+    if quit {
+        *panel = None;
+    }
+    quit
+}
+
+/// The notice about a copy that was made.
+fn copy_saved_text(copy: &Recovered, home: Option<&Path>) -> String {
+    let place = match &copy.place {
+        Place::Beside => "next to the database".to_owned(),
+        Place::Own => "in Keedex's own folder".to_owned(),
+        Place::Picked(path) => format!("in {}", present::folder_label(path, home)),
+    };
+    format!(
+        "Your unsaved changes were kept in {}, {place}. It opens with the master key you used \
+         here (the old one).",
+        copy.name
+    )
 }
 
 /// The title and the text of the question when a lock or quit could not save first. The reason
@@ -150,9 +150,7 @@ pub(super) enum SaveStatus {
     #[default]
     Idle,
     Saving,
-    Saved {
-        without_backup: bool,
-    },
+    Saved,
     Failed(SaveFailure),
 }
 
@@ -321,12 +319,9 @@ enum BannerAct {
     Retry,
     /// Keep what is unsaved in a copy of its own.
     SaveCopy,
-    /// Lock the database (the file has another master key now: it is unlocked again with it).
-    Lock,
     /// Go to an entry that was changed here and in another program.
     ShowConflicts,
     DismissMerge,
-    DismissRecovered,
     DismissLeftBehind,
     /// Go to the draft that the automatic lock made.
     ShowDraft,
@@ -363,8 +358,6 @@ pub(super) struct Editing {
     /// A lock or quit that was asked for while the form's save was on its way: it goes on when
     /// the answer is in (the form is then closed, or shows what was refused).
     leave_after_save: Option<Intent>,
-    /// Copies of this database that an earlier session kept, and that were not dismissed.
-    recovered: Vec<Recovered>,
     reveals: Vec<(Reveal, Instant)>,
     /// When the form's request for the code of the entry it edits was sent, while no answer has
     /// come (see `start_form_code`): there is one such request at a time.
@@ -392,11 +385,16 @@ pub(super) struct Editing {
     /// A change of the master password that was answered while a lock or quit was on its way:
     /// whether it was made. Said on the unlock screen, or once the vault turns out to stay open.
     pub(super) held_password: Option<bool>,
-    /// The file has another master key than this vault: it cannot be merged, and nothing is
-    /// unsaved here. Said in a banner until the file is as this vault knows it again.
+    /// The file has another master key than this vault: it cannot be merged. The app locks for
+    /// it as soon as nothing is unsaved (see `lock_if_key_changed`).
     disk_key_changed: bool,
-    /// "Save a copy…" has been asked of the worker and is not answered yet.
+    /// A look at whether the lock for it is due is on its way (see `key_lock_after`).
+    key_lock_scheduled: bool,
+    /// "Save a copy…" has been asked of the worker and is not answered yet, or its Save panel is
+    /// up.
     copying: bool,
+    /// The Save panel of "Save a copy" is up, with the lock or quit that waits for it, if one does.
+    copy_panel: Option<Option<Intent>>,
     confirm: Option<Confirm>,
     /// The automatic lock could not drop the vault (not even a copy could be kept): the banner
     /// says so, until a save works.
@@ -409,6 +407,23 @@ pub(super) struct Editing {
     /// Drafts that the automatic lock made of forms that could not be applied, said in a banner
     /// (the first of them) until each is dismissed.
     drafts: Vec<DraftNotice>,
+}
+
+impl Editing {
+    /// Another program changed the master key of the open file.
+    pub(super) fn disk_key_changed(&self) -> bool {
+        self.disk_key_changed
+    }
+
+    /// Whether a look at the lock for it is to be scheduled (none is on its way yet).
+    pub(super) fn schedule_key_lock(&mut self) -> bool {
+        !std::mem::replace(&mut self.key_lock_scheduled, true)
+    }
+
+    /// The scheduled look is being made.
+    pub(super) fn key_lock_looked_at(&mut self) {
+        self.key_lock_scheduled = false;
+    }
 }
 
 /// A draft entry that the automatic lock made, as the banner tells it.
@@ -456,43 +471,6 @@ fn draft_message(notice: &DraftNotice) -> String {
             if skipped == 1 { "file" } else { "files" },
             if skipped == 1 { "was" } else { "were" }
         ));
-    }
-    // What of the typed fields and code the draft does not hold as typed, whatever the reason.
-    let in_notes = notice.draft.fields_in_notes;
-    if in_notes > 0 {
-        text.push_str(&format!(
-            " {in_notes} custom {} could not be kept as {} and {} put in the notes as text.",
-            if in_notes == 1 { "field" } else { "fields" },
-            if in_notes == 1 { "a field" } else { "fields" },
-            if in_notes == 1 { "was" } else { "were" }
-        ));
-    }
-    let renamed = notice.draft.fields_renamed;
-    if renamed > 0 {
-        text.push_str(&format!(
-            " {renamed} protected custom {} could not be kept under {} own {} and {} kept under another name.",
-            if renamed == 1 { "field" } else { "fields" },
-            if renamed == 1 { "its" } else { "their" },
-            if renamed == 1 { "name" } else { "names" },
-            if renamed == 1 { "was" } else { "were" }
-        ));
-    }
-    let dropped = notice.draft.fields_dropped;
-    if dropped > 0 {
-        text.push_str(&format!(
-            " {dropped} custom {} you typed could not be kept and {} left out.",
-            if dropped == 1 { "field" } else { "fields" },
-            if dropped == 1 { "was" } else { "were" }
-        ));
-    }
-    match notice.draft.code_dropped {
-        Some(CodeDropped::NotValid) => {
-            text.push_str(" The one-time code you typed was not valid and was left out.");
-        }
-        Some(CodeDropped::NotKept) => {
-            text.push_str(" The one-time code you typed could not be kept and was left out.");
-        }
-        None => {}
     }
     // The entry's own files that are not in the draft are still in the entry.
     let left = notice.draft.entry_files_left;
@@ -681,6 +659,24 @@ fn stored_strength_words(found: Option<vault::Strength>) -> (i32, String) {
     }
 }
 
+/// What the form's Copy of the password sends, if anything. A password the form holds (`loaded`)
+/// is the current one, even when empty (then there is nothing to copy); otherwise the stored one
+/// of the entry is copied by the worker.
+fn form_password_copy(
+    entry: Option<EntryId>,
+    loaded: bool,
+    stored: bool,
+    text: &str,
+) -> Option<Command> {
+    if loaded {
+        return (!text.is_empty()).then(|| Command::CopyGenerated(vault::Secret::from(text)));
+    }
+    entry.filter(|_| stored).map(|entry| Command::Copy {
+        entry,
+        field: Field::Password,
+    })
+}
+
 /// The window's form for what the worker sent.
 fn form_data(seed: &FormSeed) -> FormData {
     let stored_strength = stored_strength_words(seed.strength);
@@ -800,6 +796,24 @@ impl App {
         e.confirm.is_none() && e.form.is_none() && e.opening.is_none() && !self.closing()
     }
 
+    /// Whether a file dropped now must not be attached: a dialog or a question is up, or a form
+    /// is on its way, a copy is being saved, or a lock or quit is under way.
+    pub(super) fn attach_blocked(&self) -> bool {
+        let e = self.editing.borrow();
+        self.under_dialog()
+            || e.confirm.is_some()
+            || e.opening.is_some()
+            || e.copying
+            || self.closing()
+    }
+
+    /// Attach files to an entry, outside the form. Counted and answered like an entry action.
+    pub(super) fn send_attach(&self, entry: EntryId, paths: Vec<PathBuf>) {
+        self.drop_move();
+        self.editing.borrow_mut().actions += 1;
+        self.worker.send(Command::AttachFile { entry, paths });
+    }
+
     /// Send an entry action. The window counts it as under way until its answer comes.
     fn send_action(&self, action: EntryAction) {
         self.drop_move();
@@ -900,6 +914,7 @@ impl App {
             data
         };
         // The form takes the keyboard: no dialog stays over it.
+        self.close_settings_quietly(ui);
         self.shut_generator(ui);
         ui.set_form(data);
         ui.set_form_busy(false);
@@ -1580,6 +1595,35 @@ impl App {
         }
     }
 
+    // ---- copying ---------------------------------------------------------------------------
+
+    /// The password field's Copy: what the form has (typed, generated or fetched), else the
+    /// stored password of the entry, which is read by the worker and never comes to the window.
+    /// The same clipboard path as the entry view's Copy either way.
+    pub(super) fn form_copy_password(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let entry = {
+            let e = self.editing.borrow();
+            let Some(form) = e.form.as_ref() else { return };
+            form.entry()
+        };
+        self.list_sync.borrow_mut().drop_pending();
+        let d = ui.get_form();
+        if let Some(command) = form_password_copy(
+            entry,
+            d.password_loaded,
+            d.password_stored,
+            d.password.as_str(),
+        ) {
+            self.worker.send(command);
+        }
+    }
+
+    /// Which form is open, for a file dropped on it.
+    pub(super) fn form_serial(&self) -> u64 {
+        self.editing.borrow().serial
+    }
+
     // ---- attachments -------------------------------------------------------------------------
 
     pub(super) fn form_attach(&self) {
@@ -1587,9 +1631,10 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(rfd::AsyncFileDialog::new().set_title("Attach a file"), &ui);
         let serial = self.editing.borrow().serial;
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Attach a file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 // For the form that was open when the dialog was asked for.
                 app.attachment_chosen_for(serial, file.path().to_path_buf());
@@ -1606,7 +1651,7 @@ impl App {
         self.attachment_chosen_for(self.editing.borrow().serial, path);
     }
 
-    fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
+    pub(super) fn attachment_chosen_for(&self, serial: u64, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
         if !self.form_is_open() || self.editing.borrow().serial != serial {
             return;
@@ -1648,13 +1693,37 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("attachment-size".into())
             .spawn(move || {
-                let size = std::fs::metadata(&path).map(|m| m.len()).ok();
+                let meta = std::fs::metadata(&path).ok();
+                let folder = meta.as_ref().is_some_and(|m| !m.is_file());
+                let size = meta.map(|m| m.len());
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(app) = current() {
-                        app.attachment_known(serial, path, size);
+                        if folder {
+                            app.attachment_refused(serial, &path);
+                        } else {
+                            app.attachment_known(serial, path, size);
+                        }
                     }
                 });
             });
+    }
+
+    /// A folder (or anything else that is not a file) does not stay in the form's list.
+    fn attachment_refused(&self, serial: u64, path: &Path) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        if !self.form_is_open() || self.editing.borrow().serial != serial {
+            return;
+        }
+        let source: SharedString = path.to_string_lossy().as_ref().into();
+        let attachments = ui.get_form().attachments;
+        if let Some(model) = attachments
+            .as_any()
+            .downcast_ref::<VecModel<FormAttachItem>>()
+            && let Some(i) = model.iter().position(|a| a.added && a.source == source)
+        {
+            model.remove(i);
+            self.toast(&crate::worker::not_a_regular_file(path));
+        }
     }
 
     fn attachment_known(&self, serial: u64, path: PathBuf, size: Option<u64>) {
@@ -2176,16 +2245,19 @@ impl App {
                 SaveStatus::Saving
             }
             SaveEvent::Abandoned => self.editing.borrow().before_saving.clone(),
-            SaveEvent::Saved { without_backup } => {
-                self.editing.borrow_mut().lock_blocked = false;
-                SaveStatus::Saved { without_backup }
+            SaveEvent::Saved => {
+                let mut e = self.editing.borrow_mut();
+                e.lock_blocked = false;
+                // The file took a save: its master key is this vault's again.
+                e.disk_key_changed = false;
+                SaveStatus::Saved
             }
             SaveEvent::Failed(failure) => SaveStatus::Failed(failure),
         };
         // What an abandoned save brings back is not news.
         let observed = match &status {
             _ if restored => None,
-            SaveStatus::Saved { .. } => Some(Observed::Saved),
+            SaveStatus::Saved => Some(Observed::Saved),
             SaveStatus::Failed(f) => Some(Observed::SaveFailed {
                 key_changed: f.kind == FailureKind::KeyChanged,
             }),
@@ -2208,12 +2280,7 @@ impl App {
         let (text, problem) = match &e.save {
             SaveStatus::Idle => ("", false),
             SaveStatus::Saving => ("Saving…", false),
-            SaveStatus::Saved {
-                without_backup: false,
-            } => ("Saved", false),
-            SaveStatus::Saved {
-                without_backup: true,
-            } => ("Saved · no backup copy", false),
+            SaveStatus::Saved => ("Saved", false),
             SaveStatus::Failed(_) => ("Not saved", true),
         };
         drop(e);
@@ -2223,8 +2290,7 @@ impl App {
     }
 
     /// What the banner says and what its buttons do, from the state: a failed save first (it is
-    /// the one thing that is not all right), then what a merge told, then the copies that an
-    /// earlier session kept.
+    /// the one thing that is not all right), then what a merge told.
     fn banner_plan(&self) -> (BannerData, [Option<BannerAct>; 2]) {
         let e = self.editing.borrow();
         let plan = |kind: i32,
@@ -2275,9 +2341,6 @@ impl App {
                 )
             };
         }
-        if e.disk_key_changed {
-            return plan(2, DISK_KEY_CHANGED, Some(("Lock", BannerAct::Lock)), None);
-        }
         if let Some(message) = &e.left_behind {
             return plan(
                 1,
@@ -2322,14 +2385,6 @@ impl App {
                 )
             };
         }
-        if !e.recovered.is_empty() {
-            return plan(
-                1,
-                &recovery_message(&e.recovered),
-                Some(("Dismiss", BannerAct::DismissRecovered)),
-                None,
-            );
-        }
         (BannerData::default(), [None, None])
     }
 
@@ -2346,12 +2401,17 @@ impl App {
                 self.worker.send(Command::Retry);
             }
             Some(BannerAct::SaveCopy) => {
-                // One copy at a time: a second click does not make a second file.
-                self.editing.borrow_mut().copying = true;
-                self.worker.send(Command::SaveCopy { then: None });
+                if bookmark::sandboxed() {
+                    self.pick_copy_place(None);
+                } else {
+                    // One copy at a time: a second click does not make a second file.
+                    self.editing.borrow_mut().copying = true;
+                    self.worker.send(Command::SaveCopy {
+                        then: None,
+                        to: None,
+                    });
+                }
             }
-            // As Lock: a file picked by File, Open… is for the lock it asked for, not this one.
-            Some(BannerAct::Lock) => self.lock(),
             Some(BannerAct::ShowConflicts) => self.show_conflicts(),
             Some(BannerAct::DismissMerge) => {
                 {
@@ -2365,7 +2425,6 @@ impl App {
                 self.editing.borrow_mut().left_behind = None;
                 self.refresh_chrome();
             }
-            Some(BannerAct::DismissRecovered) => self.dismiss_recovered(),
             Some(BannerAct::ShowDraft) => self.show_draft(),
             Some(BannerAct::DismissDraft) => {
                 {
@@ -2420,7 +2479,15 @@ impl App {
     /// screen says so in one fixed line. The form stays in the window until the lock is done:
     /// if the lock ends blocked, the vault is open and what was typed is still where it was.
     fn auto_form_lost(&self, origin: Origin) {
-        self.report_of(origin, |report| report.form_lost = true);
+        // This may follow a report that the form was taken (see `Event::AutoLockFormLost`):
+        // then the draft of it is gone with the vault, and is not to be announced.
+        let mut draft = None;
+        self.report_of(origin, |report| draft = report.lose_form());
+        if let Some(entry) = draft {
+            self.pending_draft
+                .borrow_mut()
+                .retain(|pending| pending.draft.entry != entry);
+        }
         self.observe(Observed::AutoLockFormLost);
     }
 
@@ -2436,7 +2503,7 @@ impl App {
         }
         let made = draft.is_some();
         if let Some(draft) = draft {
-            self.report_of(origin, |report| report.draft = true);
+            self.report_of(origin, |report| report.draft = Some(draft.entry));
             // A draft that was not told yet stays: a second lock before the first was told
             // makes a second one.
             self.pending_draft.borrow_mut().push(PendingDraft {
@@ -2511,33 +2578,6 @@ impl App {
         self.rebuild_side();
         self.set_selected(Some(entry));
         self.browse();
-    }
-
-    // ---- copies that an earlier session kept -------------------------------------------------
-
-    /// The copies of this database that an earlier session kept: said in a banner (until it is
-    /// dismissed, which lasts until the app ends; no file is touched).
-    pub(super) fn set_recovered(&self, found: Vec<Recovered>) {
-        let dismissed = DISMISSED.lock().unwrap_or_else(|e| e.into_inner());
-        let shown: Vec<Recovered> = found
-            .into_iter()
-            .filter(|r| !dismissed.contains(&r.name))
-            .collect();
-        drop(dismissed);
-        self.editing.borrow_mut().recovered = shown;
-        self.refresh_chrome();
-    }
-
-    fn dismiss_recovered(&self) {
-        let names: Vec<String> = std::mem::take(&mut self.editing.borrow_mut().recovered)
-            .into_iter()
-            .map(|r| r.name)
-            .collect();
-        DISMISSED
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .extend(names);
-        self.refresh_chrome();
     }
 
     // ---- questions ---------------------------------------------------------------------------
@@ -2686,8 +2726,14 @@ impl App {
 
     /// 1 the primary answer, 2 the second one, 0 cancel.
     pub(super) fn confirm_answer(&self, which: i32) {
-        self.answer_question(which);
-        // What waited for the question to be answered goes on.
+        // With a Save panel up, the question is not answered until the panel is.
+        if !self.answer_question(which) {
+            self.go_on_after_question();
+        }
+    }
+
+    /// What waited for the question to be answered goes on.
+    fn go_on_after_question(&self) {
         let waiting = self.editing.borrow_mut().leave_after_question.take();
         match waiting {
             Some(Intent::Quit) => self.quit_requested(),
@@ -2698,10 +2744,13 @@ impl App {
         }
     }
 
-    fn answer_question(&self, which: i32) {
-        let Some(ui) = self.ui.upgrade() else { return };
+    /// Whether the answer put up a Save panel.
+    fn answer_question(&self, which: i32) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
         let Some(mut what) = self.editing.borrow_mut().confirm.take() else {
-            return;
+            return false;
         };
         ui.set_has_confirm(false);
         ui.set_confirm(ConfirmData::default());
@@ -2714,12 +2763,12 @@ impl App {
             {
                 answer.answer(connect);
             }
-            return;
+            return false;
         }
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
             self.open_after_lock.borrow_mut().take();
-            return;
+            return false;
         }
         // A lock or quit that is on its way already (an automatic one came while this was up):
         // the answer is a wish, not a second close.
@@ -2728,7 +2777,7 @@ impl App {
             && self.closing()
         {
             self.closes.borrow_mut().wants(*intent);
-            return;
+            return false;
         }
         match what {
             Confirm::DiscardForm(After::CloseForm) => self.close_form(&ui),
@@ -2766,12 +2815,15 @@ impl App {
                 ..
             } => {
                 if which == 1 {
-                    if key_changed {
+                    if key_changed && bookmark::sandboxed() {
+                        if self.pick_copy_place(Some(intent)) {
+                            return true;
+                        }
+                        // No panel: as the question's own Cancel, the lock or quit is off.
+                        self.open_after_lock.borrow_mut().take();
+                    } else if key_changed {
                         // Closes the vault when the copy is made, without another save.
-                        self.editing.borrow_mut().copying = true;
-                        let origin = self.ask_close(intent, None);
-                        ui.set_form_busy(true);
-                        self.send_close(origin, Command::SaveCopy { then: Some(origin) });
+                        self.close_with_copy(&ui, intent, None);
                     } else {
                         self.worker.send(Command::Retry);
                         self.begin_close(intent);
@@ -2784,6 +2836,100 @@ impl App {
                 }
             }
         }
+        false
+    }
+
+    /// "Save a copy and lock" (or quit): the worker closes the vault once the copy is made,
+    /// without another save.
+    fn close_with_copy(&self, ui: &MainWindow, intent: Intent, to: Option<PathBuf>) {
+        self.editing.borrow_mut().copying = true;
+        let origin = self.ask_close(intent, None);
+        ui.set_form_busy(true);
+        self.send_close(
+            origin,
+            Command::SaveCopy {
+                then: Some(origin),
+                to,
+            },
+        );
+    }
+
+    /// "Save a copy" in the sandbox, where nothing can be written next to the database: the person
+    /// says where in the system's Save panel. `close` is the lock or quit that waits for the copy.
+    /// Whether the panel is up.
+    fn pick_copy_place(&self, close: Option<Intent>) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        let Some(from) = self.path.borrow().clone() else {
+            return false;
+        };
+        // One copy at a time: there is no second panel.
+        if std::mem::replace(&mut self.editing.borrow_mut().copying, true) {
+            return false;
+        }
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save a copy")
+            .add_filter("KeePass database", &["kdbx"]);
+        if let Some(name) = first_copy_name(&from) {
+            dialog = dialog.set_file_name(name);
+        }
+        if let Some(folder) = from.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let dialog = over_window(dialog, &ui);
+        self.editing.borrow_mut().copy_panel = Some(close);
+        // A lock or quit waits for the panel: the database is no browser's while it does.
+        self.sync_browser_state();
+        // The number of the next unlock: it moves on if the database is opened again.
+        let session = self.next_attempt.get();
+        let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let _ = slint::spawn_local(async move {
+            let picked = dialog.save_file().await;
+            if let Some(app) = weak.upgrade() {
+                let to = picked.map(|file| file.path().to_path_buf());
+                app.copy_place_picked(session, &from, to);
+            }
+        });
+        true
+    }
+
+    /// The Save panel was answered (`to` is `None` for Cancel). The answer is for the database the
+    /// panel was opened for, if it is still open and not about to be closed.
+    fn copy_place_picked(&self, session: u64, from: &Path, to: Option<PathBuf>) {
+        if self.next_attempt.get() != session || !matches!(*self.phase.borrow(), Phase::Open) {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let panel = {
+            let mut editing = self.editing.borrow_mut();
+            editing.copying = false;
+            editing.copy_panel.take()
+        };
+        // Gone: an automatic lock has taken over the quit that waited for this panel.
+        let Some(close) = panel else { return };
+        if !self.closing() && self.path.borrow().as_deref() == Some(from) {
+            match (to, close) {
+                (Some(to), Some(intent)) => self.close_with_copy(&ui, intent, Some(to)),
+                (Some(to), None) => {
+                    self.editing.borrow_mut().copying = true;
+                    self.worker.send(Command::SaveCopy {
+                        then: None,
+                        to: Some(to),
+                    });
+                }
+                // As the question's own Cancel: the lock or quit is off.
+                (None, Some(_)) => {
+                    self.open_after_lock.borrow_mut().take();
+                }
+                (None, None) => {}
+            }
+        }
+        if close.is_some() {
+            self.go_on_after_question();
+        }
+        // Cancel calls the lock or quit off: the database is on the screen again.
+        self.sync_browser_state();
     }
 
     // ---- leaving -----------------------------------------------------------------------------
@@ -2906,13 +3052,7 @@ impl App {
                 // person: entries that were changed in both places (counted, no title).
                 let merged = self.editing.borrow_mut().held_merge.take();
                 let note = done.reason.map(|reason| {
-                    super::autolocking::lock_note(
-                        reason,
-                        merged.as_ref(),
-                        done.report.kept.clone(),
-                        done.report.draft,
-                        done.report.form_lost,
-                    )
+                    super::autolocking::lock_note(reason, merged.as_ref(), &done.report)
                 });
                 // Which password to unlock with is not to be guessed.
                 let note = match self.editing.borrow_mut().held_password.take() {
@@ -3000,8 +3140,9 @@ impl App {
             Event::FormChecked { serial, stale } => self.apply_form_checked(ui, serial, stale),
             Event::DiskKeyChanged => {
                 self.editing.borrow_mut().disk_key_changed = true;
-                self.refresh_chrome();
                 self.observe(Observed::DiskKeyChanged);
+                // After this event, not inside it.
+                self.key_lock_after(Duration::ZERO);
             }
             Event::NoRecycleBin { entry } => {
                 self.action_answered();
@@ -3087,20 +3228,11 @@ impl App {
                 self.toast(&message);
             }
             Event::Save(event) => self.apply_save(event),
-            Event::AutoLockCopy {
-                origin,
-                name,
-                beside,
-                owed_only,
-            } => self.report_of(origin, |report| {
-                report.kept = Some(AutoKept {
-                    name,
-                    beside,
-                    owed_only,
-                });
-            }),
             Event::AutoLockForm(origin, draft) => self.auto_form_taken(ui, origin, draft),
             Event::AutoLockFormLost(origin) => self.auto_form_lost(origin),
+            Event::AutoLockKeyChanged { origin, owed_only } => {
+                self.report_of(origin, |report| report.dropped_for_key(owed_only));
+            }
             Event::DraftFound { draft, title } => self.draft_found(ui, draft, title),
             Event::Closed(origin) => self.closed(ui, origin),
             Event::CloseBlocked { origin, failure } => self.close_blocked(ui, origin, failure),
@@ -3226,7 +3358,9 @@ impl App {
         let Ok(e) = self.editing.try_borrow() else {
             return false;
         };
-        let (deferred, lock_blocked) = (e.leave_after_save.is_some(), e.lock_blocked);
+        // A lock or quit waits for the form's save, or for the Save panel of "Save a copy".
+        let deferred = e.leave_after_save.is_some() || matches!(e.copy_panel, Some(Some(_)));
+        let lock_blocked = e.lock_blocked;
         drop(e);
         let closes_known = self.closes.try_borrow_mut().is_ok();
         browsers::is_shown(browsers::Shown {
@@ -3316,6 +3450,8 @@ impl App {
         if close_form && self.form_is_open() {
             self.close_form(ui);
         }
+        // A quit that waits for the Save panel is no question any more, and is not lost either.
+        quit_dismissed |= take_quit_from_panel(&mut self.editing.borrow_mut().copy_panel);
         quit_dismissed
     }
 
@@ -3435,13 +3571,20 @@ impl App {
         }
     }
 
-    /// The file is as this vault knows it again: what was said about a master key that another
-    /// program changed no longer holds.
+    /// The file is as this vault knows it again: a master key that another program changed is no
+    /// reason to lock any more.
     pub(super) fn file_is_as_known(&self) {
-        let was = std::mem::take(&mut self.editing.borrow_mut().disk_key_changed);
-        if was {
-            self.refresh_chrome();
-        }
+        self.editing.borrow_mut().disk_key_changed = false;
+    }
+
+    /// The lock for a changed master key, if it is due: see `autolocking::locks_for_changed_key`.
+    pub(super) fn key_change_is_due(&self) -> bool {
+        let closing = self.closing();
+        // What is unsaved is the worker's to say: the banner may be older than the vault.
+        let unsaved = self.worker.has_unsaved();
+        let e = self.editing.borrow();
+        let under_way = closing || e.form.as_ref().is_some_and(|f| f.saving.is_some());
+        super::autolocking::locks_for_changed_key(e.disk_key_changed, unsaved, under_way)
     }
 
     /// A lock or quit that was under way did not close the vault: what merges told meanwhile is
@@ -3466,19 +3609,10 @@ impl App {
         self.editing.borrow_mut().copying = false;
         match result {
             Ok(copy) => {
-                // When the vault is being closed, the copy is the last thing: it is announced the
-                // next time the database is opened.
+                // When the vault is being closed, the copy is the last thing: no notice is
+                // shown for it.
                 if !self.closing() {
-                    let place = if copy.beside {
-                        "next to the database"
-                    } else {
-                        "in Keedex's own folder"
-                    };
-                    self.toast(&format!(
-                        "Your unsaved changes were kept in {}, {place}. It opens with the master \
-                         key you used here (the old one).",
-                        copy.name
-                    ));
+                    self.toast(&copy_saved_text(&copy, dirs::home_dir().as_deref()));
                 }
             }
             Err(why) => {
@@ -3599,7 +3733,7 @@ impl App {
     /// Put one of the mockups' states of screens 11, 12 and 14 on the window (a question over
     /// it, or a banner at its top), made by the same functions as the real ones, with the words
     /// the mockup has: a save that failed, a master key changed by another program, a merge that
-    /// needs an answer, a copy that an earlier session kept, a draft. Every earlier state is
+    /// needs an answer, a draft. Every earlier state is
     /// taken away first; "none" only does that. The questions are not answered by this.
     #[cfg(feature = "selftest")]
     pub fn test_show_state(&self, which: &str) {
@@ -3623,8 +3757,6 @@ impl App {
             e.save = SaveStatus::Idle;
             e.merge = None;
             e.left_behind = None;
-            e.disk_key_changed = false;
-            e.recovered.clear();
             e.drafts.clear();
             e.lock_blocked = false;
         }
@@ -3633,9 +3765,7 @@ impl App {
             key_changed,
             owed_only,
         };
-        let saved = SaveStatus::Saved {
-            without_backup: false,
-        };
+        let saved = SaveStatus::Saved;
         let Some(ui) = self.ui.upgrade() else { return };
         let title = self.title_of(&ui, id);
         match which {
@@ -3675,15 +3805,6 @@ impl App {
                 self.editing.borrow_mut().save =
                     failed(FailureKind::KeyChanged, key_changed, false);
             }
-            "banner-key-changed-clean" => self.editing.borrow_mut().disk_key_changed = true,
-            "banner-recovered" => {
-                let mut e = self.editing.borrow_mut();
-                e.save = saved;
-                e.recovered = vec![Recovered {
-                    name: "Work.recovered-1797893119.kdbx".into(),
-                    beside: true,
-                }];
-            }
             "banner-draft" => {
                 let mut e = self.editing.borrow_mut();
                 e.save = saved;
@@ -3693,10 +3814,6 @@ impl App {
                         reason: DraftReason::Changed,
                         skipped_attachments: 0,
                         entry_files_left: 0,
-                        fields_in_notes: 0,
-                        fields_renamed: 0,
-                        fields_dropped: 0,
-                        code_dropped: None,
                     },
                     title: "Production database (draft)".into(),
                 }];
@@ -3745,6 +3862,61 @@ mod tests {
         let unnamed = connect_question("  ");
         assert_eq!(unnamed.title, "Connect this browser to Keedex?");
         assert!(unnamed.message.starts_with("This browser will"));
+    }
+
+    #[test]
+    fn the_form_copies_what_it_holds_and_leaves_the_stored_password_to_the_worker() {
+        let id = EntryId::from_uuid(uuid::Uuid::from_bytes([1; 16]));
+        // Typed or generated, saved or not (a new entry has no id).
+        for entry in [None, Some(id)] {
+            assert!(matches!(
+                form_password_copy(entry, true, entry.is_some(), "made-up"),
+                Some(Command::CopyGenerated(s)) if s.expose() == "made-up"
+            ));
+            // Cleared in the form: the stored one is not copied in its place.
+            assert!(form_password_copy(entry, true, true, "").is_none());
+        }
+        assert!(matches!(
+            form_password_copy(Some(id), false, true, ""),
+            Some(Command::Copy { entry, field: Field::Password }) if entry == id
+        ));
+        assert!(form_password_copy(Some(id), false, false, "").is_none());
+        assert!(form_password_copy(None, false, false, "").is_none());
+    }
+
+    #[test]
+    fn only_a_quit_that_waits_for_the_save_panel_is_taken_by_the_automatic_lock() {
+        for left in [None, Some(None), Some(Some(Intent::Lock))] {
+            let mut panel = left;
+            assert!(!take_quit_from_panel(&mut panel), "{left:?}");
+            assert_eq!(panel, left);
+        }
+        let mut panel = Some(Some(Intent::Quit));
+        assert!(take_quit_from_panel(&mut panel));
+        assert_eq!(panel, None);
+        // Once only.
+        assert!(!take_quit_from_panel(&mut panel));
+    }
+
+    #[test]
+    fn a_copy_notice_says_which_folder_it_is_in() {
+        let home = Path::new("/Users/pat");
+        let text = |place| {
+            let name = "Work.recovered-1.kdbx".to_owned();
+            copy_saved_text(&Recovered { name, place }, Some(home))
+        };
+        let said = |place: &str| {
+            format!(
+                "Your unsaved changes were kept in Work.recovered-1.kdbx, {place}. It opens with \
+                 the master key you used here (the old one)."
+            )
+        };
+        assert_eq!(text(Place::Beside), said("next to the database"));
+        assert_eq!(text(Place::Own), said("in Keedex's own folder"));
+        assert_eq!(
+            text(Place::Picked(home.join("Backups/Work.recovered-1.kdbx"))),
+            said("in ~/Backups")
+        );
     }
 
     #[test]
@@ -3806,10 +3978,6 @@ mod tests {
                 reason: DraftReason::Changed,
                 skipped_attachments: skipped,
                 entry_files_left: left,
-                fields_in_notes: 0,
-                fields_renamed: 0,
-                fields_dropped: 0,
-                code_dropped: None,
             },
             title: "T (unsaved draft)".into(),
         }
@@ -3862,73 +4030,6 @@ mod tests {
     }
 
     #[test]
-    fn the_banner_says_what_of_the_fields_and_the_code_was_not_kept_as_typed_for_any_reason() {
-        // (fields in the notes, protected fields under another name, fields left out, the code)
-        let with =
-            |reason: DraftReason, counts: (usize, usize, usize), code: Option<CodeDropped>| {
-                let mut n = notice(0, 0);
-                n.draft.reason = reason;
-                (
-                    n.draft.fields_in_notes,
-                    n.draft.fields_renamed,
-                    n.draft.fields_dropped,
-                ) = counts;
-                n.draft.code_dropped = code;
-                draft_message(&n)
-            };
-        // The entry was changed by another program, and fields went into the notes and a typed
-        // code was dropped: the reason AND the loss are said, in fixed words.
-        let stale = with(DraftReason::Changed, (2, 1, 0), Some(CodeDropped::NotValid));
-        assert_eq!(
-            stale,
-            "What you were editing could not be saved as it was: the entry was changed by \
-             another program. It was kept as a new entry, “T (unsaved draft)”. \
-             2 custom fields could not be kept as fields and were put in the notes as text. \
-             1 protected custom field could not be kept under its own name and was kept under \
-             another name. \
-             The one-time code you typed was not valid and was left out."
-        );
-        let binned = with(DraftReason::Binned, (0, 0, 1), None);
-        assert!(
-            binned.ends_with("1 custom field you typed could not be kept and was left out."),
-            "{binned}"
-        );
-        assert!(!binned.contains("one-time code"), "{binned}");
-        // A code that was valid and could not be kept is not said to be invalid.
-        let valid = with(DraftReason::Deleted, (0, 0, 0), Some(CodeDropped::NotKept));
-        assert!(
-            valid.ends_with("The one-time code you typed could not be kept and was left out."),
-            "{valid}"
-        );
-        assert!(!valid.contains("not valid"), "{valid}");
-        // The same for a form that had to be adjusted: the reason, then the same words.
-        let adjusted = with(
-            DraftReason::Adjusted(vec![DraftSpot::Fields]),
-            (1, 0, 0),
-            None,
-        );
-        assert!(
-            adjusted.starts_with(
-                "What you were editing could not be saved as it was: a field had a name or \
-                 characters that cannot be stored. "
-            ),
-            "{adjusted}"
-        );
-        assert!(
-            adjusted.ends_with(
-                "1 custom field could not be kept as a field and was put in the notes as text."
-            ),
-            "{adjusted}"
-        );
-        // Nothing is said when nothing was left out.
-        let none = with(DraftReason::Deleted, (0, 0, 0), None);
-        assert!(
-            !none.contains("custom") && !none.contains("one-time"),
-            "{none}"
-        );
-    }
-
-    #[test]
     fn the_banner_of_a_draft_tells_files_that_were_lost_apart_from_files_that_are_in_the_entry() {
         let none = draft_message(&notice(0, 0));
         assert!(!none.contains("file"), "{none}");
@@ -3976,20 +4077,6 @@ mod tests {
         assert_eq!(not_saved(false), "Your changes are not saved.");
         assert!(not_saved(true).starts_with("Versions of entries from this device"));
         assert!(!not_saved(true).contains("Your changes"));
-    }
-
-    #[test]
-    fn the_copies_say_which_master_key_opens_them() {
-        let found = [Recovered {
-            name: "a.recovered-1.kdbx".into(),
-            beside: true,
-        }];
-        let text = recovery_message(&found);
-        assert!(
-            text.contains("a.recovered-1.kdbx, next to the database"),
-            "{text}"
-        );
-        assert!(text.contains("the old one"), "{text}");
     }
 
     #[test]

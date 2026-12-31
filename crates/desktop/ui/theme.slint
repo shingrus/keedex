@@ -10,12 +10,20 @@ export global Theme {
     pure public function phx-round(length: length) -> length {
         return round(length / Theme.phx) * Theme.phx;
     }
-    /// 0 = follow the system, 1 = light, 2 = dark. Only the self-test sets it.
+    /// 0 = follow the system, 1 = light, 2 = dark. The Theme setting sets it (and the self-test,
+    /// for its snapshots).
     in-out property <int> force-scheme: 0;
+    /// The system's look as the Rust side last learned it from the window system: 0 = not known
+    /// (then `Palette` says), 1 = light, 2 = dark. Slint's own idea of it can be stale once a look
+    /// was forced on the native window (see `App::apply_native_theme`).
+    in-out property <int> system-scheme: 0;
     /// Only the self-test sets it: the busy spinner holds its arc at the top, so that pictures of it
     /// can be compared.
     in-out property <bool> still: false;
-    out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && Palette.color-scheme == ColorScheme.dark);
+    // Once `Palette.color-scheme` has been set (see `MainWindow`), it no longer follows the
+    // system: set back to `unknown`, only the colours of the palette still do.
+    property <color> system-background: Palette.background;
+    out property <bool> dark: root.force-scheme == 2 || (root.force-scheme == 0 && (root.system-scheme == 2 || (root.system-scheme == 0 && (Palette.color-scheme == ColorScheme.dark || (Palette.color-scheme == ColorScheme.unknown && root.system-background.to-hsv().value < 0.5)))));
 
     // surfaces
     out property <color> page: dark ? #0f0f0f : #ececea;
@@ -102,7 +110,7 @@ export global Theme {
     out property <length> unlock-tile-icon: 24px;
     /// The gap between the tile and the name.
     out property <length> unlock-tile-gap: 12px;
-    /// The gap between the database's name and place and the password field, less the 0.8 pt that
+    /// The gap between the database's name and place and the list of databases, less the 0.8 pt that
     /// rounding the texts up to a whole point adds (the mockup's margin is 18 px).
     out property <length> unlock-identity-gap: 17px;
     /// The lines the unlock screen says about an automatic lock (the mockup's screen 8): 12 px
@@ -118,6 +126,7 @@ export global Theme {
     out property <length> unlock-note-icon-lift: Theme.phx-round(0.5px);
     /// The gap between the field and the buttons, between the buttons, and above the key file row.
     out property <length> unlock-field-gap: 8px;
+    /// The gap between the list of databases and the password field, and above the key file row.
     out property <length> unlock-row-gap: 16px;
     /// The key file row of the unlock screen: the height of its 12 px line at a line height of 1.4,
     /// rounded up to a whole point.
@@ -199,11 +208,10 @@ export global Theme {
     /// The width of the space between a word and the icon after it (12 px text).
     out property <length> form-space: 3.3px;
 
-    // The main window (the mockups' screens 3, 9 and 15). The sidebar is 224 pt wide with its
-    // 1 pt rule, the list 310 with its rule; the entry takes the rest. The CSS lengths that have
-    // a fraction are kept (a line of 13 px text at a line height of 1.4 is 18.2 px).
-    out property <length> side-width: 223px;
-    out property <length> list-width: 309px;
+    // The main window (the mockups' screens 3, 9 and 15). The widths of the sidebar and the list
+    // are dragged by their edges (`panes.rs` has the limits); the entry takes the rest. The CSS
+    // lengths that have a fraction are kept (a line of 13 px text at a line height of 1.4 is
+    // 18.2 px).
     /// Space round the sidebar's rows: 10 px above and below, 8 px at the sides.
     out property <length> side-pad-y: 10px;
     out property <length> side-pad-x: 8px;
@@ -289,7 +297,13 @@ export global Theme {
     /// font at its text size (looser, with tracking); Slint sets the same face at its display size,
     /// which is about 9 % narrower at 12 to 13 px and 5 % at 16 px. The numbers were measured on
     /// the same strings in both (see the fidelity notes).
+    ///
+    /// None on Windows: its system font (Segoe UI) has no display size of its own, so Slint sets it
+    /// with the spacing it has in a browser and in every other program.
     pure public function tracking(size: length) -> length {
+        if (Platform.os == OperatingSystemType.windows) {
+            return 0px;
+        }
         if (size <= 0px) {
             return 0.6px;
         }

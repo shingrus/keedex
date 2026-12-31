@@ -1,9 +1,10 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Btn, CapsLockLine, Caption, Field, FitLabel, Icon, Label, Select, Snap, Spin, StrengthLine, Switch } from "components.slint";
+import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine, Switch, ThinScroll } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
+import { Shortcuts } from "shortcuts.slint";
 
 /// A bar at the top of the main screen: a notice or a problem, and up to two things to do about it.
 export component Banner inherits Rectangle {
@@ -108,7 +109,7 @@ component CardFrame inherits Rectangle {
     /// The height of the content with its padding and frame.
     in property <length> content-height;
     out property <length> card-width: min(420px, root.width - 32px);
-    out property <length> card-x: (root.width - root.card-width) / 2;
+    out property <length> card-x: round((root.width - root.card-width) / 2 / 1phx) * 1phx;
     out property <length> card-top: (root.height - root.content-height) / 2;
     /// See `Theme.button-text-lift`.
     pure public function button-lift(y: length) -> length {
@@ -222,6 +223,7 @@ export component ConfirmDialog inherits Rectangle {
                     height: 36px;
                     cancel := Btn {
                         text: root.data.cancel;
+                        tip: Shortcuts.cancel;
                         pad: Theme.button-pad;
                         ring-outside: true;
                         text-lift: frame.button-lift(root.button-y);
@@ -351,13 +353,15 @@ export component SettingsChoice inherits Rectangle {
 }
 
 /// The browser integration's rows: the switch with its quiet line, and, while it is on, one row
-/// per connected browser with "Disconnect". More than four rows scroll.
+/// per connected browser with "Disconnect". More rows than `most-rows` scroll.
 component BrowserRows inherits Rectangle {
     in property <bool> on;
     /// The names of the connected browsers.
     in property <[string]> browsers;
     /// The quiet line under the switch.
     in property <string> line;
+    /// How many browsers' rows are in view at once.
+    in property <int> most-rows;
     callback toggle;
     /// The position in `browsers`.
     callback disconnect(index: int);
@@ -412,7 +416,7 @@ component BrowserRows inherits Rectangle {
         }
 
         if root.on && root.browsers.length > 0: flick := Flickable {
-            height: min(root.browsers.length, 4) * (root.row-height + root.gap) - root.gap;
+            height: min(root.browsers.length, root.most-rows) * (root.row-height + root.gap) - root.gap;
             content-height: root.browsers.length * (root.row-height + root.gap) - root.gap;
             for name[i] in root.browsers: Rectangle {
                 y: i * (root.row-height + root.gap);
@@ -460,6 +464,10 @@ component BrowserRows inherits Rectangle {
 /// window under it does not get keys or the mouse while it is up. Sections are added to the card
 /// as `SettingsSection`s with `SettingsChoice`s (or other rows) in them.
 export component SettingsDialog inherits Rectangle {
+    /// The labels of the theme choices, and the one that is chosen now.
+    in property <[string]> theme-labels;
+    in-out property <int> theme-selected;
+    callback choose-theme(index: int);
     /// The labels of the "lock after inactivity" choices, and the one that is chosen now.
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
@@ -483,7 +491,7 @@ export component SettingsDialog inherits Rectangle {
 
     /// The focus goes to the first choice when the dialog appears.
     public function focus-first() {
-        idle.focus();
+        theme.focus();
     }
 
     scope := FocusScope {
@@ -494,10 +502,10 @@ export component SettingsDialog inherits Rectangle {
                 return accept;
             }
             if (event.text == Key.Tab && done.has-focus) {
-                idle.focus();
+                theme.focus();
                 return accept;
             }
-            if (event.text == Key.Backtab && idle.has-focus) {
+            if (event.text == Key.Backtab && theme.has-focus) {
                 done.focus();
                 return accept;
             }
@@ -529,6 +537,18 @@ export component SettingsDialog inherits Rectangle {
             }
 
             SettingsSection {
+                title: "Appearance";
+                theme := SettingsChoice {
+                    title: "Theme";
+                    labels: root.theme-labels;
+                    selected <=> root.theme-selected;
+                    choose(index) => {
+                        root.choose-theme(index);
+                    }
+                }
+            }
+
+            SettingsSection {
                 title: "Security";
                 idle := SettingsChoice {
                     title: "Lock after inactivity";
@@ -555,6 +575,9 @@ export component SettingsDialog inherits Rectangle {
                     on: root.browser-on;
                     browsers: root.browsers;
                     line: root.browser-line;
+                    // At most four, and fewer in a low window: the card does not scroll, and
+                    // is about 425 pt high without the rows.
+                    most-rows: max(1, min(4, floor((root.height - 421px) / 40px)));
                     toggle => {
                         root.toggle-browser();
                     }
@@ -572,6 +595,161 @@ export component SettingsDialog inherits Rectangle {
                     height: 36px;
                     done := Btn {
                         text: "Done";
+                        tip: Shortcuts.cancel;
+                        primary: true;
+                        pad: Theme.button-pad;
+                        ring-outside: true;
+                        text-lift: frame.button-lift(root.button-y);
+                        clicked => {
+                            root.close();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One line of the list of shortcuts: the action's name, and its keys at the right.
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> name;
+    in property <string> keys;
+    spacing: 16px;
+    height: 28px;
+    Label {
+        text: root.name;
+        color: Theme.text;
+        font-size: Theme.text-normal;
+        vertical-alignment: center;
+        overflow: elide;
+        horizontal-stretch: 1;
+    }
+
+    Label {
+        text: root.keys;
+        color: Theme.text-2;
+        font-size: Theme.text-normal;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+/// The hairline between two groups of shortcuts.
+component ShortcutRule inherits Rectangle {
+    height: 9px;
+    Rectangle {
+        y: 4px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+/// Help > Shortcuts: a dialog like the settings' (the same card, scrim, title and "Done"; Esc and
+/// "Done" close it). The rows scroll only in a window too low for all of them.
+export component ShortcutsDialog inherits Rectangle {
+    callback close;
+
+    background: Theme.scrim-settings;
+    property <length> button-y: frame.card-top + card.preferred-height - 57px;
+    accessible-role: groupbox;
+    accessible-label: "Shortcuts";
+
+    public function focus-first() {
+        done.focus();
+    }
+
+    scope := FocusScope {
+        // "Done" is the only control: Tab stays on it.
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                done.focus();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { }
+
+        frame := CardFrame {
+            width: parent.width;
+            height: parent.height;
+            content-height: card.preferred-height;
+        }
+
+        card := VerticalLayout {
+            width: frame.card-width;
+            x: frame.card-x;
+            y: frame.card-top;
+            padding: 21px;
+            spacing: 14px;
+            alignment: start;
+            FitLabel {
+                text: "Shortcuts";
+                color: Theme.text;
+                font-size: Theme.text-title;
+                font-weight: 500;
+                line-ratio: Theme.line-ratio;
+            }
+
+            Rectangle {
+                // What is left of the window beside the title, "Done" and the card's padding.
+                height: min(rows.preferred-height, max(56px, root.height - 150px));
+                flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: rows.preferred-height;
+                    mouse-drag-pan-enabled: false;
+                    rows := VerticalLayout {
+                        width: flick.width;
+                        height: self.preferred-height;
+                        ShortcutRow { name: "New entry"; keys: Shortcuts.new-entry; }
+                        ShortcutRow { name: "Edit"; keys: Shortcuts.edit; }
+                        ShortcutRow { name: "Delete"; keys: Shortcuts.delete; }
+                        ShortcutRow { name: "Find"; keys: Shortcuts.find; }
+                        ShortcutRow { name: "Open in the browser"; keys: Shortcuts.open-url; }
+                        ShortcutRow { name: "Undo"; keys: Shortcuts.undo; }
+                        ShortcutRow { name: "Password generator"; keys: Shortcuts.generator; }
+                        ShortcutRule { }
+                        ShortcutRow { name: "Open…"; keys: Shortcuts.open; }
+                        ShortcutRow { name: "Save"; keys: Shortcuts.save; }
+                        ShortcutRow { name: "Save As…"; keys: Shortcuts.save-as; }
+                        ShortcutRow { name: "Lock"; keys: Shortcuts.lock; }
+                        ShortcutRow { name: "Settings"; keys: Shortcuts.settings; }
+                        ShortcutRule { }
+                        ShortcutRow { name: "Cut"; keys: Shortcuts.cut; }
+                        ShortcutRow { name: "Copy"; keys: Shortcuts.copy; }
+                        ShortcutRow { name: "Paste"; keys: Shortcuts.paste; }
+                        ShortcutRow { name: "Select All"; keys: Shortcuts.select-all; }
+                        if Shortcuts.mac: ShortcutRule { }
+                        if Shortcuts.mac: ShortcutRow { name: "Minimize"; keys: Shortcuts.minimize; }
+                        if Shortcuts.mac: ShortcutRow { name: "Close Window"; keys: Shortcuts.close-window; }
+                        if Shortcuts.mac: ShortcutRow { name: "Quit Keedex"; keys: Shortcuts.quit; }
+                    }
+                }
+
+                ThinScroll {
+                    // In the card's padding, beside the keys.
+                    x: 0px;
+                    width: parent.width + 14px;
+                    height: parent.height;
+                    content-height: rows.preferred-height;
+                    view-height: flick.height;
+                    content-y <=> flick.content-y;
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                height: 36px;
+                Snap {
+                    width: done.min-width;
+                    height: 36px;
+                    done := Btn {
+                        text: "Done";
+                        tip: Shortcuts.cancel;
                         primary: true;
                         pad: Theme.button-pad;
                         ring-outside: true;
@@ -968,6 +1146,7 @@ export component ChangePasswordDialog inherits Rectangle {
                     height: 36px;
                     cancel-button := Btn {
                         text: "Cancel";
+                        tip: Shortcuts.cancel;
                         pad: Theme.button-pad;
                         ring-outside: true;
                         enabled: !root.busy;

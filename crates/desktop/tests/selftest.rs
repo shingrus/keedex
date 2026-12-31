@@ -315,13 +315,12 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     let all = saved.entries(Filter::All);
     let has = |title: &str| all.iter().any(|e| e.title == title);
     assert!(has("External one"));
-    assert!(has("Mailbox 1") && has("Mailbox 3 (blocked)"));
+    assert!(has("Mailbox 3 (blocked)"));
     assert!(has("Mailbox 5 (theirs)") && !has("Mailbox 5 (mine)"));
     assert!(has("Mailbox 6 (theirs)") && !has("Mailbox 7"));
     assert!(has("Applied by the lock") && has("Idle with a form"));
     assert!(has("Saved by its own Save") && !has("Lost while blocked"));
     assert!(!has("Mailbox 6 (typed)") && !has("Mailbox 7 (typed)"));
-    assert!(!all.iter().any(|e| e.title.contains("(kept)")));
     assert!(!has("Refused one") && !has("Refused twice") && !has("Half typed"));
     for draft in [
         "Refused one (unsaved draft)",
@@ -355,32 +354,15 @@ fn the_window_locks_by_itself_and_never_loses_or_overwrites_anything() {
     // group list", less "Mailbox 7", and "Typed while the notice panicked" and "Typed while the
     // state was read-only" (applied by the lock that the fallback sent).
     assert_eq!(all.len(), 12 + 1 + 3 + 5 + 2 + 2 - 1 + 2);
-    // The copy that the lock kept for a changed master key has the change that could not be saved.
-    let copies: Vec<_> = std::fs::read_dir(&dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().unwrap().to_string_lossy().into_owned();
-            name.contains(".recovered-") && !name.ends_with(".lock")
-        })
-        .collect();
-    // (One for the idle lock, one for a lock by hand and one for a quit by hand, each followed
-    // by a sleep; one for the quit by hand after a held lock in the same session; one for the
-    // copy that failed, with the sleep's lock behind it; one for the quit whose question a sleep's
-    // lock dismissed.)
-    assert_eq!(copies.len(), 6, "{copies:?}");
-    let has = |title: &str| {
-        copies.iter().any(|path| {
-            Vault::open(path, &Credentials::password(PASSWORD))
-                .unwrap()
-                .entries(Filter::All)
-                .iter()
-                .any(|e| e.title == title)
-        })
-    };
-    assert!(has("Mailbox 1 (kept)"));
-    assert!(has("Mailbox 2 (lid)"));
+    // What a lock could not save for a changed master key was not kept anywhere (the unlock
+    // screen said so), and nothing was put beside the database.
+    assert!(!has("Mailbox 1 (kept)"));
+    assert!(
+        std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains(".recovered-"))
+    );
 }
 
 /// The lock fires while the main screen's password generator is open: a sleep and the idle time
@@ -404,6 +386,41 @@ fn the_lock_closes_the_main_screens_generator() {
         .env("KEEDEX_DESKTOP_SELFTEST", "generator-lock")
         .env("KEEDEX_PASSWORD", PASSWORD)
         .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    let (status, log) = run_app(&mut command, &dir);
+    eprintln!("{log}");
+    assert!(
+        status.success(),
+        "the self-test failed ({}):\n{log}",
+        crowded_note(&log)
+    );
+    assert!(log.contains("selftest: PASSED"), "{log}");
+}
+
+/// The main screen's menu button, where there is no menu bar: its rows, the file dialogs that they
+/// and their keys bring up (nothing is chosen in them), and the focus afterwards.
+#[test]
+#[ignore = "needs a display"]
+#[cfg(windows)]
+fn the_menu_button_opens_the_file_dialogs_and_the_password_dialog() {
+    let _turn = GuiTurn::wait();
+    let dir = TestDir::new("window-menu");
+    let path = dir.join("window-menu.kdbx");
+    let mut vault = Vault::create(&Credentials::password(PASSWORD), "Menu").unwrap();
+    let root = vault.groups().root.id;
+    vault
+        .add_entry(root, NewEntry::new("Mailbox").with_password("x"))
+        .unwrap();
+    vault.save_as(&path).unwrap();
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_keedex-desktop"));
+    command
+        .arg(&path)
+        .env("KEEDEX_DESKTOP_SELFTEST", "window-menu")
+        .env("KEEDEX_PASSWORD", PASSWORD)
+        .env("KEEDEX_DESKTOP_CONFIG_DIR", dir.join("config"));
+    if let Some(snapshots) = std::env::var_os("KEEDEX_DESKTOP_SNAPSHOTS") {
+        command.env("KEEDEX_DESKTOP_SNAPSHOTS", snapshots);
+    }
     let (status, log) = run_app(&mut command, &dir);
     eprintln!("{log}");
     assert!(
@@ -836,14 +853,14 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Menu").unwrap();
     let root = vault.groups().root.id;
     for i in 0..8 {
-        vault
-            .add_entry(
-                root,
-                NewEntry::new(format!("Mailbox {i}"))
-                    .with_user_name(format!("user{i}@example.org"))
-                    .with_password(format!("pw-{i}")),
-            )
-            .unwrap();
+        let mut entry = NewEntry::new(format!("Mailbox {i}"))
+            .with_user_name(format!("user{i}@example.org"))
+            .with_password(format!("pw-{i}"));
+        // For the selection in the entry view's notes.
+        if i == 0 {
+            entry = entry.with_notes("first second third");
+        }
+        vault.add_entry(root, entry).unwrap();
     }
     vault.save_as(&path).unwrap();
 
@@ -874,7 +891,7 @@ fn the_menu_bar_does_what_the_windows_own_controls_do() {
 /// opens with the new password and not with the old one.
 #[test]
 #[ignore = "needs a display; overwrites the system clipboard"]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 fn the_window_changes_the_master_password() {
     let _turn = GuiTurn::wait();
     let dir = TestDir::new("password-change");

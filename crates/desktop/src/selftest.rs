@@ -47,6 +47,8 @@ mod password_change;
 mod passwordview;
 mod recent;
 mod settings;
+#[cfg(windows)]
+mod window_menu;
 
 use crate::app::{App, Observed};
 use crate::system_events;
@@ -98,6 +100,7 @@ impl Plan {
                     | "password-change"
                     | "overlayview"
                     | "recent"
+                    | "window-menu"
             )
             .then(|| mode.clone()),
             demo: std::env::var_os("KEEDEX_DESKTOP_DEMO").is_some(),
@@ -138,6 +141,10 @@ pub fn report_first_frame(ui: &MainWindow, started: Instant) {
     let weak = ui.as_weak();
     let result = ui.window().set_rendering_notifier(move |state, _| {
         if matches!(state, slint::RenderingState::AfterRendering) {
+            // (The window takes one notifier: this one does the work of the app's too.)
+            if let Some(app) = crate::app::current() {
+                app.frame_drawn();
+            }
             if let Some(ui) = weak.upgrade() {
                 let size = ui.window().size().to_logical(ui.window().scale_factor());
                 let size = (size.width.round() as i32, size.height.round() as i32);
@@ -479,6 +486,8 @@ impl Runner {
             std::env::var_os("KEEDEX_DESKTOP_SNAPSHOT_LIGHT_ONLY").is_some_and(|v| !v.is_empty());
         // A turning spinner would make every picture of it different.
         self.ui().set_still(true);
+        // What the Theme setting has in force: put back afterwards.
+        let chosen = self.ui().get_force_scheme();
         for (look, scheme) in [("light", 1), ("dark", 2)] {
             if light_only && scheme == 2 {
                 continue;
@@ -491,7 +500,7 @@ impl Runner {
                 &format!("{name}-{look}"),
             );
         }
-        self.ui().set_force_scheme(0);
+        self.ui().set_force_scheme(chosen);
         self.ui().set_still(false);
         self.settle().await;
     }
@@ -602,6 +611,11 @@ impl Runner {
         }
         if scenario == "menu" {
             self.menu_scenario().await;
+            return;
+        }
+        #[cfg(windows)]
+        if scenario == "window-menu" {
+            self.window_menu_scenario().await;
             return;
         }
         if scenario == "recent" {
@@ -888,8 +902,8 @@ impl Runner {
                     && probe.get_list_height() == 0.0,
             );
         }
-        // The list of databases under the key file is in view with no click; Create a database is
-        // its last row, reached with Tab and End and chosen with Return.
+        // The list of databases above the password field is in view with no click; Create a database
+        // is its last row, reached with Tab and End and chosen with Return.
         let reached = self.focus_databases().await;
         self.check(
             "Tab reaches the list of databases, which was in view already",
@@ -1121,7 +1135,7 @@ impl Runner {
         ui.set_file_name(name);
         ui.set_where_line(place);
         // The note of an automatic lock (the mockup's screen 8): one line; that line and the
-        // draft line; that line and a copy kept beside the database.
+        // draft line.
         self.app.test_show_lock_note(1);
         self.snap("04-unlock-note-1-line").await;
         self.app.test_show_lock_note(2);
@@ -1130,8 +1144,6 @@ impl Runner {
             "the list of databases fits in the window under the longest lock note",
             self.databases_list_fits().await,
         );
-        self.app.test_show_lock_note(3);
-        self.snap("04-unlock-note-copy-kept").await;
         self.app.test_show_lock_note(0);
         self.settle().await;
         // A short name shows in full, with " · remove" after it.
@@ -1151,8 +1163,8 @@ impl Runner {
                 .into(),
         );
         self.snap("04-unlock-largest").await;
-        // The most the screen above the list can hold at once: the longest lock note, the error,
-        // the second button and the Caps Lock line.
+        // The most the screen can hold at once besides the list: the longest lock note above it;
+        // the error, the second button and the Caps Lock line below it.
         self.app.test_show_lock_note(2);
         ui.set_caps_lock(true);
         self.settle().await;
@@ -1974,7 +1986,7 @@ impl Runner {
                 90.0
             };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2012,7 +2024,7 @@ impl Runner {
         for i in 0..30 {
             let direction = if i % 10 < 5 { -60.0 } else { 60.0 };
             ui.window().dispatch_event(WindowEvent::PointerScrolled {
-                position: slint::LogicalPosition::new(300.0, 300.0),
+                position: slint::LogicalPosition::new(ui.get_sidebar_shown() + 40.0, 300.0),
                 delta_x: 0.0,
                 delta_y: direction,
             });
@@ -2280,12 +2292,13 @@ impl Runner {
         }
     }
 
-    /// Whether the list of databases ends inside the window.
+    /// Whether the unlock screen ends inside the window with the list of databases on it: the
+    /// bottom of what comes after the list (the field, the buttons and the key file).
     async fn databases_list_fits(&self) -> bool {
         self.settle().await;
         let ui = self.ui();
         let probe = ui.global::<SelectProbe>();
-        probe.get_list_y() + probe.get_box_height() <= self.window_size().1 as f32
+        probe.get_below_bottom() <= self.window_size().1 as f32
     }
 
     /// The number of the first database other than the current one whose row is whole in view in
@@ -2376,7 +2389,8 @@ impl Runner {
     }
 
     /// Tab four times from the password field to the list of databases (the eye, the Unlock
-    /// button, "Add key file", then the list). Whether the list has the keys.
+    /// button, "Add key file", then round to the list, which is first on the screen). Whether the
+    /// list has the keys.
     async fn focus_databases(&self) -> bool {
         for _ in 0..4 {
             self.press(Key::Tab);
@@ -2437,10 +2451,14 @@ impl Runner {
         // A compact screen, in a window that stays big.
         let opened = self.unlock_now().await;
         self.settle().await;
-        self.check(
-            "unlocking again gives the main size",
-            opened && self.window_is(main).await,
-        );
+        let grown = self.window_is(main).await;
+        if !grown {
+            eprintln!(
+                "selftest: opened: {opened}, the window is {:?}, wanted {main:?}",
+                self.window_size()
+            );
+        }
+        self.check("unlocking again gives the main size", opened && grown);
         window_mode::skip_switch(&ui, true);
         self.chord("l");
         let _ = self
@@ -2885,4 +2903,26 @@ fn snapshot(ui: &MainWindow, dir: &std::path::Path, name: &str) {
     if let Err(error) = std::fs::write(&path, bmp) {
         eprintln!("selftest: cannot write {}: {error}", path.display());
     }
+}
+
+/// Let a folder be written, or not (a read-only folder is how a copy is made impossible).
+#[cfg(unix)]
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o700 } else { 0o500 };
+    let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode));
+}
+
+/// The same with an entry in the folder's ACL (see `read_only` in the tests of `worker.rs`).
+#[cfg(windows)]
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    let change = if writable {
+        ["/remove:d", "*S-1-1-0"]
+    } else {
+        ["/deny", "*S-1-1-0:(WD,AD)"]
+    };
+    let _ = std::process::Command::new("icacls")
+        .arg(dir)
+        .args(change)
+        .output();
 }

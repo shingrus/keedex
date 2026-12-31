@@ -912,15 +912,9 @@ fn operate(
             desc = format!("add_attachment({uid}, {name}, {}) -> {r:?}", short(&d));
             target = Some((uid, id));
         }
-        40..=47 => {
+        40..=51 => {
             let r = v.replace_attachment(id, name, &d);
             desc = format!("replace_attachment({uid}, {name}, {}) -> {r:?}", short(&d));
-            target = Some((uid, id));
-        }
-        48..=51 => {
-            let to = *rng.pick(&NAMES);
-            let r = v.rename_attachment(id, name, to);
-            desc = format!("rename_attachment({uid}, {name}, {to}) -> {r:?}");
             target = Some((uid, id));
         }
         52..=57 => {

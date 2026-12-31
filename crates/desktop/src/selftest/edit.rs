@@ -160,14 +160,8 @@ impl Runner {
             .expect("the database has a folder")
     }
 
-    #[cfg(unix)]
     fn make_read_only(&self, on: bool) {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if on { 0o555 } else { 0o755 };
-        let _ = std::fs::set_permissions(
-            self.dir_of_database(),
-            std::fs::Permissions::from_mode(mode),
-        );
+        set_writable(&self.dir_of_database(), !on);
     }
 
     /// Another program changes the file: a second vault (opened with `password`) is changed by
@@ -791,17 +785,10 @@ impl Runner {
         self.typing_checks().await;
 
         // ---- saving that fails -------------------------------------------------------------------------
-        #[cfg(unix)]
-        {
-            self.save_failure_checks().await;
-        }
+        self.save_failure_checks().await;
         self.file_changed_checks().await;
         self.no_recycle_bin_checks().await;
-        #[cfg(unix)]
-        {
-            self.close_blocked_checks().await;
-        }
-        self.recovery_notice_checks().await;
+        self.close_blocked_checks().await;
         self.lock_now().await;
     }
 
@@ -822,6 +809,11 @@ impl Runner {
     fn keys_until(&self, key: Key, lands: impl Fn(&FormData) -> bool) -> Option<usize> {
         for n in 1..=60 {
             self.press(key);
+            // Outside macOS Tab selects the text of the field it reaches, and the probe would
+            // take its place. The right arrow drops the selection (End would move the group list).
+            if !cfg!(target_os = "macos") {
+                self.press(Key::RightArrow);
+            }
             self.type_text(&Self::PROBE.to_string());
             let found = lands(&self.form());
             self.press(Key::Backspace);
@@ -916,11 +908,16 @@ impl Runner {
             self.back_tab_until(|d| d.otp_text.contains(Self::PROBE))
                 .is_some(),
         );
+        self.check(
+            "and the code that was typed is still there",
+            self.form().otp_text == "JBSWY3DPEHPK3PXP",
+        );
         // Forward again: Tab from the code's field reaches the notes and then the tag box.
         self.check(
             "Tab from the one-time code's field goes on to the tag box",
             self.tab_until(|d| d.tag_draft.contains(Self::PROBE))
-                .is_some(),
+                .is_some()
+                && self.form().tag_draft == "unconfirmed",
         );
         ui.invoke_form_add_field();
         ui.invoke_form_add_field();
@@ -1077,7 +1074,6 @@ impl Runner {
         .await
     }
 
-    #[cfg(unix)]
     async fn save_failure_checks(self: &Rc<Self>) {
         let ui = self.ui();
         self.make_read_only(true);
@@ -1578,10 +1574,8 @@ impl Runner {
     }
 
     /// The master key is changed by another program and nothing is unsaved: the file cannot be
-    /// merged. A banner says so and stays, and the file is not read again at every look; when the
-    /// key is as it was, the banner goes.
+    /// merged, so the app locks at once and the unlock screen says why, in one line.
     async fn key_changed_clean_checks(self: &Rc<Self>) {
-        use crate::worker::FileState;
         let ui = self.ui();
         let password = self.plan.password.to_string();
         self.other_program(|other| {
@@ -1591,59 +1585,23 @@ impl Runner {
         });
         self.forget_seen();
         self.app.check_file();
-        let told = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::DiskKeyChanged)
-            })
-            .await;
-        self.settle().await;
-        let banner = ui.get_banner();
-        self.check(
-            "a master key changed elsewhere with nothing unsaved is a banner that stays, with Lock",
-            told && banner.kind == 2
-                && banner.message
-                    == "The master key of this database was changed by another program. Lock the \
-                        database and unlock it again with the new key."
-                && banner.action1 == "Lock"
-                && banner.action2.is_empty()
-                && !ui.get_has_confirm(),
-        );
-        self.snap("52-banner-key-changed-clean").await;
-        self.forget_seen();
-        self.app.check_file();
-        let again = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::FileState(FileState::Changed))
-            })
-            .await;
+        let locked = self.locks_within(Duration::from_secs(10)).await;
         self.settle().await;
         self.check(
-            "the next look at the same file says nothing new, and the banner stays",
-            again
-                && ui.get_banner().kind == 2
-                && !self
-                    .seen
-                    .borrow()
-                    .iter()
-                    .any(|o| matches!(o, Observed::DiskKeyChanged)),
+            "a master key changed elsewhere with nothing unsaved locks at once and says why",
+            locked.is_some()
+                && ui.get_screen() == Screen::Unlock
+                && ui.get_lock_note()
+                    == "The master key was changed by another program. Unlock with the new one.",
         );
+        self.snap("52-unlock-key-changed").await;
         self.other_program_with("a key nobody told us", |other| {
             other
                 .set_credentials(vault::Credentials::password(&password))
                 .expect("the key is changed back");
         });
-        self.forget_seen();
-        self.app.check_file();
-        let same = self
-            .saw(Duration::from_secs(10), |o| {
-                matches!(o, Observed::FileState(FileState::Same))
-            })
-            .await;
-        self.settle().await;
-        self.check(
-            "with the key as it was, the banner goes",
-            same && ui.get_banner().kind == 0,
-        );
+        self.check("unlocks again", self.open_database().await);
+        self.app.pause_file_checks();
     }
 
     /// The master key is changed by another program: the file is never overwritten, and a copy of
@@ -1767,47 +1725,6 @@ impl Runner {
         );
     }
 
-    /// A copy that an earlier session kept is there when the database is opened: the person is told
-    /// once, can dismiss it, and it stays dismissed for the run.
-    async fn recovery_notice_checks(self: &Rc<Self>) {
-        let ui = self.ui();
-        let path = self.app.current_path().expect("a database is open");
-        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let name = format!("{stem}.recovered-1700000000.kdbx");
-        std::fs::copy(&path, path.with_file_name(&name)).expect("a copy is made");
-        self.lock_now().await;
-        self.check(
-            "unlocks with a kept copy beside the file",
-            self.unlock_now().await,
-        );
-        self.settle().await;
-        let banner = ui.get_banner();
-        self.check(
-            "the person is told about the kept copy, with a Dismiss button",
-            banner.kind == 1
-                && banner.action1 == "Dismiss"
-                && banner.message.contains(&name)
-                && banner.message.contains("next to the database"),
-        );
-        self.snap("51-banner-recovered-copy").await;
-        ui.invoke_banner_action(1);
-        self.settle().await;
-        self.check("Dismiss takes the banner away", ui.get_banner().kind == 0);
-        self.lock_now().await;
-        self.unlock_now().await;
-        self.settle().await;
-        self.check(
-            "and it stays away for the rest of the run",
-            ui.get_banner().kind == 0,
-        );
-        // The copy is not touched, and it is not one of the entries of the test's file.
-        self.check(
-            "the file is still there (nothing deletes it)",
-            path.with_file_name(&name).exists(),
-        );
-    }
-
-    #[cfg(unix)]
     async fn close_blocked_checks(self: &Rc<Self>) {
         let ui = self.ui();
         self.make_read_only(true);

@@ -8,6 +8,7 @@
 //! the snapshots).
 
 use super::*;
+use crate::Theme;
 
 impl Runner {
     fn settings_file(&self) -> String {
@@ -66,10 +67,11 @@ impl Runner {
         self.settle().await;
         self.check("Cmd+, opens the settings", ui.get_has_settings());
         self.check(
-            "the choices are the six and the file's own time, which is shown as chosen",
+            "the choices are the seven and the file's own time, which is shown as chosen",
             self.idle_labels()
                 == [
                     "1 minute",
+                    "3 minutes",
                     "5 minutes",
                     "15 minutes",
                     "Custom (20 minutes)",
@@ -77,9 +79,12 @@ impl Runner {
                     "1 hour",
                     "Never",
                 ]
-                && ui.get_idle_selected() == 3,
+                && ui.get_idle_selected() == 4,
         );
         self.snap("43-settings").await;
+        // The theme select has the opening focus; the idle one is next.
+        self.press(Key::Tab);
+        self.settle().await;
 
         // ---- a choice applies at once and is written ----------------------------------------------
         self.press(Key::Return);
@@ -100,14 +105,14 @@ impl Runner {
         let saved = self.written().await;
         self.check(
             "the keys choose 15 minutes in the list: it applies at once and is written to the file",
-            ui.get_idle_selected() == 2
+            ui.get_idle_selected() == 3
                 && self.app.test_idle() == minutes(15)
                 && saved
                 && self.settings_file() == "# mine\nidle_minutes = 15\n",
         );
         self.check(
             "the custom time stays on the list while the sheet is open",
-            self.idle_labels().len() == 7,
+            self.idle_labels().len() == 8,
         );
         self.forget_seen();
         ui.invoke_choose_idle(0);
@@ -120,7 +125,7 @@ impl Runner {
                 && self.settings_file() == "# mine\nidle_minutes = 1\n",
         );
         self.forget_seen();
-        ui.invoke_choose_idle(6);
+        ui.invoke_choose_idle(7);
         let saved = self.written().await;
         self.check(
             "Never is chosen, applied and written as 0",
@@ -129,7 +134,7 @@ impl Runner {
                 && self.settings_file() == "# mine\nidle_minutes = 0\n",
         );
         self.forget_seen();
-        ui.invoke_choose_idle(1);
+        ui.invoke_choose_idle(2);
         let saved = self.written().await;
         self.check(
             "5 minutes is chosen again",
@@ -138,9 +143,50 @@ impl Runner {
                 && self.settings_file() == "# mine\nidle_minutes = 5\n",
         );
 
+        // ---- the theme -------------------------------------------------------------------------------
+        // Nothing was chosen yet (the file has no theme line), so this is the system's look.
+        let system_dark = ui.global::<Theme>().get_dark();
+        self.forget_seen();
+        ui.invoke_choose_theme(2);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "Dark is chosen, applied and written",
+            ui.get_theme_selected() == 2
+                && ui.get_force_scheme() == 2
+                && ui.global::<Theme>().get_dark()
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = dark\n",
+        );
+        self.forget_seen();
+        ui.invoke_choose_theme(1);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "Light is chosen, applied and written",
+            ui.get_theme_selected() == 1
+                && ui.get_force_scheme() == 1
+                && !ui.global::<Theme>().get_dark()
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = light\n",
+        );
+        self.forget_seen();
+        ui.invoke_choose_theme(0);
+        let saved = self.written().await;
+        self.settle().await;
+        self.check(
+            "System is chosen again, with the system's look",
+            ui.get_theme_selected() == 0
+                && ui.get_force_scheme() == 0
+                && ui.global::<Theme>().get_dark() == system_dark
+                && saved
+                && self.settings_file() == "# mine\nidle_minutes = 5\ntheme = system\n",
+        );
+
         // ---- Tab stays inside the sheet --------------------------------------------------------
-        // Clipboard select, Done, the idle select, the clipboard select, Done.
-        for _ in 0..5 {
+        // Clipboard select, the browser switch, Done, the theme, idle and clipboard selects, the
+        // switch, Done.
+        for _ in 0..8 {
             self.press(Key::Tab);
         }
         self.press(Key::Return);
@@ -181,7 +227,7 @@ impl Runner {
         self.settle().await;
         self.check(
             "reopened: 5 minutes is chosen and there is no custom time any more",
-            ui.get_has_settings() && ui.get_idle_selected() == 1 && self.idle_labels().len() == 6,
+            ui.get_has_settings() && ui.get_idle_selected() == 2 && self.idle_labels().len() == 7,
         );
         self.press(Key::Escape);
         self.settle().await;
@@ -213,7 +259,7 @@ impl Runner {
         self.chord(",");
         self.settle().await;
         self.forget_seen();
-        ui.invoke_choose_idle(2);
+        ui.invoke_choose_idle(3);
         let failed = self
             .saw(Duration::from_secs(5), |o| {
                 matches!(o, Observed::SettingsNotSaved)
@@ -225,7 +271,7 @@ impl Runner {
             failed
                 && ui.get_toast().starts_with("Could not save the setting")
                 && self.app.test_idle() == minutes(15)
-                && ui.get_idle_selected() == 2,
+                && ui.get_idle_selected() == 3,
         );
         self.snap("44-settings-not-saved").await;
         let _ = std::fs::remove_dir(&file);

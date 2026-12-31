@@ -25,9 +25,26 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, Vec
 use vault::{EntryId, GroupId, KdfRequest};
 use zeroize::Zeroizing;
 
+/// Wires a callback of the window to the app: the closure keeps its own handle of the app.
+macro_rules! wire {
+    ($ui:ident.$on:ident, $app:ident, || $body:expr) => {
+        $ui.$on({
+            let $app = $app.clone();
+            move || $body
+        });
+    };
+    ($ui:ident.$on:ident, $app:ident, |$($arg:ident),+| $body:expr) => {
+        $ui.$on({
+            let $app = $app.clone();
+            move |$($arg),+| $body
+        });
+    };
+}
+
 mod autolocking;
 mod browsers;
 mod closes;
+mod dropping;
 mod editing;
 mod generator;
 mod grouping;
@@ -38,12 +55,14 @@ pub use keyboarding::keyboard_notice;
 mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
+use crate::bookmark;
 use crate::browser::{BrowserService, Visibility};
 use crate::clipboard;
 use crate::panel::{
     AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
     picks_top_match,
 };
+use crate::panes::Pane;
 use crate::present;
 use crate::recent::{self, Recent, Recents};
 use crate::settings::Settings;
@@ -74,6 +93,8 @@ fn toast_for() -> Duration {
     }
     TOAST_FOR
 }
+/// The longest the window stays cloaked while it changes its size (see `window_mode`).
+const CLOAK_WAIT: Duration = Duration::from_millis(600);
 /// How long the screens wait for the window to get the size a switch asked for (see
 /// `window_mode`) before they are drawn at whatever size it has.
 const SWITCH_WAIT: Duration = Duration::from_millis(300);
@@ -141,7 +162,7 @@ pub enum Observed {
     /// The form was told that the entry it is for was changed, binned or deleted by another
     /// program.
     FormStale(crate::worker::Stale),
-    /// The banner about a master key that another program changed (nothing was unsaved).
+    /// The worker found that another program changed the master key.
     DiskKeyChanged,
     Saved,
     SaveFailed {
@@ -223,9 +244,9 @@ pub(crate) fn applies(phase: &Phase, event: &Event) -> bool {
         Event::ClipboardCleared(_) | Event::Locked => true,
         // A save and the closing of the vault matter on any screen where a vault is open.
         Event::Save(_)
-        | Event::AutoLockCopy { .. }
         | Event::AutoLockForm(..)
         | Event::AutoLockFormLost(_)
+        | Event::AutoLockKeyChanged { .. }
         | Event::Closed(_)
         | Event::CloseBlocked { .. } => {
             matches!(phase, Phase::Open)
@@ -314,16 +335,6 @@ pub fn resigned_active() {
 struct PendingDraft {
     path: Option<PathBuf>,
     draft: crate::worker::Draft,
-}
-
-/// A copy that an automatic lock kept of what could not be saved.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct AutoKept {
-    name: String,
-    /// Beside the database (and not in the app's own folder).
-    beside: bool,
-    /// What was kept is only what a merge left that the file lacks (the person changed nothing).
-    owed_only: bool,
 }
 
 /// What a sidebar row selects.
@@ -421,9 +432,13 @@ pub struct App {
     key_file: RefCell<Option<PathBuf>>,
     pending_kdf: Cell<Option<KdfRequest>>,
     recents: RefCell<Recents>,
+    /// The access that bookmarks gave (see `bookmark`), kept until the app quits.
+    accessed: RefCell<Vec<(PathBuf, bookmark::Access)>>,
     browsing: RefCell<Browsing>,
     /// Which entry is chosen and which one the panel shows, and what is revealed on it.
     panel: RefCell<Panel>,
+    /// The number of the last filling of the entry view (see `DetailData.serial`).
+    detail_serial: Cell<i32>,
     /// Which list request the list on screen answers, and the copy key that waits for the newest
     /// one (see `panel::ListSync`).
     list_sync: RefCell<ListSync>,
@@ -432,6 +447,9 @@ pub struct App {
     observer: RefCell<Option<Observer>>,
     switch_timer: Timer,
     deferred_timer: Timer,
+    /// The window is cloaked while it changes its size (Windows, see `window_mode`).
+    cloaked: Cell<bool>,
+    cloak_timer: Timer,
     reveal_timer: Timer,
     form_reveal_timer: Timer,
     /// The entry form, the save state and the questions (see `editing`).
@@ -439,6 +457,8 @@ pub struct App {
     /// The password generator's settings, for the whole run (see `generator`).
     generator_settings: RefCell<crate::form::GeneratorSettings>,
     toast_timer: Timer,
+    /// Files dropped on the entry's view in this turn of the event loop (see `dropping`).
+    pending_drop: RefCell<Vec<(EntryId, PathBuf)>>,
     /// What the Undo button of the notice on screen restores: the last move to the Recycle Bin,
     /// for as long as its notice shows.
     undo: Cell<Option<BinItem>>,
@@ -487,19 +507,21 @@ pub struct App {
     /// A sleep or screen lock that came while an unlock was running: applied once it is open.
     opening_system: Cell<Option<Reason>>,
     /// The settings sheet (see `preferences`): what its list of idle times holds, the thread that
-    /// writes the file, the clipboard time in force, and whether each setting was chosen before
-    /// the file was read.
+    /// writes the file and the clipboard time in force.
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
-    idle_touched: Cell<bool>,
     clipboard_time: Cell<Duration>,
-    clipboard_touched: Cell<bool>,
     /// The browser integration (see `browsers`), and the key hashes of the rows the settings
     /// list, in their order.
     browser: RefCell<Option<BrowserService>>,
     /// The service's handle on "is the database on the screen", outside the `RefCell`.
     visibility: OnceCell<Visibility>,
     browser_rows: RefCell<Vec<String>>,
+    theme: Cell<crate::settings::Theme>,
+    /// The sidebar's width as it was last read from the settings file or sent to it.
+    sidebar_saved: Cell<u32>,
+    /// The same for the entry list's width.
+    list_saved: Cell<u32>,
 }
 
 thread_local! {
@@ -511,6 +533,15 @@ thread_local! {
 /// hooks, the self-test).
 pub fn current() -> Option<Rc<App>> {
     APP.with_borrow(|app| app.clone())
+}
+
+/// The part of `text` between two byte offsets, in either order. `None` for nothing selected
+/// and for offsets that are not places in the text.
+fn selected_part(text: &str, anchor: i32, cursor: i32) -> Option<&str> {
+    let anchor = usize::try_from(anchor).ok()?;
+    let cursor = usize::try_from(cursor).ok()?;
+    text.get(anchor.min(cursor)..anchor.max(cursor))
+        .filter(|part| !part.is_empty())
 }
 
 fn now_unix() -> i64 {
@@ -566,18 +597,23 @@ impl App {
             // Filled in by a helper thread (see `load_recents`): reading the settings file is not
             // done on the UI thread.
             recents: RefCell::new(Recents::in_memory()),
+            accessed: RefCell::default(),
             browsing: RefCell::default(),
             panel: RefCell::default(),
+            detail_serial: Cell::new(0),
             list_sync: RefCell::default(),
             row_clicks: RefCell::default(),
             observer: RefCell::default(),
             switch_timer: Timer::default(),
             deferred_timer: Timer::default(),
+            cloaked: Cell::new(false),
+            cloak_timer: Timer::default(),
             reveal_timer: Timer::default(),
             form_reveal_timer: Timer::default(),
             editing: RefCell::default(),
             generator_settings: RefCell::default(),
             toast_timer: Timer::default(),
+            pending_drop: RefCell::default(),
             undo: Cell::new(None),
             undoing: Cell::new(None),
             reselect: Cell::new(None),
@@ -603,12 +639,13 @@ impl App {
             opening_system: Cell::new(None),
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
-            idle_touched: Cell::new(false),
             clipboard_time: Cell::new(Settings::default().clipboard),
-            clipboard_touched: Cell::new(false),
             browser: RefCell::new(None),
             visibility: OnceCell::new(),
             browser_rows: RefCell::new(Vec::new()),
+            theme: Cell::new(Settings::default().theme),
+            sidebar_saved: Cell::new(Settings::default().sidebar),
+            list_saved: Cell::new(Settings::default().list),
         });
 
         ui.set_entries(ModelRc::from(rows));
@@ -616,175 +653,91 @@ impl App {
         ui.set_recents(ModelRc::from(recents_model));
 
         // The closures hold the app strongly and the app holds the window weakly: no cycle.
-        ui.on_unlock({
-            let app = app.clone();
-            move |password, allow_kdf| app.unlock(&password, allow_kdf)
-        });
-        ui.on_cancel_unlock({
-            let app = app.clone();
-            move || app.cancel_opening()
-        });
-        ui.on_add_key_file({
-            let app = app.clone();
-            move || app.choose_key_file()
-        });
-        ui.on_remove_key_file({
-            let app = app.clone();
-            move || app.remove_key_file()
-        });
-        ui.on_choose_another({
-            let app = app.clone();
-            move || app.choose_database()
-        });
-        ui.on_pick_recent({
-            let app = app.clone();
-            move |index| app.pick_recent(index)
-        });
-        ui.on_window_resized({
-            let app = app.clone();
-            move || app.window_resized()
-        });
-        ui.on_open_database({
-            let app = app.clone();
-            move || app.choose_database()
-        });
-        ui.on_create_database({
-            let app = app.clone();
-            move || app.show_create()
-        });
-        ui.on_choose_new_place({
-            let app = app.clone();
-            move || app.choose_new_place()
-        });
-        ui.on_create({
-            let app = app.clone();
-            move |password, again| app.create(&password, &again)
-        });
-        ui.on_create_password_edited({
-            let app = app.clone();
-            move |text| app.create_password_edited(&text)
-        });
-        ui.on_password_change_submit({
-            let app = app.clone();
-            move |current, new, again| app.submit_password_change(&current, &new, &again)
-        });
-        ui.on_password_change_edited({
-            let app = app.clone();
-            move |text| app.password_change_edited(&text)
-        });
-        ui.on_password_change_cancel({
-            let app = app.clone();
-            move || app.cancel_password_change()
-        });
-        ui.on_back({
-            let app = app.clone();
-            move || app.back()
-        });
-        ui.on_lock({
-            let app = app.clone();
-            move || app.lock()
-        });
-        ui.on_open_settings({
-            let app = app.clone();
-            move || app.open_settings()
-        });
-        ui.on_close_settings({
-            let app = app.clone();
-            move || app.close_settings()
-        });
-        ui.on_choose_idle({
-            let app = app.clone();
-            move |index| app.choose_idle(index)
-        });
-        ui.on_choose_clipboard({
-            let app = app.clone();
-            move |index| app.choose_clipboard(index)
-        });
-        ui.on_activity({
-            let app = app.clone();
-            move || app.activity()
-        });
-        ui.on_side_clicked({
-            let app = app.clone();
-            move |index| app.side_clicked(index)
-        });
-        ui.on_side_toggled({
-            let app = app.clone();
-            move |index| app.side_toggled(index)
-        });
-        ui.on_side_move({
-            let app = app.clone();
-            move |delta| app.side_move(delta)
-        });
-        ui.on_side_key({
-            let app = app.clone();
-            move |right| app.side_key(right)
-        });
-        ui.on_group_new({
-            let app = app.clone();
-            move || app.new_top_group()
-        });
-        ui.on_group_menu({
-            let app = app.clone();
-            move |index| app.group_menu(index)
-        });
-        ui.on_group_menu_chosen({
-            let app = app.clone();
-            move |what| app.group_menu_chosen(what)
-        });
-        ui.on_group_name_accepted({
-            let app = app.clone();
-            move |name| app.group_name_accepted(&name)
-        });
-        ui.on_group_name_cancelled({
-            let app = app.clone();
-            move || app.drop_group_edit()
-        });
-        ui.on_group_move_to_top({
-            let app = app.clone();
-            move || app.move_to_top()
-        });
-        ui.on_group_move_cancelled({
-            let app = app.clone();
-            move || app.drop_move()
-        });
-        ui.on_query_edited({
-            let app = app.clone();
-            move |query| app.query_edited(&query)
-        });
-        ui.on_find_key({
-            let app = app.clone();
-            move || app.list_sync.borrow_mut().drop_pending()
-        });
-        ui.on_row_selected({
-            let app = app.clone();
-            move |index| app.select_row(index)
-        });
-        ui.on_copy({
-            let app = app.clone();
-            move |what| app.copy(what)
-        });
-        ui.on_row_clicked({
-            let app = app.clone();
-            move |index| app.row_clicked(index)
-        });
-        ui.on_list_copy({
-            let app = app.clone();
-            move |what, first_if_none| app.list_copy(what, first_if_none)
-        });
-        ui.on_toggle_reveal({
-            let app = app.clone();
-            move |what| app.toggle_reveal(what)
-        });
-        ui.on_open_url({
-            let app = app.clone();
-            move || app.open_url()
-        });
+        wire!(ui.on_unlock, app, |password, allow_kdf| app
+            .unlock(&password, allow_kdf));
+        wire!(ui.on_cancel_unlock, app, || app.cancel_opening());
+        wire!(ui.on_add_key_file, app, || app.choose_key_file());
+        wire!(ui.on_remove_key_file, app, || app.remove_key_file());
+        wire!(ui.on_choose_another, app, || app.choose_database());
+        wire!(ui.on_pick_recent, app, |index| app.pick_recent(index));
+        wire!(ui.on_window_resized, app, || app.window_resized());
+        wire!(ui.on_open_database, app, || app.choose_database());
+        wire!(ui.on_create_database, app, || app.show_create());
+        wire!(ui.on_choose_new_place, app, || app.choose_new_place());
+        wire!(ui.on_create, app, |password, again| app
+            .create(&password, &again));
+        wire!(ui.on_create_password_edited, app, |text| app
+            .create_password_edited(&text));
+        wire!(ui.on_password_change_submit, app, |current, new, again| app
+            .submit_password_change(&current, &new, &again));
+        wire!(ui.on_password_change_edited, app, |text| app
+            .password_change_edited(&text));
+        wire!(ui.on_password_change_cancel, app, || app
+            .cancel_password_change());
+        wire!(ui.on_back, app, || app.back());
+        wire!(ui.on_lock, app, || app.lock());
+        wire!(ui.on_open_settings, app, || app.open_settings());
+        wire!(ui.on_close_settings, app, || app.close_settings());
+        wire!(ui.on_open_shortcuts, app, || app.open_shortcuts());
+        wire!(ui.on_close_shortcuts, app, || app.close_shortcuts());
+        wire!(ui.on_choose_idle, app, |index| app.choose_idle(index));
+        wire!(ui.on_choose_clipboard, app, |index| app
+            .choose_clipboard(index));
+        wire!(ui.on_choose_theme, app, |index| app.choose_theme(index));
+        ui.on_sidebar_fit(|sidebar, list, window| crate::panes::fit(sidebar, list, window).0);
+        ui.on_list_fit(|sidebar, list, window| crate::panes::fit(sidebar, list, window).1);
+        wire!(ui.on_sidebar_resized, app, || app
+            .pane_resized(Pane::Sidebar));
+        wire!(ui.on_sidebar_reset, app, || app.reset_pane(Pane::Sidebar));
+        wire!(ui.on_list_resized, app, || app.pane_resized(Pane::List));
+        wire!(ui.on_list_reset, app, || app.reset_pane(Pane::List));
+        wire!(ui.on_activity, app, || app.activity());
+        wire!(ui.on_side_clicked, app, |index| app.side_clicked(index));
+        wire!(ui.on_side_toggled, app, |index| app.side_toggled(index));
+        wire!(ui.on_side_move, app, |delta| app.side_move(delta));
+        wire!(ui.on_side_key, app, |right| app.side_key(right));
+        wire!(ui.on_group_new, app, || app.new_top_group());
+        wire!(ui.on_group_menu, app, |index| app.group_menu(index));
+        wire!(ui.on_group_menu_chosen, app, |what| app
+            .group_menu_chosen(what));
+        wire!(ui.on_group_name_accepted, app, |name| app
+            .group_name_accepted(&name));
+        wire!(ui.on_group_name_cancelled, app, || app.drop_group_edit());
+        wire!(ui.on_group_move_to_top, app, || app.move_to_top());
+        wire!(ui.on_group_move_cancelled, app, || app.drop_move());
+        wire!(ui.on_query_edited, app, |query| app.query_edited(&query));
+        wire!(ui.on_find_key, app, || app
+            .list_sync
+            .borrow_mut()
+            .drop_pending());
+        wire!(ui.on_row_selected, app, |index| app.select_row(index));
+        wire!(ui.on_copy, app, |what| app.copy(what));
+        wire!(ui.on_copy_selection, app, |text, anchor, cursor| app
+            .copy_selection(&text, anchor, cursor));
+        wire!(ui.on_row_clicked, app, |index| app.row_clicked(index));
+        wire!(ui.on_list_copy, app, |what, first_if_none| app
+            .list_copy(what, first_if_none));
+        wire!(ui.on_toggle_reveal, app, |what| app.toggle_reveal(what));
+        wire!(ui.on_open_url, app, || app.open_url());
         Self::wire_editing(ui, &app);
         Self::wire_menubar(ui, &app);
         Self::wire_browsers(ui, &app);
 
         APP.set(Some(app.clone()));
+
+        // The settings are read here, once, and not on a helper thread: the first frame has to
+        // have the theme and the panes' widths, and the idle and clipboard times are in force
+        // before anything can use them. The file is small (at most 64 KiB is read of it).
+        let read = recent::config_dir().map(|dir| Settings::load(&dir));
+        let widths = read.unwrap_or_default();
+        app.set_pane_width(Pane::Sidebar, widths.sidebar);
+        app.set_pane_width(Pane::List, widths.list);
+        if let Some(settings) = read {
+            app.set_theme(settings.theme);
+            app.theme_new_window();
+            app.set_idle(settings.idle);
+            app.set_clipboard_time(settings.clipboard);
+        }
 
         // The first screen: the unlock screen of the file on the command line at once; otherwise
         // nothing is drawn until the list of recent databases has been read (a moment).
@@ -793,69 +746,54 @@ impl App {
             app.show_unlock(path);
         }
         app.load_recents();
-        app.load_settings();
+        // Listening for browsers, if that is on, begins in the first turn of the event loop: it
+        // writes files, which the first frame does not wait for.
+        Timer::single_shot(Duration::ZERO, || {
+            if let Some(app) = current() {
+                app.start_browsers();
+            }
+        });
         app
     }
 
     /// The window's callbacks for editing (see `editing`).
     fn wire_editing(ui: &MainWindow, app: &Rc<App>) {
-        macro_rules! wire {
-            ($on:ident, $method:ident) => {
-                ui.$on({
-                    let app = app.clone();
-                    move || app.$method()
-                });
-            };
-            ($on:ident, $method:ident, 1) => {
-                ui.$on({
-                    let app = app.clone();
-                    move |a| app.$method(a)
-                });
-            };
-        }
-        wire!(on_new_entry, new_entry);
-        wire!(on_edit_entry, edit_entry);
-        wire!(on_delete_entry, delete_entry);
-        wire!(on_restore_entry, restore_entry);
-        wire!(on_undo_delete, undo_delete);
-        wire!(on_delete_forever, delete_forever);
-        wire!(on_empty_bin, empty_bin);
-        wire!(on_banner_action, banner_action, 1);
-        wire!(on_confirm_answer, confirm_answer, 1);
-        wire!(on_form_save, form_save);
-        wire!(on_form_cancel, form_cancel);
-        wire!(on_form_stale_answer, form_stale_answer, 1);
-        ui.on_form_password_edited({
-            let app = app.clone();
-            move |text| app.form_password_edited(&text)
-        });
-        wire!(on_form_toggle_reveal, form_toggle_reveal, 1);
-        wire!(on_form_otp_action, form_otp_action, 1);
-        wire!(on_generator_open, generator_open, 1);
-        wire!(on_generator_changed, generator_changed, 1);
-        wire!(on_generator_length, generator_length, 1);
-        wire!(on_generator_accept, generator_accept);
-        wire!(on_generator_close, generator_close);
-        ui.on_form_otp_edited({
-            let app = app.clone();
-            move |text| app.form_otp_edited(&text)
-        });
-        ui.on_form_field_edited({
-            let app = app.clone();
-            move |index, text| app.form_field_edited(index, &text)
-        });
-        wire!(on_form_field_protect, form_field_protect, 1);
-        wire!(on_form_add_field, form_add_field);
-        wire!(on_form_remove_field, form_remove_field, 1);
-        ui.on_form_add_tag({
-            let app = app.clone();
-            move |text| app.form_add_tag(&text)
-        });
-        wire!(on_form_remove_tag, form_remove_tag, 1);
-        wire!(on_form_attach, form_attach);
-        wire!(on_form_attachment_action, form_attachment_action, 1);
-        wire!(on_form_typed, form_typed, 1);
-        wire!(on_quit_requested, quit_requested);
+        wire!(ui.on_new_entry, app, || app.new_entry());
+        wire!(ui.on_edit_entry, app, || app.edit_entry());
+        wire!(ui.on_delete_entry, app, || app.delete_entry());
+        wire!(ui.on_restore_entry, app, || app.restore_entry());
+        wire!(ui.on_undo_delete, app, || app.undo_delete());
+        wire!(ui.on_delete_forever, app, || app.delete_forever());
+        wire!(ui.on_empty_bin, app, || app.empty_bin());
+        wire!(ui.on_banner_action, app, |a| app.banner_action(a));
+        wire!(ui.on_confirm_answer, app, |a| app.confirm_answer(a));
+        wire!(ui.on_form_save, app, || app.form_save());
+        wire!(ui.on_form_copy_password, app, || app.form_copy_password());
+        wire!(ui.on_form_cancel, app, || app.form_cancel());
+        wire!(ui.on_form_stale_answer, app, |a| app.form_stale_answer(a));
+        wire!(ui.on_form_password_edited, app, |text| app
+            .form_password_edited(&text));
+        wire!(ui.on_form_toggle_reveal, app, |a| app.form_toggle_reveal(a));
+        wire!(ui.on_form_otp_action, app, |a| app.form_otp_action(a));
+        wire!(ui.on_generator_open, app, |a| app.generator_open(a));
+        wire!(ui.on_generator_changed, app, |a| app.generator_changed(a));
+        wire!(ui.on_generator_length, app, |a| app.generator_length(a));
+        wire!(ui.on_generator_accept, app, || app.generator_accept());
+        wire!(ui.on_generator_close, app, || app.generator_close());
+        wire!(ui.on_form_otp_edited, app, |text| app
+            .form_otp_edited(&text));
+        wire!(ui.on_form_field_edited, app, |index, text| app
+            .form_field_edited(index, &text));
+        wire!(ui.on_form_field_protect, app, |a| app.form_field_protect(a));
+        wire!(ui.on_form_add_field, app, || app.form_add_field());
+        wire!(ui.on_form_remove_field, app, |a| app.form_remove_field(a));
+        wire!(ui.on_form_add_tag, app, |text| app.form_add_tag(&text));
+        wire!(ui.on_form_remove_tag, app, |a| app.form_remove_tag(a));
+        wire!(ui.on_form_attach, app, || app.form_attach());
+        wire!(ui.on_form_attachment_action, app, |a| app
+            .form_attachment_action(a));
+        wire!(ui.on_form_typed, app, |a| app.form_typed(a));
+        wire!(ui.on_quit_requested, app, || app.quit_requested());
         ui.window().on_close_requested({
             let app = app.clone();
             move || app.close_requested()
@@ -893,6 +831,8 @@ impl App {
             Screen::Unlock => {
                 let current = self.path.borrow().clone();
                 if let Some(current) = current {
+                    // A database named at launch is on screen before the list is read.
+                    self.access_remembered(&current);
                     self.fill_recents(&current, dirs::home_dir().as_deref());
                 }
             }
@@ -977,7 +917,6 @@ impl App {
     }
 
     /// The window got or lost the keyboard: a group name half typed stays through that.
-    #[cfg_attr(not(feature = "winit-hooks"), allow(dead_code))]
     pub fn set_window_active(&self, active: bool) {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_window_active(active);
@@ -1029,6 +968,7 @@ impl App {
             } else {
                 self.deferred_switch.set(None);
                 self.deferred_timer.stop();
+                self.cloak(ui);
                 window_mode::switch(ui, mode, self.main_size.get());
             }
         }
@@ -1093,7 +1033,50 @@ impl App {
         self.deferred_switch.set(None);
         self.deferred_timer.stop();
         self.begin_switching(&ui);
+        self.cloak(&ui);
         window_mode::switch(&ui, mode, self.main_size.get());
+    }
+
+    /// Take the window off the screen until the screen it changes to is drawn (Windows only, see
+    /// `window_mode`). It comes back after [`CLOAK_WAIT`] whatever happens: a window that is
+    /// minimised, for one, draws nothing.
+    fn cloak(&self, ui: &MainWindow) {
+        if !window_mode::set_cloaked(ui, true) {
+            return;
+        }
+        self.cloaked.set(true);
+        self.cloak_timer
+            .start(TimerMode::SingleShot, CLOAK_WAIT, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+    }
+
+    fn uncloak(&self) {
+        self.cloak_timer.stop();
+        if self.cloaked.replace(false)
+            && let Some(ui) = self.ui.upgrade()
+        {
+            window_mode::set_cloaked(&ui, false);
+        }
+    }
+
+    /// The window has drawn a frame. The first one with the screen that it was cloaked for puts it
+    /// back, a turn of the event loop later: the frame is handed to the system after this.
+    #[cfg_attr(not(any(windows, feature = "selftest")), allow(dead_code))]
+    pub fn frame_drawn(&self) {
+        let drawn = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| !ui.get_switching() && ui.get_content_visible());
+        if self.cloaked.get() && drawn {
+            Timer::single_shot(Duration::ZERO, || {
+                if let Some(app) = current() {
+                    app.uncloak();
+                }
+            });
+        }
     }
 
     /// The screen to be on when no database was named: the unlock screen of the most recent
@@ -1130,6 +1113,8 @@ impl App {
             // The line about the last lock is about the database that was locked.
             autolocking::show_lock_note(&ui, "");
         }
+        // Before anything looks at the file.
+        self.access_remembered(&path);
         let home = dirs::home_dir();
         ui.set_file_name(file_name_of(&path).as_str().into());
         // The folder or the cloud service now; "changed N ago" follows when the helper thread has
@@ -1151,6 +1136,36 @@ impl App {
         self.refresh_keyboard();
         self.set_screen(&ui, Screen::Unlock);
         bump_focus(&ui);
+    }
+
+    /// In the sandbox a database picked in an earlier run is reached through its bookmark.
+    fn access_remembered(&self, path: &Path) {
+        if !bookmark::sandboxed()
+            || self
+                .accessed
+                .borrow()
+                .iter()
+                .any(|(known, _)| known == path)
+        {
+            return;
+        }
+        let bookmark = self
+            .recents
+            .borrow()
+            .items()
+            .iter()
+            .find(|r| r.path == path)
+            .and_then(|r| r.bookmark.clone());
+        let Some((access, now_at, stale)) = bookmark.and_then(|b| bookmark::resolve(&b)) else {
+            return;
+        };
+        self.accessed
+            .borrow_mut()
+            .push((path.to_path_buf(), access));
+        if stale && let Some(fresh) = bookmark::create(&now_at) {
+            self.recents.borrow_mut().set_bookmark(path, Some(fresh));
+            self.save_recents();
+        }
     }
 
     /// When was the file last changed? Asked on a helper thread; the answer completes the
@@ -1237,24 +1252,6 @@ impl App {
             return;
         }
         self.show_unlock(path);
-    }
-
-    /// A file was dropped on the window.
-    pub fn dropped(&self, path: PathBuf) {
-        let is_database = path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("kdbx"));
-        if is_database {
-            self.open_path(path);
-        } else {
-            self.toast("That is not a .kdbx file");
-        }
-    }
-
-    pub fn set_drag_over(&self, over: bool) {
-        if let Some(ui) = self.ui.upgrade() {
-            ui.set_drag_over(over);
-        }
     }
 
     /// A row of the list of recent databases was clicked (the rows are `recent_items`, in the
@@ -1384,9 +1381,11 @@ impl App {
         if matches!(*self.phase.borrow(), Phase::Opening { .. } | Phase::Open) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(database_picker(), &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.open_path(file.path().to_path_buf());
             }
         });
@@ -1399,9 +1398,13 @@ impl App {
         // The dialog does not block the window on every system: the answer belongs to the
         // database that was shown when it was opened, and only to it.
         let target = self.path.borrow().clone();
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = over_window(
+            rfd::AsyncFileDialog::new().set_title("Choose a key file"),
+            &ui,
+        );
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new().set_title("Choose a key file");
             if let (Some(file), Some(app)) = (dialog.pick_file().await, weak.upgrade()) {
                 app.key_file_chosen(target, file.path().to_path_buf());
             }
@@ -1440,12 +1443,14 @@ impl App {
         if !matches!(*self.phase.borrow(), Phase::Closed) {
             return;
         }
+        let Some(ui) = self.ui.upgrade() else { return };
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Create a database")
+            .set_file_name("Passwords.kdbx")
+            .add_filter("KeePass database", &["kdbx"]);
+        let dialog = over_window(dialog, &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title("Create a database")
-                .set_file_name("Passwords.kdbx")
-                .add_filter("KeePass database", &["kdbx"]);
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()
                 && ui.get_screen() == Screen::Create
@@ -1470,6 +1475,7 @@ impl App {
 
     /// Forget everything about the open database on this side.
     fn close_main(&self, ui: &MainWindow) {
+        self.set_drag_over(false);
         *self.phase.borrow_mut() = Phase::Closed;
         self.open_after_lock.borrow_mut().take();
         self.rows.clear();
@@ -1814,6 +1820,19 @@ impl App {
         self.worker.send(Command::Copy { entry, field });
     }
 
+    /// Cmd+C on a selection in the entry view's notes: `text` is what is shown there, and the
+    /// two offsets are the selection's ends in it.
+    fn copy_selection(&self, text: &str, anchor: i32, cursor: i32) {
+        self.list_sync.borrow_mut().drop_pending();
+        if self.shown_entry().is_none() {
+            return;
+        }
+        if let Some(part) = selected_part(text, anchor, cursor) {
+            self.worker
+                .send(Command::CopySelection(vault::Secret::from(part)));
+        }
+    }
+
     /// A copy key of the list (Enter, Shift+Enter and the Cmd+ chords). Unlike the buttons of the
     /// entry view, which act on the entry the panel shows, these act on the row that is
     /// highlighted: that is the entry the person is looking at in the list, it is known at once
@@ -1854,6 +1873,7 @@ impl App {
         // not what the person is using.
         if ui.get_editing()
             || ui.get_has_settings()
+            || ui.get_has_shortcuts()
             || ui.get_has_confirm()
             || ui.get_generator().open
             || ui.get_has_password_change()
@@ -1943,8 +1963,7 @@ impl App {
         let _ = std::thread::Builder::new()
             .name("open-url".into())
             .spawn(move || {
-                if let Err(error) = open::that_detached(&url) {
-                    let message = format!("Cannot open the address: {error}");
+                if let Err(message) = open_address(&url) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(app) = current() {
                             app.toast(&message);
@@ -2093,7 +2112,7 @@ impl App {
                 }
                 ui.set_status_text(
                     match state {
-                        FileState::Same => "File unchanged",
+                        FileState::Same => "Saved",
                         FileState::Changed => "File changed on disk",
                         FileState::Missing => "File not found",
                     }
@@ -2102,11 +2121,7 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
-            Event::SavedAs {
-                path,
-                file_name,
-                recovered,
-            } => self.apply_saved_as(ui, path, file_name, recovered),
+            Event::SavedAs { path, file_name } => self.apply_saved_as(ui, path, file_name),
             Event::PasswordChanged => self.apply_password_changed(ui),
             Event::PasswordNotChanged(why) => self.apply_password_not_changed(ui, why),
             other => self.apply_editing(ui, other),
@@ -2142,10 +2157,9 @@ impl App {
         ui.set_busy(false);
         ui.set_error(SharedString::new());
         autolocking::show_lock_note(ui, "");
-        ui.set_status_text("File unchanged".into());
+        ui.set_status_text("Saved".into());
         self.set_screen(ui, Screen::Main);
         self.auto_opened();
-        self.set_recovered(unlocked.recovered);
         // The draft that an automatic lock made, if there is one for this database.
         self.announce_pending_draft();
         self.start_file_timer();
@@ -2199,11 +2213,19 @@ impl App {
     /// Note the database as the most recently opened and write the settings file, on a helper
     /// thread. A settings file that cannot be written is not worth stopping the user for.
     fn remember(&self, path: &Path) {
-        let mut snapshot = {
+        let bookmark = bookmark::sandboxed()
+            .then(|| bookmark::create(path))
+            .flatten();
+        {
             let mut recents = self.recents.borrow_mut();
             recents.touch(path, now_unix());
-            recents.clone()
-        };
+            recents.set_bookmark(path, bookmark);
+        }
+        self.save_recents();
+    }
+
+    fn save_recents(&self) {
+        let mut snapshot = self.recents.borrow().clone();
         let _ = std::thread::Builder::new()
             .name("recents-save".into())
             .spawn(move || {
@@ -2426,7 +2448,10 @@ impl App {
                 shown: false,
             })
             .collect();
+        self.detail_serial
+            .set(self.detail_serial.get().wrapping_add(1));
         DetailData {
+            serial: self.detail_serial.get(),
             title: title.into(),
             letter: rows::letter_of(title).as_str().into(),
             icon: rows::tile_icon_of(title, &detail.url),
@@ -2566,6 +2591,28 @@ impl Browsing {
                 .map_or_else(|| "Recycle Bin".into(), |g| g.name.clone()),
         }
     }
+}
+
+/// Hand a web address to the system's browser. The error is the notice to show. Not through
+/// `/usr/bin/open`, which is not reliable in the sandbox.
+#[cfg(target_os = "macos")]
+fn open_address(address: &str) -> Result<(), String> {
+    use objc2_app_kit::NSWorkspace;
+    use objc2_foundation::{NSString, NSURL};
+    let opened = objc2::rc::autoreleasepool(|_| {
+        // Parsed first: `NSURL` of older systems refuses an address that is not ASCII.
+        let address = url::Url::parse(address).ok()?;
+        let address = NSURL::URLWithString(&NSString::from_str(address.as_str()))?;
+        NSWorkspace::sharedWorkspace()
+            .openURL(&address)
+            .then_some(())
+    });
+    opened.ok_or_else(|| "Cannot open the address".to_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_address(address: &str) -> Result<(), String> {
+    open::that_detached(address).map_err(|error| format!("Cannot open the address: {error}"))
 }
 
 /// Open or close the group of a sidebar row: what the vault is to remember of it, or `None` for a
@@ -3190,6 +3237,26 @@ fn list_texts(listing: &Listing, scope_label: &str, bin_holds_groups: bool) -> (
 }
 
 /// The dialog that chooses a database to open.
+/// The file dialog as one of the window's own (Windows): it stays in front of the window, which
+/// takes no keys or clicks until it is closed. On macOS the panel is the application's modal one.
+fn over_window(dialog: rfd::AsyncFileDialog, ui: &MainWindow) -> rfd::AsyncFileDialog {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::WinitWindowAccessor;
+        let mut dialog = Some(dialog);
+        let owned = ui
+            .window()
+            .with_winit_window(|w| dialog.take().map(|d| d.set_parent(w)))
+            .flatten();
+        owned.or(dialog).expect("the dialog is in one of the two")
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = ui;
+        dialog
+    }
+}
+
 fn database_picker() -> rfd::AsyncFileDialog {
     rfd::AsyncFileDialog::new()
         .set_title("Choose a database")
@@ -3239,9 +3306,29 @@ mod tests {
 
     fn recent(path: &str, last_opened: i64) -> Recent {
         Recent {
+            bookmark: None,
             path: PathBuf::from(path),
             last_opened,
         }
+    }
+
+    #[test]
+    fn a_selection_is_the_part_between_its_two_ends() {
+        let text = "one two";
+        assert_eq!(selected_part(text, 4, 7), Some("two"));
+        assert_eq!(selected_part(text, 7, 4), Some("two"));
+        assert_eq!(selected_part(text, 0, 7), Some(text));
+        assert_eq!(selected_part(text, 3, 3), None);
+        assert_eq!(selected_part(text, 0, 8), None);
+        assert_eq!(selected_part(text, -1, 3), None);
+        assert_eq!(selected_part(text, 3, -1), None);
+        assert_eq!(selected_part("", 0, 0), None);
+        // Offsets count bytes: a Cyrillic letter is two, an emoji four.
+        let text = "да 🔑!";
+        assert_eq!(selected_part(text, 0, 4), Some("да"));
+        assert_eq!(selected_part(text, 9, 5), Some("🔑"));
+        assert_eq!(selected_part(text, 1, 4), None);
+        assert_eq!(selected_part(text, 5, 7), None);
     }
 
     #[test]
@@ -4252,13 +4339,18 @@ mod tests {
 
     #[test]
     fn a_typed_path_for_a_new_database_is_absolute_and_gets_its_extension() {
+        let home = Path::new(if cfg!(windows) {
+            r"C:\Users\ann"
+        } else {
+            "/home/ann"
+        });
         assert_eq!(
-            new_database_path("  /home/ann/Passwords  ").unwrap(),
-            PathBuf::from("/home/ann/Passwords.kdbx")
+            new_database_path(&format!("  {}  ", home.join("Passwords").display())).unwrap(),
+            home.join("Passwords.kdbx")
         );
         assert_eq!(
-            new_database_path("/home/ann/Work.kdbx").unwrap(),
-            PathBuf::from("/home/ann/Work.kdbx")
+            new_database_path(home.join("Work.kdbx").to_str().unwrap()).unwrap(),
+            home.join("Work.kdbx")
         );
         for refused in [
             "Passwords",
@@ -4268,6 +4360,8 @@ mod tests {
             "~/x",
             "",
             "/",
+            r"C:\",
+            "C:x.kdbx",
         ] {
             assert!(
                 new_database_path(refused)

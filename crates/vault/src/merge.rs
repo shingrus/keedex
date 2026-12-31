@@ -4,7 +4,7 @@
 //! (or wrote) a file, was changed, and in the meantime somebody else (another Keedex, KeePassXC, a
 //! sync client, another machine) wrote the file again. [`Vault::merge_bytes`] and
 //! [`Vault::merge_from_file`] bring the two together without a write; a save does the same when it
-//! finds that the file changed ([`SaveOptions::merge`](crate::SaveOptions::merge)).
+//! finds that the file changed.
 //!
 //! The rules are those of `keepass::Database::merge` (`kdbx::merge`): KeePass's "synchronize".
 //!
@@ -62,10 +62,10 @@
 //!   versions trims it when it saves). **A shell is told:** [`MergeSummary::owed_versions`] is
 //!   the number of such versions after a merge and [`Vault::has_versions_owed_to_the_file`]
 //!   says it at any time; the shell should save at once and must not offer to discard. A save
-//!   that verifies has written every version that memory holds, so the entry's history in the
-//!   re-read file has as many versions as the vault's, and every owed version is settled by it
-//!   (the count condition is true for every verified save); the test of the version's digest is
-//!   the exception path (a history of another length), not a guard the count condition needs. Every other
+//!   that verifies has written every version that memory holds, so as a rule the entry's
+//!   history in the re-read file has as many different versions as the vault's, and then every
+//!   owed version of the entry is settled by it; where it has fewer (versions that differed only
+//!   in characters a file cannot hold), only the ones the file holds are. Every other
 //!   difference is a conflict, as above: both sides
 //!   changed the entry; or the side that has the newer version did not change it and the other
 //!   did, which is what a **file that is older than what the vault last read** looks like (a
@@ -378,10 +378,11 @@ impl Vault {
     /// [`Vault::last_merge`] is cleared at the start, so also after an error.
     pub fn merge_bytes(&mut self, current: &[u8]) -> Result<Option<MergeSummary>> {
         self.save.last_merge = None;
-        if self.save.fingerprint == Some(Fingerprint::of(current)) {
+        let fingerprint = Fingerprint::of(current);
+        if self.save.fingerprint.as_ref() == Some(&fingerprint) {
             return Ok(None);
         }
-        let summary = self.merge_changed(current)?;
+        let summary = self.merge_changed(current, fingerprint)?;
         Ok(Some(summary))
     }
 
@@ -403,9 +404,43 @@ impl Vault {
         self.save.owed.count_in(self.db()) > 0
     }
 
-    /// Merge `current`, which is not the file the vault knows, into the database.
-    pub(crate) fn merge_changed(&mut self, current: &[u8]) -> Result<MergeSummary> {
-        let limits = (&self.options).into();
+    /// Merge a waiting copy of this database (see `waiting.rs`) into memory, and say whether that
+    /// changed anything. The copy is not the vault's file: what the vault knows of its file (the
+    /// fingerprint, the credentials, the base, the last merge) stays, and so do the key
+    /// derivation, cipher and compression, which another program may have made stronger in the
+    /// file since the copy was made. A refused merge changes nothing.
+    pub(crate) fn merge_copy(&mut self, copy: &kdbx::Database) -> Result<bool> {
+        if copy.root().id() != self.db().root().id() {
+            return Err(Error::NotTheSameDatabase);
+        }
+        let mut merged = self.db().clone();
+        let options = kdbx::MergeOptions::default().protected_versions(self.save.owed.protected());
+        let log = kdbx::merge(&mut merged, copy, &options)?;
+        // refused when something could not be put where it belongs
+        MergeSummary::from_log(&log)?;
+        if merged.max_group_depth() > self.options.max_group_depth as usize {
+            return Err(Error::TooDeeplyNested {
+                limit: self.options.max_group_depth,
+            });
+        }
+        let changed = merged != *self.db();
+        if changed {
+            let mut owed = self.save.owed.clone();
+            owed.add_filed(self.db(), &merged);
+            self.save.owed = owed;
+            *self.db_mut() = merged;
+        }
+        Ok(changed)
+    }
+
+    /// Merge `current`, which is not the file the vault knows, into the database. `fingerprint`
+    /// is that of `current`.
+    pub(crate) fn merge_changed(
+        &mut self,
+        current: &[u8],
+        fingerprint: Fingerprint,
+    ) -> Result<MergeSummary> {
+        let limits = self.options.clone();
         let file_credentials = self
             .save
             .file_credentials
@@ -496,13 +531,12 @@ impl Vault {
         if !needs_save {
             self.mark_saved(self.change_count());
         }
-        self.save.fingerprint = Some(Fingerprint::of(current));
+        self.save.fingerprint = Some(fingerprint);
         self.save.base = crate::save::BaseDigests::of(&disk);
         summary.owed_versions = owed.count_in(self.db());
         let conflicts: Vec<_> = summary.conflicts.iter().map(|id| id.to_kdbx()).collect();
         summary.owed_in_conflicts = owed.count_in_entries(self.db(), &conflicts);
         self.save.owed = owed;
-        self.save.ours = false;
         self.save.file_credentials = Some(resolved);
         self.save.last_merge = Some(summary.clone());
         Ok(summary)

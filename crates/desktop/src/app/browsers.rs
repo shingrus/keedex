@@ -6,8 +6,9 @@
 //! automatic lock that waits or could not drop the vault), so browsers are answered from it only
 //! while [`App::database_shown`] says so. [`App::sync_browser_state`] is the one place that
 //! tells the service that it is so; it is called after every answer of the worker, when a close
-//! is asked for, when the automatic lock masks the screen, when a lock is put off for a save,
-//! and when the person is back.
+//! is asked for, when the automatic lock masks the screen, when a lock is put off for a save or
+//! for the Save panel of "Save a copy" (and when that panel is answered), and when the person is
+//! back.
 
 use std::sync::Arc;
 
@@ -111,7 +112,7 @@ pub(super) struct Shown {
     pub closes_known: bool,
     /// A lock or quit is on its way.
     pub leaving: bool,
-    /// A lock or quit waits for the form's save (or that cannot be told).
+    /// A lock or quit waits for the form's save or a Save panel (or that cannot be told).
     pub deferred: bool,
     /// A due automatic lock waits behind a form's save.
     pub auto_masked: bool,

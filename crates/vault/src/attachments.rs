@@ -1,4 +1,4 @@
-//! Attachments: reading them, and adding, replacing, renaming and removing them.
+//! Attachments: reading them, and adding, replacing and removing them.
 //!
 //! An attachment is a named file on an entry. The database keeps the bytes once in an attachment
 //! pool and each entry (and each of its history versions) points at a pool item by name; two names
@@ -26,7 +26,7 @@
 //!   wiped when freed. Data that matches an item the pool holds with the other flag is shared as
 //!   that item has it.
 
-use kdbx::db::{AttachmentId, EntryMut, Value};
+use kdbx::db::{EntryMut, Value};
 
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
@@ -59,7 +59,7 @@ pub fn is_usable_attachment_name(name: &str) -> bool {
 /// `prefer` are the protection flags an existing item may have, in order of preference; new data
 /// is stored with `store_protected`.
 ///
-/// The item is looked up by content, in the pool as it is at this moment, and no [`AttachmentId`]
+/// The item is looked up by content, in the pool as it is at this moment, and no `AttachmentId`
 /// is kept across anything else: ids are handed out again once an item is removed, and the tracked
 /// edit that came before (or a removal before this call) can have dropped an item that only an old
 /// version of the entry used. Looking up and sharing follow each other with nothing in between, so
@@ -196,68 +196,6 @@ impl Vault {
         self.check_size(data)?;
         // No `AttachmentId` is held: `put` looks the item up by content when it is set.
         self.edit_attachments(entry, |target| put(target, name, data))?;
-        Ok(true)
-    }
-
-    /// Give the attachment `from` of an entry the name `to`, keeping its place in the list: one
-    /// tracked edit. Returns `false`, touching nothing, when `from` and `to` are the same name.
-    ///
-    /// `to` is checked like the name of [`Vault::add_attachment`] (and may not be a name the entry
-    /// has: [`Error::AttachmentExists`]); `from` can be any name the entry has, so that a name
-    /// another program wrote, a path say, can be repaired.
-    ///
-    /// Errors, with nothing changed: [`Error::EntryNotFound`], [`Error::AttachmentNotFound`],
-    /// [`Error::InvalidAttachmentName`], [`Error::InvalidText`], [`Error::AttachmentExists`].
-    pub fn rename_attachment(&mut self, entry: EntryId, from: &str, to: &str) -> Result<bool> {
-        let found = self
-            .db()
-            .entry(entry.to_kdbx())
-            .ok_or(Error::EntryNotFound(entry))?;
-        let source = found
-            .attachment_by_name(from)
-            .ok_or_else(|| Error::AttachmentNotFound(from.to_owned()))?;
-        if from == to {
-            return Ok(false);
-        }
-        check_name(to)?;
-        if found.attachment_by_name(to).is_some() {
-            return Err(Error::AttachmentExists(to.to_owned()));
-        }
-        let id = source.id();
-        // The names that come after `from`: the new name goes to the end of the list when it is
-        // added, so they are put behind it again to keep the order.
-        let later: Vec<(String, AttachmentId)> = found
-            .attachments_named()
-            .skip_while(|(name, _)| *name != from)
-            .skip(1)
-            .map(|(name, attachment)| (name.to_owned(), attachment.id()))
-            .collect();
-        let taken: Vec<String> = found
-            .attachments_named()
-            .map(|(name, _)| name.to_owned())
-            .collect();
-        self.edit_attachments(entry, |target| {
-            // The ids stay valid: every item is held by a name of the entry from before the edit
-            // until the last step that uses its id (a pool item is freed, and its id handed out
-            // again, only when nothing refers to it), and nothing else is added to the pool. So
-            // every step keeps at least one name on the item, and a history that keeps no versions
-            // cannot drop it half way.
-            let shared = target.add_attachment_shared(to, id);
-            debug_assert!(shared.is_ok(), "the item is in the pool");
-            target.remove_attachment_by_name(from);
-            for (name, later_id) in later {
-                let mut holder = String::from("keedex-renaming");
-                while taken.contains(&holder) || holder == to {
-                    holder.push('_');
-                }
-                let held = target.add_attachment_shared(holder.as_str(), later_id);
-                debug_assert!(held.is_ok(), "the item is in the pool");
-                target.remove_attachment_by_name(&name);
-                let again = target.add_attachment_shared(name, later_id);
-                debug_assert!(again.is_ok(), "the item is in the pool");
-                target.remove_attachment_by_name(&holder);
-            }
-        })?;
         Ok(true)
     }
 
@@ -428,7 +366,7 @@ mod tests {
             NameKind::Attachment,
             NameLocation::Entry(id),
             "ab.txt",
-            "rename or remove one of them",
+            "; remove one of them; a history version of the entry that holds both",
         );
     }
 

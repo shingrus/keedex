@@ -1,0 +1,31 @@
+// The keyboard shortcuts as they are written on the screen: one source for the tooltips and for the
+// Help > Shortcuts dialog. The keys themselves are handled in `browser.slint` and `main.slint` (whose
+// menu bar states them again, as `@keys`): a new or changed key is changed here too.
+
+export global Shortcuts {
+    out property <bool> mac: Platform.os == OperatingSystemType.macos;
+    out property <string> open: root.mac ? "⌘O" : "Ctrl+O";
+    out property <string> save: root.mac ? "⌘S" : "Ctrl+S";
+    out property <string> save-as: root.mac ? "⇧⌘S" : "Ctrl+Shift+S";
+    out property <string> lock: root.mac ? "⌘L" : "Ctrl+L";
+    out property <string> settings: root.mac ? "⌘," : "Ctrl+,";
+    out property <string> find: root.mac ? "⌘F" : "Ctrl+F";
+    out property <string> generator: root.mac ? "⌘G" : "Ctrl+G";
+    out property <string> new-entry: root.mac ? "⌘N" : "Ctrl+N";
+    out property <string> edit: root.mac ? "⌘E" : "Ctrl+E";
+    out property <string> delete: root.mac ? "⌘⌫" : "Ctrl+Backspace";
+    out property <string> open-url: root.mac ? "⇧⌘O" : "Ctrl+Shift+O";
+    out property <string> undo: root.mac ? "⌘Z" : "Ctrl+Z";
+    out property <string> cancel: "Esc";
+    out property <string> cut: root.mac ? "⌘X" : "Ctrl+X";
+    out property <string> copy: root.mac ? "⌘C" : "Ctrl+C";
+    out property <string> paste: root.mac ? "⌘V" : "Ctrl+V";
+    out property <string> select-all: root.mac ? "⌘A" : "Ctrl+A";
+    out property <string> copy-password: root.mac ? "⌘C" : "Ctrl+C";
+    out property <string> copy-username: root.mac ? "⌘B" : "Ctrl+B";
+    out property <string> copy-code: root.mac ? "⌘T" : "Ctrl+T";
+    // macOS only: the menu bar has them.
+    out property <string> minimize: "⌘M";
+    out property <string> close-window: "⌘W";
+    out property <string> quit: "⌘Q";
+}

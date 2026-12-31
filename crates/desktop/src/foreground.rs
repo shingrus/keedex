@@ -38,7 +38,6 @@ mod macos {
         order_front(ui);
     }
 
-    #[cfg(feature = "winit-hooks")]
     fn order_front(ui: &MainWindow) {
         use objc2_app_kit::NSView;
         use slint::ComponentHandle;
@@ -61,7 +60,4 @@ mod macos {
             window.orderFrontRegardless();
         }
     }
-
-    #[cfg(not(feature = "winit-hooks"))]
-    fn order_front(_ui: &MainWindow) {}
 }

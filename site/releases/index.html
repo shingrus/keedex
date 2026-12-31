@@ -4,11 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keedex release notes: what changed in each version</title>
-<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.7 to 0.0.1, with dates and downloads.">
+<meta name="description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.11 to 0.0.1, with dates and downloads.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:type" content="website">
 <meta property="og:title" content="Keedex release notes: what changed in each version">
-<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.7 to 0.0.1, with dates and downloads.">
+<meta property="og:description" content="Release notes for Keedex, a KeePass password manager in Rust: what changed in each version from 0.0.11 to 0.0.1, with dates and downloads.">
 <meta property="og:url" content="https://keedex.app/releases/">
 <meta property="og:site_name" content="Keedex">
 <meta property="og:locale" content="en_US">
@@ -42,8 +42,68 @@
 
 <ol class="timeline releases" role="list">
 <li class="done">
+<article id="v0-0-11" aria-labelledby="v0-0-11-title">
+<h2 id="v0-0-11-title">Keedex 0.0.11 <span class="badge">Latest</span></h2>
+<p><time datetime="2026-12-30">30 December 2026</time> · macOS 11 or later, Apple silicon or Intel</p>
+<ul>
+<li>The password field in the entry form has a copy button.</li>
+<li>Help &gt; Shortcuts lists the keyboard shortcuts.</li>
+<li>More buttons show their shortcut when you hold the pointer over them.</li>
+<li>Cmd+G opens the password generator.</li>
+<li>Drop a file on the window while an entry is open to attach it to that entry.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.11/Keedex-0.0.11-universal.dmg">Download the 0.0.11 DMG (27.6 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.11">0.0.11 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
+<article id="v0-0-10" aria-labelledby="v0-0-10-title">
+<h2 id="v0-0-10-title">Keedex 0.0.10</h2>
+<p><time datetime="2026-12-29">29 December 2026</time> · macOS 11 or later, Apple silicon or Intel</p>
+<ul>
+<li>Keedex now also runs on Intel Macs: the disk image is universal.</li>
+<li>Drag the right edge of the entry list to make it wider or narrower. Keedex remembers the width, and a double click on the edge resets it.</li>
+<li>The left pane and the entry list each start at a third of the window.</li>
+<li>On the unlock screen, the list of databases is above the password field. Up and Down in the field move through the list, and Return switches to the highlighted database.</li>
+<li>The lock and Settings buttons show their shortcut when you hold the pointer over them.</li>
+<li>The left pane says &#8220;Saved&#8221; instead of &#8220;File unchanged&#8221;.</li>
+<li>Moving the pointer no longer counts as activity for the idle lock: only keys, clicks, scrolls and typing do.</li>
+<li>By default Keedex now locks after 3 minutes without activity instead of 5, and 3 minutes is a new choice in Settings.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.10/Keedex-0.0.10-universal.dmg">Download the 0.0.10 DMG (27.3 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.10">0.0.10 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
+<article id="v0-0-9" aria-labelledby="v0-0-9-title">
+<h2 id="v0-0-9-title">Keedex 0.0.9</h2>
+<p><time datetime="2026-12-28">28 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>An entry&#8217;s notes are text you can select, so you can copy part of them. A click no longer copies all of the notes.</li>
+<li>Drag the right edge of the left pane to make it wider or narrower. Keedex remembers the width.</li>
+<li>No more <code>.bak</code> files: a save keeps no copy of the file it replaces.</li>
+<li>If Keedex cannot save when it locks or when you quit, for example because the folder cannot be written, it keeps your unsaved changes in an encrypted copy in its own folder. It takes them in the next time you unlock the database.</li>
+<li>If another app changed the master password of the file, Keedex locks at once, and the unlock screen says what was not saved.</li>
+<li>Changing the master password first takes in changes that are waiting. If one of them cannot be read, the change is refused.</li>
+<li>The command-line tool (built from source) also takes in waiting changes before it saves.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.9/Keedex-0.0.9-arm64.dmg">Download the 0.0.9 DMG (13.6 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.9">0.0.9 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
+<article id="v0-0-8" aria-labelledby="v0-0-8-title">
+<h2 id="v0-0-8-title">Keedex 0.0.8</h2>
+<p><time datetime="2026-12-27">27 December 2026</time> · macOS 11 or later, Apple silicon</p>
+<ul>
+<li>Settings has a new &#8220;Theme&#8221; choice, under &#8220;Appearance&#8221;: &#8220;System&#8221;, &#8220;Light&#8221; or &#8220;Dark&#8221;.</li>
+<li>&#8220;System&#8221;, the default, follows your Mac&#8217;s appearance, as before.</li>
+<li>&#8220;Light&#8221; and &#8220;Dark&#8221; stay that way whatever your Mac is set to, in the window and its title bar.</li>
+<li>A new choice applies at once, without a restart, and Keedex remembers it.</li>
+</ul>
+<p><a href="https://github.com/shingrus/keedex/releases/download/v0.0.8/Keedex-0.0.8-arm64.dmg">Download the 0.0.8 DMG (13.6 MB)</a> · <a href="https://github.com/shingrus/keedex/releases/tag/v0.0.8">0.0.8 on GitHub</a></p>
+</article>
+</li>
+<li class="done">
 <article id="v0-0-7" aria-labelledby="v0-0-7-title">
-<h2 id="v0-0-7-title">Keedex 0.0.7 <span class="badge">Latest</span></h2>
+<h2 id="v0-0-7-title">Keedex 0.0.7</h2>
 <p><time datetime="2026-12-25">25 December 2026</time> · macOS 11 or later, Apple silicon</p>
 <ul>
 <li>The File menu has &#8220;Change master password&#8230;&#8221;. It is greyed out while the entry form is open.</li>
@@ -169,9 +229,9 @@
 <section class="cta" aria-labelledby="cta-title">
   <div class="wrap">
     <div class="box">
-      <h2 id="cta-title">Get Keedex 0.0.7 for Mac</h2>
-      <p>Free and open source, for Macs with Apple silicon. Early software: open a copy of your .kdbx database first and keep a backup.</p>
-      <div class="actions"><a class="btn primary" href="/download/">Download for Mac (Apple silicon)</a><a class="btn" href="/features/">See all features</a></div>
+      <h2 id="cta-title">Get Keedex 0.0.10 for Mac</h2>
+      <p>Free and open source, for Macs with Apple silicon or Intel. Early software: open a copy of your .kdbx database first and keep a backup.</p>
+      <div class="actions"><a class="btn primary" href="/download/">Download for Mac</a><a class="btn" href="/features/">See all features</a></div>
     </div>
   </div>
 </section>
@@ -181,9 +241,9 @@
   <div class="wrap wide">
   <div class="foot-cols">
     <div><h2>Product</h2><ul><li><a href="/download/">Download</a></li><li><a href="/mac/">Keedex for Mac</a></li><li><a href="/features/">Features</a></li><li><a href="/security/">Security</a></li><li><a href="/faq/">FAQ</a></li></ul></div>
-    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li></ul></div>
+    <div><h2>Guides</h2><ul><li><a href="/guides/keepass-dropbox-conflicted-copy/">Fix a KeePass conflicted copy</a></li><li><a href="/guides/sync-keepass-between-devices/">Sync KeePass between devices</a></li><li><a href="/guides/open-kdbx-file/">Open a .kdbx file</a></li><li><a href="/guides/what-is-a-kdbx-file/">What is a .kdbx file?</a></li><li><a href="/guides/kdbx-4-vs-kdbx-3/">KDBX 4 vs KDBX 3</a></li><li><a href="/guides/keepass-key-file/">KeePass key files</a></li><li><a href="/guides/keepass-backup/">Back up a KeePass database</a></li><li><a href="/guides/import-1password-bitwarden-to-keepass/">Move from 1Password or Bitwarden</a></li><li><a href="/guides/kdbx-file-wont-open-icloud-mac/">A .kdbx file in iCloud Drive</a></li></ul></div>
     <div><h2>Compare</h2><ul><li><a href="/compare/keepassxc-alternative/">Keedex vs KeePassXC</a></li><li><a href="/compare/keepass-alternative/">KeePass 2 alternative</a></li><li><a href="/compare/best-keepass-client-mac/">Best KeePass client for Mac</a></li><li><a href="/offline-password-manager/">Offline password manager</a></li></ul></div>
-    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="/releases/">Release notes</a></li></ul></div>
+    <div><h2>Project</h2><ul><li><a href="https://github.com/shingrus/keedex">Source code on GitHub</a></li><li><a href="https://github.com/shingrus/keedex/blob/master/LICENSE">License</a></li><li><a href="/releases/">Release notes</a></li><li><a href="/privacy/">Privacy policy</a></li></ul></div>
   </div>
   <p>Keedex is free software, licensed under the <a href="https://github.com/shingrus/keedex/blob/master/LICENSE">GNU GPL version 3</a> (GPL-3.0-only).</p>
   <p>Keedex is a working name and may change.</p>

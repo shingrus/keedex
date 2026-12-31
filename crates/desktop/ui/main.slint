@@ -4,8 +4,9 @@ import { BrowserView } from "browser.slint";
 import { CreateView } from "create.slint";
 import { FirstRunView } from "first-run.slint";
 import { UnlockView } from "unlock.slint";
-import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog } from "overlays.slint";
-import { AreaProbe, Label, SelectProbe } from "components.slint";
+import { ChangePasswordDialog, ConfirmDialog, GeneratorDialog, PasswordChangeFields, SettingsDialog, ShortcutsDialog } from "overlays.slint";
+import { AreaProbe, Frame, Label, SelectProbe, Tooltip } from "components.slint";
+import { Shortcuts } from "shortcuts.slint";
 import { AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, RecentItem, SideRow } from "types.slint";
 
 export { AreaProbe, AttachItem, BannerData, ConfirmData, DetailData, EntryRow, FieldItem, FormAttachItem, FormData, FormFieldItem, GeneratorData, PasswordChangeFields, RecentItem, SelectProbe, SideRow, Theme }
@@ -55,6 +56,7 @@ export component MainWindow inherits Window {
                 role: preferences;
                 enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
                 activated => {
+                    root.activity();
                     root.open-settings();
                 }
             }
@@ -71,7 +73,7 @@ export component MainWindow inherits Window {
             MenuItem {
                 title: "Open…";
                 shortcut: @keys(Control + O);
-                enabled: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings);
+                enabled: root.can-open;
                 activated => {
                     root.activity();
                     root.menu-open();
@@ -198,6 +200,17 @@ export component MainWindow inherits Window {
                 }
             }
         }
+        Menu {
+            title: "Help";
+            MenuItem {
+                title: "Shortcuts";
+                enabled: (root.screen == Screen.main && !root.has-password-change) || root.screen == Screen.unlock;
+                activated => {
+                    root.activity();
+                    root.open-shortcuts();
+                }
+            }
+        }
     }
     // Two kinds of window: a small fixed one for the screens before a database is open, and the
     // main one (see the notes in `window_mode.rs`). The Rust side switches between them in one
@@ -225,7 +238,7 @@ export component MainWindow inherits Window {
     // unlock
     in property <string> file-name;
     in property <string> where-line;
-    /// Why the database locked by itself ("Locked after 5 minutes without activity"), or empty.
+    /// Why the database locked by itself ("Locked after 3 minutes without activity"), or empty.
     in property <string> lock-note;
     /// The same note, a line each (the unlock screen sets them out one under the other).
     in property <[string]> lock-note-lines;
@@ -242,6 +255,8 @@ export component MainWindow inherits Window {
     in property <int> hide-reveal-ticket;
     // first run / create
     in property <bool> drag-over;
+    /// The file held over the window would be attached to the entry shown if dropped.
+    in property <bool> attach-over;
     in-out property <string> new-path;
     /// The field that the error on the create screen is about (1 place, 2 password, 3 repeat).
     in property <int> create-error-field;
@@ -297,10 +312,14 @@ export component MainWindow inherits Window {
     in property <string> browser-line: "Lets the Keedex extension fill logins";
     callback toggle-browser;
     callback disconnect-browser(index: int);
+    /// The Help > Shortcuts dialog is up.
+    in property <bool> has-shortcuts;
     in property <[string]> idle-labels;
     in-out property <int> idle-selected;
     in property <[string]> clipboard-labels;
     in-out property <int> clipboard-selected;
+    in property <[string]> theme-labels;
+    in-out property <int> theme-selected;
     /// Changed by the owner when the focus has to go back to the main screen (a question was
     /// answered, the form closed).
     in property <int> refocus-ticket;
@@ -316,11 +335,15 @@ export component MainWindow inherits Window {
     out property <bool> create-revealed-both;
     /// What the menu bar may do now (see the menu bar above). The main screen, with no question,
     /// settings, password generator or change of the master password over it.
-    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.generator.open && !root.has-password-change;
+    property <bool> browsing: root.screen == Screen.main && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && !root.has-password-change;
+    /// Another database may be opened now.
+    property <bool> can-open: root.browsing || ((root.screen == Screen.unlock || root.screen == Screen.first-run) && !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts);
     /// A screen with a field to type in, and nothing in the way.
-    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
-    /// For the self-test, which sets the light or dark look by hand.
+    property <bool> typing: !root.busy && !root.has-confirm && !root.has-settings && !root.has-shortcuts && !root.generator.open && (root.screen == Screen.unlock || root.screen == Screen.create || root.screen == Screen.main);
+    /// The light or dark look: the Theme setting's (and the self-test's, for its snapshots).
     in-out property <int> force-scheme <=> Theme.force-scheme;
+    /// The system's look, for the System choice (see `Theme.system-scheme`).
+    in-out property <int> system-scheme <=> Theme.system-scheme;
     /// For the self-test: the busy spinner stands still.
     in-out property <bool> still <=> Theme.still;
 
@@ -353,7 +376,8 @@ export component MainWindow inherits Window {
     callback quit-requested;
     /// Open the settings (Cmd+, or Ctrl+, in the window, the app menu, the sidebar's gear).
     callback open-settings;
-    /// From the menu bar (macOS), what the window has no callback for: its Close (the red
+    /// From the menu bar (macOS) or the main screen's menu button (elsewhere: Open, Save As and
+    /// the password only), what the window has no callback for: its Close (the red
     /// button), Find (Cmd+F: the search field), an Edit item (0 Cut, 1 Copy, 2 Paste, 3 Select
     /// All: the key that the platform has for it, sent to the field in focus), and a Window item
     /// (0 Minimize, 1 Zoom).
@@ -369,8 +393,11 @@ export component MainWindow inherits Window {
     callback menu-edit(which: int);
     callback menu-window(which: int);
     callback close-settings;
+    callback open-shortcuts;
+    callback close-shortcuts;
     callback choose-idle(index: int);
     callback choose-clipboard(index: int);
+    callback choose-theme(index: int);
     callback unlock(password: string, allow-kdf: bool);
     callback cancel-unlock;
     callback add-key-file;
@@ -406,6 +433,7 @@ export component MainWindow inherits Window {
     callback query-edited(query: string);
     callback row-selected(index: int);
     callback copy(what: int);
+    callback copy-selection(text: string, anchor: int, cursor: int);
     callback list-copy(what: int, first-if-none: bool) -> bool;
     callback find-key;
     callback toggle-reveal(what: int);
@@ -420,6 +448,7 @@ export component MainWindow inherits Window {
     callback banner-action(which: int);
     callback confirm-answer(which: int);
     callback form-save;
+    callback form-copy-password;
     callback form-cancel;
     callback form-stale-answer(which: int);
     callback form-password-edited(text: string);
@@ -445,8 +474,34 @@ export component MainWindow inherits Window {
     callback generator-accept;
     callback generator-close;
 
+    // ---- the widths of the sidebar and the list, their 1 px lines included (see `panes.rs`)
+    /// The widths the person wants, and the ones shown: the window may not have room for them.
+    in-out property <length> sidebar-wished;
+    in-out property <length> list-wished;
+    out property <length> sidebar-shown: root.sidebar-fit(root.sidebar-wished, root.list-wished, root.width);
+    out property <length> list-shown: root.list-fit(root.sidebar-wished, root.list-wished, root.width);
+    /// The width shown of the one pane for the two wished ones in a window that wide.
+    pure callback sidebar-fit(sidebar-wished: length, list-wished: length, window: length) -> length;
+    pure callback list-fit(sidebar-wished: length, list-wished: length, window: length) -> length;
+    /// A pane's edge was let go of after a drag, or double clicked.
+    callback sidebar-resized;
+    callback sidebar-reset;
+    callback list-resized;
+    callback list-reset;
+    // The wished and the shown width when an edge was taken hold of.
+    property <length> sidebar-before;
+    property <length> sidebar-from;
+    property <length> list-before;
+    property <length> list-from;
+
     // The create screen is gone: what it said about showing the passwords goes with it.
     changed screen => {
+        // A lock in the middle of a drag of a pane's edge takes the edge away with the button
+        // still down: what it was dragged to is kept.
+        if (root.screen != Screen.main) {
+            root.sidebar-resized();
+            root.list-resized();
+        }
         if (root.screen != Screen.create) {
             root.create-revealed = false;
             root.create-revealed-both = false;
@@ -464,15 +519,24 @@ export component MainWindow inherits Window {
         root.window-resized();
     }
 
-    // The native controls (scroll bars) follow the same light or dark look.
+    // The native controls (scroll bars) follow the same light or dark look: the forced one, else
+    // the system's (`unknown`, which leaves it to the system, only while that is not known).
+    function apply-color-scheme() {
+        let wanted = root.force-scheme != 0 ? root.force-scheme : root.system-scheme;
+        Palette.color-scheme = wanted == 2 ? ColorScheme.dark : (wanted == 1 ? ColorScheme.light : ColorScheme.unknown);
+    }
     changed force-scheme => {
-        Palette.color-scheme = root.force-scheme == 2 ? ColorScheme.dark : (root.force-scheme == 1 ? ColorScheme.light : ColorScheme.unknown);
+        root.apply-color-scheme();
+    }
+    changed system-scheme => {
+        root.apply-color-scheme();
     }
 
     // Everything but the notice sits under one focus scope that sees every key before the focused
     // element does, and says so (`activity`): the idle clock of the automatic lock. It rejects
-    // the key, so that nothing else changes. The pointer is seen by the Rust side through the
-    // window system's events (see `main.rs`); this is what is left of that when it is not there.
+    // the key, so that nothing else changes. Keys, clicks and scrolls are also seen by the Rust
+    // side through the window system's events (see `main.rs`); this is what is left of that when
+    // it is not there.
     FocusScope {
         width: parent.width;
         height: parent.height;
@@ -483,6 +547,21 @@ export component MainWindow inherits Window {
             if (event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && !event.repeat && event.text == ",") {
                 root.open-settings();
                 return accept;
+            }
+            // Open and Save As, whose keys the menu bar has on macOS (with its conditions).
+            if (Platform.os != OperatingSystemType.macos && event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta) {
+                if (!event.modifiers.shift && event.text == "o" && root.can-open) {
+                    if (!event.repeat) {
+                        root.menu-open();
+                    }
+                    return accept;
+                }
+                if (event.modifiers.shift && (event.text == "s" || event.text == "S") && root.browsing && !root.editing) {
+                    if (!event.repeat) {
+                        root.menu-save-as();
+                    }
+                    return accept;
+                }
             }
             return reject;
         }
@@ -578,6 +657,7 @@ export component MainWindow inherits Window {
             count-text: root.count-text;
             empty-text: root.empty-text;
             has-detail: root.has-detail;
+            attach-over: root.attach-over;
             detail: root.detail;
             editing: root.editing;
             form <=> root.form;
@@ -586,7 +666,7 @@ export component MainWindow inherits Window {
             form-code-text: root.form-code-text;
             refocus-ticket: root.refocus-ticket;
             refocus-target <=> root.refocus-target;
-            has-confirm: root.has-confirm || root.has-settings || root.generator.open || root.has-password-change;
+            has-confirm: root.has-confirm || root.has-settings || root.has-shortcuts || root.generator.open || root.has-password-change;
             banner: root.banner;
             save-text: root.save-text;
             save-problem: root.save-problem;
@@ -598,6 +678,43 @@ export component MainWindow inherits Window {
             group-name <=> root.group-name;
             group-name-typed <=> root.group-name-typed;
             window-active: root.window-active;
+            sidebar-shown: root.sidebar-shown;
+            sidebar-grabbed => {
+                root.sidebar-before = root.sidebar-wished;
+                root.sidebar-from = root.sidebar-shown;
+            }
+            sidebar-dragged(by) => {
+                // The wish becomes the width that is on screen, not where the pointer is, so that
+                // nothing beyond a limit is stored. When the drag changes nothing (back where it
+                // began, or held there by the window, as it is now) the wish stays the old one, so
+                // that a wide one is not lost.
+                let to = root.sidebar-fit(root.sidebar-from + by, root.list-wished, root.width);
+                let start = root.sidebar-fit(root.sidebar-from, root.list-wished, root.width);
+                root.sidebar-wished = to == start ? root.sidebar-before : to;
+            }
+            sidebar-released => {
+                root.sidebar-resized();
+            }
+            sidebar-reset => {
+                root.sidebar-reset();
+            }
+            list-shown: root.list-shown;
+            list-grabbed => {
+                root.list-before = root.list-wished;
+                root.list-from = root.list-shown;
+            }
+            list-dragged(by) => {
+                // As for the sidebar.
+                let to = root.list-fit(root.sidebar-wished, root.list-from + by, root.width);
+                let start = root.list-fit(root.sidebar-wished, root.list-from, root.width);
+                root.list-wished = to == start ? root.list-before : to;
+            }
+            list-released => {
+                root.list-resized();
+            }
+            list-reset => {
+                root.list-reset();
+            }
             group-new => {
                 root.group-new();
             }
@@ -621,6 +738,17 @@ export component MainWindow inherits Window {
             }
             generator-open(target) => {
                 root.generator-open(target);
+            }
+            window-menu-chosen(what) => {
+                if (what == 0) {
+                    root.menu-open();
+                } else if (what == 1) {
+                    root.menu-save-as();
+                } else if (what == 2) {
+                    root.menu-change-password();
+                } else if (what == 3) {
+                    root.open-shortcuts();
+                }
             }
             new-entry => {
                 root.new-entry();
@@ -652,6 +780,9 @@ export component MainWindow inherits Window {
             }
             form-save => {
                 root.form-save();
+            }
+            form-copy-password => {
+                root.form-copy-password();
             }
             form-cancel => {
                 root.form-cancel();
@@ -728,6 +859,9 @@ export component MainWindow inherits Window {
             }
             copy(what) => {
                 root.copy(what);
+            }
+            copy-selection(text, anchor, cursor) => {
+                root.copy-selection(text, anchor, cursor);
             }
             list-copy(what, first-if-none) => {
                 return root.list-copy(what, first-if-none);
@@ -814,6 +948,11 @@ export component MainWindow inherits Window {
             init => {
                 self.focus-first();
             }
+            theme-labels: root.theme-labels;
+            theme-selected <=> root.theme-selected;
+            choose-theme(index) => {
+                root.choose-theme(index);
+            }
             idle-labels: root.idle-labels;
             idle-selected <=> root.idle-selected;
             choose-idle(index) => {
@@ -835,6 +974,15 @@ export component MainWindow inherits Window {
             }
             close => {
                 root.close-settings();
+            }
+        }
+
+        if root.has-shortcuts: ShortcutsDialog {
+            init => {
+                self.focus-first();
+            }
+            close => {
+                root.close-shortcuts();
             }
         }
     }
@@ -876,14 +1024,16 @@ export component MainWindow inherits Window {
             y: (parent.height - self.height) / 2;
             width: undo-text.preferred-width + 24px;
             height: 24px;
-            border-radius: 12px;
-            border-width: 1px;
-            border-color: Theme.on-primary;
             accessible-role: button;
             accessible-label: "Undo";
             accessible-action-default => {
                 root.activity();
                 root.undo-delete();
+            }
+
+            Frame {
+                radius: 12px;
+                line-color: Theme.on-primary;
             }
             Label {
                 width: parent.width;
@@ -895,12 +1045,20 @@ export component MainWindow inherits Window {
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea {
+            undo-touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
                     root.activity();
                     root.undo-delete();
                 }
+            }
+
+            Tooltip {
+                x: parent.width - self.width;
+                y: -self.height - 4px;
+                text: Shortcuts.undo;
+                hovered: undo-touch.has-hover;
+                pressed: undo-touch.pressed;
             }
         }
     }

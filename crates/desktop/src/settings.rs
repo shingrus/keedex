@@ -6,15 +6,18 @@
 //! not know about (other lines, comments) stays as it was. The settings:
 //!
 //! ```text
-//! idle_minutes = 5
+//! idle_minutes = 3
 //! clipboard_seconds = 30
+//! theme = system
+//! sidebar_width = 393
+//! list_width = 393
 //! ```
 //!
-//! `idle_minutes` is how many minutes without a key, a mouse press or move, or a scroll lock
-//! the open database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is missing,
-//! unreadable, too big, not text, or a value that is not a whole number of minutes gives the
-//! default of five; more than 24 hours is 24 hours. Lines that start with `#`, empty lines and
-//! keys that are not known are skipped, and when a key is given twice the last one counts.
+//! `idle_minutes` is how many minutes without a key, a mouse press or a scroll lock the open
+//! database. `0` means never lock on idle (sleep and a locked screen still lock). A file that is
+//! missing, unreadable, too big, not text, or a value that is not a whole number of minutes gives
+//! the default of three; more than 24 hours is 24 hours. Lines that start with `#`, empty lines
+//! and keys that are not known are skipped, and when a key is given twice the last one counts.
 //!
 //! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
 //! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
@@ -30,6 +33,13 @@
 //! is one paired browser: the SHA-256 of its pairing key in 64 lower-case hex digits (never the
 //! key), then its name. A line that is not that is ignored and stays in the file. At most 16 are
 //! read, and of two with the same hash the last one counts.
+//!
+//! `theme` is the look: `system` (follow the operating system), `light` or `dark`. Anything else
+//! (or no such line) gives `system`.
+//!
+//! `sidebar_width` and `list_width` are the widths of the sidebar and of the entry list as they
+//! were last dragged, in whole pixels (see `panes.rs`). A number outside the pane's limits is the
+//! nearest limit; anything else (or no such line) gives the default.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -39,6 +49,7 @@ use std::time::Duration;
 use crate::autolock::DEFAULT_IDLE;
 use crate::browser::pairing::{MAX_PAIRED, Paired};
 use crate::clipboard::CLEAR_AFTER;
+use crate::panes::Pane;
 
 const FILE_NAME: &str = "settings.txt";
 
@@ -51,12 +62,48 @@ pub const MAX_IDLE_MINUTES: u64 = 24 * 60;
 /// The times, in seconds, after which the clipboard can be set to be cleared.
 const CLIPBOARD_SECONDS: [u64; 4] = [10, 30, 60, 90];
 
+/// Which look the app has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Theme {
+    /// As the operating system has it.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Theme {
+    /// The word it is written as in the file.
+    fn word(self) -> &'static str {
+        match self {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        }
+    }
+
+    /// The value of the window's `force-scheme` property.
+    pub fn force_scheme(self) -> i32 {
+        match self {
+            Theme::System => 0,
+            Theme::Light => 1,
+            Theme::Dark => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     /// How long without activity locks the database; `None` never.
     pub idle: Option<Duration>,
     /// How long a copied secret stays on the clipboard.
     pub clipboard: Duration,
+    /// The look of the app.
+    pub theme: Theme,
+    /// The width the sidebar is to have.
+    pub sidebar: u32,
+    /// The width the entry list is to have.
+    pub list: u32,
 }
 
 impl Default for Settings {
@@ -64,6 +111,9 @@ impl Default for Settings {
         Self {
             idle: Some(DEFAULT_IDLE),
             clipboard: CLEAR_AFTER,
+            theme: Theme::default(),
+            sidebar: Pane::Sidebar.limits().start,
+            list: Pane::List.limits().start,
         }
     }
 }
@@ -90,6 +140,9 @@ impl Settings {
             match key.trim() {
                 "idle_minutes" => settings.idle = idle_from(value.trim()),
                 "clipboard_seconds" => settings.clipboard = clipboard_from(value.trim()),
+                "theme" => settings.theme = theme_from(value.trim()),
+                "sidebar_width" => settings.sidebar = width_from(Pane::Sidebar, value.trim()),
+                "list_width" => settings.list = width_from(Pane::List, value.trim()),
                 _ => {}
             }
         }
@@ -219,6 +272,24 @@ pub fn with_clipboard(old: &[u8], clipboard: Duration) -> Vec<u8> {
     with_line(old, "clipboard_seconds", clipboard.as_secs())
 }
 
+/// The same for the theme.
+pub fn with_theme(old: &[u8], theme: Theme) -> Vec<u8> {
+    with_line(old, "theme", theme.word())
+}
+
+/// The same for a pane's width.
+pub fn with_width(old: &[u8], pane: Pane, width: u32) -> Vec<u8> {
+    with_line(old, width_key(pane), width)
+}
+
+/// The key a pane's width is written under.
+fn width_key(pane: Pane) -> &'static str {
+    match pane {
+        Pane::Sidebar => "sidebar_width",
+        Pane::List => "list_width",
+    }
+}
+
 fn with_line(old: &[u8], name: &str, value: impl std::fmt::Display) -> Vec<u8> {
     let ours = format!("{name} = {value}");
     let is_ours = |line: &[u8]| {
@@ -263,6 +334,16 @@ pub fn save_clipboard(dir: &Path, clipboard: Duration) -> std::io::Result<()> {
     save(dir, |old| with_clipboard(old, clipboard))
 }
 
+/// The same for the theme.
+pub fn save_theme(dir: &Path, theme: Theme) -> std::io::Result<()> {
+    save(dir, |old| with_theme(old, theme))
+}
+
+/// The same for a pane's width.
+pub fn save_width(dir: &Path, pane: Pane, width: u32) -> std::io::Result<()> {
+    save(dir, |old| with_width(old, pane, width))
+}
+
 fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
     // The settings screen's writer and the browser listener both write the file: one at a time,
     // or one would undo what the other added.
@@ -295,11 +376,11 @@ fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()
         })
 }
 
-/// What the settings screen offers for "lock after inactivity", in the order shown: 1, 5, 15 and
-/// 30 minutes, 1 hour, never. A time that is none of these (from the file) is a "custom" one and
+/// What the settings screen offers for "lock after inactivity", in the order shown: 1, 3, 5, 15
+/// and 30 minutes, 1 hour, never. A time that is none of these (from the file) is a "custom" one and
 /// is listed in its place, so that it can be shown as chosen and kept.
 pub fn idle_choices(current: Option<Duration>) -> Vec<Option<Duration>> {
-    let mut list: Vec<Option<Duration>> = [1u64, 5, 15, 30, 60]
+    let mut list: Vec<Option<Duration>> = [1u64, 3, 5, 15, 30, 60]
         .into_iter()
         .map(|minutes| Some(Duration::from_secs(minutes * 60)))
         .collect();
@@ -344,6 +425,39 @@ pub fn clipboard_choices() -> [Duration; 4] {
 /// The words for one of those.
 pub fn clipboard_label(clipboard: Duration) -> String {
     format!("{} seconds", clipboard.as_secs())
+}
+
+/// What the settings screen offers for "theme", in the order shown.
+pub fn theme_choices() -> [Theme; 3] {
+    [Theme::System, Theme::Light, Theme::Dark]
+}
+
+/// The words for one of those.
+pub fn theme_label(theme: Theme) -> &'static str {
+    match theme {
+        Theme::System => "System",
+        Theme::Light => "Light",
+        Theme::Dark => "Dark",
+    }
+}
+
+/// The theme a value stands for: one of the words, as written in the file; anything else is the
+/// default.
+fn theme_from(value: &str) -> Theme {
+    theme_choices()
+        .into_iter()
+        .find(|theme| theme.word() == value)
+        .unwrap_or_default()
+}
+
+/// The width of a pane a value stands for: digits only, brought into the pane's limits. Anything
+/// else is the default.
+fn width_from(pane: Pane, value: &str) -> u32 {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return pane.limits().start;
+    }
+    // More digits than a u32 holds is a huge number: the maximum.
+    pane.within(value.parse().unwrap_or(u32::MAX))
 }
 
 /// The clipboard time a value stands for: one of the choices, written in digits; anything else
@@ -460,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    fn the_choices_are_the_six_with_a_custom_one_in_its_place() {
+    fn the_choices_are_the_seven_with_a_custom_one_in_its_place() {
         let plain: Vec<_> = idle_choices(minutes(5))
             .into_iter()
             .map(|c| idle_label(c, false))
@@ -469,6 +583,7 @@ mod tests {
             plain,
             [
                 "1 minute",
+                "3 minutes",
                 "5 minutes",
                 "15 minutes",
                 "30 minutes",
@@ -476,10 +591,12 @@ mod tests {
                 "Never"
             ]
         );
-        assert_eq!(idle_choices(None).len(), 6);
+        assert_eq!(idle_choices(None).len(), 7);
+        // The default is one of them, not a custom time.
+        assert_eq!(idle_choices(minutes(3)), idle_choices(None));
         let with_custom = idle_choices(minutes(20));
-        assert_eq!(with_custom.len(), 7);
-        assert_eq!(with_custom[3], minutes(20));
+        assert_eq!(with_custom.len(), 8);
+        assert_eq!(with_custom[4], minutes(20));
         assert_eq!(idle_label(minutes(20), true), "Custom (20 minutes)");
         assert_eq!(
             idle_label(Some(Duration::from_secs(4)), true),
@@ -489,12 +606,12 @@ mod tests {
             idle_choices(minutes(1440))
                 .iter()
                 .position(|c| *c == minutes(1440)),
-            Some(5)
+            Some(6)
         );
     }
 
-    fn five() -> Option<Duration> {
-        Some(Duration::from_secs(300))
+    fn three() -> Option<Duration> {
+        Some(Duration::from_secs(180))
     }
 
     fn minutes(n: u64) -> Option<Duration> {
@@ -506,10 +623,10 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_five_minutes() {
-        assert_eq!(Settings::default().idle, five());
-        assert_eq!(idle(""), five());
-        assert_eq!(idle("something_else = 3\n"), five());
+    fn the_default_is_three_minutes() {
+        assert_eq!(Settings::default().idle, three());
+        assert_eq!(idle(""), three());
+        assert_eq!(idle("something_else = 3\n"), three());
     }
 
     #[test]
@@ -517,7 +634,7 @@ mod tests {
         assert_eq!(idle("idle_minutes=15"), minutes(15));
         assert_eq!(idle("  idle_minutes  =  2  \r\n"), minutes(2));
         assert_eq!(idle("# how long\nidle_minutes = 10\n"), minutes(10));
-        assert_eq!(idle("# idle_minutes = 10\n"), five());
+        assert_eq!(idle("# idle_minutes = 10\n"), three());
         assert_eq!(idle("idle_minutes = 1\nidle_minutes = 3\n"), minutes(3));
         assert_eq!(idle("idle_minutes = 007"), minutes(7));
     }
@@ -541,10 +658,10 @@ mod tests {
     #[test]
     fn what_is_not_a_whole_number_of_minutes_is_the_default() {
         for bad in ["", "-5", "+5", "5.5", "five", "5 min", "0x10", "1e3", "٣"] {
-            assert_eq!(idle(&format!("idle_minutes = {bad}")), five(), "{bad:?}");
+            assert_eq!(idle(&format!("idle_minutes = {bad}")), three(), "{bad:?}");
         }
         // A later bad value does not keep an earlier good one: it is the file that is unclear.
-        assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), five());
+        assert_eq!(idle("idle_minutes = 3\nidle_minutes = x\n"), three());
     }
 
     fn clipboard(text: &str) -> u64 {
@@ -596,6 +713,132 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn theme(text: &str) -> Theme {
+        Settings::parse(text.as_bytes()).theme
+    }
+
+    #[test]
+    fn the_theme_is_one_of_the_three_words_or_the_system() {
+        assert_eq!(Settings::default().theme, Theme::System);
+        assert_eq!(theme(""), Theme::System);
+        // A file from before the setting.
+        assert_eq!(theme("idle_minutes = 15\n"), Theme::System);
+        assert_eq!(theme("theme = system"), Theme::System);
+        assert_eq!(theme("theme = light"), Theme::Light);
+        assert_eq!(theme("  theme=dark  \r\n"), Theme::Dark);
+        for bad in ["", "Dark", "LIGHT", "blue", "dark # mine", "1"] {
+            assert_eq!(theme(&format!("theme = {bad}")), Theme::System, "{bad:?}");
+        }
+        assert_eq!(theme("# theme = dark\n"), Theme::System);
+        assert_eq!(theme("theme = light\ntheme = dark\n"), Theme::Dark);
+        assert_eq!(theme("theme = dark\ntheme = x\n"), Theme::System);
+    }
+
+    #[test]
+    fn the_theme_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_theme(b"", Theme::Dark)), "theme = dark\n");
+        assert_eq!(
+            with_theme(
+                b"# theme = x\ntheme = light\n  other =  y \r\n\xff\n",
+                Theme::System
+            ),
+            b"# theme = x\ntheme = system\n  other =  y \r\n\xff\n"
+        );
+    }
+
+    #[test]
+    fn the_theme_is_saved_beside_the_other_settings() {
+        let dir = scratch("theme");
+        save_idle(&dir, minutes(15)).unwrap();
+        save_clipboard(&dir, Duration::from_secs(60)).unwrap();
+        for choice in theme_choices() {
+            save_theme(&dir, choice).unwrap();
+            let read = Settings::load(&dir);
+            assert_eq!(
+                (read.idle, read.clipboard, read.theme),
+                (minutes(15), Duration::from_secs(60), choice)
+            );
+        }
+        save_idle(&dir, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 0\nclipboard_seconds = 60\ntheme = dark\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sidebar_width(text: &str) -> u32 {
+        Settings::parse(text.as_bytes()).sidebar
+    }
+
+    #[test]
+    fn the_sidebar_width_is_a_number_within_the_limits_or_the_default() {
+        assert_eq!(Settings::default().sidebar, 393);
+        assert_eq!(sidebar_width(""), 393);
+        // A file from before the setting.
+        assert_eq!(sidebar_width("theme = dark\n"), 393);
+        assert_eq!(sidebar_width("sidebar_width = 300"), 300);
+        assert_eq!(sidebar_width("  sidebar_width=0200  \r\n"), 200);
+        assert_eq!(sidebar_width("sidebar_width = 0"), 180);
+        assert_eq!(sidebar_width("sidebar_width = 179"), 180);
+        assert_eq!(sidebar_width("sidebar_width = 421"), 420);
+        assert_eq!(
+            sidebar_width("sidebar_width = 99999999999999999999999999"),
+            420
+        );
+        for bad in ["", "-200", "+200", "200.5", "200px", "wide"] {
+            assert_eq!(
+                sidebar_width(&format!("sidebar_width = {bad}")),
+                393,
+                "{bad:?}"
+            );
+        }
+        assert_eq!(sidebar_width("# sidebar_width = 300\n"), 393);
+        assert_eq!(
+            sidebar_width("sidebar_width = 300\nsidebar_width = 200\n"),
+            200
+        );
+        assert_eq!(
+            sidebar_width("sidebar_width = 300\nsidebar_width = x\n"),
+            393
+        );
+    }
+
+    #[test]
+    fn the_sidebar_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(
+            text(with_width(b"", Pane::Sidebar, 300)),
+            "sidebar_width = 300\n"
+        );
+        assert_eq!(
+            with_width(
+                b"# sidebar_width = 1\nsidebar_width = 200\n  other =  y \r\n\xff\n",
+                Pane::Sidebar,
+                300
+            ),
+            b"# sidebar_width = 1\nsidebar_width = 300\n  other =  y \r\n\xff\n"
+        );
+    }
+
+    #[test]
+    fn the_sidebar_width_is_saved_beside_the_other_settings() {
+        let dir = scratch("sidebar");
+        save_idle(&dir, minutes(15)).unwrap();
+        save_theme(&dir, Theme::Dark).unwrap();
+        save_width(&dir, Pane::Sidebar, 300).unwrap();
+        let read = Settings::load(&dir);
+        assert_eq!(
+            (read.idle, read.theme, read.sidebar),
+            (minutes(15), Theme::Dark, 300)
+        );
+        save_idle(&dir, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "idle_minutes = 0\ntheme = dark\nsidebar_width = 300\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_file_that_cannot_be_read_is_not_replaced() {
@@ -630,19 +873,19 @@ mod tests {
         let mut bytes = b"idle_minutes = 8\n".to_vec();
         bytes.extend_from_slice(b"\xff\xfe junk\n");
         assert_eq!(Settings::parse(&bytes).idle, minutes(8));
-        assert_eq!(Settings::parse(b"\xff\xfe\x00\x01").idle, five());
+        assert_eq!(Settings::parse(b"\xff\xfe\x00\x01").idle, three());
     }
 
     #[test]
     fn a_missing_unreadable_or_oversized_file_is_the_default() {
         let dir = std::env::temp_dir().join(format!("keedex-settings-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(Settings::load(&dir).idle, five(), "no folder");
+        assert_eq!(Settings::load(&dir).idle, three(), "no folder");
         std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five(), "no file");
+        assert_eq!(Settings::load(&dir).idle, three(), "no file");
         // A folder where the file should be cannot be read.
         std::fs::create_dir_all(dir.join(FILE_NAME)).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five(), "unreadable");
+        assert_eq!(Settings::load(&dir).idle, three(), "unreadable");
         std::fs::remove_dir_all(dir.join(FILE_NAME)).unwrap();
         std::fs::write(dir.join(FILE_NAME), "idle_minutes = 20\n").unwrap();
         assert_eq!(Settings::load(&dir).idle, minutes(20));
@@ -650,7 +893,7 @@ mod tests {
         let mut big = vec![b'#'; MAX_FILE as usize];
         big.extend_from_slice(b"\nidle_minutes = 20\n");
         std::fs::write(dir.join(FILE_NAME), big).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five());
+        assert_eq!(Settings::load(&dir).idle, three());
         // A line that the limit cuts in the middle is not read as the number that is left of it:
         // 15 minutes must not turn into 1.
         let cut = "idle_minutes = 1";
@@ -660,7 +903,7 @@ mod tests {
         assert_eq!(cut_in_two.len() as u64, MAX_FILE);
         cut_in_two.extend_from_slice(b"5\n");
         std::fs::write(dir.join(FILE_NAME), &cut_in_two).unwrap();
-        assert_eq!(Settings::load(&dir).idle, five());
+        assert_eq!(Settings::load(&dir).idle, three());
         // One byte under the limit and exactly at it are read whole.
         let mut at_limit = vec![b'#'; MAX_FILE as usize - "\nidle_minutes = 15".len()];
         at_limit.extend_from_slice(b"\nidle_minutes = 15");
@@ -731,6 +974,43 @@ mod tests {
         );
     }
 
+    fn list_width(text: &str) -> u32 {
+        Settings::parse(text.as_bytes()).list
+    }
+
+    #[test]
+    fn the_list_width_is_a_number_within_the_limits_or_the_default() {
+        assert_eq!(Settings::default().list, 393);
+        assert_eq!(list_width(""), 393);
+        // A file from before the setting.
+        assert_eq!(list_width("sidebar_width = 300\n"), 393);
+        assert_eq!(list_width("list_width = 400"), 400);
+        assert_eq!(list_width("  list_width=0300  \r\n"), 300);
+        assert_eq!(list_width("list_width = 0"), 240);
+        assert_eq!(list_width("list_width = 239"), 240);
+        assert_eq!(list_width("list_width = 521"), 520);
+        assert_eq!(list_width("list_width = 99999999999999999999999999"), 520);
+        for bad in ["", "-300", "+300", "300.5", "300px", "wide"] {
+            assert_eq!(list_width(&format!("list_width = {bad}")), 393, "{bad:?}");
+        }
+        assert_eq!(list_width("# list_width = 300\n"), 393);
+        assert_eq!(list_width("list_width = 300\nlist_width = 400\n"), 400);
+        assert_eq!(list_width("list_width = 300\nlist_width = x\n"), 393);
+    }
+
+    #[test]
+    fn the_list_line_is_written_in_place_and_the_rest_stays() {
+        assert_eq!(text(with_width(b"", Pane::List, 400)), "list_width = 400\n");
+        assert_eq!(
+            text(with_width(
+                b"# list_width = 1\nlist_width = 250\nsidebar_width = 200\n",
+                Pane::List,
+                400
+            )),
+            "# list_width = 1\nlist_width = 400\nsidebar_width = 200\n"
+        );
+    }
+
     #[test]
     fn at_most_16_pairings_are_read_the_last_of_a_hash_counts_and_names_are_sanitised() {
         let mut file = String::new();
@@ -762,6 +1042,21 @@ mod tests {
         assert!(holds(key.hash_hex().as_bytes()));
         assert!(!holds(key.to_base64().as_bytes()));
         assert!(!holds(&raw));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_two_widths_are_saved_beside_each_other() {
+        let dir = scratch("widths");
+        save_width(&dir, Pane::Sidebar, 300).unwrap();
+        save_width(&dir, Pane::List, 400).unwrap();
+        save_width(&dir, Pane::Sidebar, 200).unwrap();
+        let read = Settings::load(&dir);
+        assert_eq!((read.sidebar, read.list), (200, 400));
+        assert_eq!(
+            std::fs::read_to_string(dir.join(FILE_NAME)).unwrap(),
+            "sidebar_width = 200\nlist_width = 400\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

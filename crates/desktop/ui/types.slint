@@ -78,6 +78,9 @@ export struct DetailData {
     footer: string,
     /// The entry is in the recycle bin: it can be restored or deleted for good, not edited.
     in-bin: bool,
+    /// A new number every time the entry view is filled anew (another entry, an edit, a
+    /// merge), and not when only a value is revealed or the code ticks.
+    serial: int,
 }
 
 /// One custom field in the entry form.

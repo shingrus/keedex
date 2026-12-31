@@ -1,14 +1,18 @@
-//! The copy of a database that could not be saved where it belongs (the way out of the app with
-//! unsaved changes and a file that cannot be written, or whose master key another program
-//! changed; and "Save a copy…" for the latter while the app stays open).
+//! "Save a copy…": what is unsaved and cannot be saved where it belongs, because another program
+//! changed the master key of the file, is kept in a file of its own that the person is told
+//! about, while the app stays open. (The way out of the app and the automatic lock keep their
+//! copy in Keedex's own folder instead, and say nothing: see `Vault::keep_waiting_copy`. Not for
+//! a changed master key, which no next unlock could open: they keep nothing then.)
 //!
 //! The copy is named `<stem>.recovered-<seconds>.kdbx` and is written next to the database; if
-//! that folder cannot be written, into `recovered/` under the app's own settings folder (the one
-//! `recent` uses). A name that is taken (a second copy in the same second) gets `-2`, `-3`, …
-//! after the seconds: a copy never replaces a copy, and a taken name is not a reason to go to the
-//! other folder. When a database is opened the worker looks for such copies by name, and the
-//! shell says so, so that a person finds out that there is something to look at. Nothing here
-//! ever deletes a file.
+//! that folder cannot be written, into `recovered/` under Keedex's own folder. A name that is
+//! taken (a second copy in the same second) gets `-2`, `-3`, … after the seconds: a copy never
+//! replaces a copy, and a taken name is not a reason to go to the other folder. Nothing here ever
+//! deletes a file.
+//!
+//! The sandboxed Mac app cannot write next to the database, so there the person picks the path in
+//! the system's Save panel. The copy goes to exactly that path, or nowhere: a file that is there is
+//! not replaced, and no other name or folder is tried.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -17,20 +21,29 @@ use vault::Vault;
 
 const MARK: &str = ".recovered-";
 
-/// A copy that was found.
+/// A copy that was made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recovered {
     /// The file's name.
     pub name: String,
-    /// It is next to the database (and not in the app's own folder).
-    pub beside: bool,
+    /// Where it is.
+    pub place: Place,
 }
 
-/// The app's own folder for copies that could not be put next to their database. Not used by
-/// the unit tests, which name a folder of their own (see `Session::with_recovery_folder`).
-#[cfg_attr(test, allow(dead_code))]
-pub fn app_folder() -> Option<PathBuf> {
-    crate::recent::config_dir().map(|dir| dir.join("recovered"))
+/// The folder a copy is in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    /// The database's folder.
+    Beside,
+    /// Keedex's own folder.
+    Own,
+    /// Another folder, that the person picked. Holds the copy's path.
+    Picked(PathBuf),
+}
+
+/// Where a copy goes that cannot be next to its database, in Keedex's own folder `own`.
+pub fn folder_in(own: &Path) -> PathBuf {
+    own.join("recovered")
 }
 
 fn seconds() -> u64 {
@@ -56,6 +69,12 @@ fn name_for(stem: &str, seconds: u64, n: u32) -> String {
     } else {
         format!("{stem}{MARK}{seconds}-{n}.kdbx")
     }
+}
+
+/// The name that a first copy of `database` made now has: what the Save panel is filled with.
+pub fn first_name(database: &Path) -> Option<String> {
+    let stem = database.file_stem()?.to_string_lossy();
+    Some(name_for(&stem, seconds(), 1))
 }
 
 /// Write a copy into `folder` under the first free name. `write` makes the file at the path it is
@@ -98,7 +117,10 @@ fn place(
         .parent()
         .map_or_else(PathBuf::new, Path::to_path_buf);
     let first = match place_in(&beside, &stem, seconds, &mut write) {
-        Ok((path, name)) => return Ok((path, Recovered { name, beside: true })),
+        Ok((path, name)) => {
+            let place = Place::Beside;
+            return Ok((path, Recovered { name, place }));
+        }
         Err(why) => why,
     };
     let Some(folder) = fallback else {
@@ -107,50 +129,59 @@ fn place(
     std::fs::create_dir_all(folder)
         .map_err(|e| format!("{first}; and {}: {e}", folder.display()))?;
     match place_in(folder, &stem, seconds, &mut write) {
-        Ok((path, name)) => Ok((
-            path,
-            Recovered {
-                name,
-                beside: false,
-            },
-        )),
+        Ok((path, name)) => {
+            let place = Place::Own;
+            Ok((path, Recovered { name, place }))
+        }
         Err(why) => Err(format!("{first}; and {why}")),
     }
 }
 
-/// Write the vault to a file of its own, beside the database or else in `fallback`. Returns where
-/// it went. The vault's own safe save does the writing (it never replaces an existing file), and
-/// the vault's path is the copy's afterwards: this is for the way out, where the vault is dropped.
-pub fn keep(vault: &mut Vault, fallback: Option<&Path>) -> Result<PathBuf, String> {
-    let path = vault.path().map(Path::to_path_buf).ok_or("no file")?;
-    place(&path, fallback, |to| {
-        vault.save_as(to).map(drop).map_err(|e| match e {
-            vault::Error::FileExists => Refused::Exists,
-            e => Refused::Other(super::edit::plain_message(&e)),
-        })
-    })
-    .map(|(path, _)| path)
-}
-
 /// Keep what is unsaved in a copy of its own, and leave the vault as it is (still open, still
 /// unsaved, still the database's own file). The bytes are the vault's own verified ones (the same
-/// that a save would write), put in a new file that only the owner can read.
-pub fn keep_copy(vault: &mut Vault, fallback: Option<&Path>) -> Result<Recovered, String> {
+/// that a save would write), put in a new file that only the owner can read. With `to`, the copy
+/// is that file; else its name and folder are chosen here, with `fallback` for a database whose
+/// folder cannot be written.
+pub fn keep_copy(
+    vault: &mut Vault,
+    fallback: Option<&Path>,
+    to: Option<&Path>,
+) -> Result<Recovered, String> {
     let path = vault.path().map(Path::to_path_buf).ok_or("no file")?;
     let prepared = vault
         .prepare_save_overwriting()
         .map_err(|e| super::edit::plain_message(&e))?
         .ok_or("There is nothing unsaved to keep.")?;
-    place(&path, fallback, |to| {
+    let write = |to: &Path| {
         write_new(to, prepared.bytes()).map_err(|e| {
+            let why = format!("Cannot write {}: {}", to.display(), e.kind());
             if e.kind() == std::io::ErrorKind::AlreadyExists {
-                Refused::Exists
+                (Refused::Exists, why)
             } else {
-                Refused::Other(format!("Cannot write {}: {}", to.display(), e.kind()))
+                (Refused::Other(why.clone()), why)
             }
         })
-    })
-    .map(|(_, recovered)| recovered)
+    };
+    let Some(to) = to else {
+        return place(&path, fallback, |to| {
+            write(to).map_err(|(refused, _)| refused)
+        })
+        .map(|(_, recovered)| recovered);
+    };
+    // A picked path is never written over, so it cannot be the database itself either.
+    let name = to
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .ok_or("no file name")?;
+    write(to).map_err(|(_, why)| why)?;
+    let place = if to.parent() == path.parent() {
+        Place::Beside
+    } else if to.parent() == fallback {
+        Place::Own
+    } else {
+        Place::Picked(to.to_path_buf())
+    };
+    Ok(Recovered { name, place })
 }
 
 /// Make a file that does not exist yet, readable by the owner only, and put `bytes` in it. A file
@@ -187,41 +218,22 @@ fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The copies of this database that exist, oldest first: by name only, in the database's folder
-/// and in `fallback`.
-pub fn find(database: &Path, fallback: Option<&Path>) -> Vec<Recovered> {
-    let Some(stem) = database
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-    else {
-        return Vec::new();
-    };
-    let prefix = format!("{stem}{MARK}");
-    let mut found: Vec<((u64, u32), Recovered)> = Vec::new();
-    let mut look = |folder: Option<&Path>, beside: bool| {
-        let Some(entries) = folder.and_then(|f| std::fs::read_dir(f).ok()) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(rest) = name.strip_prefix(&prefix) else {
-                continue;
-            };
-            let Some(digits) = rest.strip_suffix(".kdbx") else {
-                continue;
-            };
-            // `<seconds>`, or `<seconds>-<n>` for the n-th copy made in that second.
-            let (seconds, n) = match digits.split_once('-') {
-                Some((seconds, n)) => (seconds, n.parse::<u32>().ok()),
-                None => (digits, Some(1)),
-            };
-            if let (Ok(when), Some(n)) = (seconds.parse::<u64>(), n) {
-                found.push(((when, n), Recovered { name, beside }));
-            }
-        }
-    };
-    look(database.parent(), true);
-    look(fallback, false);
-    found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.name.cmp(&b.1.name)));
-    found.into_iter().map(|(_, r)| r).collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_first_name_of_a_copy_has_the_stem_and_the_time() {
+        let name = first_name(Path::new("/some/where/Work.kdbx")).unwrap();
+        let seconds = name
+            .strip_prefix("Work.recovered-")
+            .and_then(|rest| rest.strip_suffix(".kdbx"))
+            .unwrap_or_else(|| panic!("{name}"));
+        assert!(
+            !seconds.is_empty() && seconds.bytes().all(|b| b.is_ascii_digit()),
+            "{name}"
+        );
+        assert_eq!(first_name(Path::new("/")), None);
+        assert_eq!(first_name(Path::new("")), None);
+    }
 }

@@ -1,7 +1,7 @@
 //! The edit form as pictures (`KEEDEX_DESKTOP_SELFTEST=formview`, with the database that
 //! `examples/make_mockup_vault.rs` makes with `form`): every state of the mockup's screens 4, 10,
 //! 12i, 12j and 15b, with the mockup's own data, so that the pictures can be laid over the
-//! mockup's and measured. The window is 860 pt wide (the entry pane, 636 pt, is the width the
+//! mockup's and measured. The window is 860 pt wide (the entry pane, 600 pt, is the width the
 //! mockup's pictures of the form are drawn at); the states of screens 4 and 10 are shown in a
 //! window tall enough for the whole form, the mockup draws those with Save and Cancel under the
 //! last row, the app keeps them in the bar at the bottom of the window (screen 15b).

@@ -559,9 +559,15 @@ impl Runner {
         let before = self.form().password.chars().count();
         self.type_text("Q");
         self.pause(200).await;
+        // Outside macOS, Tab selects what is in the field it comes to, and the letter replaces it.
+        let after = if cfg!(target_os = "macos") {
+            before + 1
+        } else {
+            1
+        };
         self.expect(
             "generator: Tab reaches the password field",
-            self.form().password.chars().count() == before + 1,
+            self.form().password.chars().count() == after,
             || format!("{before} -> {}", self.form().password.chars().count()),
         );
 

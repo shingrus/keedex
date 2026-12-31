@@ -1,9 +1,9 @@
 //! The commands that change a database: `add`, `edit`, `rm`, `rmdir`, `mkdir`, `mv` and
 //! `passwd`. Each opens the database, resolves what it was asked about, reads the secrets it
 //! needs (see `secrets`), makes the change through the vault in memory, and only then saves
-//! once. A command that changes nothing does not save, and says so.
+//! once. A command that changes nothing does not save, and says so, unless copies that waited
+//! were taken in: then they are saved.
 
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -11,7 +11,7 @@ use clap::Args;
 use vault::{
     Deletion, EntryChanges, EntryId, EntrySummary, Error, FieldRef, Filter, GroupId, GroupNode,
     MergeSummary, NewEntry, NewField, NewGroup, PasswordPolicy, SaveOutcome, Secret, StandardField,
-    TextInput, TotpChange, Vault,
+    TextInput, TotpChange, Vault, is_reserved_field_name, is_usable_field_name, strip_unstorable,
 };
 use zeroize::Zeroizing;
 
@@ -26,23 +26,10 @@ use crate::{
 
 // ---- arguments -----------------------------------------------------------------------------
 
-/// How a writing command saves.
-#[derive(Args, Default)]
-pub struct SaveArgs {
-    /// Do not keep the file that is replaced as a backup. By default the first save after the
-    /// database was opened keeps the previous file as `<name>.bak` next to it (any older
-    /// backup is replaced; a file named like that counts as the backup, whoever made it).
-    #[arg(long)]
-    pub no_backup: bool,
-}
-
 #[derive(Args)]
 pub struct AddArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// Group path and title of the new entry, as in `Work/Mail/Gmail`.
     pub path: String,
@@ -111,9 +98,6 @@ pub struct AddArgs {
 pub struct EditArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
@@ -193,9 +177,6 @@ pub struct RmArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
 
@@ -208,9 +189,6 @@ pub struct RmArgs {
 pub struct RmdirArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// Path or ID of the group.
     pub group: String,
@@ -225,9 +203,6 @@ pub struct MkdirArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// Path of the new group.
     pub group: String,
 
@@ -240,9 +215,6 @@ pub struct MkdirArgs {
 pub struct MvArgs {
     #[command(flatten)]
     pub open: Open,
-
-    #[command(flatten)]
-    pub save: SaveArgs,
 
     /// ID or path of the entry (see `show --help`).
     pub entry: String,
@@ -260,12 +232,8 @@ pub struct PasswdArgs {
     #[command(flatten)]
     pub open: Open,
 
-    #[command(flatten)]
-    pub save: SaveArgs,
-
     /// Use this file as the key file from now on (an existing regular file of up to 16 MiB;
-    /// the database needs it to open). It must not be the database, its backup or its lock
-    /// file.
+    /// the database needs it to open). It must not be the database.
     #[arg(long, value_name = "PATH", conflicts_with = "remove_key_file")]
     pub new_key_file: Option<PathBuf>,
 
@@ -281,10 +249,6 @@ pub struct PasswdArgs {
     /// empty new password is refused: this is the way to have none.
     #[arg(long)]
     pub no_new_password: bool,
-
-    /// Delete the backup `<name>.bak` after the save: it opens with the old password.
-    #[arg(long)]
-    pub delete_backup: bool,
 }
 
 /// `NAME=VALUE`, split at the first `=`.
@@ -418,26 +382,32 @@ fn warning_text(message: &str) -> String {
     text
 }
 
-/// Save the vault, which has been changed, and say in plain words what became of the backup.
-fn save(vault: &mut Vault, args: &SaveArgs) -> Result<(), Failure> {
-    let options = vault.save_options().clone().with_backup(!args.no_backup);
-    vault.set_save_options(options);
+/// Save the vault, which has been changed.
+fn save(vault: &mut Vault) -> Result<(), Failure> {
+    if save_telling_of_merge(vault)? == SaveOutcome::NothingToSave {
+        note("keedex: there was nothing to save\n");
+    }
+    Ok(())
+}
+
+/// The line of a command that changed nothing itself but did save what waited.
+const WAITING_SAVED: &str = "nothing changed; unsaved changes from the app were saved\n";
+
+/// For a command that turned out to change nothing: what was taken in of the waiting copies is
+/// saved all the same. Whether that wrote the file; when it did not (nothing was taken in, or the
+/// file held it already), the command says what it says of nothing changed.
+fn save_waiting(vault: &mut Vault) -> Result<bool, Failure> {
+    Ok(vault.has_waiting_copies_taken() && save_telling_of_merge(vault)? == SaveOutcome::Saved)
+}
+
+fn save_telling_of_merge(vault: &mut Vault) -> Result<SaveOutcome, Failure> {
     let result = vault.save();
     // The file had been changed by somebody else: say what was taken over from it, also when the
     // save failed after that (the merge stays in memory).
     if let Some(merge) = vault.last_merge().filter(|merge| !merge.is_empty()) {
         note(&merge_line(merge, result.is_ok()));
     }
-    match result.map_err(write_failure)? {
-        SaveOutcome::SavedWithoutBackup => warn(
-            "the database was saved, but the backup of the file it replaced could not be made \
-             (the name of the backup may be too long for the file system, or it could not be \
-             put in place); a backup that was there before is unchanged",
-        ),
-        SaveOutcome::NothingToSave => note("keedex: there was nothing to save\n"),
-        _ => {}
-    }
-    Ok(())
+    result.map_err(write_failure)
 }
 
 /// The line that says a save merged the file on disk, e.g. `keedex: merged 3 changes from the
@@ -507,17 +477,8 @@ fn merge_line(merge: &MergeSummary, saved: bool) -> String {
 // asked for. These checks mirror what the vault refuses for text that is known from the
 // arguments alone; the vault stays the judge (it checks everything again when the change is made).
 
-/// Whether XML 1.0, which a database is, can hold the character.
-fn is_xml_char(c: char) -> bool {
-    matches!(c,
-        '\t' | '\n' | '\r'
-        | '\u{20}'..='\u{D7FF}'
-        | '\u{E000}'..='\u{FFFD}'
-        | '\u{10000}'..='\u{10FFFF}')
-}
-
 fn check_text(text: &str, what: TextInput) -> Result<(), Failure> {
-    if text.chars().all(is_xml_char) {
+    if strip_unstorable(text) == text {
         Ok(())
     } else {
         Err(write_failure(Error::InvalidText { what }))
@@ -529,31 +490,12 @@ fn check_optional(text: &Option<String>, what: TextInput) -> Result<(), Failure>
         .map_or(Ok(()), |text| check_text(text, what))
 }
 
-/// A name that is the vault's own: a standard field, or one of the one-time password fields.
-fn is_reserved_name(name: &str) -> bool {
-    name.trim().is_empty()
-        || matches!(
-            name,
-            "Title"
-                | "UserName"
-                | "Password"
-                | "URL"
-                | "Notes"
-                | "otp"
-                | "TOTP Seed"
-                | "TOTP Settings"
-                | "KPEX_PASSKEY_PRIVATE_KEY_PEM"
-        )
-        || name.starts_with("TimeOtp-")
-        || name.starts_with("HmacOtp-")
-}
-
 /// The names of the custom fields that are to be set: usable, and none twice.
 fn check_field_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<(), Failure> {
     let mut seen = std::collections::HashSet::new();
     for name in names {
         check_text(name, TextInput::FieldName)?;
-        if is_reserved_name(name) || name != name.trim() || !seen.insert(name) {
+        if !is_usable_field_name(name) || !seen.insert(name) {
             return Err(write_failure(Error::InvalidFieldName(name.to_string())));
         }
     }
@@ -815,6 +757,20 @@ fn duplicate_failure(
     )
 }
 
+// ---- opening -------------------------------------------------------------------------------
+
+/// Open a database for a command that writes it, with what waits for it taken in: edits that the
+/// app could not save are kept in copies in Keedex's own folder, and a save is what may delete
+/// them, so the command works on the database together with them. `passwd` must take them in
+/// before the key changes (it does so itself, just before the change): under the new key they could
+/// never be opened again. A command that turns out to change nothing saves what was taken in (see
+/// `save_waiting`).
+fn open_for_writing(open: &Open) -> Result<Vault, Failure> {
+    let mut vault = open_vault(open)?;
+    vault.take_in_waiting_copies();
+    Ok(vault)
+}
+
 // ---- add -----------------------------------------------------------------------------------
 
 /// The password the generator makes, with the default policy and the length asked for.
@@ -878,7 +834,7 @@ pub fn add(args: AddArgs) -> Result<(), Failure> {
     )?;
     let mut generated_password = args.generate.map(generated).transpose()?;
 
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let mut created = Vec::new();
     let group = walk_groups(&mut vault, &names, args.create_groups, true, &mut created)
         .map_err(|failure| missing_group_hint(failure, args.create_groups))?;
@@ -927,7 +883,7 @@ pub fn add(args: AddArgs) -> Result<(), Failure> {
     expect_end_of_input()?;
 
     let id = vault.add_entry(group, entry).map_err(write_failure)?;
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for path in &created {
         note(&format!("made the group `{}`\n", neutralize(path)));
     }
@@ -992,13 +948,13 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
         check_text(name, TextInput::FieldName)?;
         let set_too =
             args.fields.iter().any(|(set, _)| set == name) || args.protected_fields.contains(name);
-        if is_reserved_name(name) || set_too {
+        if is_reserved_field_name(name) || set_too {
             return Err(write_failure(Error::InvalidFieldName(name.clone())));
         }
     }
     let mut generated_password = args.generate.map(generated).transpose()?;
 
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let target = match (&args.move_to, &move_names) {
         (Some(spec), Some(names)) => Some(resolve_group(&mut vault, spec, names, true)?),
@@ -1115,9 +1071,12 @@ pub fn edit(args: EditArgs) -> Result<(), Failure> {
         None => false,
     };
     if !(updated || moved) {
+        if save_waiting(&mut vault)? {
+            return emit(WAITING_SAVED, None, true);
+        }
         return emit("nothing changed; the database was not saved\n", None, false);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for name in &protected_now {
         note(&format!(
             "the field `{}` was not protected; it is protected now\n",
@@ -1193,7 +1152,7 @@ fn unexpected_permanence() -> Failure {
 
 pub fn rm(args: RmArgs) -> Result<(), Failure> {
     let spec = parse_entry_spec(&args.entry)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let deletion = if args.permanent {
         vault
@@ -1211,13 +1170,13 @@ pub fn rm(args: RmArgs) -> Result<(), Failure> {
         }
         deletion
     };
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(deletion_text(deletion), None, true)
 }
 
 pub fn rmdir(args: RmdirArgs) -> Result<(), Failure> {
     let names = parse_group_spec(&args.group)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_group(&mut vault, &args.group, &names, false)?;
     let deletion = if args.permanent {
         vault
@@ -1241,7 +1200,7 @@ pub fn rmdir(args: RmdirArgs) -> Result<(), Failure> {
         }
         deletion
     };
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(deletion_text(deletion), None, true)
 }
 
@@ -1253,7 +1212,7 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
             "the top group exists already".to_string(),
         ));
     }
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let mut created = Vec::new();
     let id = if args.parents {
         walk_groups(&mut vault, &names, true, true, &mut created)?
@@ -1282,10 +1241,17 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
         id
     };
     if created.is_empty() {
-        note("keedex: the group exists already; nothing changed, so the database was not saved\n");
-        return emit(&format!("{id}\n"), None, false);
+        let saved = save_waiting(&mut vault)?;
+        if saved {
+            note(&format!("keedex: {WAITING_SAVED}"));
+        } else {
+            note(
+                "keedex: the group exists already; nothing changed, so the database was not saved\n",
+            );
+        }
+        return emit(&format!("{id}\n"), None, saved);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     for path in &created {
         note(&format!("made the group `{path}`\n"));
     }
@@ -1295,12 +1261,12 @@ pub fn mkdir(args: MkdirArgs) -> Result<(), Failure> {
 pub fn mv(args: MvArgs) -> Result<(), Failure> {
     let spec = parse_entry_spec(&args.entry)?;
     let names = parse_group_spec(&args.group)?;
-    let mut vault = open_vault(&args.open)?;
+    let mut vault = open_for_writing(&args.open)?;
     let id = resolve_entry(&vault, &args.entry, &spec)?;
     let group = resolve_group(&mut vault, &args.group, &names, true)?;
     let summary = vault.entry(id)?.summary;
     if group == summary.group {
-        return emit("nothing changed; the entry is there already\n", None, false);
+        return already_there(&mut vault);
     }
     if !args.allow_duplicate {
         let title = title_of(&vault, &summary);
@@ -1315,14 +1281,22 @@ pub fn mv(args: MvArgs) -> Result<(), Failure> {
         }
     }
     if !vault.move_entry(id, group).map_err(write_failure)? {
-        return emit("nothing changed; the entry is there already\n", None, false);
+        return already_there(&mut vault);
     }
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
     emit(
         &format!("moved to `{}`\n", group_text(&vault, group)),
         None,
         true,
     )
+}
+
+/// The end of an `mv` to the group the entry is in.
+fn already_there(vault: &mut Vault) -> Result<(), Failure> {
+    if save_waiting(vault)? {
+        return emit(WAITING_SAVED, None, true);
+    }
+    emit("nothing changed; the entry is there already\n", None, false)
 }
 
 // ---- passwd --------------------------------------------------------------------------------
@@ -1345,10 +1319,9 @@ fn same_file(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Refuse a new key file that is the database, its backup or its lock file: the save would
-/// replace the key's bytes and lock the user out of the database for good. The names are worked
-/// out from the path as given and from where a symbolic link leads (the backup and the lock file
-/// are next to the real file).
+/// Refuse a new key file that is the database: the save would replace the key's bytes and lock
+/// the user out of the database for good. It is looked for at the path as given and where a
+/// symbolic link leads.
 fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failure> {
     // A key file that cannot be reached is reported by the reading of it.
     let Ok(key_real) = key.canonicalize() else {
@@ -1360,43 +1333,15 @@ fn refuse_database_as_key_file(database: &Path, key: &Path) -> Result<(), Failur
     {
         bases.push(real);
     }
-    let refuse = |what: &str| {
-        Failure::new(
+    if bases.iter().any(|base| same_file(&key_real, base)) {
+        return Err(Failure::new(
             exit::USAGE,
             format!(
-                "the new key file {} is {what}: saving would replace its content and lock the \
-                 database for good; nothing was changed",
+                "the new key file {} is the database itself: saving would replace its content and \
+                 lock the database for good; nothing was changed",
                 neutralize(&key.display().to_string())
             ),
-        )
-    };
-    for base in &bases {
-        if same_file(&key_real, base) {
-            return Err(refuse("the database itself"));
-        }
-        let Some(name) = base.file_name() else {
-            continue;
-        };
-        let mut backup = name.to_os_string();
-        backup.push(".bak");
-        if same_file(&key_real, &base.with_file_name(backup)) {
-            return Err(refuse("the backup of the database"));
-        }
-        let mut lock = OsString::from(".");
-        lock.push(name);
-        lock.push(".lock");
-        if same_file(&key_real, &base.with_file_name(lock)) {
-            return Err(refuse("the lock file of the database"));
-        }
-        // The lock file of a name too long for the file system is named by a hash of it.
-        if key_real.parent() == base.parent().and_then(|p| p.canonicalize().ok()).as_deref()
-            && key_real
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(".keedex-") && n.ends_with(".lock"))
-        {
-            return Err(refuse("a lock file of the database's folder"));
-        }
+        ));
     }
     Ok(())
 }
@@ -1473,7 +1418,7 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     let had_password = old_password.is_some();
     let had_key_file = key_file.is_some();
     let current = build_credentials(old_password.clone(), key_file.clone());
-    let mut vault = Vault::open_with(&args.open.database, &current, &options)?;
+    let mut vault = crate::open_saveable(&args.open.database, &current, &options)?;
     drop(current);
 
     let key_file: Option<Zeroizing<Vec<u8>>> = if args.remove_key_file {
@@ -1519,35 +1464,25 @@ pub fn passwd(args: PasswdArgs) -> Result<(), Failure> {
     if password.is_none() {
         what.push_str("; the database is protected by the key file alone");
     }
+    // As late as it can be, so that a copy written while the command waited for the new password
+    // is taken in too, and still before the key changes: the copies were made with the current
+    // credentials.
+    // A copy that was left behind could not be opened under the new key either, so the key stays.
+    if vault.take_in_waiting_copies_or_report().left {
+        return Err(Failure::new(
+            exit::OTHER,
+            "unsaved changes from the app could not be read; the password was not changed. Open \
+             the database in Keedex and try again.",
+        ));
+    }
     vault
         .set_credentials(build_credentials(password, key_file))
         .map_err(write_failure)?;
-    save(&mut vault, &args.save)?;
+    save(&mut vault)?;
 
     // The old credentials still open the copies that are not this file.
-    let backup = vault.backup_path().filter(|path| path.exists());
     let mut warning =
         String::from("the old password (and key file) still open older copies of this database:");
-    match (&backup, args.delete_backup) {
-        (Some(path), true) => match vault.remove_backup() {
-            Ok(true) => note(&format!(
-                "keedex: deleted the backup {}\n",
-                neutralize(&path.display().to_string())
-            )),
-            Ok(false) => {}
-            Err(error) => {
-                warning.push_str(&format!(
-                    "\nthe backup {} could not be deleted: {error}",
-                    path.display()
-                ));
-            }
-        },
-        (Some(path), false) => warning.push_str(&format!(
-            "\nthe backup {} (--delete-backup removes it)",
-            path.display()
-        )),
-        (None, _) => {}
-    }
     warning.push_str("\nthe version history of any cloud or sync service that holds the file");
     warn(&warning);
     emit(&format!("{what}\n"), None, true)

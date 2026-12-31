@@ -47,7 +47,7 @@ fn what_a_sample_asks_for_is_in_the_error_and_in_kdf_request() {
         Err(Error::KdfTooExpensive { .. })
     ));
 
-    let raised = limits.allowing(&request);
+    let raised = limits.allowing_kdf(&request);
     assert!(kdbx::open_with_limits(&data, &credentials(), &raised).is_ok());
 }
 

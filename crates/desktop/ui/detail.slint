@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { Btn, FitLabel, Glyph, Icon, IconBtn, Label, ThinScroll } from "components.slint";
 import { DetailData } from "types.slint";
+import { Shortcuts } from "shortcuts.slint";
 
 /// A labelled value (the mockup's `.f`): the label above the value, a line under them, and the
 /// small buttons at the right. Clicking the row copies it. The texts start where the pane's
@@ -12,12 +13,14 @@ component FieldRow inherits Rectangle {
     in property <string> suffix;
     in property <bool> mono: false;
     in property <bool> link: false;
-    in property <bool> multiline: false;
     /// Show the reveal button, and which state it is in.
     in property <bool> can-reveal: false;
     in property <bool> revealed: false;
     in property <bool> can-copy: true;
     in property <bool> can-open: false;
+    /// The shortcuts of the copy and open buttons (empty: none).
+    in property <string> copy-tip;
+    in property <string> open-tip;
     callback copy;
     callback toggle-reveal;
     callback open;
@@ -81,7 +84,6 @@ component FieldRow inherits Rectangle {
                 font-size: Theme.text-normal;
                 line-ratio: Theme.line-ratio;
                 color: root.link ? Theme.accent : Theme.text;
-                wrap: root.multiline ? word-wrap : no-wrap;
                 overflow: elide;
                 horizontal-stretch: 0;
             }
@@ -120,11 +122,137 @@ component FieldRow inherits Rectangle {
         width: root.hit;
         source: @image-url("icons/external-link.svg");
         label: "Open in the browser";
+        tip: root.open-tip;
         clicked => {
             root.open();
         }
     }
     if root.can-copy: IconBtn {
+        x: root.copy-x - Theme.action-gap / 2;
+        y: (parent.height - 1px - self.height) / 2;
+        width: root.hit;
+        source: @image-url("icons/copy.svg");
+        label: "Copy";
+        tip: root.copy-tip;
+        clicked => {
+            root.copy();
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
+/// The notes: laid out as a `FieldRow` with a copy button, but the value is ordinary read-only
+/// text that is selected with the pointer and the keys. Only the button copies the whole note; a
+/// copy of a selection is handed to the app (`copy-selection`), so that it goes on the clipboard
+/// as every copy here does. Slint's own copy would leave it there for good.
+component NotesRow inherits Rectangle {
+    in property <string> label: "Notes";
+    in property <string> value;
+    /// See `DetailData.serial`: a new one drops the selection.
+    in property <int> serial;
+    callback copy;
+    /// Cmd+C on a selection: the whole text and the selection's two ends, as byte offsets.
+    callback copy-selection(text: string, anchor: int, cursor: int);
+    /// The text got or lost the focus, or a selection: two separate reports, so that a dropped
+    /// selection is never taken for a new focus (and both once when the row is made).
+    callback focus-changed(focused: bool);
+    callback selection-changed(selected: bool);
+
+    property <length> hit: Theme.icon-size + Theme.action-gap;
+    property <length> copy-x: root.width - Theme.icon-size;
+
+    height: Theme.whole(texts.preferred-height + 2 * Theme.field-pad + 1px);
+
+    init => {
+        root.focus-changed(false);
+        root.selection-changed(false);
+    }
+    changed serial => {
+        input.set-selection-offsets(0, 0);
+    }
+
+    // Under the text: a click on the label or the padding is a click on the text's row.
+    TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => {
+            input.focus();
+        }
+    }
+
+    texts := VerticalLayout {
+        x: 0px;
+        y: Theme.field-pad;
+        width: root.copy-x - Theme.field-gap;
+        height: parent.height - 2 * Theme.field-pad - 1px;
+        alignment: start;
+        spacing: 0px;
+        FitLabel {
+            text: root.label;
+            font-size: Theme.text-small;
+            line-ratio: Theme.line-ratio;
+            color: Theme.text-2;
+        }
+
+        // Not drawn and not in the accessibility tree: it gives the row the height of the
+        // wrapped text, and the text input over it takes its place and its face.
+        sizer := FitLabel {
+            visible: false;
+            accessible-role: none;
+            text: root.value;
+            font-size: Theme.text-normal;
+            line-ratio: Theme.line-ratio;
+            color: Theme.text;
+            wrap: word-wrap;
+        }
+    }
+
+    input := TextInput {
+        x: texts.x + sizer.x;
+        y: texts.y + sizer.y;
+        width: sizer.width;
+        height: sizer.height;
+        text: root.value;
+        font-size: sizer.font-size;
+        letter-spacing: sizer.letter-spacing;
+        line-height-factor: sizer.line-height-factor;
+        color: sizer.color;
+        vertical-alignment: top;
+        wrap: word-wrap;
+        single-line: false;
+        read-only: true;
+        selection-background-color: Theme.accent;
+        selection-foreground-color: Theme.surface;
+        accessible-label: root.label;
+        // The default of a text input would let an assistive program assign the text, which
+        // would change what is shown and unbind it from the entry.
+        accessible-action-set-value(value) => { }
+        // Seen before Slint's own shortcuts, whose Copy would put the text on the system
+        // clipboard past ours, which hides and clears it.
+        key-pressed(event) => {
+            if (event.modifiers.control || event.modifiers.meta) {
+                if (event.text == "c" || event.text == "C") {
+                    if (!event.modifiers.shift && !event.modifiers.alt && !event.repeat && self.has-selection) {
+                        root.copy-selection(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                    }
+                    return accept;
+                }
+            }
+            reject
+        }
+        changed has-focus => {
+            root.focus-changed(self.has-focus);
+        }
+        changed has-selection => {
+            root.selection-changed(self.has-selection);
+        }
+    }
+
+    IconBtn {
         x: root.copy-x - Theme.action-gap / 2;
         y: (parent.height - 1px - self.height) / 2;
         width: root.hit;
@@ -147,6 +275,11 @@ export component EntryView inherits Rectangle {
     in property <DetailData> data;
     /// Copy a field: 1 password, 2 one-time code, 3 user name, 4 address, 5 notes, 100 + n custom field n.
     callback copy(what: int);
+    /// Copy what is selected in the notes (see `NotesRow.copy-selection`).
+    callback copy-selection(text: string, anchor: int, cursor: int);
+    /// The notes got or lost the focus, or a selection.
+    callback notes-focus(focused: bool);
+    callback notes-selection(selected: bool);
     /// Show or hide the password (what = 1) or a protected custom field (100 + n).
     callback toggle-reveal(what: int);
     callback open-url;
@@ -213,6 +346,7 @@ export component EntryView inherits Rectangle {
                 label: "Username";
                 value: root.data.username;
                 mono: true;
+                copy-tip: Shortcuts.copy-username;
                 copy => {
                     root.copy(3);
                 }
@@ -223,6 +357,7 @@ export component EntryView inherits Rectangle {
                 mono: true;
                 can-reveal: true;
                 revealed: root.data.password-shown;
+                copy-tip: Shortcuts.copy-password;
                 copy => {
                     root.copy(1);
                 }
@@ -233,6 +368,7 @@ export component EntryView inherits Rectangle {
             if root.data.has-code: FieldRow {
                 label: "One-time code";
                 value: root.data.code-text;
+                copy-tip: Shortcuts.copy-code;
                 suffix: root.data.code-seconds > 0 ? "· " + root.data.code-seconds + " s" : "";
                 mono: true;
                 copy => {
@@ -245,6 +381,7 @@ export component EntryView inherits Rectangle {
                 mono: true;
                 link: root.data.can-open-url;
                 can-open: root.data.can-open-url;
+                open-tip: Shortcuts.open-url;
                 copy => {
                     root.copy(4);
                 }
@@ -265,12 +402,25 @@ export component EntryView inherits Rectangle {
                     root.toggle-reveal(100 + i);
                 }
             }
-            if root.data.notes != "": FieldRow {
-                label: "Notes";
+            if root.data.notes != "": NotesRow {
                 value: root.data.notes;
-                multiline: true;
+                serial: root.data.serial;
                 copy => {
                     root.copy(5);
+                }
+                copy-selection(text, anchor, cursor) => {
+                    root.copy-selection(text, anchor, cursor);
+                }
+                focus-changed(focused) => {
+                    if (focused) {
+                        // Slint starts to scroll the whole focused item into view, which would
+                        // move long notes under the pointer that pressed them: stay put.
+                        flick.scroll-to({ x: -flick.content-x, y: -flick.content-y }, ScrollBehavior.instant);
+                    }
+                    root.notes-focus(focused);
+                }
+                selection-changed(selected) => {
+                    root.notes-selection(selected);
                 }
             }
             for file in root.data.attachments: FieldRow {
@@ -334,6 +484,7 @@ export component EntryView inherits Rectangle {
                     height: 32px;
                     pad: Theme.button-pad;
                     text: "Delete permanently";
+                    tip: Shortcuts.delete;
                     clicked => {
                         root.delete-forever();
                     }
@@ -348,6 +499,7 @@ export component EntryView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     icon-drop: Theme.lift-small;
                     text: "Delete";
+                    tip: Shortcuts.delete;
                     accessible-description: "Move to the Recycle Bin";
                     icon: @image-url("icons/trash.svg");
                     clicked => {
@@ -361,6 +513,7 @@ export component EntryView inherits Rectangle {
                     icon-size: Theme.button-icon;
                     icon-drop: Theme.lift-small;
                     text: "Edit";
+                    tip: Shortcuts.edit;
                     icon: @image-url("icons/edit.svg");
                     clicked => {
                         root.edit();

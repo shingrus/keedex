@@ -1,9 +1,9 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop", "crates/browser-proto", "crates/browser-host"]
+members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop", "crates/ffi", "crates/browser-proto", "crates/browser-host"]
 
 [workspace.package]
-version = "0.0.7"
+version = "0.0.11"
 edition = "2024"
 license = "GPL-3.0-only"
 publish = false
@@ -22,6 +22,8 @@ hmac = { version = "0.13", features = ["zeroize"] }
 sha1 = { version = "0.11", features = ["zeroize"] }
 sha2 = { version = "0.11", features = ["zeroize"] }
 zeroize = "1"
+# The platform's config folder, where both shells keep Keedex's own folder.
+dirs = "7"
 
 # Key derivation is unusably slow unoptimised; build dependencies optimised in dev and test.
 [profile.dev.package."*"]

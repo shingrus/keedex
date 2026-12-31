@@ -298,6 +298,33 @@ export component Snap inherits Rectangle {
     }
 }
 
+/// The background and the border of a box, as big as what it is in, with every edge on a whole physical
+/// pixel. Slint draws a border where its box is: on a screen at 125 % or 150 % a box at a whole
+/// point is often between two pixels, and its lines are then smeared over two rows. Each edge goes
+/// to its nearest pixel by itself, as in a browser. Put it first in the box: it is drawn under what
+/// comes after it.
+export component Frame inherits Rectangle {
+    in property <length> radius: Theme.radius;
+    /// The width of the border.
+    in property <length> line: 1px;
+    in property <brush> line-color: Theme.line-strong;
+    in property <brush> fill: transparent;
+    property <length> left: self.absolute-position.x;
+    property <length> top: self.absolute-position.y;
+    property <length> left-px: round(root.left / 1phx) * 1phx;
+    property <length> top-px: round(root.top / 1phx) * 1phx;
+    Rectangle {
+        x: root.left-px - root.left;
+        y: root.top-px - root.top;
+        width: max(0px, round((root.left + root.width) / 1phx) * 1phx - root.left-px);
+        height: max(0px, round((root.top + root.height) / 1phx) * 1phx - root.top-px);
+        border-radius: root.radius;
+        border-width: root.line;
+        border-color: root.line-color;
+        background: root.fill;
+    }
+}
+
 /// The caption over a field (the mockup's `.ef label`: 12 px, muted, 16.8 px high).
 export component Caption inherits Snap {
     in property <string> text;
@@ -400,6 +427,53 @@ export component StrengthLine inherits Rectangle {
     }
 }
 
+/// The small box that names a button's shortcut, after the pointer has rested on the button. It
+/// takes no clicks and no keys, and is not in the accessibility tree; its owner places it.
+export component Tooltip inherits Rectangle {
+    in property <string> text;
+    /// The pointer is on the owner; a press of it.
+    in property <bool> hovered;
+    in property <bool> pressed;
+    property <bool> due;
+    /// A press hides it until the pointer has left.
+    property <bool> spent;
+    changed hovered => {
+        if (!root.hovered) {
+            root.due = false;
+            root.spent = false;
+        }
+    }
+    changed pressed => {
+        if (root.pressed) {
+            root.spent = true;
+        }
+    }
+    visible: root.due && root.hovered && !root.spent;
+    width: words.preferred-width + 12px;
+    height: words.preferred-height + 6px;
+    border-radius: Theme.radius-small;
+    border-width: 1px;
+    border-color: Theme.line-strong;
+    background: Theme.surface;
+
+    Timer {
+        interval: 600ms;
+        running: root.hovered && !root.spent && !root.due;
+        triggered => {
+            root.due = true;
+        }
+    }
+
+    words := Label {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        text: root.text;
+        font-size: Theme.text-small;
+        color: Theme.text;
+        accessible-role: none;
+    }
+}
+
 /// A small icon button without a frame (reveal, copy, open, close).
 export component IconBtn inherits Rectangle {
     in property <image> source;
@@ -410,6 +484,11 @@ export component IconBtn inherits Rectangle {
     in property <bool> tab-stop: false;
     /// The size of the picture in the button (the button itself is 28 px).
     in property <length> icon-size: 16px;
+    /// The button's keyboard shortcut, shown in a tooltip (empty: no tooltip), to the left of the
+    /// button or, with `tip-above`, over it with their right edges level. It is drawn with the
+    /// button, so what comes after the button in the window is drawn over it.
+    in property <string> tip;
+    in property <bool> tip-above;
     callback clicked;
     /// The right button went down on it, at this place in the button.
     callback right-pressed(x: length, y: length);
@@ -458,6 +537,13 @@ export component IconBtn inherits Rectangle {
                 root.right-pressed(self.mouse-x, self.mouse-y);
             }
         }
+    }
+    if root.tip != "": Tooltip {
+        x: root.tip-above ? parent.width - self.width : -self.width - 4px;
+        y: root.tip-above ? -self.height - 4px : (parent.height - self.height) / 2;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
     }
 }
 
@@ -532,11 +618,13 @@ export component Field inherits Rectangle {
     }
 
     height: root.large ? Theme.control-large : 36px;
-    background: Theme.surface;
-    border-radius: Theme.radius;
-    border-width: root.large && input.has-focus ? 2px : 1px;
-    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
+
+    Frame {
+        line: root.large && input.has-focus ? 2px : 1px;
+        line-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+        fill: Theme.surface;
+    }
 
     FocusScope {
         focus-on-tab-navigation: false;
@@ -612,10 +700,12 @@ export component Field inherits Rectangle {
             y: (parent.height - Theme.kb-height) / 2;
             width: Theme.kb-width;
             height: Theme.kb-height;
-            border-width: 1px;
-            border-color: Theme.line;
-            border-radius: Theme.kb-radius;
-            background: Theme.side;
+            Frame {
+                radius: Theme.kb-radius;
+                line-color: Theme.line;
+                fill: Theme.side;
+            }
+
             Label {
                 width: parent.width;
                 height: parent.height;
@@ -701,16 +791,15 @@ export component Btn inherits Rectangle {
     /// round the box): the ring is outside the button's box, which keeps its size. Off: a frame
     /// of 2 px inside the box.
     in property <bool> ring-outside: false;
+    /// The button's keyboard shortcut, shown in a tooltip over it with their right edges level
+    /// (empty: no tooltip).
+    in property <string> tip;
     callback clicked;
     out property <bool> has-focus: key-focus.has-focus;
 
     forward-focus: key-focus;
     height: root.large ? Theme.control-large : 36px;
     min-width: root.shrinkable ? 0px : label.preferred-width + 2 * root.pad;
-    border-radius: Theme.radius;
-    background: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
-    border-width: key-focus.has-focus ? (root.ring-outside ? 1px : 2px) : (root.primary ? 0px : 1px);
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.text;
@@ -721,15 +810,20 @@ export component Btn inherits Rectangle {
         }
     }
 
+    Frame {
+        line: key-focus.has-focus ? (root.ring-outside ? 1px : 2px) : (root.primary ? 0px : 1px);
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: root.primary ? Theme.primary : (touch.has-hover && root.enabled ? Theme.hover : Theme.surface);
+    }
+
     // The ring of a focused button, outside its box.
-    if root.ring-outside && key-focus.has-focus: Rectangle {
+    if root.ring-outside && key-focus.has-focus: Frame {
         x: -1px;
         y: -1px;
         width: parent.width + 2px;
         height: parent.height + 2px;
-        border-radius: Theme.radius + 1px;
-        border-width: 1px;
-        border-color: Theme.accent;
+        radius: Theme.radius + 1px;
+        line-color: Theme.accent;
     }
 
     HorizontalLayout {
@@ -776,6 +870,14 @@ export component Btn inherits Rectangle {
         clicked => {
             root.clicked();
         }
+    }
+
+    if root.tip != "": Tooltip {
+        x: parent.width - self.width;
+        y: -self.height - 4px;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
     }
 }
 
@@ -987,10 +1089,6 @@ export component Area inherits Rectangle {
     /// that follows a browser's fractions makes room for.
     out property <length> exact-height: min(160px, max(root.least-height, input.preferred-height + 2 * Theme.area-inset));
     height: round(root.exact-height / 1phx) * 1phx;
-    background: Theme.surface;
-    border-radius: Theme.radius;
-    border-width: 1px;
-    border-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
 
     property <length> top: self.absolute-position.y;
@@ -1013,6 +1111,11 @@ export component Area inherits Rectangle {
     /// Never scrolled past the end of the text (after text was deleted) or above its start.
     function clamp-scroll() {
         flick.content-y = min(0px, max(flick.content-y, flick.height - flick.content-height));
+    }
+
+    Frame {
+        line-color: root.invalid ? Theme.danger : (input.has-focus ? Theme.accent : Theme.line-strong);
+        fill: Theme.surface;
     }
 
     TouchArea {
@@ -1084,13 +1187,11 @@ export component SquareBtn inherits Rectangle {
     /// 36 px button half a point lower than the middle).
     in property <length> icon-drop: 0px;
     in property <color> tint: Theme.text-2;
+    /// The button's keyboard shortcut, shown in a tooltip to its left (empty: no tooltip).
+    in property <string> tip;
     callback clicked;
     width: root.size;
     height: root.size;
-    border-radius: Theme.radius;
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
-    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
     opacity: root.enabled ? 1 : 0.45;
     accessible-role: button;
     accessible-label: root.label;
@@ -1100,6 +1201,12 @@ export component SquareBtn inherits Rectangle {
             root.clicked();
         }
     }
+    Frame {
+        line: key-focus.has-focus ? 2px : 1px;
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
+    }
+
     Icon {
         source: root.source;
         tint: root.tint;
@@ -1127,6 +1234,14 @@ export component SquareBtn inherits Rectangle {
             root.clicked();
         }
     }
+
+    if root.tip != "": Tooltip {
+        x: -self.width - 4px;
+        y: (parent.height - self.height) / 2;
+        text: root.tip;
+        hovered: touch.has-hover;
+        pressed: touch.pressed;
+    }
 }
 
 /// A small switch in the shape of a pill: on or off.
@@ -1139,11 +1254,6 @@ export component Pill inherits Rectangle {
     callback clicked;
     height: 26px;
     width: label.preferred-width + 24px;
-    border-radius: 13px;
-    // Soft: a grey fill and the main text when on, a bare frame and dimmer text when off.
-    background: root.on ? Theme.selected : (touch.has-hover ? Theme.hover : Theme.surface);
-    border-width: key-focus.has-focus ? 2px : 1px;
-    border-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
     opacity: root.enabled ? 1 : 0.5;
     accessible-role: checkbox;
     accessible-label: root.text;
@@ -1154,6 +1264,14 @@ export component Pill inherits Rectangle {
             root.clicked();
         }
     }
+    // Soft: a grey fill and the main text when on, a bare frame and dimmer text when off.
+    Frame {
+        radius: 13px;
+        line: key-focus.has-focus ? 2px : 1px;
+        line-color: key-focus.has-focus ? Theme.accent : Theme.line-strong;
+        fill: root.on ? Theme.selected : (touch.has-hover ? Theme.hover : Theme.surface);
+    }
+
     label := Label {
         y: -root.text-lift;
         height: parent.height;
@@ -1308,6 +1426,8 @@ export global SelectProbe {
     /// `list-height` above is the scrolling part alone.
     in-out property <length> box-height;
     in-out property <bool> focused;
+    /// Where the part of the unlock screen under the list ends in the window.
+    in-out property <length> below-bottom;
 }
 
 /// One row of a `ChoiceList` or `ChoiceBox`: the text, a muted detail after it, a check mark when it
@@ -1561,10 +1681,11 @@ export component ChoiceList inherits Rectangle {
                 drop-shadow-color: Theme.popup-shadow;
             }
             Rectangle {
-                background: root.shadow ? transparent : Theme.surface;
-                border-radius: Theme.radius;
-                border-width: 1px;
-                border-color: Theme.line-strong;
+                Frame {
+                    line-color: Theme.line-strong;
+                    fill: root.shadow ? transparent : Theme.surface;
+                }
+
                 Flickable {
                     x: root.inset;
                     y: root.inset;
@@ -1615,6 +1736,7 @@ export component PointMenu inherits Rectangle {
     out property <bool> is-open: popup.is-open;
     /// A row was chosen; the menu is closed.
     callback chosen(index: int);
+    in property <length> menu-width: 180px;
     property <[string]> items;
     property <length> at-x;
     property <length> at-y;
@@ -1640,7 +1762,7 @@ export component PointMenu inherits Rectangle {
     popup := PopupWindow {
         x: root.at-x;
         y: root.at-y;
-        width: 180px;
+        width: root.menu-width;
         height: root.items.length * Theme.choice-row + 2 * Theme.choice-padding;
         close-policy: close-on-click-outside;
         forward-focus: keys;
@@ -1669,10 +1791,11 @@ export component PointMenu inherits Rectangle {
             }
 
             Rectangle {
-                background: Theme.surface;
-                border-radius: Theme.radius;
-                border-width: 1px;
-                border-color: Theme.line-strong;
+                Frame {
+                    line-color: Theme.line-strong;
+                    fill: Theme.surface;
+                }
+
                 VerticalLayout {
                     padding: Theme.choice-padding;
                     for item[index] in root.items: ChoiceItem {
@@ -1724,6 +1847,9 @@ export component ChoiceBox inherits Rectangle {
     in property <string> label;
     /// The row the keyboard is on.
     out property <int> highlight: -1;
+    /// The highlight was put there by `step` (keys pressed in another element, the list not
+    /// having them); any `show-start` drops it.
+    out property <bool> stepped: false;
     /// All the rows: the scrolling ones and the actions.
     out property <int> total: root.count + root.actions.length;
     out property <bool> has-focus: keys.has-focus;
@@ -1784,7 +1910,8 @@ export component ChoiceBox inherits Rectangle {
 
     /// Puts the highlight on the row the list is about, and that row in view (the list stays where
     /// it is if the row is in view already, and is never scrolled past its end).
-    function show-start() {
+    public function show-start() {
+        root.stepped = false;
         root.scroll-y = -max(0, min(root.count - root.rows, root.first-row)) * root.row-height;
         root.move-to(root.start);
     }
@@ -1812,6 +1939,15 @@ export component ChoiceBox inherits Rectangle {
     public function choose(index: int) {
         if (root.enabled && index >= 0 && index < root.total) {
             root.chosen(index);
+        }
+    }
+
+    /// Up (-1) or Down (1) from an element that keeps the focus: as the same key in the list,
+    /// through the rows and the actions, without wrapping.
+    public function step(by: int) {
+        if (root.enabled) {
+            root.move-to(max(0, min(root.highlight + by, root.total - 1)));
+            root.stepped = true;
         }
     }
 
@@ -1860,10 +1996,10 @@ export component ChoiceBox inherits Rectangle {
         }
 
         Rectangle {
-            background: Theme.surface;
-            border-radius: Theme.radius;
-            border-width: 1px;
-            border-color: keys.has-focus ? Theme.accent : Theme.line-strong;
+            Frame {
+                line-color: keys.has-focus ? Theme.accent : Theme.line-strong;
+                fill: Theme.surface;
+            }
 
             // The scrolling rows, in a window of whole rows. A wheel or a trackpad moves them by
             // whole rows (the Flickable itself is not moved by the pointer, which would stop on a
@@ -1986,10 +2122,6 @@ export component Select inherits Rectangle {
     property <bool> framed: key-focus.has-focus || (root.frame-while-open && list.is-open);
     forward-focus: key-focus;
     height: 36px;
-    border-radius: Theme.radius;
-    background: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
-    border-width: framed ? root.focus-border : 1px;
-    border-color: root.invalid ? Theme.danger : (framed ? Theme.accent : Theme.line-strong);
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: combobox;
     accessible-label: root.label;
@@ -2003,6 +2135,12 @@ export component Select inherits Rectangle {
 
     function open() {
         list.open(max(0, root.current-index));
+    }
+
+    Frame {
+        line: framed ? root.focus-border : 1px;
+        line-color: root.invalid ? Theme.danger : (framed ? Theme.accent : Theme.line-strong);
+        fill: touch.has-hover && root.enabled ? Theme.hover : Theme.surface;
     }
 
     list := ChoiceList {
@@ -2158,6 +2296,63 @@ export component Switch inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.toggled();
+        }
+    }
+}
+
+/// The right edge of a pane of the main window, dragged by the mouse: 8 px wide, placed by its
+/// user over the pane's line.
+export component EdgeGrab inherits TouchArea {
+    /// The edge was pressed, dragged `by` from there, let go of after a drag, double clicked.
+    callback grabbed;
+    callback dragged(by: length);
+    callback released;
+    callback reset;
+
+    width: 8px;
+    mouse-cursor: MouseCursor.ew-resize;
+    // The pointer is read from the screen's edge: the area moves with the drag.
+    property <length> press-x;
+    property <bool> held;
+    property <bool> dragging;
+    // This press, or the one before, was not a plain click on the edge (a drag, or Control and
+    // the button): the two make no double click.
+    property <bool> spoiled: true;
+    property <bool> spoiled-before;
+    pointer-event(event) => {
+        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+            // (On macOS Control is `meta`.)
+            self.held = !event.modifiers.meta;
+            self.spoiled-before = self.spoiled;
+            self.spoiled = !self.held;
+            self.press-x = self.x + self.mouse-x;
+            root.grabbed();
+        } else if (self.held && (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel)) {
+            // (Any button: letting go of another one ends the grab too.)
+            self.held = false;
+            if (self.dragging) {
+                self.dragging = false;
+                root.released();
+            }
+        }
+    }
+    moved => {
+        if (!self.held) {
+            return;
+        }
+        let by = self.x + self.mouse-x - self.press-x;
+        // The shake of a click is no drag.
+        if (!self.dragging && abs(by) < 3px) {
+            return;
+        }
+        self.dragging = true;
+        self.spoiled = true;
+        root.dragged(by);
+    }
+    // (Said before the `up` of the same release.)
+    double-clicked => {
+        if (!self.spoiled && !self.spoiled-before) {
+            root.reset();
         }
     }
 }

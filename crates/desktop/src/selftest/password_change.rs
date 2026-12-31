@@ -1,4 +1,4 @@
-//! `KEEDEX_DESKTOP_SELFTEST=password-change` (macOS: it asks the Edit menu as well): the "Change
+//! `KEEDEX_DESKTOP_SELFTEST=password-change` (on macOS it asks the Edit menu as well): the "Change
 //! master password" dialog. The order of Tab, what the fields refuse to copy, the three refusals,
 //! Esc, a real change, and a lock with the dialog filled in. The harness (see `tests/selftest.rs`)
 //! looks at the file afterwards.
@@ -29,7 +29,7 @@ impl Runner {
     }
 
     /// The dialog is up with nothing in it and nothing said.
-    fn change_dialog_is_new(&self) -> bool {
+    pub(super) fn change_dialog_is_new(&self) -> bool {
         let ui = self.ui();
         ui.get_has_password_change()
             && !ui.get_password_change_busy()
@@ -67,7 +67,7 @@ impl Runner {
 
     /// Type a letter and say which field took it: 1 to 3, 0 for none. The letter is to be one
     /// that the field does not hold alone, so that replacing a selection is seen too.
-    async fn typed_into(&self, letter: &str) -> usize {
+    pub(super) async fn typed_into(&self, letter: &str) -> usize {
         let before = self.change_fields();
         self.type_text(letter);
         self.settle().await;

@@ -1,28 +1,22 @@
-//! The network half of the protocol: save a short text secret, read a link, burn a secret.
+//! The network half of the protocol: save a short text secret.
 //!
 //! Everything goes through the [`Transport`] trait, so the request and response shapes can be
 //! tested with a fake. With the default `ureq` feature, [`crate::UreqTransport`] is the real one.
 //!
 //! Rules from the protocol that this client enforces:
-//! * reads are destructive: they are repeated only on `503 {"status":"retry"}`, never after a
-//!   timeout, a network error or any other status;
 //! * a save counts as done only when the answer is `ok` and `newId` equals the id that was sent;
 //! * the link, token, passphrase and plaintext never go in a URL or an error message.
 
 use crate::error::{Error, Result};
-use crate::link::{
-    LinkKind, ParsedLink, build_api_url, build_short_link, is_short_link_in_window,
-    normalize_origin, parse_secret_link,
-};
+use crate::link::{build_api_url, build_short_link, normalize_origin};
 use crate::secret::SecretString;
 use crate::short::{
     BurnToken, SHORT_SAVE_SCHEME_VERSION, create_burn_token, create_short_token,
-    decrypt_legacy_secret_message, decrypt_short_secret_message, derive_legacy_read_token,
-    derive_short_link, encrypt_short_secret_message,
+    encrypt_short_secret_message,
 };
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 /// Longest lifetime the server accepts, in seconds (30 days).
@@ -33,7 +27,7 @@ pub const MAX_VIEWS: u8 = 10;
 /// One HTTP request, as handed to a [`Transport`]. Nothing here is owned, so the client can wipe
 /// the body after the call.
 ///
-/// The body of a read or burn contains the read or burn token: do not log it. `Debug` prints
+/// `Debug` prints
 /// only the method, the URL, the header names and the body length.
 #[derive(Clone, Copy)]
 #[non_exhaustive]
@@ -119,21 +113,12 @@ impl std::error::Error for TransportError {}
 
 /// Sends one HTTP request and returns whatever the server answered, whatever the status.
 ///
-/// Implementations must not follow redirects (a redirect would carry the read token to another
-/// host) and must not retry: whether to repeat a request is the client's decision, because a
-/// read is destructive. They must send the headers as given and nothing that identifies the
+/// Implementations must not follow redirects and must not retry: whether to repeat a request is
+/// the client's decision. They must send the headers as given and nothing that identifies the
 /// user.
 pub trait Transport {
     /// Performs `request`.
     fn send(&self, request: &HttpRequest<'_>) -> std::result::Result<HttpResponse, TransportError>;
-}
-
-/// Writes a secret string as its plain value (the only place a token is turned into JSON).
-fn expose_secret<S: Serializer>(
-    value: &&SecretString,
-    serializer: S,
-) -> std::result::Result<S::Ok, S::Error> {
-    serializer.serialize_str(value.expose())
 }
 
 /// Body of `POST /api/saveSecret` for a short link.
@@ -171,57 +156,6 @@ impl fmt::Debug for SaveSecretRequest {
     }
 }
 
-/// Body of `POST /api/get`. The read token is borrowed, so no second copy of it exists.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct GetRequest<'a> {
-    /// 22 or 24 characters.
-    pub id: &'a str,
-    /// The read token (historical field name).
-    #[serde(serialize_with = "expose_secret")]
-    pub hashed_key: &'a SecretString,
-}
-
-impl fmt::Debug for GetRequest<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("GetRequest")
-            .field("id", &self.id)
-            .field("hashed_key", &"<redacted>")
-            .finish()
-    }
-}
-
-/// Body of `POST /api/burn`.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct BurnRequest<'a> {
-    /// The id of the secret.
-    pub id: &'a str,
-    /// The 64-hex burn token.
-    #[serde(serialize_with = "expose_secret")]
-    pub burn_token: &'a SecretString,
-    /// `message` for `/v/` links.
-    pub kind: &'a str,
-}
-
-impl fmt::Debug for BurnRequest<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BurnRequest")
-            .field("id", &self.id)
-            .field("burn_token", &"<redacted>")
-            .field("kind", &self.kind)
-            .finish()
-    }
-}
-
-/// A JSON value that is a non-negative whole number, or `None` for anything else (absent, null,
-/// negative, fractional, a string, ...): "the server did not tell us".
-fn lenient_u64<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<Option<u64>, D::Error> {
-    Ok(serde_json::Value::deserialize(deserializer)?.as_u64())
-}
-
 /// A JSON string, or `None` for any other value.
 fn lenient_string<'de, D: Deserializer<'de>>(
     deserializer: D,
@@ -232,9 +166,8 @@ fn lenient_string<'de, D: Deserializer<'de>>(
     })
 }
 
-/// Any `{"status": ...}` answer; unknown fields are ignored. Everything except `status` and
-/// `cryptedMessage` is optional and read leniently: after an `ok` read the view is spent, so a
-/// strange `viewsLeft` must not turn the answer into a failure.
+/// Any `{"status": ...}` answer; unknown fields are ignored and the known ones are read
+/// leniently.
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ApiAnswer {
@@ -242,12 +175,6 @@ struct ApiAnswer {
     status: Option<String>,
     #[serde(default, deserialize_with = "lenient_string")]
     new_id: Option<String>,
-    #[serde(default, deserialize_with = "lenient_string")]
-    crypted_message: Option<String>,
-    #[serde(default, deserialize_with = "lenient_u64")]
-    views_left: Option<u64>,
-    #[serde(default, deserialize_with = "lenient_u64")]
-    expires_in: Option<u64>,
 }
 
 impl ApiAnswer {
@@ -282,51 +209,18 @@ impl Default for CreateOptions {
 pub struct CreatedLink {
     /// The full link, key included. Treat it like the secret.
     pub link: SecretString,
-    /// The server id (not secret; used for status and burn).
+    /// The server id (not secret).
     pub id: String,
     /// Present when [`CreateOptions::burnable`] was set.
     pub burn_token: Option<BurnToken>,
 }
 
-/// A secret read from a link.
-#[derive(Debug)]
-pub struct RevealedText {
-    /// The decrypted text.
-    pub text: SecretString,
-    /// Views left after this read, when the server said (and said something sensible). `Some(0)`
-    /// means the secret is now deleted; `None` means the server did not tell us, not that none
-    /// are left.
-    pub views_left: Option<u64>,
-    /// Seconds until expiry, when the server said.
-    pub expires_in: Option<u64>,
-}
-
 /// Talks to **one** 1time.io server (its origin) through a [`Transport`].
-///
-/// # A client only talks to its own origin
-///
-/// [`Client::read_text`] and [`Client::burn`] send a token derived from `link token + passphrase`
-/// to the server. A link is text that anybody can hand you; if the client followed the host
-/// written in it, an attacker could pass a link to `https://attacker.example/…` for a token they
-/// chose, receive `HKDF(token + passphrase)` for a passphrase the user typed, and then guess
-/// passphrases offline against it. The same trick would make the client POST to internal
-/// services (`http://localhost:6379/…`) or hide a host behind userinfo
-/// (`https://1time.io@evil.example/…`).
-///
-/// So a link whose normalised origin is not exactly this client's origin is refused with
-/// [`Error::ForeignHost`] **before any request is made**. Plain-`http` loopback origins work only
-/// when the client itself was built with that exact origin.
-///
-/// Reading from another server, for example a self-hosted one, is a deliberate act: call
-/// [`link_origin`](crate::link::link_origin) to learn the host a pasted link names, show it to
-/// the user, and only if they agree build a second `Client::new(transport, that_origin, src)`.
 pub struct Client<T: Transport> {
     transport: T,
     origin: String,
     src: String,
     clock: Box<dyn Fn() -> u64 + Send + Sync>,
-    retry_attempts: u32,
-    retry_delay: Duration,
 }
 
 impl<T: Transport> fmt::Debug for Client<T> {
@@ -343,14 +237,6 @@ fn system_now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
-}
-
-/// `host[:port]` of a normalised origin, for [`Error::ForeignHost`].
-fn host_of(origin: &str) -> String {
-    origin
-        .split_once("://")
-        .map_or(origin, |(_, host)| host)
-        .to_owned()
 }
 
 /// Counts the bytes written, so the real buffer can be allocated once at its final size.
@@ -380,8 +266,7 @@ fn json_bytes<B: Serialize>(body: &B) -> Result<Zeroizing<Vec<u8>>> {
 
 impl<T: Transport> Client<T> {
     /// A client for `base_url` (`1time.io`, `https://host[:port]`, or `http://localhost:port`).
-    /// Links it creates point at this origin, and it reads and burns only there (see the type
-    /// documentation).
+    /// Links it creates point at this origin.
     ///
     /// `src` is the attribution name sent as `?src=` on every call: your app's registered name,
     /// 1 to 32 characters of `a-z0-9`. There is deliberately no default.
@@ -401,21 +286,12 @@ impl<T: Transport> Client<T> {
             origin: normalize_origin(base_url)?,
             src: src.to_owned(),
             clock: Box::new(system_now_ms),
-            retry_attempts: 3,
-            retry_delay: Duration::from_millis(250),
         })
     }
 
     /// Replaces the clock (milliseconds since the Unix epoch). The closure may capture state.
     pub fn with_clock(mut self, clock: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.clock = Box::new(clock);
-        self
-    }
-
-    /// How many times a `503 {"status":"retry"}` read or burn is attempted, and the pause between.
-    pub fn with_retry(mut self, attempts: u32, delay: Duration) -> Self {
-        self.retry_attempts = attempts.max(1);
-        self.retry_delay = delay;
         self
     }
 
@@ -483,117 +359,6 @@ impl<T: Transport> Client<T> {
             burn_token,
         })
     }
-
-    /// Reads a text secret from `link` (a full URL, or a bare token, which is then looked up on
-    /// this client's origin). **This uses up a view.** An empty `passphrase` means none; on
-    /// [`Error::WrongKey`] ask for the passphrase and call again (no view is used).
-    ///
-    /// Nothing is sent, and the server is not contacted at all, when:
-    /// * the link names another host than this client's: [`Error::ForeignHost`];
-    /// * it is a file link ([`Error::FileLink`]), a request link ([`Error::RequestLink`]) or the
-    ///   link to an answer ([`Error::AnswerLink`]);
-    /// * it is malformed or outside its expiry window.
-    pub fn read_text(&self, link: &str, passphrase: &str) -> Result<RevealedText> {
-        let parsed = parse_secret_link(link, &self.origin)?;
-        if parsed.origin() != self.origin {
-            return Err(Error::ForeignHost {
-                host: host_of(parsed.origin()),
-            });
-        }
-        match parsed.kind() {
-            LinkKind::Text => {}
-            LinkKind::File => return Err(Error::FileLink),
-            LinkKind::Request => return Err(Error::RequestLink),
-        }
-        let now = (self.clock)();
-
-        let (id, read_token) = match &parsed {
-            ParsedLink::Short { token, .. } => {
-                if !is_short_link_in_window(token.expose(), now) {
-                    return Err(Error::LinkExpired);
-                }
-                let derived = derive_short_link(token.expose(), passphrase)?;
-                (derived.id, derived.read_token)
-            }
-            ParsedLink::Legacy { random_key, id, .. } => (
-                id.clone(),
-                derive_legacy_read_token(random_key.expose(), passphrase),
-            ),
-        };
-
-        let body = json_bytes(&GetRequest {
-            id: &id,
-            hashed_key: &read_token,
-        })?;
-        let answer = self.post_with_retry(&self.url("get")?, &body)?;
-
-        match answer.status() {
-            "ok" => {}
-            "wrong key" => return Err(Error::WrongKey),
-            "no message" => return Err(Error::NotFound),
-            "error" => return Err(Error::Refused),
-            _ => return Err(Error::BadResponse),
-        }
-        // The view is spent: of everything else in the answer only the ciphertext is required.
-        let crypted = answer
-            .crypted_message
-            .as_deref()
-            .ok_or(Error::BadResponse)?;
-        let text = match &parsed {
-            ParsedLink::Short { token, .. } => {
-                decrypt_short_secret_message(crypted, token.expose(), passphrase)?
-            }
-            ParsedLink::Legacy { random_key, .. } => {
-                decrypt_legacy_secret_message(crypted, random_key.expose(), passphrase)?
-            }
-        };
-        Ok(RevealedText {
-            text,
-            views_left: answer.views_left,
-            expires_in: answer.expires_in,
-        })
-    }
-
-    /// Deletes a secret that was created with [`CreateOptions::burnable`], for every remaining
-    /// view. Only the holder of the burn token can do it. Goes to this client's origin only.
-    pub fn burn(&self, id: &str, burn_token: &BurnToken) -> Result<()> {
-        if !(id.len() == 22 || id.len() == 24)
-            || !id
-                .bytes()
-                .all(|b| crate::encoding::alphabet_index(b).is_some())
-        {
-            return Err(Error::InvalidInput("id must be 22 or 24 link characters"));
-        }
-        let body = json_bytes(&BurnRequest {
-            id,
-            burn_token: &burn_token.token,
-            kind: "message",
-        })?;
-        let answer = self.post_with_retry(&self.url("burn")?, &body)?;
-        match answer.status() {
-            "ok" => Ok(()),
-            "wrong key" => Err(Error::WrongKey),
-            "no message" => Err(Error::NotFound),
-            "error" => Err(Error::Refused),
-            _ => Err(Error::BadResponse),
-        }
-    }
-
-    /// POSTs and repeats only on `503` with `{"status":"retry"}`; every other failure ends it.
-    fn post_with_retry(&self, url: &str, body: &[u8]) -> Result<ApiAnswer> {
-        for attempt in 1..=self.retry_attempts {
-            let response = self.send(url, body)?;
-            if response.status == 503 && is_retry_body(&response.body) {
-                if attempt < self.retry_attempts {
-                    std::thread::sleep(self.retry_delay);
-                    continue;
-                }
-                return Err(Error::Busy);
-            }
-            return parse_answer(&response);
-        }
-        Err(Error::Busy)
-    }
 }
 
 fn is_retry_body(body: &[u8]) -> bool {
@@ -636,17 +401,7 @@ mod tests {
     const SECRET: &str = "tok-0123456789abcdef-must-not-print";
 
     #[test]
-    fn debug_of_every_request_struct_hides_the_tokens() {
-        let token = SecretString::new(SECRET.to_owned());
-        let get = GetRequest {
-            id: "Ba2PbF8oDTGswHDoAF9jkS-g",
-            hashed_key: &token,
-        };
-        let burn = BurnRequest {
-            id: "Ba2PbF8oDTGswHDoAF9jkS-g",
-            burn_token: &token,
-            kind: "message",
-        };
+    fn debug_of_the_save_request_hides_the_message_and_the_hashes() {
         let save = SaveSecretRequest {
             secret_message: "SEALEDMSG".into(),
             read_token_hash: "READHASHVALUE".into(),
@@ -656,14 +411,7 @@ mod tests {
             duration: 60,
             views: None,
         };
-        for shown in [
-            format!("{get:?}"),
-            format!("{get:#?}"),
-            format!("{burn:?}"),
-            format!("{burn:#?}"),
-            format!("{save:?}"),
-            format!("{save:#?}"),
-        ] {
+        for shown in [format!("{save:?}"), format!("{save:#?}")] {
             assert!(!shown.contains(SECRET), "{shown}");
             assert!(
                 !["SEALEDMSG", "READHASHVALUE", "BURNHASHVALUE"]
@@ -672,20 +420,7 @@ mod tests {
                 "{shown}"
             );
         }
-        assert!(format!("{get:?}").contains("Ba2PbF8oDTGswHDoAF9jkS-g"));
-        // ...while the wire form carries the exposed value.
-        let wire = String::from_utf8(json_bytes(&get).unwrap().to_vec()).unwrap();
-        assert_eq!(
-            wire,
-            format!(r#"{{"id":"Ba2PbF8oDTGswHDoAF9jkS-g","hashedKey":"{SECRET}"}}"#)
-        );
-        let wire = String::from_utf8(json_bytes(&burn).unwrap().to_vec()).unwrap();
-        assert_eq!(
-            wire,
-            format!(
-                r#"{{"id":"Ba2PbF8oDTGswHDoAF9jkS-g","burnToken":"{SECRET}","kind":"message"}}"#
-            )
-        );
+        assert!(format!("{save:?}").contains("Ba2PbF8oDTGswHDoAF9jkS-g"));
     }
 
     #[test]
@@ -699,22 +434,5 @@ mod tests {
         let shown = format!("{request:?}");
         assert!(!shown.contains(SECRET) && !shown.contains("116"), "{shown}");
         assert!(shown.contains("body_len"));
-    }
-
-    #[test]
-    fn lenient_numbers_become_unknown() {
-        let parse = |json: &str| serde_json::from_str::<ApiAnswer>(json).unwrap();
-        for bad in [
-            r#"{"viewsLeft":-1}"#,
-            r#"{"viewsLeft":1.5}"#,
-            r#"{"viewsLeft":"2"}"#,
-            r#"{"viewsLeft":null}"#,
-            r#"{"viewsLeft":[1]}"#,
-            r#"{}"#,
-        ] {
-            assert_eq!(parse(bad).views_left, None, "{bad}");
-        }
-        assert_eq!(parse(r#"{"viewsLeft":3}"#).views_left, Some(3));
-        assert_eq!(parse(r#"{"expiresIn":0}"#).expires_in, Some(0));
     }
 }

@@ -26,8 +26,9 @@
 //! ([`Vault::has_versions_owed_to_the_file`]). [`save_current`] is the one place that saves.
 //! What can still fail: the file changes again during the save (the save is repeated a few times,
 //! and then it is an ordinary failure with Retry), the master key was changed elsewhere
-//! ([`FailureKind::KeyChanged`]: never overwritten, only a copy can be kept), and everything a
-//! write can run into.
+//! ([`FailureKind::KeyChanged`]: never overwritten; a copy is kept only when the person asks for
+//! one, and a lock or quit with nobody to ask drops what is unsaved, which the unlock screen says
+//! after an automatic lock), and everything a write can run into.
 
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,7 @@ use vault::{
 use super::draft::AutoForm;
 use super::merge::MergeNotice;
 use super::{Open, Session, recovery, stamp_of};
+use crate::autolock::Reason;
 use crate::worker::{Event, Field, PasswordRefusal};
 
 // ---- the form's data ------------------------------------------------------------------------
@@ -279,10 +281,7 @@ pub struct SaveFailure {
 pub enum SaveEvent {
     /// A save has started.
     Saving,
-    Saved {
-        /// The file was written but no new `.bak` could be made.
-        without_backup: bool,
-    },
+    Saved,
     Failed(SaveFailure),
     /// The save that was said to have started did not take place, and no save had failed
     /// before it: what was shown before it holds.
@@ -459,6 +458,11 @@ const KEY_CHANGED_PASSWORD: &str = "The master key of this database was changed 
                                     program, so the password cannot be changed here. Keedex does \
                                     not overwrite it.";
 
+/// What a change of the master password says when changes that wait in Keedex's own folder cannot
+/// be read: after the change their copy could never be opened.
+const COPY_UNREAD_PASSWORD: &str =
+    "Earlier unsaved changes could not be read. The password was not changed.";
+
 /// What a look at a changed file came to (see [`Open::merge_from_disk`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DiskMerge {
@@ -514,7 +518,7 @@ impl Open {
             });
         }
         match result.outcome {
-            Ok(outcome) => {
+            Ok(_) => {
                 self.failure = None;
                 self.merge_refused = None;
                 self.own_edits = false;
@@ -522,9 +526,7 @@ impl Open {
                 if let Some(path) = self.vault.path() {
                     self.stamp = stamp_of(path);
                 }
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
-                }));
+                emit(Event::Save(SaveEvent::Saved));
                 true
             }
             Err(mut failure) => {
@@ -650,8 +652,10 @@ impl Open {
             self.merge_refused = None;
             result = self.merge_from_disk(&mut |event| told.push(event));
         }
+        // Neither is a changed master key passed on: the database is about to move to a file of
+        // its own, and the app must not lock for the old one.
         for event in told {
-            if !matches!(event, Event::Notice(_)) {
+            if !matches!(event, Event::Notice(_) | Event::DiskKeyChanged) {
                 emit(event);
             }
         }
@@ -669,14 +673,25 @@ impl Session {
         };
         // Only what a command of this batch changed is saved: a save that failed is not tried
         // again by every later batch, but by "Retry" (or by the next change).
-        if !std::mem::take(&mut open.wants_save) || !open.vault.is_dirty() {
+        let wanted = std::mem::take(&mut open.wants_save);
+        if !wanted || !(open.vault.is_dirty() || open.vault.has_waiting_copies_taken()) {
+            return;
+        }
+        // Waiting copies that brought nothing: a save that writes nothing deletes them, and
+        // there is nothing to say. The file can still have changed while the save waited for
+        // the lock: what that merged, or a failure, is told like after any save.
+        if !open.vault.is_dirty() && !open.probe_changed() {
+            let result = save_current(&mut open.vault);
+            if result.outcome.is_err() || result.merged.is_some() {
+                open.after_save(result, emit);
+            }
             return;
         }
         open.save(emit);
     }
 
     /// "Save As…" (see [`Command::SaveAs`]). A file that is already there was confirmed in the
-    /// system's dialog; the vault keeps it as `.bak`.
+    /// system's dialog; the vault replaces it.
     pub(super) fn save_as(&mut self, path: &Path, emit: &mut dyn FnMut(Event)) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -721,7 +736,7 @@ impl Session {
             }
         }
         match open.vault.save_as_overwriting(path) {
-            Ok(outcome) => {
+            Ok(_) => {
                 let path = open
                     .vault
                     .path()
@@ -736,12 +751,9 @@ impl Session {
                 let new_name = file_name(&path);
                 emit(Event::SavedAs {
                     file_name: new_name.clone(),
-                    recovered: super::recovery::find(&path, self.recovery_folder.as_deref()),
                     path,
                 });
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: outcome == vault::SaveOutcome::SavedWithoutBackup,
-                }));
+                emit(Event::Save(SaveEvent::Saved));
                 emit(Event::FileState(super::FileState::Same));
                 // After the database has moved: it is about the new file.
                 if let Some((old, why)) = left_behind {
@@ -756,6 +768,11 @@ impl Session {
                     plain_message(&error).trim_end_matches('.')
                 )));
                 open.save_not_made(emit);
+                // The database stays in the old file after all: the next look at it tells of
+                // the changed key again.
+                if matches!(left_behind, Some((_, LeftWhy::KeyChanged))) {
+                    open.merge_refused = None;
+                }
             }
         }
     }
@@ -769,9 +786,10 @@ impl Session {
                 // Nothing left to save (it was dealt with meanwhile): the failure is over.
                 open.failure = None;
                 open.own_edits = false;
-                emit(Event::Save(SaveEvent::Saved {
-                    without_backup: false,
-                }));
+                // Nothing was written: a file that was refused is looked at again, so that a
+                // master key that is still another is told again.
+                open.merge_refused = None;
+                emit(Event::Save(SaveEvent::Saved));
             }
         }
     }
@@ -780,6 +798,10 @@ impl Session {
     /// and its bookkeeping that of any save. One that does not work is not a failed save of the
     /// database: the vault has its old password back, the dialog says why, and what the banner
     /// said before (or nothing) stands.
+    ///
+    /// The file is read first: if another program changed its master key, the change is refused
+    /// and no copy that waits is touched. Then the copies are taken in, as at unlock, while the
+    /// old key still opens them. If one is left that cannot be read, the password is not changed.
     pub(super) fn change_password(
         &mut self,
         current: &str,
@@ -802,28 +824,56 @@ impl Session {
         let seen = open.vault.path().and_then(stamp_of);
         let mut merged = None;
         let mut read_first = false;
-        let result = open.vault.change_password_with(new, |vault| {
-            // The file was merged before the password changed, if another program changed it.
-            read_first = vault.last_merge().is_some();
-            merged = last_notice(vault);
-            let result = save_current(vault);
-            add_notice(&mut merged, result.merged);
-            result.outcome
-        });
-        let message = match result {
-            Ok(Ok(outcome)) => {
-                open.wants_save = false;
-                let outcome = Ok(outcome);
-                open.after_save(SaveResult { outcome, merged }, emit);
-                emit(Event::PasswordChanged);
-                return;
+        let message = 'change: {
+            // The file before the copies: a copy that the vault's key does not open is deleted,
+            // which is right only while that key is still the file's. After another program
+            // changed it, the copy may be the one kept with the new key.
+            if let Err(error) = open.vault.merge_from_file() {
+                break 'change match error {
+                    Error::DiskKeyChanged => KEY_CHANGED_PASSWORD.into(),
+                    other => plain_message(&other),
+                };
             }
-            Ok(Err(failure)) if failure.kind == FailureKind::KeyChanged => {
-                KEY_CHANGED_PASSWORD.into()
+            read_first = open.vault.last_merge().is_some();
+            merged = last_notice(&open.vault);
+            // As late as this crate can: after the change a copy that was not taken in cannot be
+            // opened. One written from here until the save is not covered (the save waits for
+            // the lock and may merge the file again).
+            let waiting = open.vault.take_in_waiting_copies_or_report();
+            // As at unlock.
+            open.own_edits |= waiting.changed;
+            open.wants_save |= open.vault.has_waiting_copies_taken();
+            if waiting.changed {
+                // An empty notice, if the file brought nothing: the lists are made anew and
+                // nothing is said.
+                merged.get_or_insert_with(MergeNotice::default);
             }
-            Ok(Err(failure)) => failure.message,
-            Err(Error::DiskKeyChanged) => KEY_CHANGED_PASSWORD.into(),
-            Err(error) => plain_message(&error),
+            if waiting.left {
+                break 'change COPY_UNREAD_PASSWORD.into();
+            }
+            let result = open.vault.change_password_with(new, |vault| {
+                // The file is merged again if it changed since it was read just above.
+                read_first |= vault.last_merge().is_some();
+                add_notice(&mut merged, last_notice(vault));
+                let result = save_current(vault);
+                add_notice(&mut merged, result.merged);
+                result.outcome
+            });
+            match result {
+                Ok(Ok(outcome)) => {
+                    open.wants_save = false;
+                    let outcome = Ok(outcome);
+                    open.after_save(SaveResult { outcome, merged }, emit);
+                    emit(Event::PasswordChanged);
+                    return;
+                }
+                Ok(Err(failure)) if failure.kind == FailureKind::KeyChanged => {
+                    KEY_CHANGED_PASSWORD.into()
+                }
+                Ok(Err(failure)) => failure.message,
+                Err(Error::DiskKeyChanged) => KEY_CHANGED_PASSWORD.into(),
+                Err(error) => plain_message(&error),
+            }
         };
         // That file is in the vault now, whatever became of the save.
         if read_first && seen.is_some() {
@@ -844,10 +894,16 @@ impl Session {
     }
 
     /// "Save a copy…" on a save that cannot be made (the master key was changed elsewhere): what
-    /// is unsaved is kept in a file of its own, named and placed as the copy of the way out (see the
-    /// `recovery` module), and the vault stays as it is, open and unsaved. With `then`, the vault is
-    /// closed afterwards without a save: that is "save a copy and quit".
-    pub(super) fn save_copy(&mut self, then: Option<Origin>, emit: &mut dyn FnMut(Event)) {
+    /// is unsaved is kept in a file of its own (see the `recovery` module for its name and place),
+    /// and the vault stays as it is, open and unsaved. With `then`, the vault is
+    /// closed afterwards without a save: that is "save a copy and quit". `to` is the path the
+    /// person picked for the copy, if they were asked.
+    pub(super) fn save_copy(
+        &mut self,
+        then: Option<Origin>,
+        to: Option<&Path>,
+        emit: &mut dyn FnMut(Event),
+    ) {
         let Some(open) = self.open.as_mut() else {
             emit(Event::CopySaved {
                 then,
@@ -863,7 +919,8 @@ impl Session {
             });
             return;
         }
-        match recovery::keep_copy(&mut open.vault, self.recovery_folder.as_deref()) {
+        let fallback = self.own_folder.as_deref().map(recovery::folder_in);
+        match recovery::keep_copy(&mut open.vault, fallback.as_deref(), to) {
             Ok(copy) => {
                 emit(Event::CopySaved {
                     then,
@@ -906,37 +963,23 @@ impl Session {
         self.clear_clipboard_now(emit);
     }
 
-    /// The automatic lock (see `Command::AutoLock`).
-    pub(super) fn auto_lock(
-        &mut self,
-        origin: Origin,
-        form: LockForm,
-        emit: &mut dyn FnMut(Event),
-    ) {
-        let folder = self.recovery_folder.clone();
-        self.auto_lock_origin(folder.as_deref(), origin, form, emit);
-    }
-
-    /// [`Session::auto_lock_origin`] as the tests ask for it: an automatic lock of a sleep.
+    /// The automatic lock as the tests ask for it: of a sleep.
     #[cfg(test)]
     pub(super) fn auto_lock_with(
         &mut self,
-        fallback: Option<&std::path::Path>,
         form: Option<Box<AutoForm>>,
         emit: &mut dyn FnMut(Event),
     ) {
         let form = form.map_or(LockForm::None, LockForm::Form);
-        self.auto_lock_origin(
-            fallback,
+        self.auto_lock(
             Origin::automatic(0, crate::autolock::Reason::Sleep),
             form,
             emit,
         );
     }
 
-    /// [`Session::auto_lock`], with the folder for a copy that cannot go beside the file. Whatever
-    /// the way it ends (locked, or blocked), whoever waits for the lock is told (see
-    /// [`super::LockSignal`]).
+    /// The automatic lock (see `Command::AutoLock`). Whatever the way it ends (locked, or
+    /// blocked), whoever waits for the lock is told (see [`super::LockSignal`]).
     ///
     /// The form with changes, if there is one, is applied like a Save, or made into a draft entry
     /// when it cannot be (see `draft`): what was typed is in the vault before the save, and so in
@@ -944,21 +987,27 @@ impl Session {
     /// program made in the last moments is merged in, so that a form for an entry it changed is a
     /// draft and is not applied over it. The save is the ordinary one: a file that another program
     /// changed is merged and written, and the vault is dropped (what the merge told is the
-    /// shell's to hold, see `Event::Merged`). Only a save that really fails (a folder that cannot
-    /// be written, a master key that another program changed) keeps a copy; and only when not
-    /// even that works does the vault stay open. A form is never the reason for that: if not even
-    /// the last draft is taken, the lock goes on and the shell is told
-    /// ([`Event::AutoLockFormLost`]).
-    pub(super) fn auto_lock_origin(
+    /// shell's to hold, see `Event::Merged`). A save that really fails (a folder that cannot be
+    /// written) keeps a copy that waits in Keedex's own folder, without a word
+    /// ([`Vault::keep_waiting_copy`]); and only when not even that works does the vault stay
+    /// open. A form is never the reason for that: if the vault takes no draft, the lock
+    /// goes on and the shell is told ([`Event::AutoLockFormLost`]).
+    ///
+    /// A master key that another program changed is the exception: no copy is kept (the next
+    /// unlock could not open it), the vault is dropped all the same, and the shell is told what
+    /// was dropped ([`Event::AutoLockKeyChanged`]). The form's report goes out before the save,
+    /// so that the window lets go of the form at once; if the save then finds the changed key,
+    /// [`Event::AutoLockFormLost`] follows and overrides it. In a lock made because of that key
+    /// ([`Reason::KeyChanged`]) a form is not even applied.
+    pub(super) fn auto_lock(
         &mut self,
-        fallback: Option<&std::path::Path>,
         origin: Origin,
         form: LockForm,
         emit: &mut dyn FnMut(Event),
     ) {
         let had_vault = self.open.is_some();
         let mut finish = super::LockFinish::new(self.lock_signal.clone());
-        self.auto_lock_steps(fallback, origin, form, emit);
+        self.auto_lock_steps(origin, form, emit);
         finish.outcome = if !had_vault {
             super::LockOutcome::NoVault
         } else if self.open.is_none() {
@@ -968,13 +1017,7 @@ impl Session {
         };
     }
 
-    fn auto_lock_steps(
-        &mut self,
-        fallback: Option<&std::path::Path>,
-        origin: Origin,
-        form: LockForm,
-        emit: &mut dyn FnMut(Event),
-    ) {
+    fn auto_lock_steps(&mut self, origin: Origin, form: LockForm, emit: &mut dyn FnMut(Event)) {
         // The form's own Save came before this lock: did it take the form?
         let saved = |request: Option<u64>| {
             request.is_some_and(|request| {
@@ -996,26 +1039,36 @@ impl Session {
         };
         // The form was saved by its own Save, which came before this lock: nothing more to do.
         let saved_before = form.as_ref().is_some_and(|form| saved(form.after_save));
+        // Whether the form is in the vault now (applied, or a draft) and the window was told so.
+        let mut taken = false;
         if saved_before {
             emit(Event::AutoLockForm(origin, None));
         } else if let (Some(open), Some(form)) = (self.open.as_mut(), form) {
+            let mut key_changed = false;
             if let Some(path) = open.vault.path().map(std::path::Path::to_path_buf)
                 && stamp_of(&path) != open.stamp
             {
-                open.merge_from_disk(emit);
+                key_changed = open.merge_from_disk(emit) == DiskMerge::KeyChanged;
             }
-            match open.apply_form(form.target.clone(), form.submit.clone()) {
-                Ok(_) => {
-                    open.wants_save = true;
-                    open.own_edits = true;
-                    emit(Event::AutoLockForm(origin, None));
+            if key_changed && origin.auto == Some(Reason::KeyChanged) {
+                emit(Event::AutoLockFormLost(origin));
+            } else {
+                match open.apply_form(form.target.clone(), form.submit.clone()) {
+                    Ok(_) => {
+                        open.wants_save = true;
+                        open.own_edits = true;
+                        taken = true;
+                        emit(Event::AutoLockForm(origin, None));
+                    }
+                    Err(rejection) => match open.make_draft(&form, &rejection) {
+                        Ok(draft) => {
+                            taken = true;
+                            emit(Event::AutoLockForm(origin, Some(draft)));
+                        }
+                        // No draft: nothing was changed, and the lock goes on all the same.
+                        Err(_) => emit(Event::AutoLockFormLost(origin)),
+                    },
                 }
-                Err(rejection) => match open.make_draft(&form, &rejection) {
-                    Ok(draft) => emit(Event::AutoLockForm(origin, Some(draft))),
-                    // Not even the last draft: nothing was changed, and the lock goes on all the
-                    // same.
-                    Err(_) => emit(Event::AutoLockFormLost(origin)),
-                },
             }
         }
         if let Some(open) = self.open.as_mut()
@@ -1027,27 +1080,19 @@ impl Session {
                 message: "The database could not be saved.".into(),
                 owed_only: false,
             });
-            let database = open.vault.path().map(std::path::Path::to_path_buf);
-            match recovery::keep(&mut open.vault, fallback) {
-                Ok(copy) => {
-                    let name = copy
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let beside =
-                        database.as_deref().and_then(std::path::Path::parent) == copy.parent();
-                    emit(Event::AutoLockCopy {
-                        origin,
-                        name,
-                        beside,
-                        owed_only: failure.owed_only,
-                    });
+            if failure.kind == FailureKind::KeyChanged {
+                // Nothing is kept. What was said to be taken from the form is lost after all.
+                if taken {
+                    emit(Event::AutoLockFormLost(origin));
                 }
-                Err(_) => {
-                    // Not even a copy: the vault stays open and the person is told.
-                    emit(Event::CloseBlocked { origin, failure });
-                    return;
-                }
+                emit(Event::AutoLockKeyChanged {
+                    origin,
+                    owed_only: failure.owed_only,
+                });
+            } else if !matches!(open.vault.keep_waiting_copy(), Ok(true)) {
+                // Not even a copy: the vault stays open and the person is told.
+                emit(Event::CloseBlocked { origin, failure });
+                return;
             }
         }
         self.open = None;
@@ -1198,6 +1243,33 @@ impl Session {
         }
     }
 
+    /// Attach files to an entry: read and checked as the form's files are, one history
+    /// version for all of them, all or none, saved by the same path as any change. An entry in the recycle bin takes none.
+    pub(super) fn attach_file(
+        &mut self,
+        entry: EntryId,
+        paths: Vec<PathBuf>,
+        emit: &mut dyn FnMut(Event),
+    ) {
+        let Some(open) = self.open.as_mut() else {
+            emit(Event::EditFailed("The database is not open.".into()));
+            return;
+        };
+        match open.attach_file(entry, &paths) {
+            Ok(true) => {
+                open.wants_save = true;
+                open.own_edits = true;
+                emit(Event::Mutated {
+                    sidebar: open.sidebar(),
+                    notice: None,
+                    bin: None,
+                });
+            }
+            Ok(false) => emit(Event::ActionDone),
+            Err(message) => emit(Event::EditFailed(message)),
+        }
+    }
+
     // ---- group actions ------------------------------------------------------------------
 
     /// Answered like an entry action, and saved by the same path.
@@ -1253,10 +1325,10 @@ impl Session {
     /// The way out without a person to ask (Cmd+Q from the system, a logout, a signal): save
     /// what is unsaved, even after an earlier failure of another kind. A file that another program
     /// changed is merged and written, like at any save. When the save does not work (the folder
-    /// cannot be written, the master key was changed elsewhere), the database ends up in a copy (see
-    /// the `recovery` module: next to the file, or in the app's own folder), written with the
-    /// vault's own safe save; the path is the only thing said, on stderr. The next time the
-    /// database is opened, the shell says that the copy is there. The file is never overwritten.
+    /// cannot be written), a copy waits in Keedex's own folder and is taken into the database
+    /// when it is opened again; nothing is said. Only a copy that cannot be kept either is said,
+    /// on stderr. A file whose master key was changed elsewhere gets no copy (the next unlock
+    /// could not open it) and is never overwritten.
     pub(super) fn save_on_the_way_out(&mut self) {
         let Some(open) = self.open.as_mut() else {
             return;
@@ -1264,12 +1336,13 @@ impl Session {
         if !open.vault.is_dirty() {
             return;
         }
-        if save_current(&mut open.vault).outcome.is_ok() {
-            return;
+        match save_current(&mut open.vault).outcome {
+            Ok(_) => return,
+            Err(failure) if failure.kind == FailureKind::KeyChanged => return,
+            Err(_) => {}
         }
-        match recovery::keep(&mut open.vault, self.recovery_folder.as_deref()) {
-            Ok(copy) => eprintln!("the unsaved changes were kept in {}", copy.display()),
-            Err(why) => eprintln!("the unsaved changes could not be kept: {why}"),
+        if let Err(why) = open.vault.keep_waiting_copy() {
+            eprintln!("the unsaved changes could not be kept: {why}");
         }
     }
 }
@@ -1904,6 +1977,22 @@ impl Open {
         }
     }
 
+    /// `Ok(false)`: the entry is in the recycle bin now, nothing was done.
+    fn attach_file(&mut self, id: EntryId, paths: &[PathBuf]) -> Result<bool, String> {
+        let say = |error: Error| capitalised(&error.to_string());
+        if self.vault.is_in_recycle_bin(id).map_err(say)? {
+            return Ok(false);
+        }
+        let mut changes = EntryChanges::new();
+        for (name, data) in self.read_attachments(paths).map_err(|e| e.message)? {
+            changes = changes.add_attachment(name, data);
+        }
+        self.vault
+            .update_entry(id, changes)
+            .map_err(|e| error_at(&e, &[]).message)?;
+        Ok(true)
+    }
+
     // ---- save of the form ------------------------------------------------------------------
 
     /// Hand the form's values to the vault, in one call. The vault checks the whole request
@@ -2094,7 +2183,7 @@ pub(super) fn read_file_limited(path: &Path, limit: u64) -> Result<vault::Secret
     let file = std::fs::File::open(path).map_err(cannot)?;
     let meta = file.metadata().map_err(cannot)?;
     if !meta.is_file() {
-        return Err(format!("{} is not a regular file", path.display()));
+        return Err(not_a_regular_file(path));
     }
     if meta.len() > limit {
         return Err(format!(
@@ -2108,6 +2197,10 @@ pub(super) fn read_file_limited(path: &Path, limit: u64) -> Result<vault::Secret
         .read_to_end(&mut bytes)
         .map_err(cannot)?;
     Ok(vault::SecretBytes::new(std::mem::take(&mut *bytes)))
+}
+
+pub fn not_a_regular_file(path: &Path) -> String {
+    format!("{} is not a regular file", path.display())
 }
 
 fn present_size(bytes: u64) -> String {

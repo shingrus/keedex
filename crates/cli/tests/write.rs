@@ -74,10 +74,24 @@ const VARIABLES: &[&str] = &[
     "KEEDEX_PROTECTED_FIELD_3",
 ];
 
+const SUITE: &str = "write";
+
+/// Point every folder the binary could keep its own files in at a temporary one, so that no test
+/// reaches the real folder, in a release build either (which does not read `KEEDEX_CONFIG_DIR`).
+fn own_folders(command: &mut Command) {
+    // Under `target`, one folder per suite, so that nothing piles up in the temp folder.
+    let base = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("keedex-home-{SUITE}"));
+    command
+        .env("KEEDEX_CONFIG_DIR", base.join("own"))
+        .env("HOME", &base)
+        .env("XDG_CONFIG_HOME", base.join("config"));
+}
+
 /// The binary with the master password in the environment, standard input empty, and nothing
 /// else set.
 fn keedex(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_keedex"));
+    own_folders(&mut command);
     command.args(args);
     for variable in VARIABLES {
         command.env_remove(variable);
@@ -184,11 +198,18 @@ fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
-fn backup_of(database: &Path) -> PathBuf {
-    let mut name = database.file_name().unwrap().to_os_string();
-    name.push(".bak");
-    database.with_file_name(name)
+/// Every name in the scratch directory, hidden ones too, sorted.
+fn names(scratch: &Scratch) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(&scratch.0)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
 }
+
+/// What a database called `db.kdbx` and nothing else looks like.
+const ONLY: [&str; 1] = ["db.kdbx"];
 
 // ---- add -----------------------------------------------------------------------------------
 
@@ -262,8 +283,9 @@ fn add_makes_the_entry_with_everything_given_and_prints_its_id() {
     // Two groups were made, and saying so does not print a secret.
     let err = text(&output.stderr);
     assert!(err.contains("made the group `Work/Sub`"), "{err}");
-    // The file it replaced was kept.
-    assert_eq!(bytes(&backup_of(&database)), before);
+    // No copy of the file it replaced was kept.
+    assert_ne!(bytes(&database), before);
+    assert_eq!(names(&scratch), ONLY);
 }
 
 #[test]
@@ -344,7 +366,6 @@ fn add_without_any_source_for_the_password_is_a_usage_error_and_writes_nothing()
         "{err}"
     );
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // A protected field with nothing to read it from is the same.
     let err = failed(
         &run(
@@ -576,28 +597,8 @@ fn text_a_database_cannot_hold_is_refused_naming_the_input() {
 }
 
 #[test]
-fn no_backup_keeps_the_old_file_out_of_the_way_and_the_default_keeps_it() {
-    let scratch = Scratch::new("backup");
-    let database = scratch.empty_database();
-    let before = bytes(&database);
-    ok(&run(
-        "add",
-        &database,
-        &["One", "--empty-password", "--no-backup"],
-        &[],
-    ));
-    assert!(!backup_of(&database).exists());
-    // Without the option the first save of a command that opened the file keeps it.
-    let second = bytes(&database);
-    ok(&run("add", &database, &["Two", "--empty-password"], &[]));
-    assert_eq!(bytes(&backup_of(&database)), second);
-    assert_ne!(second, before);
-}
-
-#[test]
-fn a_backup_that_cannot_be_made_is_a_warning_and_the_save_still_happens() {
+fn a_database_with_a_very_long_name_saves() {
     let scratch = Scratch::new("long-name");
-    // The file's name fits the file system, `<name>.bak` does not.
     let long = format!("{}.kdbx", "a".repeat(248));
     let path = scratch.path(&long);
     let mut vault = Vault::create(&Credentials::password(PASSWORD), "Long").unwrap();
@@ -605,13 +606,27 @@ fn a_backup_that_cannot_be_made_is_a_warning_and_the_save_still_happens() {
     let before = bytes(&path);
     let output = run("add", &path, &["Mail", "--empty-password"], &[]);
     let id: EntryId = ok(&output).trim_end().parse().unwrap();
-    let err = text(&output.stderr);
-    assert!(
-        err.contains("keedex: warning: the database was saved, but the backup"),
-        "{err}"
-    );
+    assert_eq!(text(&output.stderr), "");
     assert_ne!(bytes(&path), before);
     assert!(open(&path).entry(id).is_ok());
+    // The database and nothing else.
+    assert_eq!(names(&scratch), [long]);
+}
+
+#[test]
+fn the_backup_options_are_gone() {
+    let scratch = Scratch::new("removed-options");
+    let database = scratch.empty_database();
+    let before = bytes(&database);
+    for (command, args) in [
+        ("add", &["Mail", "--empty-password", "--no-backup"][..]),
+        ("passwd", &["--no-backup"][..]),
+        ("passwd", &["--delete-backup"][..]),
+    ] {
+        let output = run(command, &database, args, &[("KEEDEX_NEW_PASSWORD", "x")]);
+        failed(&output, 2);
+        assert_eq!(bytes(&database), before, "{command} {args:?}");
+    }
 }
 
 #[test]
@@ -755,7 +770,6 @@ fn edit_that_changes_nothing_says_so_and_does_not_save() {
     );
     assert_eq!(ok(&output), "nothing changed; the database was not saved\n");
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // An invocation with no option at all is a mistake, not a no-op.
     let err = failed(&run("edit", &database, &["Work/Mail"], &[]), 2);
     assert!(err.contains("nothing to change"), "{err}");
@@ -1162,17 +1176,16 @@ fn passwd_changes_the_master_password_and_the_old_one_is_refused() {
     );
     assert_eq!(ok(&output), "the master password was changed\n");
     assert_clean(&output, &["new-master-Zq8", PASSWORD]);
-    // The warning names what still opens with the old password, and where the backup is.
+    // The warning names what still opens with the old password.
     let err = text(&output.stderr);
-    let backup = backup_of(&database);
     assert!(err.contains("keedex: warning:"), "{err}");
     assert!(err.contains("still open older copies"), "{err}");
-    assert!(err.contains(&backup.display().to_string()), "{err}");
     assert!(
         err.contains("version history of any cloud or sync service"),
         "{err}"
     );
-    assert_eq!(bytes(&backup), before, "the backup is the file as it was");
+    assert_ne!(bytes(&database), before);
+    assert_eq!(names(&scratch), ONLY, "no copy under the old password");
 
     // The new password opens it, and the old one is refused, by the vault and by the binary.
     let vault = Vault::open(&database, &Credentials::password("new-master-Zq8")).unwrap();
@@ -1186,21 +1199,13 @@ fn passwd_changes_the_master_password_and_the_old_one_is_refused() {
     let mut cmd = keedex(&["list", db(&database)]);
     cmd.env("KEEDEX_PASSWORD", "new-master-Zq8");
     assert_eq!(code(&cmd.output().unwrap()), 0);
-    // The backup still opens with the old password; that is what the warning is about.
-    Vault::open(&backup, &Credentials::password(PASSWORD)).unwrap();
 }
 
 #[test]
 fn passwd_reads_the_new_password_from_standard_input() {
     let scratch = Scratch::new("passwd-stdin");
     let database = scratch.empty_database();
-    let output = run_piped(
-        "passwd",
-        &database,
-        &["--no-backup"],
-        &[],
-        "piped-master-Zq9\n",
-    );
+    let output = run_piped("passwd", &database, &[], &[], "piped-master-Zq9\n");
     ok(&output);
     assert_clean(&output, &["piped-master-Zq9"]);
     Vault::open(&database, &Credentials::password("piped-master-Zq9")).unwrap();
@@ -1229,12 +1234,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--keep-password",
-            "--new-key-file",
-            db(&key1),
-            "--no-backup",
-        ],
+        &["--keep-password", "--new-key-file", db(&key1)],
         &[],
     );
     assert_eq!(ok(&output), "the key file was added\n");
@@ -1249,7 +1249,6 @@ fn passwd_adds_changes_and_removes_a_key_file() {
         db(&key1),
         "--new-key-file",
         db(&key2),
-        "--no-backup",
     ]);
     cmd.env("KEEDEX_NEW_PASSWORD", "second-Zq0");
     assert_eq!(
@@ -1259,7 +1258,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
     Vault::open(&database, &both(&key2, "second-Zq0")).unwrap();
 
     // The key file stays when it is not mentioned: it is the one the database was opened with.
-    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2), "--no-backup"]);
+    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2)]);
     cmd.env("KEEDEX_PASSWORD", "second-Zq0");
     cmd.env("KEEDEX_NEW_PASSWORD", "third-Zq0");
     ok(&cmd.output().unwrap());
@@ -1273,7 +1272,6 @@ fn passwd_adds_changes_and_removes_a_key_file() {
         db(&key2),
         "--remove-key-file",
         "--keep-password",
-        "--no-backup",
     ]);
     cmd.env("KEEDEX_PASSWORD", "third-Zq0");
     assert_eq!(ok(&cmd.output().unwrap()), "the key file was removed\n");
@@ -1302,7 +1300,7 @@ fn passwd_adds_changes_and_removes_a_key_file() {
 }
 
 #[test]
-fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
+fn passwd_can_make_a_key_file_only_database() {
     let scratch = Scratch::new("passwd-keyonly");
     let database = scratch.empty_database();
     let key = scratch.path("only.key");
@@ -1310,12 +1308,7 @@ fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--no-new-password",
-            "--new-key-file",
-            db(&key),
-            "--delete-backup",
-        ],
+        &["--no-new-password", "--new-key-file", db(&key)],
         &[],
     );
     assert_eq!(
@@ -1323,9 +1316,7 @@ fn passwd_can_make_a_key_file_only_database_and_delete_the_backup() {
         "the master password was removed and the key file was added; the database is \
          protected by the key file alone\n"
     );
-    let err = text(&output.stderr);
-    assert!(err.contains("deleted the backup"), "{err}");
-    assert!(!backup_of(&database).exists());
+    assert_eq!(names(&scratch), ["db.kdbx", "only.key"]);
     // It opens with the key file alone, through the binary as well.
     Vault::open(
         &database,
@@ -1358,7 +1349,6 @@ impl Mock {
         let stop = Arc::new(AtomicBool::new(false));
         let (seen_in, stop_in) = (seen.clone(), stop.clone());
         let handle = thread::spawn(move || {
-            let mut stored = String::new();
             while !stop_in.load(Ordering::SeqCst) {
                 let mut stream = match listener.accept() {
                     Ok((stream, _)) => stream,
@@ -1373,10 +1363,7 @@ impl Mock {
                     .unwrap();
                 let request = read_request(&mut stream);
                 let body = if request.starts_with("POST /api/saveSecret") {
-                    stored = field(&request, "secretMessage");
                     format!(r#"{{"status":"ok","newId":"{}"}}"#, field(&request, "id"))
-                } else if request.starts_with("POST /api/get") {
-                    format!(r#"{{"status":"ok","cryptedMessage":"{stored}","viewsLeft":0}}"#)
                 } else {
                     r#"{"status":"error"}"#.to_string()
                 };
@@ -1465,17 +1452,14 @@ fn share(database: &Path, mock: &Mock, rest: &[&str], env: &[(&str, &str)]) -> O
     cmd.output().unwrap()
 }
 
-/// What a reader of the link gets, asking the mock the way 1time.io would be asked.
-fn read_link(mock: &Mock, link: &str, passphrase: &str) -> Result<String, share::Error> {
-    let client = share::Client::new(
-        share::UreqTransport::new("keedex-tests/1.0"),
-        &mock.url(),
-        "keedextests",
-    )
-    .unwrap();
-    client
-        .read_text(link, passphrase)
-        .map(|revealed| revealed.text.expose().to_string())
+/// What a reader of the link gets out of what was saved last.
+fn read_link(mock: &Mock, link: &str, passphrase: &str) -> Option<String> {
+    let requests = mock.requests();
+    let saved = requests
+        .iter()
+        .rfind(|r| r.starts_with("POST /api/saveSecret"))?;
+    let (_, token) = link.split_once("/v/#")?;
+    share::test_support::open_short_message(&field(saved, "secretMessage"), token, passphrase)
 }
 
 #[test]
@@ -1568,7 +1552,7 @@ fn share_sends_another_field_for_the_time_and_views_asked_and_with_a_passphrase(
     );
     assert!(!request.contains("pass-phrase-Zq1") && !request.contains("old-pin-Zq6"));
     // Without the passphrase the reader cannot open it; with it, they get the field.
-    assert!(read_link(&mock, link, "wrong").is_err());
+    assert_eq!(read_link(&mock, link, "wrong"), None);
     assert_eq!(
         read_link(&mock, link, "pass-phrase-Zq1").unwrap(),
         "old-pin-Zq6"
@@ -2056,32 +2040,22 @@ fn output_within(mut cmd: Command, seconds: u64) -> Output {
 
 #[cfg(unix)]
 #[test]
-fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
+fn a_new_key_file_that_is_the_database_is_refused() {
     let scratch = Scratch::new("passwd-key-guard");
     let database = scratch.empty_database();
-    // One save makes the backup and the lock file.
     ok(&run("add", &database, &["One", "--empty-password"], &[]));
-    let backup = backup_of(&database);
-    let lock = scratch.path(".db.kdbx.lock");
-    assert!(backup.exists() && lock.exists());
     let link = scratch.path("link-to-db");
     std::os::unix::fs::symlink(&database, &link).unwrap();
     let hard = scratch.path("hard-link-to-db");
     std::fs::hard_link(&database, &hard).unwrap();
-    let hard_backup = scratch.path("hard-link-to-bak");
-    std::fs::hard_link(&backup, &hard_backup).unwrap();
     let dotted = scratch.path("dir-detour/../db.kdbx");
     std::fs::create_dir(scratch.path("dir-detour")).unwrap();
     let before = bytes(&database);
-    let before_backup = bytes(&backup);
     for (what, key) in [
         ("the database", &database),
         ("a symbolic link to it", &link),
         ("a hard link to it", &hard),
         ("a path with a detour", &dotted),
-        ("the backup", &backup),
-        ("a hard link to the backup", &hard_backup),
-        ("the lock file", &lock),
     ] {
         let output = run(
             "passwd",
@@ -2093,40 +2067,35 @@ fn a_new_key_file_that_is_the_database_or_its_backup_or_its_lock_is_refused() {
         assert!(err.contains("the new key file"), "{what}: {err}");
         assert!(err.contains("nothing was changed"), "{what}: {err}");
         assert_eq!(bytes(&database), before, "{what}");
-        assert_eq!(bytes(&backup), before_backup, "{what}");
     }
-    // Where the database itself is reached through a symbolic link, the backup and the lock
-    // file that count are next to the real file.
+    // The database reached through a symbolic link: the real file is refused too.
     let real_dir = scratch.path("real");
     std::fs::create_dir(&real_dir).unwrap();
     let real = real_dir.join("db.kdbx");
     std::fs::rename(&database, &real).unwrap();
-    std::fs::rename(&backup, real_dir.join("db.kdbx.bak")).unwrap();
     let via_link = scratch.path("via-link.kdbx");
     std::os::unix::fs::symlink(&real, &via_link).unwrap();
     let err = failed(
         &run(
             "passwd",
             &via_link,
-            &[
-                "--keep-password",
-                "--new-key-file",
-                db(&real_dir.join("db.kdbx.bak")),
-            ],
+            &["--keep-password", "--new-key-file", db(&real)],
             &[],
         ),
         2,
     );
-    assert!(err.contains("the backup of the database"), "{err}");
-    // Another file is fine.
-    let key = scratch.path("fine.key");
+    assert!(err.contains("the database itself"), "{err}");
+    assert_eq!(bytes(&real), before);
+    // Another file is fine, also one called `<name>.bak`: a save does not touch it.
+    let key = real_dir.join("db.kdbx.bak");
     std::fs::write(&key, b"an ordinary key file").unwrap();
     ok(&run(
         "passwd",
         &real,
-        &["--keep-password", "--new-key-file", db(&key), "--no-backup"],
+        &["--keep-password", "--new-key-file", db(&key)],
         &[],
     ));
+    assert_eq!(bytes(&key), b"an ordinary key file");
 }
 
 #[cfg(unix)]
@@ -2196,7 +2165,6 @@ fn an_empty_new_master_password_is_refused() {
     let output = run("passwd", &database, &[], &[("KEEDEX_NEW_PASSWORD", "")]);
     failed(&output, 2);
     assert_eq!(bytes(&database), before);
-    assert!(!backup_of(&database).exists());
     // With a key file, too: the vault would take an empty password next to a key file for none.
     let key = scratch.path("k.key");
     std::fs::write(&key, b"key bytes").unwrap();
@@ -2214,12 +2182,7 @@ fn an_empty_new_master_password_is_refused() {
     let output = run(
         "passwd",
         &database,
-        &[
-            "--no-new-password",
-            "--new-key-file",
-            db(&key),
-            "--no-backup",
-        ],
+        &["--no-new-password", "--new-key-file", db(&key)],
         &[],
     );
     assert_eq!(
@@ -2243,7 +2206,7 @@ fn passwd_tells_what_it_did_in_every_combination() {
     std::fs::write(&key1, b"key one").unwrap();
     std::fs::write(&key2, b"key two").unwrap();
     let step = |args: &[&str], password: &str, new: Option<&str>| -> String {
-        let mut all = vec!["passwd", db(&database), "--no-backup"];
+        let mut all = vec!["passwd", db(&database)];
         all.extend_from_slice(args);
         let mut cmd = keedex(&all);
         cmd.env("KEEDEX_PASSWORD", password);
@@ -2283,14 +2246,7 @@ fn passwd_tells_what_it_did_in_every_combination() {
         "the master password was removed; the database is protected by the key file alone\n"
     );
     // Opened by the key file alone: a password is now set, not changed.
-    let mut cmd = keedex(&[
-        "passwd",
-        db(&database),
-        "--no-backup",
-        "-k",
-        db(&key2),
-        "--no-password",
-    ]);
+    let mut cmd = keedex(&["passwd", db(&database), "-k", db(&key2), "--no-password"]);
     cmd.env("KEEDEX_NEW_PASSWORD", "p3");
     assert_eq!(ok(&cmd.output().unwrap()), "the master password was set\n");
     assert_eq!(
@@ -2951,6 +2907,7 @@ fn on_a_terminal(args: &[&str], input: &str, env: &[(&str, &str)]) -> Option<Out
         line.extend(args.iter().map(|a| format!("'{a}'")));
         cmd.args(["-qec", &line.join(" "), "/dev/null"]);
     }
+    own_folders(&mut cmd);
     for variable in VARIABLES {
         cmd.env_remove(variable);
     }
@@ -3220,4 +3177,436 @@ fn keepassxc_shows_the_entries_that_add_and_edit_made() {
     let tree = xc("ls", &database, &["-R", "-f"]);
     assert!(tree.lines().any(|l| l == "Recycle Bin/Mail 2"), "{tree}");
     assert!(!tree.lines().any(|l| l == "Work/Mail 2"), "{tree}");
+}
+
+/// The app and the CLI lock each other out: a save of the app's vault makes the lock file of the
+/// database in the own folder, and while this process holds it, the CLI waits.
+#[test]
+fn a_save_waits_for_the_lock_that_the_app_holds() {
+    let scratch = Scratch::new("shared-lock");
+    let own = scratch.path("own");
+    let database = scratch.empty_database();
+    let mut app = open(&database);
+    app.set_save_options(vault::SaveOptions::default().with_own_folder(Some(own.clone())));
+    let root = app.groups().root.id;
+    app.add_entry(root, NewEntry::new("From the app")).unwrap();
+    app.save().unwrap();
+
+    let locks: Vec<_> = std::fs::read_dir(own.join("locks"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(locks.len(), 1, "{locks:?}");
+    let held = std::fs::File::open(&locks[0]).unwrap();
+    held.lock().unwrap();
+
+    let before = bytes(&database);
+    let mut command = keedex(&["add", db(&database), "From the CLI", "--empty-password"]);
+    command.env("KEEDEX_CONFIG_DIR", &own);
+    let mut child = command.spawn().unwrap();
+    thread::sleep(Duration::from_millis(1500));
+    assert!(child.try_wait().unwrap().is_none(), "it waits for the lock");
+    assert_eq!(bytes(&database), before);
+    drop(held);
+    ok(&child.wait_with_output().unwrap());
+    find(&open(&database), &[], "From the CLI");
+}
+
+/// The other direction of the test above. A lock that the CLI holds can not be caught from
+/// outside at a sure moment, so what is tested is what the two lock each other by: for one
+/// database, the CLI and a vault of the app make the same lock file.
+#[test]
+fn the_cli_and_the_app_lock_the_same_file_for_a_database() {
+    let scratch = Scratch::new("same-slot");
+    let database = scratch.empty_database();
+    let locks = |own: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(own.join("locks"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let cli = scratch.path("own-cli");
+    let mut command = keedex(&["add", db(&database), "From the CLI", "--empty-password"]);
+    command.env("KEEDEX_CONFIG_DIR", &cli);
+    ok(&command.output().unwrap());
+
+    let own = scratch.path("own-app");
+    let mut app = open(&database);
+    app.set_save_options(vault::SaveOptions::default().with_own_folder(Some(own.clone())));
+    let root = app.groups().root.id;
+    app.add_entry(root, NewEntry::new("From the app")).unwrap();
+    app.save().unwrap();
+
+    assert_eq!(locks(&cli).len(), 1);
+    assert_eq!(locks(&cli), locks(&own));
+}
+
+// ---- waiting copies ------------------------------------------------------------------------
+
+/// A database, and beside it in an own folder a copy that waits for it: a vault of the app added
+/// an entry, "Unsaved in the app", and could not save it. The database and the own folder.
+fn waiting_copy(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let (database, own) = database_with_saved(scratch);
+    keep_copy(&database, &own);
+    (database, own)
+}
+
+/// A database with the entry "Saved", and the own folder to be used with it.
+fn database_with_saved(scratch: &Scratch) -> (PathBuf, PathBuf) {
+    let database = scratch.database(|vault| {
+        let root = vault.groups().root.id;
+        vault.add_entry(root, NewEntry::new("Saved")).unwrap();
+    });
+    (database, scratch.path("own"))
+}
+
+/// The copy of [`waiting_copy`], made for a database that exists already.
+fn keep_copy(database: &Path, own: &Path) {
+    let mut app = open(database);
+    app.set_save_options(vault::SaveOptions::default().with_own_folder(Some(own.to_path_buf())));
+    let root = app.groups().root.id;
+    app.add_entry(root, NewEntry::new("Unsaved in the app"))
+        .unwrap();
+    assert!(app.keep_waiting_copy().unwrap());
+    assert_eq!(copies(own).len(), 1);
+}
+
+/// The waiting copies in the own folder.
+fn copies(own: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(own.join("unsaved"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "kdbx"))
+        .collect()
+}
+
+/// Every regular file in `folder` and in the folders below it.
+fn files_below(folder: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let entry = entry.unwrap();
+        let kind = entry.file_type().unwrap();
+        if kind.is_dir() {
+            files_below(&entry.path(), found);
+        } else if kind.is_file() {
+            found.push(entry.path());
+        }
+    }
+}
+
+/// Run `keedex <command> <database> <rest...>` with the own folder `own`.
+fn run_with_own(own: &Path, command: &str, database: &Path, rest: &[&str]) -> Output {
+    let mut args = vec![command, db(database)];
+    args.extend_from_slice(rest);
+    keedex(&args)
+        .env("KEEDEX_CONFIG_DIR", own)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_writing_command_takes_in_what_waits_and_saves_it() {
+    let scratch = Scratch::new("waiting-add");
+    let (database, own) = waiting_copy(&scratch);
+    ok(&run_with_own(
+        &own,
+        "add",
+        &database,
+        &["From the CLI", "--empty-password"],
+    ));
+    let saved = open(&database);
+    find(&saved, &[], "Saved");
+    find(&saved, &[], "Unsaved in the app");
+    find(&saved, &[], "From the CLI");
+    assert_eq!(copies(&own), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn passwd_takes_in_what_waits_before_the_key_changes() {
+    let scratch = Scratch::new("waiting-passwd");
+    let (database, own) = waiting_copy(&scratch);
+    let mut args = keedex(&["passwd", db(&database)]);
+    ok(&args
+        .env("KEEDEX_CONFIG_DIR", &own)
+        .env("KEEDEX_NEW_PASSWORD", "the-new-one")
+        .output()
+        .unwrap());
+
+    let saved = Vault::open(&database, &Credentials::password("the-new-one")).unwrap();
+    find(&saved, &[], "Saved");
+    find(&saved, &[], "Unsaved in the app");
+    assert_eq!(copies(&own), Vec::<PathBuf>::new());
+
+    // No file, beside the database or in the own folder, opens with the old password.
+    let old = Credentials::password(PASSWORD);
+    let mut files = Vec::new();
+    files_below(&scratch.0, &mut files);
+    assert!(files.contains(&database), "{files:?}");
+    for file in files {
+        assert!(
+            Vault::from_bytes(&bytes(&file), &old).is_err(),
+            "{} opens with the old password",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn passwd_takes_in_what_was_kept_while_it_waited_for_the_new_password() {
+    let scratch = Scratch::new("waiting-passwd-late");
+    let (database, own) = database_with_saved(&scratch);
+    // The new password is a line of standard input, which is not written yet.
+    let mut child = keedex(&["passwd", db(&database)])
+        .env("KEEDEX_CONFIG_DIR", &own)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // So that the command has normally opened the file when the copy is made. The sleep only
+    // makes the test fail if the copies are taken in right after the open: with them taken in
+    // after the new password was read, it passes whatever the timing.
+    thread::sleep(Duration::from_millis(300));
+    keep_copy(&database, &own);
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"the-new-one\n")
+        .unwrap();
+    ok(&child.wait_with_output().unwrap());
+
+    let saved = Vault::open(&database, &Credentials::password("the-new-one")).unwrap();
+    find(&saved, &[], "Saved");
+    find(&saved, &[], "Unsaved in the app");
+    assert_eq!(copies(&own), Vec::<PathBuf>::new());
+}
+
+/// A command, its arguments, and what it says on standard output and standard error when nothing
+/// waits and when a copy waited.
+type Unchanged = (
+    &'static str,
+    &'static [&'static str],
+    [&'static str; 2],
+    [&'static str; 2],
+);
+
+/// The commands that turn out to change nothing. `mkdir` prints the group's ID besides.
+const UNCHANGED: [Unchanged; 3] = [
+    (
+        "edit",
+        &["Saved", "--title", "Saved"],
+        ["nothing changed; the database was not saved\n", ""],
+        [
+            "nothing changed; unsaved changes from the app were saved\n",
+            "",
+        ],
+    ),
+    (
+        "mv",
+        &["Saved", "/"],
+        ["nothing changed; the entry is there already\n", ""],
+        [
+            "nothing changed; unsaved changes from the app were saved\n",
+            "",
+        ],
+    ),
+    (
+        "mkdir",
+        &["-p", "Here"],
+        [
+            "",
+            "keedex: the group exists already; nothing changed, so the database was not saved\n",
+        ],
+        [
+            "",
+            "keedex: nothing changed; unsaved changes from the app were saved\n",
+        ],
+    ),
+];
+
+/// A database with the entry "Saved" and the group "Here"; the group's ID and the own folder.
+fn database_with_saved_and_group(scratch: &Scratch) -> (PathBuf, PathBuf, String) {
+    let (database, own) = database_with_saved(scratch);
+    let mut vault = open(&database);
+    let root = vault.groups().root.id;
+    let group = vault.add_group(root, NewGroup::new("Here")).unwrap();
+    vault.save().unwrap();
+    (database, own, group.to_string())
+}
+
+/// Run one of [`UNCHANGED`] and compare both outputs exactly.
+fn run_unchanged(
+    own: &Path,
+    database: &Path,
+    group: &str,
+    command: &str,
+    rest: &[&str],
+    [out, err]: [&str; 2],
+) {
+    let output = run_with_own(own, command, database, rest);
+    let out = match command {
+        "mkdir" => format!("{group}\n"),
+        _ => out.to_string(),
+    };
+    assert_eq!(ok(&output), out, "{command}");
+    assert_eq!(text(&output.stderr), err, "{command}");
+}
+
+#[test]
+fn a_writing_command_that_changes_nothing_saves_what_waits() {
+    for (command, rest, _, lines) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-unchanged-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        keep_copy(&database, &own);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        let list = ok(&run_with_own(&own, "list", &database, &[]));
+        assert!(list.contains("Unsaved in the app"), "{command}: {list}");
+        assert_eq!(copies(&own), Vec::<PathBuf>::new(), "{command}");
+    }
+}
+
+#[test]
+fn with_nothing_waiting_a_command_that_changes_nothing_leaves_the_file() {
+    for (command, rest, lines, _) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-none-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        let before = bytes(&database);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        assert_eq!(bytes(&database), before, "{command}");
+    }
+}
+
+#[test]
+fn a_copy_that_the_file_holds_already_goes_and_the_old_line_stays() {
+    for (command, rest, lines, _) in UNCHANGED {
+        let scratch = Scratch::new(&format!("waiting-held-{command}"));
+        let (database, own, group) = database_with_saved_and_group(&scratch);
+        keep_copy(&database, &own);
+        // A command saves what the copy holds and deletes it; the copy is then put back.
+        let waiting = copies(&own);
+        let kept = bytes(&waiting[0]);
+        ok(&run_with_own(&own, "mkdir", &database, &["Other"]));
+        std::fs::write(&waiting[0], kept).unwrap();
+        let before = bytes(&database);
+        run_unchanged(&own, &database, &group, command, rest, lines);
+        assert_eq!(bytes(&database), before, "{command}");
+        assert_eq!(copies(&own), Vec::<PathBuf>::new(), "{command}");
+    }
+}
+
+/// Keep a copy and cut it short: the header opens with this password, the data does not, so it
+/// is not taken for one of another key.
+fn keep_damaged_copy(database: &Path, own: &Path) -> PathBuf {
+    keep_copy(database, own);
+    let copy = copies(own).remove(0);
+    let mut short = bytes(&copy);
+    short.truncate(short.len() - 40);
+    std::fs::write(&copy, short).unwrap();
+    copy
+}
+
+/// `passwd` to "the-new-one" is refused and changes nothing.
+fn refused_passwd(own: &Path, database: &Path) {
+    let before = bytes(database);
+    let waiting: Vec<_> = copies(own).iter().map(|c| (c.clone(), bytes(c))).collect();
+    let output = keedex(&["passwd", db(database)])
+        .env("KEEDEX_CONFIG_DIR", own)
+        .env("KEEDEX_NEW_PASSWORD", "the-new-one")
+        .output()
+        .unwrap();
+    assert_eq!(
+        failed(&output, 1),
+        "keedex: unsaved changes from the app could not be read; the password was not changed. \
+         Open the database in Keedex and try again.\n"
+    );
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(bytes(database), before);
+    open(database);
+    assert!(Vault::open(database, &Credentials::password("the-new-one")).is_err());
+    assert_eq!(copies(own).len(), waiting.len());
+    for (copy, kept) in waiting {
+        assert_eq!(bytes(&copy), kept);
+    }
+}
+
+#[test]
+fn passwd_refuses_over_a_copy_that_cannot_be_read() {
+    let scratch = Scratch::new("waiting-passwd-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    keep_damaged_copy(&database, &own);
+    refused_passwd(&own, &database);
+}
+
+#[test]
+fn passwd_refuses_when_one_of_the_copies_cannot_be_read() {
+    let scratch = Scratch::new("waiting-passwd-one-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    let damaged = keep_damaged_copy(&database, &own);
+    // A good one beside it, made while the damaged one is out of the way.
+    let aside = scratch.path("aside");
+    std::fs::rename(&damaged, &aside).unwrap();
+    keep_copy(&database, &own);
+    let good = copies(&own).remove(0);
+    let name = good.file_name().unwrap().to_str().unwrap();
+    let second = good.with_file_name(name.replace("-0000000001-", "-0000000002-"));
+    std::fs::rename(&good, second).unwrap();
+    std::fs::rename(&aside, &damaged).unwrap();
+    assert_eq!(copies(&own).len(), 2);
+    refused_passwd(&own, &database);
+}
+
+#[test]
+fn another_writing_command_goes_on_over_a_copy_that_cannot_be_read() {
+    let scratch = Scratch::new("waiting-add-damaged");
+    let (database, own) = database_with_saved(&scratch);
+    let damaged = keep_damaged_copy(&database, &own);
+    let kept = bytes(&damaged);
+    ok(&run_with_own(
+        &own,
+        "add",
+        &database,
+        &["From the CLI", "--empty-password"],
+    ));
+    find(&open(&database), &[], "From the CLI");
+    assert_eq!(bytes(&damaged), kept);
+}
+
+#[test]
+fn a_command_that_changes_nothing_fails_when_what_waited_cannot_be_saved() {
+    let scratch = Scratch::new("waiting-unchanged-read-only");
+    let (database, own, _) = database_with_saved_and_group(&scratch);
+    keep_copy(&database, &own);
+    let before = bytes(&database);
+    let waiting = copies(&own);
+    let kept = bytes(&waiting[0]);
+    let writable = std::fs::metadata(&database).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    // The save refuses a file without write permission, whoever runs it.
+    std::fs::set_permissions(&database, read_only).unwrap();
+    let output = run_with_own(&own, "mkdir", &database, &["-p", "Here"]);
+    std::fs::set_permissions(&database, writable).unwrap();
+
+    // The code of a file that cannot be read or written.
+    let error = failed(&output, 4);
+    assert!(error.starts_with("keedex: cannot access "), "{error}");
+    assert!(error.ends_with(": the file is read-only\n"), "{error}");
+    assert_eq!(text(&output.stdout), "");
+    assert_eq!(bytes(&database), before);
+    assert_eq!(copies(&own), waiting);
+    assert_eq!(bytes(&waiting[0]), kept);
+}
+
+#[test]
+fn a_reading_command_leaves_what_waits() {
+    let scratch = Scratch::new("waiting-read");
+    let (database, own) = waiting_copy(&scratch);
+    let before = bytes(&database);
+    let waiting = copies(&own);
+    let out = ok(&run_with_own(&own, "list", &database, &[]));
+    assert!(out.contains("Saved"), "{out}");
+    assert!(!out.contains("Unsaved in the app"), "{out}");
+    assert_eq!(bytes(&database), before);
+    assert_eq!(copies(&own), waiting);
 }

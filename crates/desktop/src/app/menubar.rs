@@ -1,5 +1,6 @@
 //! What the menu bar (macOS; see the `MenuBar` in `ui/main.slint`) does that the window has no
-//! callback for. Lock calls the callback that the window's own Lock calls and is not here.
+//! callback for. Elsewhere the main screen has a menu button with Open, Save As and Change master
+//! password, and the keys of the first two (`ui/browser.slint`, `ui/main.slint`). Lock calls the callback that the window's own Lock calls and is not here.
 //!
 //! * **Open…** shows the unlock screen's file picker. With a database open, a picked file locks
 //!   it (the way Lock does, questions and all) and its unlock screen follows.
@@ -24,7 +25,6 @@
 use slint::platform::{Key, WindowEvent};
 
 use super::*;
-use crate::worker::Recovered;
 
 /// The menu's Edit items, in the order of the `menu-edit` callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,35 +114,24 @@ fn send_command_key(window: &slint::Window, letter: &str) {
 
 /// The key window, when it is not this one: a file dialog (`rfd` shows its panel as a window of
 /// its own, the application's modal one) takes the keyboard, and the menu bar's keys still come
-/// to the menu: they must not act on the window behind it. Not known (so `None`) without the
-/// winit accessor.
+/// to the menu: they must not act on the window behind it.
 #[cfg(target_os = "macos")]
 fn other_key_window(ui: &MainWindow) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     let key = NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()?;
-    #[cfg(feature = "winit-hooks")]
-    {
-        use objc2_app_kit::NSView;
-        use slint::winit_030::WinitWindowAccessor;
-        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let ours = ui
-            .window()
-            .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
-                // SAFETY: the view is the window's own, alive while `w` is.
-                RawWindowHandle::AppKit(h) => {
-                    unsafe { h.ns_view.cast::<NSView>().as_ref() }.window()
-                }
-                _ => None,
-            })
-            .flatten()?;
-        (!std::ptr::eq(&*ours, &*key)).then_some(key)
-    }
-    #[cfg(not(feature = "winit-hooks"))]
-    {
-        let _ = (ui, key);
-        None
-    }
+    use objc2_app_kit::NSView;
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let ours = ui
+        .window()
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            // SAFETY: the view is the window's own, alive while `w` is.
+            RawWindowHandle::AppKit(h) => unsafe { h.ns_view.cast::<NSView>().as_ref() }.window(),
+            _ => None,
+        })
+        .flatten()?;
+    (!std::ptr::eq(&*ours, &*key)).then_some(key)
 }
 
 /// What the Edit item does for the window that has the keyboard when that is not ours: the
@@ -179,38 +168,15 @@ fn names_same_file(a: &Path, b: &Path) -> bool {
 impl App {
     /// The menu bar's callbacks.
     pub(super) fn wire_menubar(ui: &MainWindow, app: &Rc<App>) {
-        ui.on_menu_open({
-            let app = app.clone();
-            move || app.menu_open()
-        });
-        ui.on_menu_save({
-            let app = app.clone();
-            move || app.menu_save()
-        });
-        ui.on_menu_save_as({
-            let app = app.clone();
-            move || app.menu_save_as()
-        });
-        ui.on_menu_change_password({
-            let app = app.clone();
-            move || app.menu_change_password()
-        });
-        ui.on_menu_close_window({
-            let app = app.clone();
-            move || app.menu_close_window()
-        });
-        ui.on_menu_find({
-            let app = app.clone();
-            move || app.menu_find()
-        });
-        ui.on_menu_edit({
-            let app = app.clone();
-            move |which| app.menu_edit(which)
-        });
-        ui.on_menu_window({
-            let app = app.clone();
-            move |which| app.menu_window(which)
-        });
+        wire!(ui.on_menu_open, app, || app.menu_open());
+        wire!(ui.on_menu_save, app, || app.menu_save());
+        wire!(ui.on_menu_save_as, app, || app.menu_save_as());
+        wire!(ui.on_menu_change_password, app, || app
+            .menu_change_password());
+        wire!(ui.on_menu_close_window, app, || app.menu_close_window());
+        wire!(ui.on_menu_find, app, || app.menu_find());
+        wire!(ui.on_menu_edit, app, |which| app.menu_edit(which));
+        wire!(ui.on_menu_window, app, |which| app.menu_window(which));
     }
 
     /// Whether a file dialog has the keyboard: the File menu's items do nothing then.
@@ -230,8 +196,9 @@ impl App {
             return;
         }
         let weak = Rc::downgrade(&current().expect("the app is installed"));
+        let picker = over_window(database_picker(), &ui);
         let _ = slint::spawn_local(async move {
-            if let (Some(file), Some(app)) = (database_picker().pick_file().await, weak.upgrade()) {
+            if let (Some(file), Some(app)) = (picker.pick_file().await, weak.upgrade()) {
                 app.open_picked(file.path().to_path_buf());
             }
         });
@@ -285,15 +252,16 @@ impl App {
         let Some(from) = self.path.borrow().clone() else {
             return;
         };
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save the database as")
+            .set_file_name(file_name_of(&from))
+            .add_filter("KeePass database", &["kdbx"]);
+        if let Some(folder) = from.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let dialog = over_window(dialog, &ui);
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
-            let mut dialog = rfd::AsyncFileDialog::new()
-                .set_title("Save the database as")
-                .set_file_name(file_name_of(&from))
-                .add_filter("KeePass database", &["kdbx"]);
-            if let Some(folder) = from.parent() {
-                dialog = dialog.set_directory(folder);
-            }
             // The answer is for the database the dialog was opened for, if it is still open.
             if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
                 && let Some(ui) = app.ui.upgrade()
@@ -315,18 +283,11 @@ impl App {
     }
 
     /// The database was saved as another file: everything on this side follows it.
-    pub(super) fn apply_saved_as(
-        &self,
-        ui: &MainWindow,
-        path: PathBuf,
-        file_name: String,
-        recovered: Vec<Recovered>,
-    ) {
+    pub(super) fn apply_saved_as(&self, ui: &MainWindow, path: PathBuf, file_name: String) {
         self.remember(&path);
         ui.set_file_name(file_name.as_str().into());
         self.browsing.borrow_mut().file_name = file_name;
         *self.path.borrow_mut() = Some(path);
-        self.set_recovered(recovered);
     }
 
     /// The same event as the red button's: `close_requested` answers it, and hides the window
@@ -350,6 +311,7 @@ impl App {
             || ui.get_editing()
             || ui.get_has_confirm()
             || ui.get_has_settings()
+            || ui.get_has_shortcuts()
             || ui.get_generator().open
             || ui.get_has_password_change()
         {
