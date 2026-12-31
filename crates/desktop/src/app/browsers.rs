@@ -10,12 +10,23 @@
 //! for the Save panel of "Save a copy" (and when that panel is answered), and when the person is
 //! back.
 
+use std::cell::OnceCell;
 use std::sync::Arc;
 
 use super::editing::Confirm;
 use super::*;
-use crate::browser::{EnableError, PairAnswer, Report, Ui};
+use crate::browser::{BrowserService, EnableError, PairAnswer, Report, Ui, Visibility};
 use crate::foreground;
+
+/// What `App` holds of the integration.
+#[derive(Default)]
+pub(super) struct State {
+    service: RefCell<Option<BrowserService>>,
+    /// The service's handle on "is the database on the screen", outside the `RefCell`.
+    visibility: OnceCell<Visibility>,
+    /// The key hashes of the rows the settings list, in their order.
+    rows: RefCell<Vec<String>>,
+}
 
 /// Whether the integration can work in this build at all: not in the Mac App Store's sandbox (no
 /// helper, and no browser can be set up) and not without Unix sockets. Where it cannot, the
@@ -73,9 +84,6 @@ fn enable_notice(error: &EnableError) -> &'static str {
         EnableError::Temporary => {
             "Browser integration could not be switched on: move Keedex to the Applications folder \
              first."
-        }
-        EnableError::Unsupported => {
-            "Browser integration could not be switched on: it does not work on this system yet."
         }
     }
 }
@@ -157,8 +165,8 @@ impl App {
             app.worker.browser_handle(),
             Arc::new(WindowUi),
         );
-        let _ = app.visibility.set(service.visibility());
-        *app.browser.borrow_mut() = Some(service);
+        let _ = app.browsers.visibility.set(service.visibility());
+        *app.browsers.service.borrow_mut() = Some(service);
         ui.set_browser_available(browser_available(bookmark::sandboxed(), cfg!(unix)));
         ui.on_toggle_browser({
             let app = app.clone();
@@ -178,7 +186,7 @@ impl App {
             .upgrade()
             .is_some_and(|ui| ui.get_browser_available());
         if available
-            && let Some(service) = self.browser.borrow_mut().as_mut()
+            && let Some(service) = self.browsers.service.borrow_mut().as_mut()
             && service.enabled()
         {
             let _ = service.enable();
@@ -188,7 +196,7 @@ impl App {
 
     /// Quit: stop listening.
     pub(crate) fn stop_browsers(&self) {
-        if let Ok(mut browser) = self.browser.try_borrow_mut()
+        if let Ok(mut browser) = self.browsers.service.try_borrow_mut()
             && let Some(service) = browser.as_mut()
         {
             service.shutdown();
@@ -198,7 +206,7 @@ impl App {
     /// Put the integration's state into the settings: the switch and the connected browsers.
     pub(super) fn show_browsers(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
-        let (on, listening, paired) = match self.browser.borrow().as_ref() {
+        let (on, listening, paired) = match self.browsers.service.borrow().as_ref() {
             Some(service) if service.listening() => (service.enabled(), true, service.paired()),
             Some(service) => (service.enabled(), false, Vec::new()),
             None => (false, false, Vec::new()),
@@ -207,7 +215,7 @@ impl App {
             .into_iter()
             .map(|paired| (paired.hash, SharedString::from(paired.name.as_str())))
             .unzip();
-        *self.browser_rows.borrow_mut() = hashes;
+        *self.browsers.rows.borrow_mut() = hashes;
         ui.set_browser_on(on);
         ui.set_browser_line(quiet_line(on, listening).into());
         ui.set_browser_names(ModelRc::new(VecModel::from(names)));
@@ -215,7 +223,7 @@ impl App {
 
     fn toggle_browser(&self) {
         let notice = {
-            let mut browser = self.browser.borrow_mut();
+            let mut browser = self.browsers.service.borrow_mut();
             let Some(service) = browser.as_mut() else {
                 return;
             };
@@ -241,10 +249,11 @@ impl App {
     fn disconnect_browser(&self, index: i32) {
         let hash = usize::try_from(index)
             .ok()
-            .and_then(|i| self.browser_rows.borrow().get(i).cloned());
+            .and_then(|i| self.browsers.rows.borrow().get(i).cloned());
         let Some(hash) = hash else { return };
         let written = self
-            .browser
+            .browsers
+            .service
             .borrow_mut()
             .as_mut()
             .map(|service| service.disconnect(&hash));
@@ -255,7 +264,8 @@ impl App {
     }
 
     fn listening_for_browsers(&self) -> bool {
-        self.browser
+        self.browsers
+            .service
             .borrow()
             .as_ref()
             .is_some_and(BrowserService::listening)
@@ -286,14 +296,14 @@ impl App {
     /// Browsers are answered as if the database were locked, from now on. It takes no borrow,
     /// so it always happens.
     pub(super) fn hide_from_browsers(&self) {
-        if let Some(visibility) = self.visibility.get() {
+        if let Some(visibility) = self.browsers.visibility.get() {
             visibility.set_hidden(true);
         }
     }
 
     /// Tell the service whether the open database is on the screen (see the module docs).
     pub(super) fn sync_browser_state(&self) {
-        let Some(visibility) = self.visibility.get() else {
+        let Some(visibility) = self.browsers.visibility.get() else {
             return;
         };
         let shown = self.database_shown();
@@ -324,7 +334,6 @@ mod tests {
             EnableError::InUse,
             EnableError::Socket,
             EnableError::Temporary,
-            EnableError::Unsupported,
         ]
         .map(|error| enable_notice(&error));
         for (at, notice) in notices.iter().enumerate() {

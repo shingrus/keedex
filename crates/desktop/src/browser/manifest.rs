@@ -119,15 +119,9 @@ fn write(browser: &BrowserDir, helper: &Path) -> io::Result<()> {
         })
 }
 
-#[cfg(unix)]
 fn readable_by_all(file: &std::fs::File) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     file.set_permissions(std::fs::Permissions::from_mode(0o644))
-}
-
-#[cfg(not(unix))]
-fn readable_by_all(_file: &std::fs::File) -> io::Result<()> {
-    Ok(())
 }
 
 /// Delete the manifest of every browser that has one; the folders stay. What could not be
@@ -194,7 +188,6 @@ mod tests {
         install(&browsers, Path::new("/new/helper"));
         let written = std::fs::read_to_string(manifest_path(&there)).unwrap();
         assert_eq!(written, manifest_json(Path::new("/new/helper")));
-        #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(manifest_path(&there)).unwrap();

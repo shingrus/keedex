@@ -30,11 +30,13 @@ use zeroize::Zeroizing;
 use crate::clipboard::{self, Cleared, Clip, SystemBoard};
 use crate::present;
 
+#[cfg(unix)]
 mod browser;
 mod draft;
 mod edit;
 mod merge;
 mod recovery;
+#[cfg(unix)]
 pub use browser::{BrowserHandle, BrowserLoginAnswer, BrowserLogins};
 pub use draft::{AutoForm, Draft, DraftReason, DraftSpot};
 #[cfg(feature = "selftest")]
@@ -281,15 +283,18 @@ pub enum Command {
     // ---- the browser integration (sent by a `BrowserHandle`; see `worker/browser.rs`). Each
     // carries the channel its answer goes to: nothing of it passes through the UI thread.
     /// Is a database open?
+    #[cfg(unix)]
     BrowserState {
         reply: Sender<bool>,
     },
     /// The entries of a web page, without passwords. `None` while no database is open.
+    #[cfg(unix)]
     BrowserLogins {
         url: String,
         reply: Sender<Option<BrowserLogins>>,
     },
     /// The password of one of them.
+    #[cfg(unix)]
     BrowserLogin {
         url: String,
         /// The entry's id as text.
@@ -976,12 +981,15 @@ impl Session {
             Command::SaveCopy { then, to } => self.save_copy(then, to.as_deref(), emit),
             // Nothing is emitted, selected or copied: the answer goes to who asked. (A send
             // that fails is one that stopped waiting.)
+            #[cfg(unix)]
             Command::BrowserState { reply } => {
                 let _ = reply.send(self.open.is_some());
             }
+            #[cfg(unix)]
             Command::BrowserLogins { url, reply } => {
                 let _ = reply.send(self.browser_logins(&url));
             }
+            #[cfg(unix)]
             Command::BrowserLogin { url, entry, reply } => {
                 let _ = reply.send(self.browser_login(&url, &entry));
             }
@@ -1688,6 +1696,7 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
         Code,
         File,
         /// A browser's question: it changes nothing, so it does not end a stretch either.
+        #[cfg(unix)]
         Aside,
         Other,
     }
@@ -1697,6 +1706,7 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
             Command::Select(_) => Kind::Detail,
             Command::RefreshCode(_) => Kind::Code,
             Command::CheckFile => Kind::File,
+            #[cfg(unix)]
             Command::BrowserState { .. }
             | Command::BrowserLogins { .. }
             | Command::BrowserLogin { .. } => Kind::Aside,
@@ -1722,6 +1732,7 @@ fn coalesce(batch: Vec<Command>) -> Vec<Command> {
                 continue;
             }
             Kind::File => 3,
+            #[cfg(unix)]
             Kind::Aside => continue,
             Kind::Other => {
                 seen = [false; 4];
@@ -9852,142 +9863,147 @@ mod tests {
         assert!(!dir.join("copy.kdbx").exists());
     }
 
-    fn ask<T>(session: &mut Session, command: impl FnOnce(Sender<T>) -> Command) -> T {
-        let (reply, answer) = mpsc::channel();
-        let events = run(session, command(reply));
-        assert!(events.is_empty(), "nothing reaches the UI: {events:?}");
-        answer.try_recv().expect("an answer")
-    }
+    #[cfg(unix)]
+    mod browser_questions {
+        use super::*;
 
-    fn browser_logins(session: &mut Session, url: &str) -> Option<BrowserLogins> {
-        let url = url.to_owned();
-        ask(session, |reply| Command::BrowserLogins { url, reply })
-    }
+        fn ask<T>(session: &mut Session, command: impl FnOnce(Sender<T>) -> Command) -> T {
+            let (reply, answer) = mpsc::channel();
+            let events = run(session, command(reply));
+            assert!(events.is_empty(), "nothing reaches the UI: {events:?}");
+            answer.try_recv().expect("an answer")
+        }
 
-    fn browser_login(session: &mut Session, url: &str, entry: &str) -> BrowserLoginAnswer {
-        let (url, entry) = (url.to_owned(), entry.to_owned());
-        ask(session, |reply| Command::BrowserLogin { url, entry, reply })
-    }
+        fn browser_logins(session: &mut Session, url: &str) -> Option<BrowserLogins> {
+            let url = url.to_owned();
+            ask(session, |reply| Command::BrowserLogins { url, reply })
+        }
 
-    #[test]
-    fn a_browser_is_told_nothing_while_no_database_is_open() {
-        let dir = temp_dir("browser-locked");
-        let (mut session, _) = session();
-        let locked = |session: &mut Session| {
-            assert!(!ask(session, |reply| Command::BrowserState { reply }));
-            assert!(browser_logins(session, "https://bank.example/").is_none());
-            let id = "01234567-89ab-cdef-0123-456789abcdef";
+        fn browser_login(session: &mut Session, url: &str, entry: &str) -> BrowserLoginAnswer {
+            let (url, entry) = (url.to_owned(), entry.to_owned());
+            ask(session, |reply| Command::BrowserLogin { url, entry, reply })
+        }
+
+        #[test]
+        fn a_browser_is_told_nothing_while_no_database_is_open() {
+            let dir = temp_dir("browser-locked");
+            let (mut session, _) = session();
+            let locked = |session: &mut Session| {
+                assert!(!ask(session, |reply| Command::BrowserState { reply }));
+                assert!(browser_logins(session, "https://bank.example/").is_none());
+                let id = "01234567-89ab-cdef-0123-456789abcdef";
+                assert!(matches!(
+                    browser_login(session, "https://bank.example/", id),
+                    BrowserLoginAnswer::Locked
+                ));
+            };
+            locked(&mut session);
+            let f = database(&dir);
+            run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
+            assert!(ask(&mut session, |reply| Command::BrowserState { reply }));
+            run(&mut session, Command::Lock);
+            locked(&mut session);
+        }
+
+        #[test]
+        fn a_page_lists_its_entries_and_a_password_is_given_only_for_a_matching_page() {
+            let dir = temp_dir("browser-open");
+            let (mut session, board, _) = unlocked(&dir);
+            let found = browser_logins(&mut session, "https://mail.example/in").unwrap();
+            let page = found.page.unwrap();
+            assert_eq!((page.host.as_str(), page.site), ("mail.example", None));
+            assert_eq!(found.matches.len(), 1);
+            let mail = &found.matches[0];
+            assert_eq!(
+                (mail.title.as_str(), mail.user_name.as_str()),
+                ("Mail", "ann@work")
+            );
+            assert!(!format!("{:?}", found.matches).contains("hunter2"));
+            let id = mail.id.to_string();
+
+            let answer = browser_login(&mut session, "https://mail.example/", &id);
+            assert!(!format!("{answer:?}").contains("hunter2"));
+            let BrowserLoginAnswer::Found {
+                user_name,
+                password,
+                kind,
+            } = answer
+            else {
+                panic!("no password for the entry's own page");
+            };
+            assert_eq!(user_name, "ann@work");
+            assert_eq!(password.expose(), "hunter2-very-secret");
+            assert_eq!(kind, vault::MatchKind::ExactHost);
+
+            for (url, entry) in [
+                ("https://bank.example/", id.as_str()),
+                ("https://mail.example.evil.io/", &id),
+                ("http://mail.example/", &id),
+                ("about:blank", &id),
+                ("https://mail.example/", "not an id"),
+                ("https://mail.example/", ""),
+                (
+                    "https://mail.example/",
+                    "01234567-89ab-cdef-0123-456789abcdef",
+                ),
+            ] {
+                assert!(
+                    matches!(
+                        browser_login(&mut session, url, entry),
+                        BrowserLoginAnswer::NoMatch
+                    ),
+                    "{url} {entry}"
+                );
+            }
+            let none = browser_logins(&mut session, "file:///x").unwrap();
+            assert!(none.page.is_none() && none.matches.is_empty());
+            assert_eq!(board.0.borrow().text, None, "nothing was copied");
+            assert!(session.deadline().is_none());
+        }
+
+        #[test]
+        fn a_browsers_question_does_not_keep_a_list_request_from_being_dropped() {
+            let (reply, _answer) = mpsc::channel();
+            let kept = coalesce(vec![
+                view(Scope::All, "g"),
+                Command::BrowserState {
+                    reply: reply.clone(),
+                },
+                view(Scope::All, "gi"),
+                Command::BrowserState { reply },
+            ]);
+            assert_eq!(kept.len(), 3);
+            assert!(matches!(&kept[1], Command::Browse(v) if v.query == "gi"));
+            assert!(!changes_vault(&kept[0]));
+        }
+
+        #[test]
+        fn a_handle_asks_the_thread_and_takes_a_thread_that_is_gone_for_locked() {
+            let dir = temp_dir("browser-handle");
+            let f = database(&dir);
+            let worker = spawn_with(
+                |_| {},
+                || Session::with_board(Box::new(FakeBoard::default())),
+            );
+            let handle = worker.browser_handle();
+            assert!(!handle.is_open());
+            worker.send(Command::Unlock(request(&f.path, PASSWORD)));
+            assert!(handle.is_open(), "answered after the unlock");
+            assert_eq!(
+                handle
+                    .logins("https://bank.example/")
+                    .unwrap()
+                    .matches
+                    .len(),
+                1
+            );
+            assert!(worker.shutdown(Duration::from_secs(10)));
+            assert!(!handle.is_open());
+            assert!(handle.logins("https://bank.example/").is_none());
             assert!(matches!(
-                browser_login(session, "https://bank.example/", id),
+                handle.login("https://bank.example/", "x"),
                 BrowserLoginAnswer::Locked
             ));
-        };
-        locked(&mut session);
-        let f = database(&dir);
-        run(&mut session, Command::Unlock(request(&f.path, PASSWORD)));
-        assert!(ask(&mut session, |reply| Command::BrowserState { reply }));
-        run(&mut session, Command::Lock);
-        locked(&mut session);
-    }
-
-    #[test]
-    fn a_page_lists_its_entries_and_a_password_is_given_only_for_a_matching_page() {
-        let dir = temp_dir("browser-open");
-        let (mut session, board, _) = unlocked(&dir);
-        let found = browser_logins(&mut session, "https://mail.example/in").unwrap();
-        let page = found.page.unwrap();
-        assert_eq!((page.host.as_str(), page.site), ("mail.example", None));
-        assert_eq!(found.matches.len(), 1);
-        let mail = &found.matches[0];
-        assert_eq!(
-            (mail.title.as_str(), mail.user_name.as_str()),
-            ("Mail", "ann@work")
-        );
-        assert!(!format!("{:?}", found.matches).contains("hunter2"));
-        let id = mail.id.to_string();
-
-        let answer = browser_login(&mut session, "https://mail.example/", &id);
-        assert!(!format!("{answer:?}").contains("hunter2"));
-        let BrowserLoginAnswer::Found {
-            user_name,
-            password,
-            kind,
-        } = answer
-        else {
-            panic!("no password for the entry's own page");
-        };
-        assert_eq!(user_name, "ann@work");
-        assert_eq!(password.expose(), "hunter2-very-secret");
-        assert_eq!(kind, vault::MatchKind::ExactHost);
-
-        for (url, entry) in [
-            ("https://bank.example/", id.as_str()),
-            ("https://mail.example.evil.io/", &id),
-            ("http://mail.example/", &id),
-            ("about:blank", &id),
-            ("https://mail.example/", "not an id"),
-            ("https://mail.example/", ""),
-            (
-                "https://mail.example/",
-                "01234567-89ab-cdef-0123-456789abcdef",
-            ),
-        ] {
-            assert!(
-                matches!(
-                    browser_login(&mut session, url, entry),
-                    BrowserLoginAnswer::NoMatch
-                ),
-                "{url} {entry}"
-            );
         }
-        let none = browser_logins(&mut session, "file:///x").unwrap();
-        assert!(none.page.is_none() && none.matches.is_empty());
-        assert_eq!(board.0.borrow().text, None, "nothing was copied");
-        assert!(session.deadline().is_none());
-    }
-
-    #[test]
-    fn a_browsers_question_does_not_keep_a_list_request_from_being_dropped() {
-        let (reply, _answer) = mpsc::channel();
-        let kept = coalesce(vec![
-            view(Scope::All, "g"),
-            Command::BrowserState {
-                reply: reply.clone(),
-            },
-            view(Scope::All, "gi"),
-            Command::BrowserState { reply },
-        ]);
-        assert_eq!(kept.len(), 3);
-        assert!(matches!(&kept[1], Command::Browse(v) if v.query == "gi"));
-        assert!(!changes_vault(&kept[0]));
-    }
-
-    #[test]
-    fn a_handle_asks_the_thread_and_takes_a_thread_that_is_gone_for_locked() {
-        let dir = temp_dir("browser-handle");
-        let f = database(&dir);
-        let worker = spawn_with(
-            |_| {},
-            || Session::with_board(Box::new(FakeBoard::default())),
-        );
-        let handle = worker.browser_handle();
-        assert!(!handle.is_open());
-        worker.send(Command::Unlock(request(&f.path, PASSWORD)));
-        assert!(handle.is_open(), "answered after the unlock");
-        assert_eq!(
-            handle
-                .logins("https://bank.example/")
-                .unwrap()
-                .matches
-                .len(),
-            1
-        );
-        assert!(worker.shutdown(Duration::from_secs(10)));
-        assert!(!handle.is_open());
-        assert!(handle.logins("https://bank.example/").is_none());
-        assert!(matches!(
-            handle.login("https://bank.example/", "x"),
-            BrowserLoginAnswer::Locked
-        ));
     }
 }

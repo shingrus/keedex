@@ -13,7 +13,7 @@
 //! seconds it is shown. Nothing blocking runs here: the file system and the system's "open"
 //! are asked on helper threads that post their answer back.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -42,6 +42,8 @@ macro_rules! wire {
 }
 
 mod autolocking;
+// Off unix there is no browser integration: the same calls do nothing there.
+#[cfg_attr(not(unix), path = "app/no_browsers.rs")]
 mod browsers;
 mod closes;
 mod dropping;
@@ -56,7 +58,6 @@ mod preferences;
 
 use crate::autolock::{AutoLock, Reason};
 use crate::bookmark;
-use crate::browser::{BrowserService, Visibility};
 use crate::clipboard;
 use crate::panel::{
     AfterList, CopyTarget, ListCopy, ListSync, Panel, REVEAL_FOR, RowClicks, after_list,
@@ -511,12 +512,9 @@ pub struct App {
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
     clipboard_time: Cell<Duration>,
-    /// The browser integration (see `browsers`), and the key hashes of the rows the settings
-    /// list, in their order.
-    browser: RefCell<Option<BrowserService>>,
-    /// The service's handle on "is the database on the screen", outside the `RefCell`.
-    visibility: OnceCell<Visibility>,
-    browser_rows: RefCell<Vec<String>>,
+    /// The browser integration (see `browsers`).
+    #[cfg(unix)]
+    browsers: browsers::State,
     theme: Cell<crate::settings::Theme>,
     /// The sidebar's width as it was last read from the settings file or sent to it.
     sidebar_saved: Cell<u32>,
@@ -640,9 +638,8 @@ impl App {
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             clipboard_time: Cell::new(Settings::default().clipboard),
-            browser: RefCell::new(None),
-            visibility: OnceCell::new(),
-            browser_rows: RefCell::new(Vec::new()),
+            #[cfg(unix)]
+            browsers: Default::default(),
             theme: Cell::new(Settings::default().theme),
             sidebar_saved: Cell::new(Settings::default().sidebar),
             list_saved: Cell::new(Settings::default().list),

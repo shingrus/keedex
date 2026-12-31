@@ -8,6 +8,7 @@ use std::path::Path;
 
 use keedex_browser_proto::APP_BUNDLE_ID;
 
+#[cfg(any(target_os = "macos", test))]
 const PROGRAM: &str = "/usr/bin/open";
 
 /// The arguments of `open` for the helper at `helper` (its canonical path): the bundle it lies

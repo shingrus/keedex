@@ -41,18 +41,18 @@
 //!
 //! # Use
 //!
+//! Built on unix only: it needs Unix sockets.
+//!
 //! The app owns one [`BrowserService`] on the UI thread and gives it a [`Ui`] to ask through.
 
 pub mod manifest;
 pub mod pairing;
-#[cfg(unix)]
 mod server;
-#[cfg(unix)]
 mod socket;
 
 #[cfg(test)]
 mod scratch;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
 
 use std::path::PathBuf;
@@ -67,10 +67,8 @@ use manifest::BrowserDir;
 use pairing::{Paired, PairingStore};
 
 /// How often a waiting call looks whether it should give up.
-#[cfg(unix)]
 const LOOK: Duration = Duration::from_millis(50);
 /// How often a waiting `unlock` asks the worker again.
-#[cfg(unix)]
 const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// The listener's limits and times (the protocol's; tests make them short).
@@ -191,9 +189,6 @@ pub enum EnableError {
     Socket,
     /// The app runs from a disk image or a translocated copy: the path would not last.
     Temporary,
-    /// Not on this system yet (never made where there is a listener).
-    #[cfg_attr(unix, allow(dead_code))]
-    Unsupported,
 }
 
 /// What could not be done while switching on or off (the rest was).
@@ -313,10 +308,8 @@ impl Inner {
 pub struct BrowserService {
     inner: Arc<Inner>,
     paths: Paths,
-    #[cfg_attr(not(unix), allow(dead_code))]
     limits: Limits,
     enabled: bool,
-    #[cfg(unix)]
     server: Option<server::Server>,
 }
 
@@ -351,7 +344,6 @@ impl BrowserService {
             paths,
             limits,
             enabled: read.enabled,
-            #[cfg(unix)]
             server: None,
         }
     }
@@ -364,15 +356,11 @@ impl BrowserService {
 
     /// Whether browsers are being listened for right now.
     pub fn listening(&self) -> bool {
-        #[cfg(unix)]
-        return self.server.is_some();
-        #[cfg(not(unix))]
-        false
+        self.server.is_some()
     }
 
     /// Switch on: listen, write the manifests of the browsers that are there, keep the setting.
     /// On an error nothing was changed. Calling it again writes the manifests again.
-    #[cfg(unix)]
     pub fn enable(&mut self) -> Result<Report, EnableError> {
         let Some(dir) = self.paths.config_dir.clone() else {
             return Err(EnableError::NoFolder);
@@ -402,11 +390,6 @@ impl BrowserService {
             failed_browsers,
             not_saved: settings::save_browser_enabled(&dir, true).is_err(),
         })
-    }
-
-    #[cfg(not(unix))]
-    pub fn enable(&mut self) -> Result<Report, EnableError> {
-        Err(EnableError::Unsupported)
     }
 
     /// Switch off: close everything, delete the manifests, keep the setting. The pairings stay.
@@ -444,14 +427,12 @@ impl BrowserService {
 
     /// Quit: stop listening and close the connections. The manifests and the setting stay.
     pub fn shutdown(&mut self) {
-        #[cfg(unix)]
         if let Some(server) = self.server.take() {
             server.stop();
         }
     }
 }
 
-#[cfg(unix)]
 mod backend {
     use std::sync::mpsc::RecvTimeoutError;
 

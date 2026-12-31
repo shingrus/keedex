@@ -20,6 +20,7 @@ use super::closes::Blocked;
 use super::password_change;
 use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
+#[cfg(unix)]
 use crate::browser::PairAnswer;
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
@@ -186,6 +187,7 @@ pub(super) enum Confirm {
     },
     /// A browser asks to be connected. The answer is taken when the person gives it; a question
     /// that goes away unanswered drops it ("unavailable").
+    #[cfg(unix)]
     ConnectBrowser {
         name: String,
         answer: Option<PairAnswer>,
@@ -193,6 +195,7 @@ pub(super) enum Confirm {
 }
 
 /// What a button of the browser's question says: 0 "Don't connect", 1 "Connect".
+#[cfg(unix)]
 fn connect_answer(which: i32) -> Option<bool> {
     match which {
         0 => Some(false),
@@ -203,6 +206,7 @@ fn connect_answer(which: i32) -> Option<bool> {
 
 /// The question before a browser is connected. `name` is only what the asker calls itself: it is
 /// cut short and kept to one line.
+#[cfg(unix)]
 fn connect_question(name: &str) -> ConfirmData {
     const MOST: usize = 40;
     let mut chars = name
@@ -2685,9 +2689,11 @@ impl App {
                 cancel: "Cancel".into(),
                 danger: false,
             },
+            #[cfg(unix)]
             Confirm::ConnectBrowser { name, .. } => connect_question(name),
         };
         // Lock stays available over a browser's question (see the menu bar and the dialog).
+        #[cfg(unix)]
         ui.set_confirm_is_browser(matches!(what, Confirm::ConnectBrowser { .. }));
         self.editing.borrow_mut().confirm = Some(what);
         ui.set_confirm(data);
@@ -2749,17 +2755,18 @@ impl App {
         let Some(ui) = self.ui.upgrade() else {
             return false;
         };
-        let Some(mut what) = self.editing.borrow_mut().confirm.take() else {
+        let Some(what) = self.editing.borrow_mut().confirm.take() else {
             return false;
         };
         ui.set_has_confirm(false);
         ui.set_confirm(ConfirmData::default());
         bump_refocus(&ui);
         // Not one of the database's questions: "Don't connect" calls off nothing else.
-        if let Confirm::ConnectBrowser { answer, .. } = &mut what {
+        #[cfg(unix)]
+        if let Confirm::ConnectBrowser { answer, .. } = what {
             // Anything else leaves it to be dropped, unanswered.
             if let Some(connect) = connect_answer(which)
-                && let Some(answer) = answer.take()
+                && let Some(answer) = answer
             {
                 answer.answer(connect);
             }
@@ -2808,6 +2815,7 @@ impl App {
                 subgroups,
             }),
             // Answered above.
+            #[cfg(unix)]
             Confirm::ConnectBrowser { .. } => {}
             Confirm::CloseBlocked {
                 intent,
@@ -3288,7 +3296,10 @@ impl App {
             }
         }
     }
+}
 
+#[cfg(unix)]
+impl App {
     // ---- the browser's question (see `browsers`) --------------------------------------------------
 
     /// Whether a browser's "Connect?" can be put to the person now. Careful: any doubt is a no
@@ -3379,7 +3390,9 @@ impl App {
             person_back: self.person_back.get(),
         })
     }
+}
 
+impl App {
     // ---- for the automatic lock (see `autolocking`) ----------------------------------------------
 
     /// A question is up, or a lock or quit is on its way.
@@ -3844,6 +3857,7 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn the_question_for_a_browser_names_it_and_keeps_the_name_short() {
         let asked = connect_question("Chrome");

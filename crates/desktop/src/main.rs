@@ -11,8 +11,10 @@
 mod app;
 mod autolock;
 mod bookmark;
+#[cfg(unix)]
 mod browser;
 mod clipboard;
+#[cfg(unix)]
 mod foreground;
 mod form;
 mod keyboard;
