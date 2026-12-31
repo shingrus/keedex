@@ -3,6 +3,7 @@
 A browser extension (`browser/extension`) fills the logins of the page you are on from the
 database that is open in Keedex. The browser starts the helper `keedex-browser-host`, which talks
 to the running app over a local socket. macOS and Chromium browsers for now.
+The Mac App Store build and Windows have no "Browser" section in Settings.
 
 ## Security model, in short
 

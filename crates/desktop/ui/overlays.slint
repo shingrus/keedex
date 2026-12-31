@@ -476,7 +476,9 @@ export component SettingsDialog inherits Rectangle {
     in property <[string]> clipboard-labels;
     in-out property <int> clipboard-selected;
     callback choose-clipboard(index: int);
-    /// The browser integration: whether it is on, and the connected browsers' names.
+    /// The browser integration: whether this build has it (no section otherwise), whether it is
+    /// on, and the connected browsers' names.
+    in property <bool> browser-available;
     in property <bool> browser-on;
     in property <[string]> browsers;
     in property <string> browser-line;
@@ -569,14 +571,15 @@ export component SettingsDialog inherits Rectangle {
                 }
             }
 
-            SettingsSection {
+            if root.browser-available: SettingsSection {
                 title: "Browser";
                 BrowserRows {
                     on: root.browser-on;
                     browsers: root.browsers;
                     line: root.browser-line;
-                    // At most four, and fewer in a low window: the card does not scroll, and
-                    // is about 425 pt high without the rows.
+                    // At most four, and fewer in a low window: the card does not scroll. Without
+                    // the rows it is about 404 pt high with a one-line sleep hint and about
+                    // 421 pt when the hint wraps (the number here); each row adds 40 pt.
                     most-rows: max(1, min(4, floor((root.height - 421px) / 40px)));
                     toggle => {
                         root.toggle-browser();

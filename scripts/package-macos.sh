@@ -57,14 +57,10 @@
 #      the bundle, never with `--deep` (it would sign the helper again, under another name).
 #      Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple Silicon;
 #      Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an identity:
-#      Developer ID, hardened runtime (`--options runtime`, no entitlements: neither program needs
-#      any), secure timestamp. Then checks both signatures, including that the authority is a
-#      Developer ID Application one.
-#   3. Signs it. Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple
-#      Silicon; Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an
-#      identity: Developer ID, hardened runtime (`--options runtime`, no entitlements unless
-#      KEEDEX_ENTITLEMENTS), secure timestamp, no `--deep` (one executable, nothing nested). Then checks the
-#      signature, including that the authority is a Developer ID Application one.
+#      Developer ID, hardened runtime (`--options runtime`), secure timestamp. Entitlements, when
+#      KEEDEX_ENTITLEMENTS gives them, apply to the app only, never to the helper. Then checks the
+#      signatures, including that the authority is a Developer ID Application one.
+#      (App Store mode has no helper: see the end of this list.)
 #   4. With a notary profile: zips the app, submits it to Apple and waits (up to the timeout); on
 #      Invalid or Rejected prints Apple's log and stops; if the wait ran out ("In Progress") it
 #      stops with the submission id and says how to follow it (the script has no resume step, a
@@ -101,13 +97,10 @@ dist="$root/dist"
 app="$dist/Keedex.app"
 name="Keedex"
 bundle_id="app.keedex.desktop"
-#   3. Signs it, inside out: first the helper (identifier app.keedex.desktop.browser-host), then
-#      the bundle, never with `--deep` (it would sign the helper again, under another name).
-#      Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple Silicon;
-#      Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an identity:
-#      Developer ID, hardened runtime (`--options runtime`; no entitlements, except those
-#      KEEDEX_ENTITLEMENTS names for the app), secure timestamp. Then checks both signatures,
-#      including that the authority is a Developer ID Application one.
+helper_name="keedex-browser-host"
+helper_id="$bundle_id.browser-host"
+team_id="37FL6WYKC4"
+app_identifier="$team_id.$bundle_id"
 copyright_year="2026"
 
 die() { echo "package-macos: $*" >&2; exit 1; }

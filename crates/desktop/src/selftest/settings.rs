@@ -185,8 +185,9 @@ impl Runner {
 
         // ---- Tab stays inside the sheet --------------------------------------------------------
         // Clipboard select, the browser switch, Done, the theme, idle and clipboard selects, the
-        // switch, Done.
-        for _ in 0..8 {
+        // switch, Done. (Where the sheet has no browser section, no switch.)
+        let tabs = if ui.get_browser_available() { 8 } else { 6 };
+        for _ in 0..tabs {
             self.press(Key::Tab);
         }
         self.press(Key::Return);

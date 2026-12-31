@@ -164,7 +164,7 @@ The mode brings its own entitlements, so it cannot be combined with `KEEDEX_SIGN
   that both keys can sign (codesign and pkgbuild probes).
 - **No browser helper.** `keedex-browser-host` is neither built nor put into the bundle: the
   sandboxed app cannot set browsers up, and the store takes no nested program without the sandbox.
-  Switching the [browser integration](browser-integration.md) on there says the helper is missing.
+  Its Settings has no "Browser" section ([browser integration](browser-integration.md)).
 - **Signed with:** the app with the *Apple Distribution* identity (hardened runtime, the four
   sandbox entitlements plus the application and team identifiers), the package with the
   *3rd Party Mac Developer Installer* (or *Mac Installer Distribution*) identity.

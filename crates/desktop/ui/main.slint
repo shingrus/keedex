@@ -306,7 +306,9 @@ export component MainWindow inherits Window {
     out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
-    /// The settings' browser rows: whether the integration is on, and who is connected.
+    /// The settings' browser rows: whether this build has the integration, whether it is on, and
+    /// who is connected.
+    in property <bool> browser-available;
     in property <bool> browser-on;
     in property <[string]> browser-names;
     in property <string> browser-line: "Lets the Keedex extension fill logins";
@@ -963,6 +965,7 @@ export component MainWindow inherits Window {
             choose-clipboard(index) => {
                 root.choose-clipboard(index);
             }
+            browser-available: root.browser-available;
             browser-on: root.browser-on;
             browsers: root.browser-names;
             browser-line: root.browser-line;

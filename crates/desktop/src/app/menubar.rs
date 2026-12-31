@@ -180,7 +180,7 @@ impl App {
     }
 
     /// Whether a file dialog has the keyboard: the File menu's items do nothing then.
-    fn dialog_has_keys(ui: &MainWindow) -> bool {
+    pub(super) fn dialog_has_keys(ui: &MainWindow) -> bool {
         #[cfg(target_os = "macos")]
         return other_key_window(ui).is_some();
         #[cfg(not(target_os = "macos"))]
@@ -263,16 +263,20 @@ impl App {
         let weak = Rc::downgrade(&current().expect("the app is installed"));
         let _ = slint::spawn_local(async move {
             // The answer is for the database the dialog was opened for, if it is still open.
-            if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade())
-                && let Some(ui) = app.ui.upgrade()
-                && app.can_save_as(&ui)
-                && app.path.borrow().as_ref() == Some(&from)
-            {
-                app.worker.send(Command::SaveAs {
-                    path: file.path().to_path_buf(),
-                });
+            if let (Some(file), Some(app)) = (dialog.save_file().await, weak.upgrade()) {
+                app.save_as_picked(&from, file.path().to_path_buf());
             }
         });
+    }
+
+    /// The Save As panel picked a file.
+    fn save_as_picked(&self, from: &Path, path: PathBuf) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        // (A browser's question is no reason to drop what the person picked.)
+        self.drop_connect_question();
+        if self.can_save_as(&ui) && self.path.borrow().as_deref() == Some(from) {
+            self.worker.send(Command::SaveAs { path });
+        }
     }
 
     fn can_save_as(&self, ui: &MainWindow) -> bool {

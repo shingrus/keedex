@@ -3312,6 +3312,8 @@ impl App {
             _ => false,
         };
         screen_allows
+            // A file panel of the app has the keyboard (seen only while the app is in front).
+            && !Self::dialog_has_keys(ui)
             && !ui.get_switching()
             && !ui.get_has_confirm()
             && !ui.get_generator().open

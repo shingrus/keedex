@@ -17,6 +17,13 @@ use super::*;
 use crate::browser::{EnableError, PairAnswer, Report, Ui};
 use crate::foreground;
 
+/// Whether the integration can work in this build at all: not in the Mac App Store's sandbox (no
+/// helper, and no browser can be set up) and not without Unix sockets. Where it cannot, the
+/// settings have no "Browser" section.
+fn browser_available(sandboxed: bool, unix: bool) -> bool {
+    unix && !sandboxed
+}
+
 /// What the service asks of the window, on its listener threads: each call hops to the UI
 /// thread. (A question whose hop is never run is dropped, which answers "unavailable".)
 struct WindowUi;
@@ -152,6 +159,7 @@ impl App {
         );
         let _ = app.visibility.set(service.visibility());
         *app.browser.borrow_mut() = Some(service);
+        ui.set_browser_available(browser_available(bookmark::sandboxed(), cfg!(unix)));
         ui.on_toggle_browser({
             let app = app.clone();
             move || app.toggle_browser()
@@ -165,7 +173,12 @@ impl App {
     /// At the start of the app, if the person has the integration on: listen, and write the
     /// manifests again (the app may have been moved). Quietly: the switch shows how it went.
     pub(super) fn start_browsers(&self) {
-        if let Some(service) = self.browser.borrow_mut().as_mut()
+        let available = self
+            .ui
+            .upgrade()
+            .is_some_and(|ui| ui.get_browser_available());
+        if available
+            && let Some(service) = self.browser.borrow_mut().as_mut()
             && service.enabled()
         {
             let _ = service.enable();
@@ -294,6 +307,14 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unsandboxed_unix_build_has_the_integration() {
+        assert!(browser_available(false, true));
+        assert!(!browser_available(true, true));
+        assert!(!browser_available(false, false));
+        assert!(!browser_available(true, false));
+    }
 
     #[test]
     fn each_reason_has_its_own_plain_notice() {
