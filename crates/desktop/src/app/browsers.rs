@@ -69,22 +69,11 @@ impl Ui for WindowUi {
 /// The notice when the integration cannot be switched on.
 fn enable_notice(error: &EnableError) -> &'static str {
     match error {
-        EnableError::HelperMissing => {
-            "Browser integration could not be switched on: its helper program is missing."
-        }
-        EnableError::NoFolder => {
-            "Browser integration could not be switched on: there is no folder for the settings."
-        }
-        EnableError::InUse => {
-            "Browser integration could not be switched on: another Keedex is already running."
-        }
-        EnableError::Socket => {
-            "Browser integration could not be switched on: browsers cannot be listened for."
-        }
-        EnableError::Temporary => {
-            "Browser integration could not be switched on: move Keedex to the Applications folder \
-             first."
-        }
+        EnableError::HelperMissing => "Browser helper missing",
+        EnableError::NoFolder => "No settings folder",
+        EnableError::InUse => "Another Keedex is running",
+        EnableError::Socket => "Browser integration failed",
+        EnableError::Temporary => "Move Keedex to Applications first",
     }
 }
 
@@ -98,21 +87,21 @@ fn report_notice(report: &Report, on: bool) -> Option<String> {
             format!("{} and {last}", rest.join(", "))
         };
         said.push(if on {
-            format!("Could not set up {names}.")
+            format!("{names} not set up")
         } else {
-            format!("Could not remove the setup of {names}.")
+            format!("{names} setup not removed")
         });
     }
     if report.not_saved {
-        said.push("Could not save the setting. It is used until Keedex is closed.".to_owned());
+        said.push("Setting not saved".to_owned());
     }
-    (!said.is_empty()).then(|| said.join(" "))
+    (!said.is_empty()).then(|| said.join(". "))
 }
 
 /// The quiet line under the switch.
 fn quiet_line(enabled: bool, listening: bool) -> &'static str {
     if enabled && !listening {
-        "On, but not working now. Switch it off and on to try again."
+        "Not working. Switch off and on."
     } else {
         "Lets the Keedex extension fill logins"
     }
@@ -153,8 +142,7 @@ pub(super) fn is_shown(s: Shown) -> bool {
         && !lock_pending(s.auto_masked, s.lock_blocked, s.person_back)
 }
 
-const DISCONNECT_NOT_SAVED: &str =
-    "Could not save the setting. The browser is disconnected until Keedex is closed.";
+const DISCONNECT_NOT_SAVED: &str = "Setting not saved";
 
 impl App {
     /// Make the service and wire the settings' callbacks. Nothing is listened for yet: see
@@ -336,8 +324,17 @@ mod tests {
             EnableError::Temporary,
         ]
         .map(|error| enable_notice(&error));
+        assert_eq!(
+            notices,
+            [
+                "Browser helper missing",
+                "No settings folder",
+                "Another Keedex is running",
+                "Browser integration failed",
+                "Move Keedex to Applications first",
+            ]
+        );
         for (at, notice) in notices.iter().enumerate() {
-            assert!(notice.starts_with("Browser integration could not be switched on: "));
             assert!(!notices[..at].contains(notice));
         }
     }
@@ -351,18 +348,15 @@ mod tests {
         assert_eq!(report_notice(&report(&[], false), true), None);
         assert_eq!(
             report_notice(&report(&["Brave"], false), true).as_deref(),
-            Some("Could not set up Brave.")
+            Some("Brave not set up")
         );
         assert_eq!(
             report_notice(&report(&["Chromium", "Brave", "Vivaldi"], false), false).as_deref(),
-            Some("Could not remove the setup of Chromium, Brave and Vivaldi.")
+            Some("Chromium, Brave and Vivaldi setup not removed")
         );
         assert_eq!(
             report_notice(&report(&["Brave"], true), true).as_deref(),
-            Some(
-                "Could not set up Brave. Could not save the setting. It is used until Keedex is \
-                 closed."
-            )
+            Some("Brave not set up. Setting not saved")
         );
     }
 
@@ -371,10 +365,7 @@ mod tests {
         let usual = "Lets the Keedex extension fill logins";
         assert_eq!(quiet_line(false, false), usual);
         assert_eq!(quiet_line(true, true), usual);
-        assert_eq!(
-            quiet_line(true, false),
-            "On, but not working now. Switch it off and on to try again."
-        );
+        assert_eq!(quiet_line(true, false), "Not working. Switch off and on.");
     }
 
     #[test]
