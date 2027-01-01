@@ -220,16 +220,24 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
         (`812c033`). Same site only on `https` pages; hosts like `a.wordpress.com` and
         `b.wordpress.com` count as one site, so step 2 asks before filling a same-site match.
   - [ ] For releases: refresh the built-in public suffix list (`cargo update -p psl`).
-  - [ ] Step 2: helper, the "Connect <browser> to Keedex?" question in the app, Chrome
-        extension (also Brave, Edge, Arc, Vivaldi). Built and reviewed on
-        `feature/browser-fill-chrome` (`bc0f4bc`), not merged. Tried in Chrome: connecting and
-        filling from the toolbar button work. Open: Shift+Cmd+L does not arrive (cause not
-        found); filling after an unlock not tried; conflicts with master since the theme merge. On hold by
-        the owner's word (2026-12-28). First thing when it goes on: bring the branch up to master.
-  - [ ] Step 3: Firefox.
-  - [ ] Later, each its own step: icon inside the password field, saving new logins from the
-        browser, one-time codes, Safari (Xcode packaging, Apple developer account), Chrome Web
-        Store listing.
+  - [x] Step 2: helper, the "Connect <browser> to Keedex?" question in the app, Chrome
+        extension (also Brave, Edge, Chromium, Vivaldi). In master (`112a71c`). Tried by the owner
+        in Chrome: connecting, filling from the toolbar button and filling after an unlock work.
+        macOS and Linux only; no Browser section in the Mac App Store build or on Windows.
+  - [ ] Step 2, open: Shift+Cmd+L does not arrive on the owner's Mac (cause not found; maybe a
+        macOS Service holds the shortcut).
+  - [ ] Step 2, never verified: the packaging script with the helper inside the app (never run),
+        a real Windows build (lint shown clean by simulation only), the Settings "Browser"
+        section and the connect question in a window test, browsers other than Chrome.
+  - [ ] Step 2, small: mockups 13 and 13b do not show the Browser block of Settings. The
+        extension is loaded unpacked; no Chrome Web Store listing yet.
+  - [ ] Next (picture approved 2027-01-01): a Keedex icon inside the user name and password
+        fields of a page. One click fills on a single exact match, otherwise the list opens
+        under the field; same texts as the toolbar popup. The extension then runs on every
+        page, so Chrome shows its "all websites" permission.
+  - [ ] Then: Firefox.
+  - [ ] Later, each its own step: saving new logins from the browser, one-time codes, Safari
+        (Xcode packaging, Apple developer account), Chrome Web Store listing.
 - [ ] Quick search with a global hotkey.
 - [ ] Menu bar (tray) icon.
 - [ ] Touch ID.
