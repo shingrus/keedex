@@ -135,6 +135,31 @@ impl PageAddress {
     }
 }
 
+/// What a page's address says about where the page is, as matching sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageSite {
+    /// The host, normalised as for matching.
+    pub host: String,
+    /// The registrable domain; `None` for an IP address, a single label or an unknown suffix.
+    pub site: Option<String>,
+}
+
+/// The host and site of the page at `page_url`; `None` for an address that is not a web page's
+/// (the same rules as [`Vault::logins_for`]).
+pub fn page_site(page_url: &str) -> Option<PageSite> {
+    let page = PageAddress::parse(page_url)?;
+    let site = page
+        .is_domain
+        .then(|| registrable_domain(&page.host))
+        .flatten()
+        .and_then(|site| std::str::from_utf8(site).ok())
+        .map(str::to_owned);
+    Some(PageSite {
+        host: page.host,
+        site,
+    })
+}
+
 /// Whether an address of an entry fits the page, and how closely.
 fn match_kind(entry_url: &str, page: &PageAddress) -> Option<MatchKind> {
     let (entry, names_port) = entry_address(entry_url)?;
@@ -325,6 +350,40 @@ mod tests {
             expected,
             "entry {entry:?}, page {page:?}"
         );
+    }
+
+    #[test]
+    fn page_site_names_the_host_and_the_registrable_domain() {
+        let of = |url: &str| page_site(url).map(|page| (page.host, page.site));
+        let is = |host: &str, site: Option<&str>| Some((host.to_owned(), site.map(str::to_owned)));
+        assert_eq!(
+            of("https://GitHub.com./x?y"),
+            is("github.com", Some("github.com"))
+        );
+        assert_eq!(
+            of("http://login.a.co.uk:8080/"),
+            is("login.a.co.uk", Some("a.co.uk"))
+        );
+        assert_eq!(
+            of("https://x.a.github.io/"),
+            is("x.a.github.io", Some("a.github.io"))
+        );
+        assert_eq!(of("https://192.168.0.1/"), is("192.168.0.1", None));
+        assert_eq!(of("https://[::1]/"), is("[::1]", None));
+        assert_eq!(of("https://localhost/"), is("localhost", None));
+        assert_eq!(
+            of("https://printer.home.lan/"),
+            is("printer.home.lan", None)
+        );
+        for other in [
+            "file:///x",
+            "about:blank",
+            "chrome://settings",
+            "github.com",
+            "",
+        ] {
+            assert_eq!(of(other), None, "{other:?}");
+        }
     }
 
     #[test]

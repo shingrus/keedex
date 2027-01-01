@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop", "crates/ffi"]
+members = ["crates/kdbx", "crates/vault", "crates/cli", "crates/share", "crates/desktop", "crates/ffi", "crates/browser-proto", "crates/browser-host"]
 
 [workspace.package]
 version = "0.0.11"
@@ -11,6 +11,9 @@ publish = false
 [workspace.dependencies]
 kdbx = { path = "crates/kdbx" }
 vault = { path = "crates/vault" }
+keedex-browser-proto = { path = "crates/browser-proto" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 chrono = { version = "0.4", default-features = false }
 uuid = "1"

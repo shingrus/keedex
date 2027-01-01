@@ -20,6 +20,8 @@ use super::closes::Blocked;
 use super::password_change;
 use super::*;
 use crate::autolock::{FormStatus, Plan, Situation};
+#[cfg(unix)]
+use crate::browser::PairAnswer;
 use crate::form::{
     AttachValues, FieldValues, FormState, FormValues, GeneratorSettings, Otp, PasswordEdit, Wiped,
     with_tag,
@@ -154,7 +156,7 @@ pub(super) enum SaveStatus {
 }
 
 /// What a confirmation is about.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum Confirm {
     /// The form has changes; then do `After`.
     DiscardForm(After),
@@ -183,6 +185,53 @@ pub(super) enum Confirm {
         /// nothing, and is not told that their changes are not saved.
         owed_only: bool,
     },
+    /// A browser asks to be connected. The answer is taken when the person gives it; a question
+    /// that goes away unanswered drops it ("unavailable").
+    #[cfg(unix)]
+    ConnectBrowser {
+        name: String,
+        answer: Option<PairAnswer>,
+    },
+}
+
+/// What a button of the browser's question says: 0 "Don't connect", 1 "Connect".
+#[cfg(unix)]
+fn connect_answer(which: i32) -> Option<bool> {
+    match which {
+        0 => Some(false),
+        1 => Some(true),
+        _ => None,
+    }
+}
+
+/// The question before a browser is connected. `name` is only what the asker calls itself: it is
+/// cut short and kept to one line.
+#[cfg(unix)]
+fn connect_question(name: &str) -> ConfirmData {
+    const MOST: usize = 40;
+    let mut chars = name
+        .trim()
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c });
+    let mut short: String = chars.by_ref().take(MOST).collect();
+    if chars.next().is_some() {
+        short.push('…');
+    }
+    if short.is_empty() {
+        short.push_str("this browser");
+    }
+    let mut message = format!("{short} will be able to ask for the logins of the site you are on.");
+    if let Some(first) = message.chars().next() {
+        message.replace_range(..first.len_utf8(), &first.to_uppercase().to_string());
+    }
+    ConfirmData {
+        title: format!("Connect {short} to Keedex?").as_str().into(),
+        message: message.as_str().into(),
+        primary: "Connect".into(),
+        secondary: SharedString::new(),
+        cancel: "Don't connect".into(),
+        danger: false,
+    }
 }
 
 /// How a question names its entry. A long title is cut, so that the dialog's buttons stay in the
@@ -2640,7 +2689,12 @@ impl App {
                 cancel: "Cancel".into(),
                 danger: false,
             },
+            #[cfg(unix)]
+            Confirm::ConnectBrowser { name, .. } => connect_question(name),
         };
+        // Lock stays available over a browser's question (see the menu bar and the dialog).
+        #[cfg(unix)]
+        ui.set_confirm_is_browser(matches!(what, Confirm::ConnectBrowser { .. }));
         self.editing.borrow_mut().confirm = Some(what);
         ui.set_confirm(data);
         ui.set_has_confirm(true);
@@ -2654,6 +2708,7 @@ impl App {
     /// that one is for the same, it is that question; if it is another, this goes on when that
     /// one is answered.
     fn leave_when_free_to_ask(&self, intent: Intent) {
+        self.drop_connect_question();
         let up = match &self.editing.borrow().confirm {
             None => None,
             Some(
@@ -2706,6 +2761,17 @@ impl App {
         ui.set_has_confirm(false);
         ui.set_confirm(ConfirmData::default());
         bump_refocus(&ui);
+        // Not one of the database's questions: "Don't connect" calls off nothing else.
+        #[cfg(unix)]
+        if let Confirm::ConnectBrowser { answer, .. } = what {
+            // Anything else leaves it to be dropped, unanswered.
+            if let Some(connect) = connect_answer(which)
+                && let Some(answer) = answer
+            {
+                answer.answer(connect);
+            }
+            return false;
+        }
         if which == 0 {
             // Cancelled: a lock or quit that was waiting is off.
             self.open_after_lock.borrow_mut().take();
@@ -2748,6 +2814,9 @@ impl App {
                 entries,
                 subgroups,
             }),
+            // Answered above.
+            #[cfg(unix)]
+            Confirm::ConnectBrowser { .. } => {}
             Confirm::CloseBlocked {
                 intent,
                 key_changed,
@@ -2818,6 +2887,8 @@ impl App {
         }
         let dialog = over_window(dialog, &ui);
         self.editing.borrow_mut().copy_panel = Some(close);
+        // A lock or quit waits for the panel: the database is no browser's while it does.
+        self.sync_browser_state();
         // The number of the next unlock: it moves on if the database is opened again.
         let session = self.next_attempt.get();
         let weak = Rc::downgrade(&current().expect("the app is installed"));
@@ -2865,6 +2936,8 @@ impl App {
         if close.is_some() {
             self.go_on_after_question();
         }
+        // Cancel calls the lock or quit off: the database is on the screen again.
+        self.sync_browser_state();
     }
 
     // ---- leaving -----------------------------------------------------------------------------
@@ -2880,6 +2953,8 @@ impl App {
             self.shut_generator(&ui);
             self.close_password_change_quietly(&ui);
         }
+        // A browser's question never holds a lock or quit back.
+        self.drop_connect_question();
         {
             let e = self.editing.borrow();
             if e.confirm.is_some() {
@@ -2903,6 +2978,7 @@ impl App {
             .is_some_and(|f| f.saving.is_some())
         {
             self.editing.borrow_mut().leave_after_save = Some(intent);
+            self.sync_browser_state();
             return;
         }
         if let Some(ui) = self.ui.upgrade() {
@@ -2944,6 +3020,7 @@ impl App {
     /// The window was asked to close.
     pub(super) fn close_requested(&self) -> slint::CloseRequestResponse {
         if !matches!(*self.phase.borrow(), Phase::Open) {
+            self.drop_connect_question();
             return slint::CloseRequestResponse::HideWindow;
         }
         self.leave(Intent::Quit);
@@ -2953,6 +3030,7 @@ impl App {
     /// Quit from the application menu (Cmd+Q): as closing the window.
     pub(super) fn quit_requested(&self) {
         if !matches!(*self.phase.borrow(), Phase::Open) {
+            self.drop_connect_question();
             if let Some(ui) = self.ui.upgrade() {
                 let _ = ui.hide();
             }
@@ -3028,6 +3106,7 @@ impl App {
         if self.keep_window_on_quit.get() {
             return;
         }
+        self.stop_browsers();
         let _ = ui.hide();
     }
 
@@ -3217,7 +3296,103 @@ impl App {
             }
         }
     }
+}
 
+#[cfg(unix)]
+impl App {
+    // ---- the browser's question (see `browsers`) --------------------------------------------------
+
+    /// Whether a browser's "Connect?" can be put to the person now. Careful: any doubt is a no
+    /// (the browser is told "unavailable" and may ask again).
+    pub(super) fn can_ask_to_connect(&self, ui: &MainWindow) -> bool {
+        let screen_allows = match ui.get_screen() {
+            Screen::Unlock => {
+                matches!(*self.phase.borrow(), Phase::Closed) && !ui.get_busy() && !self.closing()
+            }
+            Screen::Main => {
+                let browsing_busy = {
+                    let b = self.browsing.borrow();
+                    b.group_edit.is_some() || b.moving.is_some()
+                };
+                matches!(*self.phase.borrow(), Phase::Open)
+                    && self.can_ask()
+                    && !self.is_busy()
+                    && !browsing_busy
+                    && !self.lock_pending_unattended()
+            }
+            _ => false,
+        };
+        screen_allows
+            // A file panel of the app has the keyboard (seen only while the app is in front).
+            && !Self::dialog_has_keys(ui)
+            && !ui.get_switching()
+            && !ui.get_has_confirm()
+            && !ui.get_generator().open
+            && !ui.get_has_password_change()
+    }
+
+    /// Take a browser's question down unanswered, if it is the one that is up.
+    pub(super) fn drop_connect_question(&self) {
+        let dropped = {
+            let Ok(mut e) = self.editing.try_borrow_mut() else {
+                return;
+            };
+            if !matches!(e.confirm, Some(Confirm::ConnectBrowser { .. })) {
+                return;
+            }
+            e.confirm.take()
+        };
+        drop(dropped);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_has_confirm(false);
+            ui.set_confirm(ConfirmData::default());
+            bump_refocus(&ui);
+        }
+    }
+
+    /// An automatic lock masked the screen and waits, or could not drop the vault and nobody
+    /// has been at the window since.
+    fn lock_pending_unattended(&self) -> bool {
+        self.editing.try_borrow().map_or(true, |e| {
+            browsers::lock_pending(
+                self.auto_masked.get(),
+                e.lock_blocked,
+                self.person_back.get(),
+            )
+        })
+    }
+
+    /// Whether the window shows an open database that nothing is closing: what a browser may be
+    /// answered from (see `Visibility::set_hidden`). Any doubt is a no.
+    pub(super) fn database_shown(&self) -> bool {
+        let Some(ui) = self.ui.upgrade() else {
+            return false;
+        };
+        let Ok(e) = self.editing.try_borrow() else {
+            return false;
+        };
+        // A lock or quit waits for the form's save, or for the Save panel of "Save a copy".
+        let deferred = e.leave_after_save.is_some() || matches!(e.copy_panel, Some(Some(_)));
+        let lock_blocked = e.lock_blocked;
+        drop(e);
+        let closes_known = self.closes.try_borrow_mut().is_ok();
+        browsers::is_shown(browsers::Shown {
+            main_screen: ui.get_screen() == Screen::Main,
+            phase_open: self
+                .phase
+                .try_borrow()
+                .is_ok_and(|phase| matches!(*phase, Phase::Open)),
+            closes_known,
+            leaving: !closes_known || self.closing(),
+            deferred,
+            auto_masked: self.auto_masked.get(),
+            lock_blocked,
+            person_back: self.person_back.get(),
+        })
+    }
+}
+
+impl App {
     // ---- for the automatic lock (see `autolocking`) ----------------------------------------------
 
     /// A question is up, or a lock or quit is on its way.
@@ -3681,6 +3856,29 @@ pub(super) fn bump_refocus(ui: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn the_question_for_a_browser_names_it_and_keeps_the_name_short() {
+        let asked = connect_question("Chrome");
+        assert_eq!(asked.title, "Connect Chrome to Keedex?");
+        assert_eq!(
+            asked.message,
+            "Chrome will be able to ask for the logins of the site you are on."
+        );
+        assert_eq!(asked.primary, "Connect");
+        assert_eq!(asked.cancel, "Don't connect");
+        assert_eq!(asked.secondary, "");
+        assert!(!asked.danger);
+        let long = connect_question(&format!("a\nb{}", "x".repeat(100)));
+        assert_eq!(
+            long.title,
+            format!("Connect a b{}… to Keedex?", "x".repeat(37)).as_str()
+        );
+        let unnamed = connect_question("  ");
+        assert_eq!(unnamed.title, "Connect this browser to Keedex?");
+        assert!(unnamed.message.starts_with("This browser will"));
+    }
 
     #[test]
     fn the_form_copies_what_it_holds_and_leaves_the_stored_password_to_the_worker() {

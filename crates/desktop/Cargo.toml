@@ -77,8 +77,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 [target.'cfg(unix)'.dependencies]
 # Quit signals (TERM, INT, HUP) run the same shutdown as closing the window: see `shutdown.rs`.
 signal-hook = "0.3"
-# O_NOFOLLOW for the settings file's temporary file.
+# O_NOFOLLOW for the settings file's temporary file; the browser socket (peer user id, poll).
 libc = "0.2"
+# The browser integration (see `src/browser/`), which is built on unix only: the protocol, and
+# the native messaging manifests.
+keedex-browser-proto.workspace = true
+serde_json.workspace = true
 
 [build-dependencies]
 slint-build = "1.19.1"

@@ -42,6 +42,9 @@ macro_rules! wire {
 }
 
 mod autolocking;
+// Off unix there is no browser integration: the same calls do nothing there.
+#[cfg_attr(not(unix), path = "app/no_browsers.rs")]
+mod browsers;
 mod closes;
 mod dropping;
 mod editing;
@@ -509,6 +512,9 @@ pub struct App {
     settings_choices: RefCell<Vec<Option<Duration>>>,
     settings_writer: RefCell<Option<preferences::SettingsWriter>>,
     clipboard_time: Cell<Duration>,
+    /// The browser integration (see `browsers`).
+    #[cfg(unix)]
+    browsers: browsers::State,
     theme: Cell<crate::settings::Theme>,
     /// The sidebar's width as it was last read from the settings file or sent to it.
     sidebar_saved: Cell<u32>,
@@ -632,6 +638,8 @@ impl App {
             settings_choices: RefCell::new(Vec::new()),
             settings_writer: RefCell::new(None),
             clipboard_time: Cell::new(Settings::default().clipboard),
+            #[cfg(unix)]
+            browsers: Default::default(),
             theme: Cell::new(Settings::default().theme),
             sidebar_saved: Cell::new(Settings::default().sidebar),
             list_saved: Cell::new(Settings::default().list),
@@ -710,6 +718,7 @@ impl App {
         wire!(ui.on_open_url, app, || app.open_url());
         Self::wire_editing(ui, &app);
         Self::wire_menubar(ui, &app);
+        Self::wire_browsers(ui, &app);
 
         APP.set(Some(app.clone()));
 
@@ -734,6 +743,13 @@ impl App {
             app.show_unlock(path);
         }
         app.load_recents();
+        // Listening for browsers, if that is on, begins in the first turn of the event loop: it
+        // writes files, which the first frame does not wait for.
+        Timer::single_shot(Duration::ZERO, || {
+            if let Some(app) = current() {
+                app.start_browsers();
+            }
+        });
         app
     }
 
@@ -907,6 +923,8 @@ impl App {
     /// Wait for the worker to finish what it does at the end: clear the clipboard if it is still
     /// ours, drop the vault. Called when the window is closed or the app quits.
     pub fn quit(&self) -> bool {
+        self.drop_connect_question();
+        self.stop_browsers();
         crate::shutdown::now()
     }
 
@@ -952,6 +970,11 @@ impl App {
             }
         }
         ui.set_screen(screen);
+        // A database that is being left is gone for browsers at once. (One that is being shown
+        // is theirs when everything about the unlock is done: see `apply`.)
+        if screen != Screen::Main {
+            self.hide_from_browsers();
+        }
     }
 
     fn begin_switching(&self, ui: &MainWindow) {
@@ -1065,6 +1088,7 @@ impl App {
 
     pub fn show_first_run(&self) {
         let Some(ui) = self.ui.upgrade() else { return };
+        self.drop_connect_question();
         *self.phase.borrow_mut() = Phase::Closed;
         ui.set_error(SharedString::new());
         ui.set_busy(false);
@@ -1075,6 +1099,8 @@ impl App {
     /// The unlock screen for a database file.
     pub fn show_unlock(&self, path: PathBuf) {
         let Some(ui) = self.ui.upgrade() else { return };
+        // The password field is about to take the keys: a browser's question does not stay.
+        self.drop_connect_question();
         *self.phase.borrow_mut() = Phase::Closed;
         // Another database than the screen was for: what was typed for the first is not carried
         // to the second (nor shown). The same one again (a retry, cancel, or the screen after a
@@ -1201,6 +1227,7 @@ impl App {
         ui.set_create_error_field(0);
         ui.set_create_strength_level(0);
         ui.set_create_strength_text(SharedString::new());
+        self.drop_connect_question();
         self.refresh_keyboard();
         self.set_screen(&ui, Screen::Create);
     }
@@ -1477,6 +1504,7 @@ impl App {
         ui.set_count_text(SharedString::new());
         ui.set_empty_text(SharedString::new());
         ui.set_status_text(SharedString::new());
+        self.hide_from_browsers();
     }
 
     fn side_clicked(&self, index: i32) {
@@ -1989,8 +2017,14 @@ impl App {
         if !applies(&self.phase.borrow(), &event) {
             return;
         }
+        self.apply_event(&ui, event);
+        // Whatever the answer changed (an unlock, a lock that ended, one that did not).
+        self.sync_browser_state();
+    }
+
+    fn apply_event(&self, ui: &MainWindow, event: Event) {
         match event {
-            Event::Unlocked(unlocked) => self.apply_unlocked(&ui, unlocked),
+            Event::Unlocked(unlocked) => self.apply_unlocked(ui, unlocked),
             Event::UnlockFailed { id, failure } => {
                 if !self.is_opening(id) {
                     return;
@@ -2019,17 +2053,17 @@ impl App {
                     ui.set_error(failure.message.as_str().into());
                 }
                 // The text stays in the field, selected, ready to be typed over.
-                bump_focus(&ui);
+                bump_focus(ui);
                 self.observe(Observed::UnlockFailed);
             }
             Event::List(listing) => {
                 if matches!(*self.phase.borrow(), Phase::Open) {
-                    self.apply_list(&ui, listing);
+                    self.apply_list(ui, listing);
                 }
             }
             Event::Detail(detail) => {
                 if matches!(*self.phase.borrow(), Phase::Open) {
-                    self.apply_detail(&ui, detail);
+                    self.apply_detail(ui, detail);
                 }
             }
             Event::Revealed {
@@ -2042,10 +2076,10 @@ impl App {
                     .borrow_mut()
                     .reveal(entry, field.clone(), Instant::now());
                 if new {
-                    self.apply_revealed(&ui, field, secret.expose());
+                    self.apply_revealed(ui, field, secret.expose());
                 }
             }
-            Event::Code(code) => self.apply_code(&ui, code),
+            Event::Code(code) => self.apply_code(ui, code),
             Event::Copied { field, clears_in } => {
                 let what = match field {
                     Field::Password => "Password copied",
@@ -2084,10 +2118,10 @@ impl App {
                 self.observe(Observed::FileState(state));
             }
             Event::Locked => {}
-            Event::SavedAs { path, file_name } => self.apply_saved_as(&ui, path, file_name),
-            Event::PasswordChanged => self.apply_password_changed(&ui),
-            Event::PasswordNotChanged(why) => self.apply_password_not_changed(&ui, why),
-            other => self.apply_editing(&ui, other),
+            Event::SavedAs { path, file_name } => self.apply_saved_as(ui, path, file_name),
+            Event::PasswordChanged => self.apply_password_changed(ui),
+            Event::PasswordNotChanged(why) => self.apply_password_not_changed(ui, why),
+            other => self.apply_editing(ui, other),
         }
     }
 

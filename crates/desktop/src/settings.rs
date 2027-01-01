@@ -22,6 +22,18 @@
 //! `clipboard_seconds` is how long a copied secret stays on the clipboard before it is cleared:
 //! 10, 30, 60 or 90. Anything else (or no such line) gives the default of 30.
 //!
+//! The browser integration has two more, read by [`BrowserSettings`]:
+//!
+//! ```text
+//! browser_integration = on
+//! browser = 66687aadf862bd776c8fc18b8e9f8e20089714856ee233b3902a591d0d5f2925 Chrome
+//! ```
+//!
+//! `browser_integration` is `on` or off: anything but `on`, or no line, is off. A `browser` line
+//! is one paired browser: the SHA-256 of its pairing key in 64 lower-case hex digits (never the
+//! key), then its name. A line that is not that is ignored and stays in the file. At most 16 are
+//! read, and of two with the same hash the last one counts.
+//!
 //! `theme` is the look: `system` (follow the operating system), `light` or `dark`. Anything else
 //! (or no such line) gives `system`.
 //!
@@ -31,11 +43,17 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use crate::autolock::DEFAULT_IDLE;
 use crate::clipboard::CLEAR_AFTER;
 use crate::panes::Pane;
+
+#[cfg(unix)]
+mod browser;
+#[cfg(unix)]
+pub use browser::*;
 
 const FILE_NAME: &str = "settings.txt";
 
@@ -107,17 +125,7 @@ impl Default for Settings {
 impl Settings {
     /// Read the settings of the folder; anything wrong with the file gives the defaults.
     pub fn load(dir: &Path) -> Self {
-        let Ok(file) = std::fs::File::open(dir.join(FILE_NAME)) else {
-            return Self::default();
-        };
-        let mut bytes = Vec::new();
-        // One byte more than the limit is read, to know that the file is larger: a larger file is
-        // not ours, and is not read cut off (a line cut in the middle would say 1 for 15).
-        if file.take(MAX_FILE + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_FILE
-        {
-            return Self::default();
-        }
-        Self::parse(&bytes)
+        read(dir).map_or_else(Self::default, |bytes| Self::parse(&bytes))
     }
 
     pub fn parse(bytes: &[u8]) -> Self {
@@ -144,6 +152,16 @@ impl Settings {
         }
         settings
     }
+}
+
+/// The whole file, if it is there, readable and not too big to be ours.
+fn read(dir: &Path) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(dir.join(FILE_NAME)).ok()?;
+    let mut bytes = Vec::new();
+    // One byte more than the limit is read, to know that the file is larger: a larger file is
+    // not ours, and is not read cut off (a line cut in the middle would say 1 for 15).
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX_FILE).then_some(bytes)
 }
 
 /// The file without the byte-order mark that some editors put at its start (it is no part of the
@@ -238,6 +256,10 @@ pub fn save_width(dir: &Path, pane: Pane, width: u32) -> std::io::Result<()> {
 }
 
 fn save(dir: &Path, change: impl FnOnce(&[u8]) -> Vec<u8>) -> std::io::Result<()> {
+    // The settings screen's writer and the browser listener both write the file: one at a time,
+    // or one would undo what the other added.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one_at_a_time = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     crate::recent::create_private_dir(dir)?;
     let target = dir.join(FILE_NAME);
     let mut old = Vec::new();
@@ -376,14 +398,14 @@ fn idle_from(value: &str) -> Option<Duration> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> std::path::PathBuf {
+    pub(super) fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
             std::env::temp_dir().join(format!("keedex-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
 
-    fn text(bytes: Vec<u8>) -> String {
+    pub(super) fn text(bytes: Vec<u8>) -> String {
         String::from_utf8(bytes).unwrap()
     }
 
@@ -503,7 +525,7 @@ mod tests {
         Some(Duration::from_secs(180))
     }
 
-    fn minutes(n: u64) -> Option<Duration> {
+    pub(super) fn minutes(n: u64) -> Option<Duration> {
         Some(Duration::from_secs(n * 60))
     }
 

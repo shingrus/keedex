@@ -1,7 +1,7 @@
 // What sits over the screens: a bar for something that stays until it is dealt with, and a
 // question that has to be answered.
 import { Theme } from "theme.slint";
-import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine, ThinScroll } from "components.slint";
+import { Select, Btn, Caption, CapsLockLine, Field, FitLabel, Icon, Label, Snap, Spin, StrengthLine, Switch, ThinScroll } from "components.slint";
 import { BannerData, ConfirmData, GeneratorData } from "types.slint";
 import { GeneratorPanel } from "generator.slint";
 import { Shortcuts } from "shortcuts.slint";
@@ -136,13 +136,17 @@ component CardFrame inherits Rectangle {
 }
 
 /// A question over everything else: the buttons are the primary answer, an optional second one,
-/// and "cancel". Esc cancels. The window under it does not get keys while it is up. Laid out as
+/// and "cancel". Esc cancels. The focus starts on "cancel" (Return presses it), and Tab stays
+/// among the buttons. The window under it does not get keys while it is up. Laid out as
 /// the mockups' `.dlg` (screen 11): a card of at most 420 pt, 16 pt from the window's sides, a
 /// title of 16 pt text in lines of 1.4, 8 pt, the message in lines of 1.4, 12 pt, and the buttons.
 export component ConfirmDialog inherits Rectangle {
     in property <ConfirmData> data;
     /// 1 primary, 2 secondary, 0 cancel.
     callback answer(which: int);
+    /// Cmd+L locks over this question (only the browser's).
+    in property <bool> can-lock;
+    callback lock;
 
     background: Theme.scrim-question;
     /// Where the buttons' boxes are (the card ends with them, 21 pt under their 36 pt).
@@ -155,6 +159,19 @@ export component ConfirmDialog inherits Rectangle {
         capture-key-pressed(event) => {
             if (event.text == Key.Escape) {
                 root.answer(0);
+                return accept;
+            }
+            if (root.can-lock && event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt && event.text == "l") {
+                root.lock();
+                return accept;
+            }
+            // (The unlock screen under it does not switch its own fields off.)
+            if (event.text == Key.Tab && primary.has-focus) {
+                cancel.focus();
+                return accept;
+            }
+            if (event.text == Key.Backtab && cancel.has-focus) {
+                primary.focus();
                 return accept;
             }
             return reject;
@@ -335,6 +352,114 @@ export component SettingsChoice inherits Rectangle {
     }
 }
 
+/// The browser integration's rows: the switch with its quiet line, and, while it is on, one row
+/// per connected browser with "Disconnect". More rows than `most-rows` scroll.
+component BrowserRows inherits Rectangle {
+    in property <bool> on;
+    /// The names of the connected browsers.
+    in property <[string]> browsers;
+    /// The quiet line under the switch.
+    in property <string> line;
+    /// How many browsers' rows are in view at once.
+    in property <int> most-rows;
+    callback toggle;
+    /// The position in `browsers`.
+    callback disconnect(index: int);
+    min-height: group.min-height;
+    preferred-height: group.preferred-height;
+    vertical-stretch: 0;
+    property <length> row-height: 36px;
+    property <length> gap: 4px;
+
+    public function focus-switch() {
+        switch.focus();
+    }
+
+    group := VerticalLayout {
+        spacing: 4px;
+        VerticalLayout {
+            spacing: 2px;
+            HorizontalLayout {
+                spacing: 12px;
+                height: root.row-height;
+                Label {
+                    text: "Browser integration";
+                    color: Theme.text;
+                    font-size: Theme.text-normal;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+
+                // (Room for the ring of the focus.)
+                Rectangle {
+                    width: 39px;
+                    switch := Switch {
+                        x: 0px;
+                        y: (parent.height - self.height) / 2;
+                        on: root.on;
+                        label: "Browser integration";
+                        toggled => {
+                            root.toggle();
+                        }
+                    }
+                }
+            }
+            FitLabel {
+                text: root.line;
+                color: Theme.text-3;
+                font-size: Theme.text-small;
+                line-ratio: Theme.line-ratio;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.on && root.browsers.length > 0: flick := Flickable {
+            height: min(root.browsers.length, root.most-rows) * (root.row-height + root.gap) - root.gap;
+            content-height: root.browsers.length * (root.row-height + root.gap) - root.gap;
+            for name[i] in root.browsers: Rectangle {
+                y: i * (root.row-height + root.gap);
+                height: root.row-height;
+                width: flick.width;
+                Label {
+                    x: 0px;
+                    width: parent.width - remove.width - 16px;
+                    height: parent.height;
+                    text: name + " · connected";
+                    color: Theme.text-2;
+                    font-size: Theme.text-normal;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                remove := Btn {
+                    x: parent.width - self.width - 2px;
+                    width: self.min-width;
+                    y: (parent.height - self.height) / 2;
+                    height: 30px;
+                    text: "Disconnect";
+                    ring-outside: true;
+                    accessible-label: "Disconnect " + name;
+                    clicked => {
+                        // The button goes with its row: the keys are not to go with it.
+                        if (self.has-focus) {
+                            switch.focus();
+                        }
+                        root.disconnect(i);
+                    }
+                    // A row reached with Tab is scrolled into view.
+                    changed has-focus => {
+                        if (self.has-focus) {
+                            flick.content-y = max(min(flick.content-y, flick.height - (i * (root.row-height + root.gap) + root.row-height)), -i * (root.row-height + root.gap));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The settings, over everything else: a card with sections, and "Done". Esc closes it. The
 /// window under it does not get keys or the mouse while it is up. Sections are added to the card
 /// as `SettingsSection`s with `SettingsChoice`s (or other rows) in them.
@@ -351,6 +476,14 @@ export component SettingsDialog inherits Rectangle {
     in property <[string]> clipboard-labels;
     in-out property <int> clipboard-selected;
     callback choose-clipboard(index: int);
+    /// The browser integration: whether this build has it (no section otherwise), whether it is
+    /// on, and the connected browsers' names.
+    in property <bool> browser-available;
+    in property <bool> browser-on;
+    in property <[string]> browsers;
+    in property <string> browser-line;
+    callback toggle-browser;
+    callback disconnect-browser(index: int);
     callback close;
 
     background: Theme.scrim-settings;
@@ -434,6 +567,25 @@ export component SettingsDialog inherits Rectangle {
                     selected <=> root.clipboard-selected;
                     choose(index) => {
                         root.choose-clipboard(index);
+                    }
+                }
+            }
+
+            if root.browser-available: SettingsSection {
+                title: "Browser";
+                BrowserRows {
+                    on: root.browser-on;
+                    browsers: root.browsers;
+                    line: root.browser-line;
+                    // At most four, and fewer in a low window: the card does not scroll. Without
+                    // the rows it is about 404 pt high with a one-line sleep hint and about
+                    // 421 pt when the hint wraps (the number here); each row adds 40 pt.
+                    most-rows: max(1, min(4, floor((root.height - 421px) / 40px)));
+                    toggle => {
+                        root.toggle-browser();
+                    }
+                    disconnect(index) => {
+                        root.disconnect-browser(index);
                     }
                 }
             }

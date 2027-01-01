@@ -57,6 +57,10 @@ impl slint::winit_030::CustomApplicationHandler for Exiting {
         &mut self,
         _event_loop: &slint::winit_030::winit::event_loop::ActiveEventLoop,
     ) -> slint::winit_030::EventResult {
+        // (On the UI thread: the ways out that pass `App::quit` by.)
+        if let Some(app) = crate::app::current() {
+            app.stop_browsers();
+        }
         if !now() {
             eprintln!("the worker did not finish in time");
         }

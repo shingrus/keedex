@@ -2906,6 +2906,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "keedex-browser-host"
+version = "0.0.11"
+dependencies = [
+ "dirs",
+ "keedex-browser-proto",
+ "zeroize",
+]
+
+[[package]]
+name = "keedex-browser-proto"
+version = "0.0.11"
+dependencies = [
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "keedex-cli"
 version = "0.0.11"
 dependencies = [
@@ -2931,6 +2952,7 @@ dependencies = [
  "dirs",
  "getrandom 0.4.4",
  "kdbx",
+ "keedex-browser-proto",
  "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -2941,6 +2963,7 @@ dependencies = [
  "png",
  "resvg",
  "rfd",
+ "serde_json",
  "sha2",
  "signal-hook",
  "skia-bindings",

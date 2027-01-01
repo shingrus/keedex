@@ -2239,6 +2239,67 @@ export component Select inherits Rectangle {
     }
 }
 
+/// An on/off switch. It holds no value of its own: a press says that it was asked for (`toggled`),
+/// and the owner sets `on`. Space or Return press it.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <string> label;
+    callback toggled;
+    out property <bool> has-focus: key-focus.has-focus;
+    forward-focus: key-focus;
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.on ? Theme.primary : (touch.has-hover ? Theme.hover : Theme.surface);
+    border-width: root.on ? 0px : 1px;
+    border-color: Theme.line-strong;
+    accessible-role: switch;
+    accessible-label: root.label;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-action-default => {
+        root.toggled();
+    }
+
+    // The ring of the focus, outside its box.
+    if key-focus.has-focus: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: 13px;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px;
+        y: (parent.height - self.height) / 2;
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        background: root.on ? Theme.on-primary : Theme.text-3;
+    }
+
+    key-focus := FocusScope {
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (!event.repeat && (event.text == " " || event.text == "\n")) {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
 /// The right edge of a pane of the main window, dragged by the mouse: 8 px wide, placed by its
 /// user over the pane's line.
 export component EdgeGrab inherits TouchArea {

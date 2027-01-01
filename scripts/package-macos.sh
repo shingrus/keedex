@@ -34,7 +34,9 @@
 #   probe signature of a copy of /usr/bin/true), and the notary profile must work.
 #
 # Output, under dist/ (git-ignored):
-#   dist/Keedex.app                         the bundle
+#   dist/Keedex.app                         the bundle (the app and keedex-browser-host, the
+#                                           browser integration's helper; App Store mode leaves
+#                                           the helper out)
 #   dist/Keedex-<version>-<arch>.dmg        compressed disk image: Keedex.app + a link to /Applications
 #   dist/Keedex-<version>-<arch>.pkg        App Store mode only, instead of the dmg
 #
@@ -46,14 +48,19 @@
 #      pinned SHA-256 by scripts/verify-skia.sh, and the build uses that verified file. The
 #      build then stops if Skia would be built from source (`--features pinned-skia`), and the
 #      script fails if the build script's own output does not say that it took the verified file.
-#   2. Assembles dist/Keedex.app: the binary, Info.plist (the version comes from the crate, the
-#      minimum macOS version from the built binary), Keedex.icns (committed, see
+#      keedex-browser-host is built the same way (same profile and targets, lipo'd like the app),
+#      without Skia, which it does not use.
+#   2. Assembles dist/Keedex.app: the binary and the helper beside it in Contents/MacOS, Info.plist
+#      (the version comes from the crate, the minimum macOS version from the built binaries), Keedex.icns (committed, see
 #      crates/desktop/packaging/macos/make-icon.sh) and the LICENSE.
-#   3. Signs it. Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple
-#      Silicon; Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an
-#      identity: Developer ID, hardened runtime (`--options runtime`, no entitlements unless
-#      KEEDEX_ENTITLEMENTS), secure timestamp, no `--deep` (one executable, nothing nested). Then checks the
-#      signature, including that the authority is a Developer ID Application one.
+#   3. Signs it, inside out: first the helper (identifier app.keedex.desktop.browser-host), then
+#      the bundle, never with `--deep` (it would sign the helper again, under another name).
+#      Without an identity: ad hoc (`codesign -s -`), which is what lets it run on Apple Silicon;
+#      Gatekeeper still rejects it as unnotarized (see docs/packaging.md). With an identity:
+#      Developer ID, hardened runtime (`--options runtime`), secure timestamp. Entitlements, when
+#      KEEDEX_ENTITLEMENTS gives them, apply to the app only, never to the helper. Then checks the
+#      signatures, including that the authority is a Developer ID Application one.
+#      (App Store mode has no helper: see the end of this list.)
 #   4. With a notary profile: zips the app, submits it to Apple and waits (up to the timeout); on
 #      Invalid or Rejected prints Apple's log and stops; if the wait ran out ("In Progress") it
 #      stops with the submission id and says how to follow it (the script has no resume step, a
@@ -64,7 +71,8 @@
 #   6. With an identity: Gatekeeper checks (spctl) of the app and the dmg; a failure stops the
 #      script when notarized, and is only shown when not (rejection is expected then).
 #   7. Prints the dmg's path, size and SHA-256, and how the build was signed.
-#   With KEEDEX_APP_STORE_PROFILE, steps 3 to 7 are instead: put the profile into the bundle as
+#   With KEEDEX_APP_STORE_PROFILE there is no helper (the sandboxed app cannot set browsers up, and
+#   the App Store takes no nested program without the sandbox), and steps 3 to 7 are instead: put the profile into the bundle as
 #   Contents/embedded.provisionprofile, sign with Apple Distribution (hardened runtime, the sandbox
 #   entitlements plus the application and team identifiers), check the signature, build the .pkg
 #   with productbuild, sign it with the installer identity and check it. No dmg, no notarization,
@@ -89,6 +97,8 @@ dist="$root/dist"
 app="$dist/Keedex.app"
 name="Keedex"
 bundle_id="app.keedex.desktop"
+helper_name="keedex-browser-host"
+helper_id="$bundle_id.browser-host"
 team_id="37FL6WYKC4"
 app_identifier="$team_id.$bundle_id"
 copyright_year="2026"
@@ -294,6 +304,7 @@ fi
 # --- build -------------------------------------------------------------------------------------
 # `dist` is the release profile with thin LTO, one codegen unit and stripped symbols (Cargo.toml).
 binaries=()
+helpers=()
 for target in "${targets[@]}"; do
     echo "==> cargo build --profile dist --target $target (Skia archive verified first)"
     # `pinned-skia`: the Skia crate stops the build, instead of building Skia from source, when
@@ -304,17 +315,35 @@ for target in "${targets[@]}"; do
     "$root/scripts/verify-skia.sh" --target "$target" --check-build --profile dist --target-dir "$root/target" \
         || die "the $target build did not use the verified Skia archive"
     binaries+=("$root/target/$target/dist/keedex-desktop")
+    # A build of its own: nothing of the app's features (Skia) is part of the helper.
+    if [[ -z "$app_store_profile" ]]; then
+        echo "==> cargo build --profile dist --target $target ($helper_name)"
+        cargo build --profile dist --locked -p "$helper_name" --target "$target"
+        helpers+=("$root/target/$target/dist/$helper_name")
+    fi
 done
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 exe="$app/Contents/MacOS/$name"
+# The app looks for the helper beside its own executable (crates/desktop/src/browser/manifest.rs).
+helper="$app/Contents/MacOS/$helper_name"
 if ((${#binaries[@]} == 1)); then
     cp "${binaries[0]}" "$exe"
 else
     lipo -create "${binaries[@]}" -output "$exe"
 fi
 chmod 755 "$exe"
+programs=("$exe")
+if [[ -z "$app_store_profile" ]]; then
+    if ((${#helpers[@]} == 1)); then
+        cp "${helpers[0]}" "$helper"
+    else
+        lipo -create "${helpers[@]}" -output "$helper"
+    fi
+    chmod 755 "$helper"
+    programs+=("$helper")
+fi
 
 # App Review rejects private API. winit imports these two CoreGraphics functions, and the stand-ins
 # in crates/desktop/src/no_blur.rs replace them: the binary must neither import nor keep the names.
@@ -325,8 +354,7 @@ if grep -qwE '_CGSMainConnectionID|_CGSSetWindowBackgroundBlurRadius' <<<"$symbo
     die "the binary has private CoreGraphics names (see crates/desktop/src/no_blur.rs)"
 fi
 
-# The lowest macOS the binary asks for, per architecture slice (the highest of them for a universal
-# one). `vtool` prints `minos 11.0` for the arm64 slice; the x86_64 one, built for an older macOS,
+# The lowest macOS the binaries ask for, per architecture slice (the highest of them all). `vtool` prints `minos 11.0` for the arm64 slice; the x86_64 one, built for an older macOS,
 # has LC_VERSION_MIN_MACOSX, where the line is `version 10.12`. A universal file is asked per slice.
 min_macos=""
 for arch in "${targets[@]}"; do
@@ -334,12 +362,14 @@ for arch in "${targets[@]}"; do
         aarch64-apple-darwin) slice="arm64" ;;
         *) slice="x86_64" ;;
     esac
-    minos="$(vtool -arch "$slice" -show-build "$exe" | awk '$1 == "cmd" { old = ($2 == "LC_VERSION_MIN_MACOSX") }
-        $1 == "minos" || (old && $1 == "version") { print $2; exit }')"
-    [[ -n "$minos" ]] || die "cannot read the minimum macOS version of the $slice slice"
-    if [[ -z "$min_macos" ]] || [[ "$(printf '%s\n%s\n' "$min_macos" "$minos" | sort -V | tail -1)" == "$minos" ]]; then
-        min_macos="$minos"
-    fi
+    for binary in "${programs[@]}"; do
+        minos="$(vtool -arch "$slice" -show-build "$binary" | awk '$1 == "cmd" { old = ($2 == "LC_VERSION_MIN_MACOSX") }
+            $1 == "minos" || (old && $1 == "version") { print $2; exit }')"
+        [[ -n "$minos" ]] || die "cannot read the minimum macOS version of the $slice slice of $(basename "$binary")"
+        if [[ -z "$min_macos" ]] || [[ "$(printf '%s\n%s\n' "$min_macos" "$minos" | sort -V | tail -1)" == "$minos" ]]; then
+            min_macos="$minos"
+        fi
+    done
 done
 echo "==> minimum macOS: $min_macos"
 
@@ -471,23 +501,38 @@ if [[ -n "$app_store_profile" ]]; then
 fi
 
 # --- sign --------------------------------------------------------------------------------------
+# Inside out: the helper first, under its own identifier, then the bundle, which seals it. No
+# --deep when signing: it is deprecated for that, and would sign the helper again.
+# check_release_signature PATH WHAT: what notarization needs of a Developer ID signature.
+check_release_signature() {
+    local info
+    codesign --verify --strict --verbose=2 "$1"
+    show_signature "$1"
+    info="$(codesign -dvv "$1" 2>&1)"
+    grep -q 'flags=0x[0-9a-f]*(.*runtime' <<<"$info" || die "$2 is not signed with the hardened runtime"
+    grep -q '^Timestamp=' <<<"$info" || die "$2's signature has no secure timestamp"
+    grep -q '^Authority=Developer ID Application: ' <<<"$info" || die "$2 is not signed by a Developer ID Application authority"
+}
+
 if [[ -z "$sign_identity" ]]; then
     echo "==> codesign (ad hoc)"
-    codesign --force --deep ${entitlements[@]+"${entitlements[@]}"} -s - "$app"
+    codesign --force --identifier "$helper_id" -s - "$helper"
+    codesign --force ${entitlements[@]+"${entitlements[@]}"} -s - "$app"
+    codesign --verify --strict --verbose=2 "$helper"
     codesign --verify --deep --strict --verbose=2 "$app"
     # Expected to be rejected: there is no Developer ID and no notarization. Not an error here.
     spctl -a -vv "$app" || true
 else
-    # Hardened runtime and a secure timestamp are what notarization requires. No entitlements unless
-    # KEEDEX_ENTITLEMENTS names them. No --deep: it is deprecated for signing, and there is no nested code.
+    # Hardened runtime and a secure timestamp are what notarization requires. No entitlements,
+    # except those KEEDEX_ENTITLEMENTS names for the app.
     echo "==> codesign (Developer ID: $sign_identity)"
+    codesign --force --options runtime --timestamp --identifier "$helper_id" -s "$sign_identity" "$helper"
     codesign --force --options runtime --timestamp ${entitlements[@]+"${entitlements[@]}"} -s "$sign_identity" "$app"
-    codesign --verify --strict --verbose=2 "$app"
-    show_signature "$app"
-    app_info="$(codesign -dvv "$app" 2>&1)"
-    grep -q 'flags=0x[0-9a-f]*(.*runtime' <<<"$app_info" || die "the app is not signed with the hardened runtime"
-    grep -q '^Timestamp=' <<<"$app_info" || die "the app's signature has no secure timestamp"
-    grep -q '^Authority=Developer ID Application: ' <<<"$app_info" || die "the app is not signed by a Developer ID Application authority"
+    check_release_signature "$helper" "the browser helper"
+    check_release_signature "$app" "the app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+    helper_info="$(codesign -dvv "$helper" 2>&1)"
+    grep -qx "Identifier=$helper_id" <<<"$helper_info" || die "the browser helper's identifier is not $helper_id"
 fi
 
 # --- notarize and staple the app ----------------------------------------------------------------

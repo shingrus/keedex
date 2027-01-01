@@ -113,7 +113,8 @@ export component MainWindow inherits Window {
                 title: "Lock";
                 shortcut: @keys(Control + L);
                 // (Also with the change of the master password open: a lock drops what is typed.)
-                enabled: root.browsing || root.has-password-change;
+                // (And over a browser's question, which a lock drops.)
+                enabled: root.browsing || root.has-password-change || (root.screen == Screen.main && root.has-confirm && root.confirm-is-browser);
                 activated => {
                     root.activity();
                     root.lock();
@@ -290,6 +291,8 @@ export component MainWindow inherits Window {
     in property <bool> bin-has-entries;
     in property <bool> has-confirm;
     in property <ConfirmData> confirm;
+    /// The question is a browser's "Connect?": Lock works over it.
+    in property <bool> confirm-is-browser;
     // the change of the master password
     in property <bool> has-password-change;
     in property <bool> password-change-busy;
@@ -303,6 +306,14 @@ export component MainWindow inherits Window {
     out property <bool> password-change-revealed;
     // the settings
     in property <bool> has-settings;
+    /// The settings' browser rows: whether this build has the integration, whether it is on, and
+    /// who is connected.
+    in property <bool> browser-available;
+    in property <bool> browser-on;
+    in property <[string]> browser-names;
+    in property <string> browser-line: "Lets the Keedex extension fill logins";
+    callback toggle-browser;
+    callback disconnect-browser(index: int);
     /// The Help > Shortcuts dialog is up.
     in property <bool> has-shortcuts;
     in property <[string]> idle-labels;
@@ -871,6 +882,10 @@ export component MainWindow inherits Window {
         // A question, over the main screen.
         if root.has-confirm: confirm-dialog := ConfirmDialog {
             data: root.confirm;
+            can-lock: root.screen == Screen.main && root.confirm-is-browser;
+            lock => {
+                root.lock();
+            }
             answer(which) => {
                 root.confirm-answer(which);
             }
@@ -949,6 +964,16 @@ export component MainWindow inherits Window {
             clipboard-selected <=> root.clipboard-selected;
             choose-clipboard(index) => {
                 root.choose-clipboard(index);
+            }
+            browser-available: root.browser-available;
+            browser-on: root.browser-on;
+            browsers: root.browser-names;
+            browser-line: root.browser-line;
+            toggle-browser => {
+                root.toggle-browser();
+            }
+            disconnect-browser(index) => {
+                root.disconnect-browser(index);
             }
             close => {
                 root.close-settings();

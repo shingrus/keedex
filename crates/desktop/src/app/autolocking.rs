@@ -106,6 +106,8 @@ impl App {
         #[cfg(feature = "selftest")]
         self.activity_count.set(self.activity_count.get() + 1);
         self.person_back.set(true);
+        // Back after an automatic lock that could not drop the vault: it is in use again.
+        self.sync_browser_state();
         if let Ok(mut auto) = self.auto.try_borrow_mut() {
             auto.activity(clock());
         }
@@ -187,6 +189,8 @@ impl App {
             panic!("self-test: the window's part of a system notice panics");
         }
         let Some(ui) = self.ui.upgrade() else { return };
+        // The person has left: a browser is not connected behind their back.
+        self.drop_connect_question();
         match *self.phase.borrow() {
             Phase::Open => {}
             // An unlock is running: the database is locked as soon as it is open. For a sleep
@@ -285,6 +289,8 @@ impl App {
     /// it cannot, and the lock goes on all the same (a sleep is never answered with the vault
     /// open); the unlock screen then says that what was typed could not be kept.
     pub(super) fn notice_without_window(&self, reason: Reason, since: Option<u64>, panicked: bool) {
+        // The window's state is not to be touched: browsers are just told "locked".
+        self.hide_from_browsers();
         let signal = self.worker.lock_signal();
         if reason == Reason::Sleep {
             let sent = since.is_some_and(|since| signal.asked_total() != since);
@@ -390,6 +396,11 @@ impl App {
             Some(reason) => self.auto.borrow_mut().session_locked(clock(), reason),
             None => self.auto.borrow_mut().tick(clock()),
         };
+        // Nothing is due, so no lock waits behind the mask (the idle time may have been changed
+        // while a save was waited for).
+        if decision == Decision::Wait && self.auto_masked.replace(false) {
+            self.sync_browser_state();
+        }
         self.act_on(&ui, decision, false);
     }
 
@@ -454,8 +465,10 @@ impl App {
         };
         if plan.hide_secrets && !self.auto_masked.get() {
             self.auto_masked.set(true);
+            self.person_back.set(false);
             self.mask_form_secrets(ui);
             self.worker.send(Command::ClearClipboard);
+            self.sync_browser_state();
         }
         match plan.step {
             Step::Wait => {}

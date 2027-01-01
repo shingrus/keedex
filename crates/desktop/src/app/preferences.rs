@@ -16,6 +16,7 @@
 //! - The widths of the sidebar and of the entry list are not on the sheet: they are read with the
 //!   theme, and one is written when a drag of that pane's edge ends (or a double click puts the
 //!   start width back).
+//! - "Browser integration" and the connected browsers are `browsers`'.
 //! - The clipboard time goes to the worker, which uses it for the next copy, and at once for a
 //!   secret already there if it is shorter.
 //! - A time in the file that is none of the choices is listed as "Custom (N minutes)" for as long
@@ -83,7 +84,8 @@ impl SettingsWriter {
 impl App {
     /// Whether this is a moment for the settings or the list of shortcuts.
     fn can_open_sheet(&self, ui: &MainWindow) -> bool {
-        if ui.get_has_password_change() {
+        // A question has the keys (the unlock screen's shortcut still reaches here).
+        if ui.get_has_password_change() || ui.get_has_confirm() {
             return false;
         }
         match ui.get_screen() {
@@ -139,6 +141,7 @@ impl App {
         self.show_idle_choices(&ui, choices, current);
         self.show_clipboard_choices(&ui);
         self.show_theme_choices(&ui);
+        self.show_browsers();
         self.clear_for_sheet(&ui);
         ui.set_has_settings(true);
         self.observe(Observed::SettingsOpened);
