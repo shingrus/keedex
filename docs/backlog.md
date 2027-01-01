@@ -14,7 +14,7 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] 3. Desktop for Windows and macOS. macOS is published (0.0.8). Windows is in master with an
       installer (`scripts/package-windows.ps1`), not published.
 - [ ] 4. Android.
-- [ ] 5. iOS. The read-only app (0.0.11) is on the App Store. Editing is not built.
+- [ ] 5. iOS. The read-only app (0.0.12) is on the App Store. Editing is not built.
 
 ## Desktop: done
 
@@ -256,7 +256,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 The first, read-only app is in master and on GitHub: open one `.kdbx` from Files or the share
 sheet, unlock with the master password, search, view an entry, copy user name, password and
 one-time code. Version 0.0.11 (`a6901e5`) adds Face ID and Touch ID, tap to copy, and Settings with a
-theme; released on the App Store (told by the owner on 2026-12-30).
+theme; released on the App Store (told by the owner on 2026-12-30). Version 0.0.12 (`2e48227`) opens
+databases that need a key file; released on the App Store (told by the owner on 2027-01-01).
 
 Asked for by the owner:
 
@@ -301,8 +302,8 @@ Next:
 - [ ] AutoFill (the system password extension).
 - [ ] Editing and saving.
 - [x] Key files: one is chosen for the database, remembered with it (where it is and its name,
-      never its content) and read at every unlock. With or without a password. Unit tests in Rust;
-      tried in the Simulator on 2026-12-30, with Face ID too. Not tried on an iPhone, with iCloud
+      never its content) and read at every unlock. With or without a password. In 0.0.12. Unit tests in
+      Rust; tried in the Simulator on 2026-12-30, with Face ID too. Not tried on an iPhone, with iCloud
       Drive or Dropbox, nor with VoiceOver. A key file that is deleted and put back has to be
       picked again.
 - [ ] Groups and tags, several remembered databases.
