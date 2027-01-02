@@ -14,7 +14,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] 3. Desktop for Windows and macOS. macOS is published (0.0.8). Windows is in master with an
       installer (`scripts/package-windows.ps1`), not published.
 - [ ] 4. Android.
-- [ ] 5. iOS. The read-only app (0.0.12) is on the App Store. Editing is not built.
+- [ ] 5. iOS. The read-only app (0.0.12) is on the App Store. Editing an entry is in
+      master as 0.0.13, not released.
 
 ## Desktop: done
 
@@ -300,11 +301,11 @@ Next:
 - [ ] A wrong, removed or changed key file with Face ID deletes a right stored password, so the
       master password has to be typed once more. As specified; decide whether to keep it.
 - [ ] AutoFill (the system password extension).
-- [ ] Editing and saving. Built on `feature/ios-editing`: title, user name, password, URL
+- [ ] Editing and saving. In master as 0.0.13: title, user name, password, URL
       and notes of one entry, saved into the picked file with a safety copy meanwhile; what is
       being typed is kept encrypted over a lock; no "Edit" for a copy from the share sheet.
-      Unit tests in Rust, the app only compiled. Not released; not tried on an iPhone, in iCloud
-      Drive, in Dropbox or in the Simulator.
+      Unit tests in Rust; tried in the Simulator on 2027-01-02. Not released; not tried on an
+      iPhone, in iCloud Drive or Dropbox, nor with VoiceOver.
 - [ ] Editing, open: typing kept over a lock replaces a value that another device changed
       meanwhile, without saying so (the newer value is in the history).
 - [ ] Editing, open: an edit can lose against a version dated later by a device whose clock is
