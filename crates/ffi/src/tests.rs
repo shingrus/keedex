@@ -709,7 +709,7 @@ fn a_save_of_an_entry_deleted_elsewhere_says_not_found() {
 }
 
 #[test]
-fn typing_of_a_deleted_entry_is_removed_once() {
+fn typing_of_a_deleted_entry_is_found_and_then_removed() {
     let e = Editing::new();
     let kept_in = e.folder.join("kept").to_str().unwrap().to_owned();
     let typing = e
@@ -721,17 +721,20 @@ fn typing_of_a_deleted_entry_is_removed_once() {
     delete_elsewhere(&e);
     e.unlock();
     assert!(e.session.kept_typing(kept_in.clone()).unwrap().is_none());
-    assert_eq!(
-        e.session.discard_typing_of_deleted(kept_in.clone()),
-        Ok(true)
-    );
-    assert_eq!(
-        e.session.discard_typing_of_deleted(kept_in.clone()),
-        Ok(false)
+    let found = e.session.typing_of_deleted(kept_in.clone()).unwrap();
+    assert_eq!(found, std::slice::from_ref(&e.id));
+    e.session
+        .discard_kept_typing(e.id.clone(), kept_in.clone())
+        .unwrap();
+    assert!(
+        e.session
+            .typing_of_deleted(kept_in.clone())
+            .unwrap()
+            .is_empty()
     );
     e.session.lock();
     assert_eq!(
-        e.session.discard_typing_of_deleted(kept_in),
+        e.session.typing_of_deleted(kept_in),
         Err(VaultError::Locked)
     );
 }

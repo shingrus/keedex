@@ -315,6 +315,8 @@ Next:
       copy stays in the app's folder).
 - [ ] Editing, open: an entry that another device moved to the recycle bin is still saved into,
       in the bin, and nothing says so.
+- [ ] Editing, open: typing for an entry deleted elsewhere can also be removed by opening another
+      copy of the database with the same password in which the entry was deleted.
 - [ ] Editing, open: the document role in `Info.plist` is still Viewer.
 - [ ] Editing, open: the master password field has smart punctuation too.
 - [ ] Editing, open: there are no Swift tests.

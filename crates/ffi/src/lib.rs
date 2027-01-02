@@ -479,10 +479,17 @@ impl VaultSession {
         self.with_vault(|vault| Ok(vault.discard_kept_typing(entry_id(&id)?, folder)?))
     }
 
-    /// Remove what is kept for entries of this database that were deleted; true if there was
-    /// any. Quick: it may be called on the main thread.
-    pub fn discard_typing_of_deleted(&self, folder: String) -> Result<bool, VaultError> {
-        self.with_vault(|vault| Ok(vault.discard_typing_of_deleted(folder)?))
+    /// The entries of this database that were deleted and have typing kept, which
+    /// [`VaultSession::discard_kept_typing`] removes. Slow when there is one (key derivation):
+    /// call it off the main thread.
+    pub fn typing_of_deleted(&self, folder: String) -> Result<Vec<String>, VaultError> {
+        // Not held during the key derivation, so that `lock` never waits for it.
+        let (ticket, vault) = self.fork()?;
+        let found = vault.typing_of_deleted(folder)?;
+        if self.state().locks != ticket {
+            return Err(VaultError::Locked);
+        }
+        Ok(found.iter().map(ToString::to_string).collect())
     }
 }
 

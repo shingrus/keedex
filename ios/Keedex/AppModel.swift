@@ -58,6 +58,8 @@ final class AppModel {
     private var typingOfSave: (typing: TypingToKeep, write: Task<Void, Never>)?
     /// The write of the save under way.
     private var saveWrite: SaveWrite?
+    /// Entries deleted elsewhere whose kept typing waits for the notice.
+    private var deletedTyping: [String] = []
     /// How long a save in the foreground waits for the file.
     private static let longestWait = Duration.seconds(30)
 
@@ -85,6 +87,8 @@ final class AppModel {
     private var isCheckDue = true
     /// The unlock under way is with the stored password.
     private var isStoredUnlock = false
+    /// The app is active now.
+    private var isActive = false
     /// The first time the app was active has passed.
     private var wasActive = false
     /// What "Yes" to "Use Face ID?" would store: a typed password that just opened the database.
@@ -290,44 +294,58 @@ final class AppModel {
             defer { background?.end() }
             await previous?.value
             // Reading (which may download) and the key derivation are slow: not on the main thread.
-            // `typing` is nil when kept typing was not asked for.
-            let (outcome, name, typing) = await Task.detached(priority: .userInitiated) {
-                () -> (Outcome, String?, Result<KeptEdit?, Error>?) in
+            let (outcome, name, kept, deleted) = await Task.detached(priority: .userInitiated) {
+                () -> (Outcome, String?, KeptEdit?, [String]) in
                 // Asked here too, so that it is known when the first unlock ends.
                 let name = Biometry.name()
                 let data: Data
                 do {
                     data = try Self.read(database, folder: folder, with: coordinator)
                 } catch {
-                    return (.failed("The file cannot be read"), name, nil)
+                    return (.failed("The file cannot be read"), name, nil, [])
                 }
                 // Read last, so that it is held for as short as can be.
                 let keyData: Data?
                 do {
                     keyData = try database.keyFile?.read()
                 } catch {
-                    return (.failed("The key file cannot be read"), name, nil)
+                    return (.failed("The key file cannot be read"), name, nil, [])
                 }
                 do {
                     try session.unlock(
                         ticket: ticket, data: data, password: secret, keyFile: keyData)
                 } catch VaultError.WrongPassword {
-                    return (.wrongPassword, name, nil)
+                    return (.wrongPassword, name, nil, [])
                 } catch let error as VaultError {
-                    return (.failed(Self.message(for: error)), name, nil)
+                    return (.failed(Self.message(for: error)), name, nil, [])
                 } catch {
-                    return (.failed("The database cannot be opened"), name, nil)
+                    return (.failed("The database cannot be opened"), name, nil, [])
                 }
-                guard case .original = database.source else { return (.opened, name, nil) }
+                guard case .original = database.source else { return (.opened, name, nil, []) }
+                // False when a save that was cut off could not be taken in.
+                var isComplete = true
                 if hasInterruptedSaves(folder: folder) {
                     // Take in what a save that was cut off left. If it fails, it stays for the
                     // next time.
-                    try? database.write(with: coordinator) { url in
-                        _ = try session.beginFinish(path: url.path, folder: folder)?
-                            .run(path: url.path, folder: folder)
+                    do {
+                        try database.write(with: coordinator) { url in
+                            _ = try session.beginFinish(path: url.path, folder: folder)?
+                                .run(path: url.path, folder: folder)
+                        }
+                    } catch {
+                        isComplete = false
                     }
                 }
-                return (.opened, name, Result { try session.keptTyping(folder: folder) })
+                do {
+                    if let kept = try session.keptTyping(folder: folder) {
+                        return (.opened, name, kept, [])
+                    }
+                } catch {
+                    return (.opened, name, nil, [])
+                }
+                // Without what was cut off, an entry may seem to be deleted that is not.
+                let deleted = isComplete ? try? session.typingOfDeleted(folder: folder) : nil
+                return (.opened, name, nil, deleted ?? [])
             }.value
 
             guard attempt == locks, self.database?.id == database.id else {
@@ -347,18 +365,11 @@ final class AppModel {
                     keep(secret, for: database)
                 }
                 refreshRows()
-                // Only for an original, and not when reading the kept typing failed.
-                if case .success(let kept) = typing {
-                    if let kept {
-                        restore(kept)
-                    } else if !isOffering,
-                        (try? session.discardTypingOfDeleted(folder: folder)) == true
-                    {
-                        // Not behind the Face ID question: it stays for the next unlock. With
-                        // typing restored it waits too, as it would seem to be about that.
-                        show("Entry deleted")
-                    }
+                if let kept {
+                    restore(kept)
                 }
+                deletedTyping = deleted
+                showDeletedTyping()
             case .wrongPassword:
                 // The stored password did not open it. It may be out of date, or the key file the
                 // wrong one; this cannot be told apart, and it is deleted. A file that cannot be
@@ -409,6 +420,7 @@ final class AppModel {
         endCheck()
         // An unanswered question is not an answer: it comes again after the next typed unlock.
         offer = nil
+        deletedTyping = []
         isUnlocked = false
         isUnlocking = false
         password = ""
@@ -441,12 +453,19 @@ final class AppModel {
 
     /// The app is active.
     func becameActive() {
+        isActive = true
         if !wasActive {
             wasActive = true
             deleteLeftover()
         }
         // It may have been set up, locked out or refused while the app was away.
         refreshBiometry()
+        showDeletedTyping()
+    }
+
+    /// The app is not active: the privacy cover is up.
+    func resignedActive() {
+        isActive = false
     }
 
     /// Keychain items outlive the app, and a delete may have failed. Not at init: a process that
@@ -501,11 +520,13 @@ final class AppModel {
         self.offer = nil
         answer(true)
         StoredPassword.store(offer.password, account: offer.account)
+        showDeletedTyping()
     }
 
     func declineOffer() {
         offer = nil
         answer(false)
+        showDeletedTyping()
     }
 
     var isChecking: Bool { check != nil }
@@ -765,6 +786,22 @@ final class AppModel {
 
     private static func notSaved(_ error: Error) -> String {
         if case VaultError.NotFound = error { "Entry deleted" } else { "Not saved" }
+    }
+
+    /// Say that kept typing was for an entry that is gone, and only then remove it: so not
+    /// under the privacy cover or behind the Face ID question.
+    private func showDeletedTyping() {
+        guard !deletedTyping.isEmpty, isUnlocked, !isOffering, isActive else { return }
+        var isRemoved = false
+        for id in deletedTyping {
+            if (try? session.discardKeptTyping(id: id, folder: Editing.folder)) != nil {
+                isRemoved = true
+            }
+        }
+        deletedTyping = []
+        if isRemoved {
+            show("Entry deleted")
+        }
     }
 
     /// Before a lock: keep what was typed and is not saved. Only the taking is done here; the

@@ -4,11 +4,12 @@
 //! One file per database and entry in a private folder of the shell,
 //! `<hash of the root group UUID>-<hash of the entry UUID>.typing`, so that typing for an entry
 //! that is not in the file at the moment is not replaced or removed by work on another one. Only
-//! typing for an entry whose deletion the database records is removed without the entry being there
-//! ([`Vault::discard_typing_of_deleted`]).
+//! for an entry that was deleted is it removed without the entry being there
+//! ([`Vault::typing_of_deleted`]).
 //! It is a small KDBX made with the database's own cipher and key derivation settings and the
 //! vault's own credentials: no other kind of encryption and no other key. It holds the root group
-//! UUID of the database, the UUID of the entry and only the changed fields, all protected.
+//! UUID of the database, the UUID of the entry, when the entry was last changed or moved, and only
+//! the changed fields, all protected.
 //!
 //! Making it has two steps, so that the vault can be locked at once: [`Vault::keep_typing`] takes
 //! what it needs, [`TypingToKeep::write`] does the key derivation.
@@ -19,6 +20,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use chrono::DateTime;
 use kdbx::Credentials;
 use sha2::{Digest, Sha256};
 
@@ -26,6 +28,7 @@ use crate::edit::EntryChanges;
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
 use crate::leftovers::is_hex;
+use crate::merge::deletion_is_accepted;
 use crate::options::OpenOptions;
 use crate::reveal::FieldRef;
 use crate::save::{
@@ -37,6 +40,8 @@ use crate::vault::Vault;
 
 const ROOT: &str = "RootGroup";
 const ENTRY: &str = "Entry";
+/// Seconds since 1970: the later of the entry's modification and location change.
+const CHANGED: &str = "EntryChanged";
 
 /// What was typed into the fields of an edit form: `None` for a field that was not changed. No
 /// `Debug`.
@@ -120,6 +125,19 @@ impl TypingToKeep {
     pub fn discard(&self, folder: impl AsRef<Path>) -> Result<()> {
         discard(folder.as_ref(), &self.key)
     }
+}
+
+/// What there is under the name of a kept file.
+enum Kept {
+    Missing,
+    /// Nobody can open it (the master key changed since), or it is damaged.
+    Useless,
+    Typing {
+        db: Box<kdbx::Database>,
+        /// The root group UUID of the database it was typed in.
+        origin: String,
+        entry: EntryId,
+    },
 }
 
 fn kept_path(folder: &Path, key: &str) -> PathBuf {
@@ -229,45 +247,54 @@ impl Vault {
         Ok(files.into_iter().map(|(_, file)| file).collect())
     }
 
-    /// Remove what is kept for entries of this database that were deleted: not among its entries,
-    /// with the deletion recorded in `DeletedObjects`. An entry that is just absent (an older
-    /// copy of the file) keeps its typing, as does one in the recycle bin, which is still an
-    /// entry. Says whether any was removed; an error when one could not be and none was. Quick:
-    /// no key derivation.
-    pub fn discard_typing_of_deleted(&self, folder: impl AsRef<Path>) -> Result<bool> {
-        let folder = folder.as_ref();
-        let files = self.database_files(folder)?;
+    /// The entries of this database that were deleted and have typing kept: not among its
+    /// entries, with a record of the deletion that a merge would accept against the entry as it
+    /// was when the typing was kept. An entry that is just absent (an older copy of the file)
+    /// is none, nor is one in the recycle bin, which is still an entry. A file that does not
+    /// open with this vault's credentials, or is not what its name says, is passed over.
+    /// Nothing is removed: [`Vault::discard_kept_typing`] does that. Slow when a name and a
+    /// record match (one key derivation each).
+    pub fn typing_of_deleted(&self, folder: impl AsRef<Path>) -> Result<Vec<EntryId>> {
+        let files = self.database_files(folder.as_ref())?;
         if files.is_empty() {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         let present: HashSet<EntryId> = self
             .db()
             .iter_all_entries()
             .map(|entry| EntryId::from_kdbx(entry.id()))
             .collect();
-        let deleted: HashSet<String> = self
+        let records: HashMap<String, _> = self
             .db()
             .deleted_objects
-            .keys()
-            .map(|&uuid| EntryId::from_uuid(uuid))
-            .filter(|id| !present.contains(id))
-            .map(entry_hash)
+            .iter()
+            .map(|(&uuid, &when)| (EntryId::from_uuid(uuid), when))
+            .filter(|(id, _)| !present.contains(id))
+            .map(|(id, when)| (entry_hash(id), (id, when)))
             .collect();
-        let mut removed = false;
-        let mut failed = None;
-        for (_, key, entry) in files {
-            if !deleted.contains(&entry) {
+        let ours = self.db().root().id().uuid().to_string();
+        let mut found = Vec::new();
+        for (file, _, hash) in files {
+            let Some(&(id, deleted)) = records.get(&hash) else {
+                continue;
+            };
+            let Ok(Kept::Typing { db, origin, entry }) = self.open_kept(&file.path()) else {
+                continue;
+            };
+            if origin != ours || entry != id {
                 continue;
             }
-            match discard(folder, &key) {
-                Ok(()) => removed = true,
-                Err(error) => failed = Some(error),
+            let root = db.root();
+            let touched = root
+                .entries()
+                .next()
+                .and_then(|kept| kept.fields.get(CHANGED)?.get().parse().ok())
+                .and_then(|seconds| DateTime::from_timestamp(seconds, 0));
+            if touched.is_some_and(|at| deletion_is_accepted(id.uuid(), deleted, at.naive_utc())) {
+                found.push(id);
             }
         }
-        match failed {
-            Some(error) if !removed => Err(error),
-            _ => Ok(removed),
-        }
+        Ok(found)
     }
 
     /// Take what is needed to keep `typed`, without deriving a key, so that the vault can be
@@ -283,6 +310,13 @@ impl Vault {
         let mut kept = root_group.add_entry();
         kept.set_protected(ROOT, root);
         kept.set_protected(ENTRY, entry.to_string());
+        let changed = self.db().entry(entry.to_kdbx()).and_then(|entry| {
+            let times = &entry.times;
+            times.last_modification.max(times.location_changed)
+        });
+        if let Some(changed) = changed {
+            kept.set_protected(CHANGED, changed.and_utc().timestamp().to_string());
+        }
         let mut typed = typed.clone();
         for (name, _, value) in typed.slots() {
             if let Some(value) = value {
@@ -302,7 +336,7 @@ impl Vault {
     /// there is something (one key derivation).
     ///
     /// Only the files of entries that are in the database are looked at; the others stay for
-    /// when their entry is back, unless it was deleted ([`Vault::discard_typing_of_deleted`]).
+    /// when their entry is back, unless it was deleted ([`Vault::typing_of_deleted`]).
     /// A file is deleted and passed over when the master key changed
     /// since (nobody can open it), it is damaged, or every field is what the entry holds now. One
     /// that holds another database or entry than its name says is passed over and stays.
@@ -316,6 +350,35 @@ impl Vault {
         Ok(None)
     }
 
+    /// Open a kept file with this vault's credentials. Slow (one key derivation).
+    fn open_kept(&self, path: &Path) -> Result<Kept> {
+        let data = match read_regular_file(path) {
+            Ok(data) => data,
+            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                return Ok(Kept::Missing);
+            }
+            Err(error) => return Err(error),
+        };
+        let db = match kdbx::open_resolved_with_limits(&data, &self.credentials, &self.options) {
+            Ok((db, _)) => db,
+            Err(kdbx::Error::WrongCredentials | kdbx::Error::Open(_)) => return Ok(Kept::Useless),
+            Err(error) => return Err(error.into()),
+        };
+        let inside = db.root().entries().next().and_then(|kept| {
+            let origin = kept.fields.get(ROOT)?.get().clone();
+            let entry = kept.fields.get(ENTRY)?.get().parse::<EntryId>().ok()?;
+            Some((origin, entry))
+        });
+        Ok(match inside {
+            Some((origin, entry)) => Kept::Typing {
+                db: Box::new(db),
+                origin,
+                entry,
+            },
+            None => Kept::Useless,
+        })
+    }
+
     fn read_kept(
         &self,
         folder: &Path,
@@ -323,38 +386,21 @@ impl Vault {
         key: &str,
         entry: EntryId,
     ) -> Result<Option<KeptTyping>> {
-        let data = match read_regular_file(path) {
-            Ok(data) => data,
-            Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
-        };
-        let db = match kdbx::open_resolved_with_limits(&data, &self.credentials, &self.options) {
-            Ok((db, _)) => db,
-            Err(kdbx::Error::WrongCredentials | kdbx::Error::Open(_)) => {
+        let (db, origin, inside) = match self.open_kept(path)? {
+            Kept::Missing => return Ok(None),
+            Kept::Useless => {
                 discard(folder, key)?;
                 return Ok(None);
             }
-            Err(error) => return Err(error.into()),
+            Kept::Typing { db, origin, entry } => (db, origin, entry),
         };
-        let root = db.root();
-        let Some(kept) = root.entries().next() else {
-            discard(folder, key)?;
-            return Ok(None);
-        };
-        let (Some(origin), Some(inside)) = (
-            kept.fields.get(ROOT),
-            kept.fields
-                .get(ENTRY)
-                .and_then(|id| id.get().parse::<EntryId>().ok()),
-        ) else {
-            discard(folder, key)?;
-            return Ok(None);
-        };
-        if *origin.get() != self.db().root().id().uuid().to_string() || inside != entry {
+        if origin != self.db().root().id().uuid().to_string() || inside != entry {
             return Ok(None);
         }
+        let root = db.root();
+        let Some(kept) = root.entries().next() else {
+            return Ok(None);
+        };
         let mut fields = TypedFields::default();
         let mut any = false;
         for (name, field, slot) in fields.slots() {

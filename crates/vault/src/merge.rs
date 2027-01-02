@@ -174,6 +174,7 @@
 use std::collections::HashSet;
 use std::fmt;
 
+use chrono::NaiveDateTime;
 use kdbx::{MergeEventTarget, MergeEventType};
 
 use crate::error::{Error, Result};
@@ -541,6 +542,29 @@ impl Vault {
         self.save.last_merge = Some(summary.clone());
         Ok(summary)
     }
+}
+
+/// Whether a merge lets a record of deletion at `deleted` remove the entry `uuid` that was last
+/// changed or moved at `touched`. The rule is the one of `kdbx::merge`, which keeps it to
+/// itself, so it is asked: two throwaway databases, one with the entry and one with the record.
+pub(crate) fn deletion_is_accepted(
+    uuid: uuid::Uuid,
+    deleted: Option<NaiveDateTime>,
+    touched: NaiveDateTime,
+) -> bool {
+    let id = kdbx::db::EntryId::from_uuid(uuid);
+    let mut ours = kdbx::new_database("Probe");
+    let mut theirs = ours.clone();
+    theirs.deleted_objects.insert(uuid, deleted);
+    match ours.root_mut().add_entry_with_id(id) {
+        Ok(mut entry) => {
+            entry.times.last_modification = Some(touched);
+            entry.times.location_changed = None;
+        }
+        Err(_) => return false,
+    }
+    kdbx::merge(&mut ours, &theirs, &kdbx::MergeOptions::default()).is_ok()
+        && ours.entry(id).is_none()
 }
 
 /// The entries whose current version in `disk` has an implausible modification time (the file
