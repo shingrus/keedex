@@ -1,7 +1,9 @@
 //! Kept typing: what was typed into an edit form when the app locked, until it is saved or
 //! discarded.
 //!
-//! One file per database in a private folder of the shell, `<hash of the root group UUID>.typing`.
+//! One file per database and entry in a private folder of the shell,
+//! `<hash of the root group UUID>-<hash of the entry UUID>.typing`, so that typing for an entry
+//! that is not in the file at the moment is not replaced or removed by work on another one.
 //! It is a small KDBX made with the database's own cipher and key derivation settings and the
 //! vault's own credentials: no other kind of encryption and no other key. It holds the root group
 //! UUID of the database, the UUID of the entry and only the changed fields, all protected.
@@ -9,9 +11,11 @@
 //! Making it has two steps, so that the vault can be locked at once: [`Vault::keep_typing`] takes
 //! what it needs, [`TypingToKeep::write`] does the key derivation.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use kdbx::Credentials;
 use sha2::{Digest, Sha256};
@@ -19,6 +23,7 @@ use sha2::{Digest, Sha256};
 use crate::edit::EntryChanges;
 use crate::error::{Error, Result};
 use crate::ids::EntryId;
+use crate::leftovers::is_hex;
 use crate::options::OpenOptions;
 use crate::reveal::FieldRef;
 use crate::save::{
@@ -83,8 +88,8 @@ pub struct TypingToKeep {
 }
 
 impl TypingToKeep {
-    /// Encrypt it and put it in `folder`, replacing what was kept for this database. Slow (one
-    /// key derivation).
+    /// Encrypt it and put it in `folder`, replacing what was kept for this entry. Slow (one key
+    /// derivation).
     pub fn write(&self, folder: impl AsRef<Path>) -> Result<()> {
         let folder = folder.as_ref();
         let bytes = kdbx::save_with_limits(&self.db, &self.credentials, &self.options)?;
@@ -109,7 +114,7 @@ impl TypingToKeep {
         Ok(())
     }
 
-    /// Remove what is kept for this database.
+    /// Remove what is kept for this entry.
     pub fn discard(&self, folder: impl AsRef<Path>) -> Result<()> {
         discard(folder.as_ref(), &self.key)
     }
@@ -140,12 +145,75 @@ fn discard(folder: &Path, key: &str) -> Result<()> {
     }
 }
 
+/// Hex digits of each hash in a name.
+const KEY_DIGITS: usize = 32;
+
+fn hash_of(domain: &[u8], data: &[u8]) -> String {
+    let mut hash = Sha256::new();
+    hash.update(domain);
+    hash.update(data);
+    hex(&hash.finalize()[..KEY_DIGITS / 2])
+}
+
+fn entry_hash(entry: EntryId) -> String {
+    hash_of(b"keedex kept typing entry\0", entry.to_string().as_bytes())
+}
+
 impl Vault {
-    fn typing_key(&self) -> String {
-        let mut hash = Sha256::new();
-        hash.update(b"keedex kept typing\0");
-        hash.update(self.db().root().id().uuid().as_bytes());
-        hex(&hash.finalize()[..16])
+    fn database_key(&self) -> String {
+        hash_of(
+            b"keedex kept typing\0",
+            self.db().root().id().uuid().as_bytes(),
+        )
+    }
+
+    /// The name of the file of this entry, without its extension.
+    fn typing_key(&self, entry: EntryId) -> String {
+        format!("{}-{}", self.database_key(), entry_hash(entry))
+    }
+
+    /// The files in `folder` that are named after this database and one of its entries, newest
+    /// first.
+    fn kept_files(&self, folder: &Path) -> Result<Vec<(PathBuf, String, EntryId)>> {
+        let io = |source| Error::Io {
+            path: folder.to_path_buf(),
+            source,
+        };
+        let listed = match fs::read_dir(folder) {
+            Ok(listed) => listed,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(source) => return Err(io(source)),
+        };
+        let entries: HashMap<String, EntryId> = self
+            .db()
+            .iter_all_entries()
+            .map(|entry| EntryId::from_kdbx(entry.id()))
+            .map(|id| (entry_hash(id), id))
+            .collect();
+        let database = self.database_key();
+        let mut files = Vec::new();
+        for file in listed {
+            let file = file.map_err(io)?;
+            let name = file.file_name();
+            let Some(key) = name.to_str().and_then(|name| name.strip_suffix(".typing")) else {
+                continue;
+            };
+            let Some((ours, entry)) = key.split_once('-') else {
+                continue;
+            };
+            if ours != database || !is_hex(entry, KEY_DIGITS) {
+                continue;
+            }
+            if let Some(&id) = entries.get(entry) {
+                let modified = file.metadata().and_then(|m| m.modified());
+                files.push((
+                    modified.unwrap_or(SystemTime::UNIX_EPOCH),
+                    (file.path(), key.to_owned(), id),
+                ));
+            }
+        }
+        files.sort_by(|a, b| (b.0, &b.1.0).cmp(&(a.0, &a.1.0)));
+        Ok(files.into_iter().map(|(_, file)| file).collect())
     }
 
     /// Take what is needed to keep `typed`, without deriving a key, so that the vault can be
@@ -171,22 +239,36 @@ impl Vault {
             db,
             credentials: self.credentials.clone(),
             options: self.options.clone(),
-            key: self.typing_key(),
+            key: self.typing_key(entry),
         }
     }
 
-    /// What was kept for this database. Reading does not delete it; saving the edit or discarding
-    /// it does ([`Vault::discard_kept_typing`]). Slow when there is something (one key
-    /// derivation).
+    /// What was kept for an entry of this database, the newest first. Reading does not delete
+    /// it; saving the edit or discarding it does ([`Vault::discard_kept_typing`]). Slow when
+    /// there is something (one key derivation).
     ///
-    /// `Ok(None)`, and the file is deleted: the master key changed since (nobody can open it), it
-    /// is damaged, or every field is what the entry holds now. `Ok(None)` and the file stays: the
-    /// entry is not in the database, or it is of another database.
+    /// Only the files of entries that are in the database are looked at; the others stay for
+    /// when their entry is back. A file is deleted and passed over when the master key changed
+    /// since (nobody can open it), it is damaged, or every field is what the entry holds now. One
+    /// that holds another database or entry than its name says is passed over and stays.
     pub fn kept_typing(&self, folder: impl AsRef<Path>) -> Result<Option<KeptTyping>> {
         let folder = folder.as_ref();
-        let key = self.typing_key();
-        let path = kept_path(folder, &key);
-        let data = match read_regular_file(&path) {
+        for (path, key, entry) in self.kept_files(folder)? {
+            if let Some(kept) = self.read_kept(folder, &path, &key, entry)? {
+                return Ok(Some(kept));
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_kept(
+        &self,
+        folder: &Path,
+        path: &Path,
+        key: &str,
+        entry: EntryId,
+    ) -> Result<Option<KeptTyping>> {
+        let data = match read_regular_file(path) {
             Ok(data) => data,
             Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
                 return Ok(None);
@@ -196,28 +278,26 @@ impl Vault {
         let db = match kdbx::open_resolved_with_limits(&data, &self.credentials, &self.options) {
             Ok((db, _)) => db,
             Err(kdbx::Error::WrongCredentials | kdbx::Error::Open(_)) => {
-                discard(folder, &key)?;
+                discard(folder, key)?;
                 return Ok(None);
             }
             Err(error) => return Err(error.into()),
         };
         let root = db.root();
         let Some(kept) = root.entries().next() else {
-            discard(folder, &key)?;
+            discard(folder, key)?;
             return Ok(None);
         };
-        let (Some(origin), Some(entry)) = (
+        let (Some(origin), Some(inside)) = (
             kept.fields.get(ROOT),
             kept.fields
                 .get(ENTRY)
                 .and_then(|id| id.get().parse::<EntryId>().ok()),
         ) else {
-            discard(folder, &key)?;
+            discard(folder, key)?;
             return Ok(None);
         };
-        if *origin.get() != self.db().root().id().uuid().to_string()
-            || self.db().entry(entry.to_kdbx()).is_none()
-        {
+        if *origin.get() != self.db().root().id().uuid().to_string() || inside != entry {
             return Ok(None);
         }
         let mut fields = TypedFields::default();
@@ -232,15 +312,15 @@ impl Vault {
             }
         }
         if !any {
-            discard(folder, &key)?;
+            discard(folder, key)?;
             return Ok(None);
         }
         Ok(Some(KeptTyping { entry, fields }))
     }
 
-    /// Remove what is kept for this database.
-    pub fn discard_kept_typing(&self, folder: impl AsRef<Path>) -> Result<()> {
-        discard(folder.as_ref(), &self.typing_key())
+    /// Remove what is kept for this entry.
+    pub fn discard_kept_typing(&self, entry: EntryId, folder: impl AsRef<Path>) -> Result<()> {
+        discard(folder.as_ref(), &self.typing_key(entry))
     }
 }
 

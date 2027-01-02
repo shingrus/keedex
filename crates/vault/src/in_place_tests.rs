@@ -549,7 +549,7 @@ fn a_redo_copy_is_taken_in_by_the_next_save() {
 }
 
 #[test]
-fn an_undo_copy_is_not_merged() {
+fn an_undo_copy_brings_nothing_refused_into_a_file_that_descends_from_old() {
     let (f, one, _) = foreign_state(Kind::Undo);
     let theirs = f.on_disk();
     let (_, outcome) = f.save(None).unwrap();
@@ -569,7 +569,21 @@ fn a_filesystem_that_cannot_sync_keeps_the_copy() {
     assert_eq!(f.dir.copies().len(), 1);
     let saved = f.on_disk();
     assert_eq!(f.settle(), saved);
+    assert_eq!(f.dir.copies().len(), 1);
     INJECTED_UNSYNCED.set(false);
+    assert_eq!(f.settle(), saved);
+    assert!(f.dir.copies().is_empty());
+}
+
+#[test]
+fn an_undo_copy_of_the_old_bytes_stays_while_the_file_cannot_sync() {
+    let (f, new) = two_versions(true);
+    f.safety_copy(&f.bytes, &new, Kind::Undo);
+    INJECTED_UNSYNCED.set(true);
+    assert_eq!(f.settle(), f.bytes);
+    INJECTED_UNSYNCED.set(false);
+    assert_eq!(f.dir.copies().len(), 1);
+    assert_eq!(f.settle(), f.bytes);
     assert!(f.dir.copies().is_empty());
 }
 
@@ -783,4 +797,117 @@ fn a_kdbx3_file_is_upgraded_and_keeps_what_it_holds() {
         assert_eq!(field(&read, id, "Password"), "again");
         assert!(dir.copies().is_empty());
     }
+}
+
+#[test]
+fn an_undo_copy_loses_nothing_when_an_older_file_is_put_back() {
+    let f = fixture();
+    let one = id_of(&f.vault, "One");
+    // `old` holds an entry that the file of before does not.
+    clock(20);
+    let mut old = f.vault.fork().unwrap();
+    let root = crate::ids::GroupId::from_kdbx(old.db().root().id());
+    old.add_entry(root, crate::edit::NewEntry::new("Only in old"))
+        .unwrap();
+    let old_bytes = old.to_bytes().unwrap();
+    clock(30);
+    old.update_entry(one, password("refused")).unwrap();
+    let new_bytes = old.to_bytes().unwrap();
+    clock(100);
+    f.safety_copy(&old_bytes, &new_bytes, Kind::Undo);
+    assert_eq!(f.settle(), f.bytes);
+    assert_eq!(f.dir.copies().len(), 1);
+    assert_eq!(f.save(None).unwrap().1, SaveOutcome::Saved);
+    let read = f.reopened();
+    id_of(&read, "Only in old");
+    assert_eq!(field(&read, one, "Password"), "secret");
+    assert!(f.dir.copies().is_empty());
+}
+
+#[test]
+fn a_file_moved_with_a_redo_pending_is_left_and_the_copy_stays() {
+    let (f, new) = two_versions(true);
+    let copy = f.safety_copy(&f.bytes, &new, Kind::Redo);
+    let moved = f.dir.0.join("renamed.kdbx");
+    fs::rename(f.dir.file(), &moved).unwrap();
+    let bytes = settle_interrupted_save(&moved, f.dir.safety()).unwrap();
+    assert_eq!(bytes, f.bytes);
+    assert_eq!(fs::read(&moved).unwrap(), f.bytes);
+    assert!(!f.vault.has_own_interrupted_save(&moved, f.dir.safety()));
+    let mut fork = f.vault.fork().unwrap();
+    let outcome = fork
+        .save_in_place(None, &moved, f.dir.safety(), &|| false)
+        .unwrap();
+    assert_eq!(outcome, SaveOutcome::NothingToSave);
+    assert_eq!(fs::read(&moved).unwrap(), f.bytes);
+    assert!(copy.exists());
+}
+
+#[test]
+fn a_copy_that_the_key_does_not_open_stays() {
+    let f = fixture();
+    let one = id_of(&f.vault, "One");
+    let mut rekeyed = Vault::from_bytes(&f.bytes, &credentials()).unwrap();
+    rekeyed
+        .set_credentials(Credentials::password("another"))
+        .unwrap();
+    let old = rekeyed.to_bytes().unwrap();
+    rekeyed.update_entry(one, password("theirs")).unwrap();
+    let new = rekeyed.to_bytes().unwrap();
+    for kind in [Kind::Redo, Kind::Undo] {
+        fs::write(f.dir.file(), &f.bytes).unwrap();
+        let copy = f.safety_copy(&old, &new, kind);
+        assert_eq!(f.settle(), f.bytes);
+        assert_eq!(f.save(None).unwrap().1, SaveOutcome::NothingToSave);
+        assert_eq!(f.on_disk(), f.bytes);
+        assert!(copy.exists());
+        let (_, outcome) = f.save(Some((one, &password("changed")))).unwrap();
+        assert_eq!(outcome, SaveOutcome::Saved);
+        assert_eq!(field(&f.reopened(), one, "Password"), "changed");
+        assert!(copy.exists());
+        fs::remove_file(copy).unwrap();
+    }
+}
+
+#[test]
+fn copies_of_two_databases_share_a_folder() {
+    let (f, new) = two_versions(true);
+    let (other, other_new) = two_versions(true);
+    let ours = f.safety_copy(&f.bytes, &new, Kind::Redo);
+    let (here, root) = other.keys();
+    let theirs = write_copy(&f.dir.safety(), (&here, &root), &other.bytes, &other_new).unwrap();
+    assert_eq!(f.settle(), new);
+    assert!(!ours.exists() && theirs.exists());
+    let one = id_of(&f.vault, "One");
+    f.save(Some((one, &password("changed")))).unwrap();
+    assert!(theirs.exists());
+    assert_eq!(
+        settle_interrupted_save(other.dir.file(), f.dir.safety()).unwrap(),
+        other_new
+    );
+    assert!(f.dir.copies().is_empty());
+}
+
+#[test]
+fn a_file_replaced_during_the_write_is_not_touched() {
+    let f = fixture();
+    let one = id_of(&f.vault, "One");
+    let foreign = b"what another writer put there".to_vec();
+    OTHER_WRITER.set(Some((Stage::ReadBack, f.dir.file(), foreign.clone())));
+    assert!(f.save(Some((one, &password("changed")))).is_err());
+    assert_eq!(f.on_disk(), foreign);
+    assert_eq!(f.dir.copies().len(), 1);
+    assert!(f.dir.copies()[0].ends_with(".undo"));
+}
+
+#[test]
+fn a_file_replaced_before_the_write_is_refused() {
+    let f = fixture();
+    let one = id_of(&f.vault, "One");
+    let foreign = b"what another writer put there".to_vec();
+    OTHER_WRITER.set(Some((Stage::Open, f.dir.file(), foreign.clone())));
+    let result = f.save(Some((one, &password("changed"))));
+    assert!(matches!(result, Err(Error::FileChanged)));
+    assert_eq!(f.on_disk(), foreign);
+    assert!(f.dir.copies().is_empty());
 }

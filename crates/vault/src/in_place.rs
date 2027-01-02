@@ -27,6 +27,12 @@
 //! damaged copy. Where the file is the complete old or new one, only a copy made for this path
 //! counts.
 //!
+//! With an `undo` copy and a file that already holds the complete new bytes, the new version
+//! stays, since the file lacks nothing, and the copy goes.
+//!
+//! A copy made for another path (the file was renamed) or under another key stays where it is,
+//! on purpose: it may be the only good copy of something.
+//!
 //! Torn: not longer than the longer of the two, and every byte is the one the old or the new
 //! bytes have at that place, or zero. Such a file holds nothing that the copy does not, so
 //! overwriting it loses nothing, however the write was cut and whatever order the blocks reached
@@ -34,7 +40,7 @@
 //! its bytes differ. A torn file at another path (a provider can move a file) is only taken for
 //! this copy's when enough of it is there to tell ([`TELLING`] bytes that are not zero).
 //!
-//! A copy is deleted only when the database file has just been read and found good.
+//! A copy is deleted only when the database file has just been read, found good and synced.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -49,7 +55,7 @@ use crate::ids::EntryId;
 use crate::leftovers::is_hex;
 use crate::save::{
     Cleanup, SaveOutcome, create_exclusive, create_private_dir, hex, random_hex, read_regular_file,
-    resolve_target, sync_directory, sync_file,
+    sync_directory, sync_file,
 };
 use crate::vault::Vault;
 
@@ -67,6 +73,8 @@ const TELLING: usize = 128;
 enum Stage {
     CopyCreate,
     CopyWrite,
+    /// Before the file is opened for writing and read once more.
+    Open,
     /// Fails after half of the bytes are written.
     Write,
     SetLen,
@@ -77,9 +85,16 @@ enum Stage {
 #[cfg(test)]
 thread_local! {
     static FAULTS: std::cell::RefCell<Vec<Stage>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Another writer: when the stage is reached, these bytes replace the file, once.
+    static OTHER_WRITER: std::cell::RefCell<Option<(Stage, PathBuf, Vec<u8>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 fn fault(stage: Stage) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some((_, path, bytes)) = OTHER_WRITER.with_borrow_mut(|o| o.take_if(|o| o.0 == stage)) {
+        fs::write(path, bytes)?;
+    }
     #[cfg(test)]
     if FAULTS.with_borrow_mut(|faults| {
         let found = faults.iter().position(|f| *f == stage);
@@ -89,6 +104,17 @@ fn fault(stage: Stage) -> io::Result<()> {
     }
     let _ = stage;
     Ok(())
+}
+
+/// The real file behind `path`; the path as given, made absolute, when the system does not let
+/// it be looked up (an iOS sandbox may refuse a look at the folders above the file).
+fn real_path(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path).or_else(|_| {
+        std::path::absolute(path).map_err(|source| Error::Io {
+            path: path.to_path_buf(),
+            source,
+        })
+    })
 }
 
 // ---- the safety folder -------------------------------------------------------------------------
@@ -266,6 +292,7 @@ fn open_writable(target: &Path, expected: &[u8]) -> Result<File> {
         path: target.to_path_buf(),
         source,
     };
+    fault(Stage::Open).map_err(io)?;
     if !fs::metadata(target).map_err(io)?.is_file() {
         return Err(io(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -363,7 +390,7 @@ fn settle(target: &Path, folder: &Path) -> Result<Settled> {
         let (old, new) = (held.old(), held.new_bytes());
         let same_path = copy.path_key == here;
         let wanted = if current == new {
-            if same_path && sync_at(target).is_ok() {
+            if same_path && matches!(sync_at(target), Ok(true)) {
                 let _ = fs::remove_file(&copy.file);
             }
             continue;
@@ -372,7 +399,7 @@ fn settle(target: &Path, folder: &Path) -> Result<Settled> {
                 continue;
             }
             if copy.kind == Kind::Undo {
-                if sync_at(target).is_ok() {
+                if matches!(sync_at(target), Ok(true)) {
                     let _ = fs::remove_file(&copy.file);
                 }
                 continue;
@@ -418,7 +445,7 @@ pub fn settle_interrupted_save(
     file: impl AsRef<Path>,
     folder: impl AsRef<Path>,
 ) -> Result<Vec<u8>> {
-    let target = resolve_target(file.as_ref())?;
+    let target = real_path(file.as_ref())?;
     Ok(settle(&target, folder.as_ref())?.bytes)
 }
 
@@ -445,7 +472,7 @@ impl Vault {
         file: impl AsRef<Path>,
         folder: impl AsRef<Path>,
     ) -> bool {
-        let Ok(target) = resolve_target(file.as_ref()) else {
+        let Ok(target) = real_path(file.as_ref()) else {
             return false;
         };
         let (here, root) = (path_key(&target), self.root_key());
@@ -454,8 +481,8 @@ impl Vault {
             .any(|copy| copy.path_key == here && copy.root_key == root)
     }
 
-    /// Merge the `redo` copies of this database that settling left, because the file is a state
-    /// they do not know. The copies to delete once the file is known to hold what they hold.
+    /// Merge the copies of this database that settling left, because the file is a state they
+    /// do not know. The copies to delete once the file is known to hold what they hold.
     fn take_in_safety_copies(&mut self, folder: &Path, here: &str) -> Vec<PathBuf> {
         let root = self.root_key();
         let mut taken = Vec::new();
@@ -466,13 +493,13 @@ impl Vault {
             let Some(held) = load(&copy.file) else {
                 continue;
             };
-            // An `undo` copy holds a change that the user was told is not saved: not merged.
-            let merged = copy.kind == Kind::Undo
-                || kdbx::open_resolved_with_limits(
-                    held.new_bytes(),
-                    &self.credentials,
-                    &self.options,
-                )
+            // The new bytes of an `undo` copy hold a change that the user was told is not saved:
+            // its old ones are merged instead.
+            let bytes = match copy.kind {
+                Kind::Redo => held.new_bytes(),
+                Kind::Undo => held.old(),
+            };
+            let merged = kdbx::open_resolved_with_limits(bytes, &self.credentials, &self.options)
                 .is_ok_and(|(db, _)| self.merge_copy(&db).is_ok());
             if merged {
                 taken.push(copy.file);
@@ -501,7 +528,7 @@ impl Vault {
         folder: impl AsRef<Path>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<SaveOutcome> {
-        let (target, folder) = (resolve_target(file.as_ref())?, folder.as_ref());
+        let (target, folder) = (real_path(file.as_ref())?, folder.as_ref());
         let settled = settle(&target, folder)?;
         if let Some(error) = settled.failed {
             return Err(error);

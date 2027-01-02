@@ -133,8 +133,8 @@ fn a_newer_one_replaces_and_discard_removes() {
         [None, Some("second"), None, None, None]
     );
     assert_eq!(dir.files().len(), 1);
-    vault.discard_kept_typing(&dir.0).unwrap();
-    vault.discard_kept_typing(&dir.0).unwrap();
+    vault.discard_kept_typing(id, &dir.0).unwrap();
+    vault.discard_kept_typing(id, &dir.0).unwrap();
     assert!(dir.files().is_empty());
     assert!(vault.kept_typing(&dir.0).unwrap().is_none());
 
@@ -192,13 +192,13 @@ fn a_gone_entry_leaves_the_file() {
 #[test]
 fn another_database_does_not_see_it() {
     let (ours, id) = vault();
-    let (other, _) = vault();
+    let (other, other_id) = vault();
     let dir = Dir::new();
     keep(&ours, id, &dir, [Some("typed"), None, None, None, None]);
     assert!(other.kept_typing(&dir.0).unwrap().is_none());
     assert_eq!(dir.files().len(), 1);
     // Even under the other's name.
-    let renamed = kept_path(&dir.0, &other.typing_key());
+    let renamed = kept_path(&dir.0, &other.typing_key(other_id));
     fs::rename(&dir.files()[0], &renamed).unwrap();
     assert!(other.kept_typing(&dir.0).unwrap().is_none());
     assert!(renamed.exists());
@@ -211,7 +211,7 @@ fn another_key_or_damage_removes_it() {
     keep(&vault, id, &dir, [Some("typed"), None, None, None, None]);
     let bytes = fs::read(&dir.files()[0]).unwrap();
     for broken in [&bytes[..bytes.len() - 5], &bytes[..10], &b"junk"[..], &[]] {
-        fs::write(kept_path(&dir.0, &vault.typing_key()), broken).unwrap();
+        fs::write(kept_path(&dir.0, &vault.typing_key(id)), broken).unwrap();
         assert!(vault.kept_typing(&dir.0).unwrap().is_none());
         assert!(dir.files().is_empty());
     }
@@ -241,4 +241,91 @@ fn a_key_file_alone_and_a_kdbx3_database() {
     keep(&vault, id, &dir, [None, None, Some("typed"), None, None]);
     let kept = vault.kept_typing(&dir.0).unwrap().unwrap();
     assert_eq!(texts(&kept.fields)[2], Some("typed"));
+}
+
+fn add_entry(vault: &mut Vault, title: &str) -> EntryId {
+    let root = GroupId::from_kdbx(vault.db().root().id());
+    vault.add_entry(root, NewEntry::new(title)).unwrap()
+}
+
+/// Make the file of `id` the newest by far.
+fn make_newest(vault: &Vault, id: EntryId, dir: &Dir) {
+    let file = fs::File::options()
+        .write(true)
+        .open(kept_path(&dir.0, &vault.typing_key(id)))
+        .unwrap();
+    file.set_modified(SystemTime::now() + std::time::Duration::from_secs(3600))
+        .unwrap();
+}
+
+#[test]
+fn typing_for_a_gone_entry_survives_work_on_another() {
+    let (mut vault, x) = vault();
+    let y = add_entry(&mut vault, "Y");
+    let mut without = vault.fork().unwrap();
+    without.delete_entry(x).unwrap();
+    without.delete_entry(x).unwrap();
+    let dir = Dir::new();
+    keep(&vault, x, &dir, [Some("for x"), None, None, None, None]);
+    assert!(without.kept_typing(&dir.0).unwrap().is_none());
+
+    keep(&without, y, &dir, [Some("for y"), None, None, None, None]);
+    assert_eq!(dir.files().len(), 2);
+    assert_eq!(without.kept_typing(&dir.0).unwrap().unwrap().entry, y);
+    // Saved.
+    without
+        .update_entry(y, EntryChanges::new().with_title("for y"))
+        .unwrap();
+    without.discard_kept_typing(y, &dir.0).unwrap();
+    assert!(without.kept_typing(&dir.0).unwrap().is_none());
+
+    let typing = without.keep_typing(y, &typed([Some("again"), None, None, None, None]));
+    typing.write(&dir.0).unwrap();
+    typing.discard(&dir.0).unwrap();
+    assert_eq!(dir.files().len(), 1);
+    let kept = vault.kept_typing(&dir.0).unwrap().unwrap();
+    assert_eq!(kept.entry, x);
+    assert_eq!(texts(&kept.fields)[0], Some("for x"));
+}
+
+#[test]
+fn the_newest_usable_one_comes_first() {
+    let (mut vault, x) = vault();
+    let y = add_entry(&mut vault, "Y");
+    let dir = Dir::new();
+    keep(&vault, x, &dir, [Some("for x"), None, None, None, None]);
+    keep(&vault, y, &dir, [Some("for y"), None, None, None, None]);
+    for newest in [x, y] {
+        make_newest(&vault, newest, &dir);
+        assert_eq!(vault.kept_typing(&dir.0).unwrap().unwrap().entry, newest);
+        let file = fs::File::options()
+            .write(true)
+            .open(kept_path(&dir.0, &vault.typing_key(newest)))
+            .unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+    }
+    // A damaged newest one goes and the next one is taken.
+    fs::write(kept_path(&dir.0, &vault.typing_key(y)), "junk").unwrap();
+    make_newest(&vault, y, &dir);
+    assert_eq!(vault.kept_typing(&dir.0).unwrap().unwrap().entry, x);
+    assert_eq!(dir.files().len(), 1);
+}
+
+#[test]
+fn a_second_file_with_the_same_root_group_gets_it_too() {
+    let (vault, id) = vault();
+    let mut second = vault.fork().unwrap();
+    second
+        .update_entry(id, EntryChanges::new().with_user_name("typed user"))
+        .unwrap();
+    let dir = Dir::new();
+    let values = [Some("typed"), Some("typed user"), None, None, None];
+    keep(&vault, id, &dir, values);
+    // Measured against what that file holds.
+    let kept = second.kept_typing(&dir.0).unwrap().unwrap();
+    assert_eq!(texts(&kept.fields), [Some("typed"), None, None, None, None]);
+    assert_eq!(
+        texts(&vault.kept_typing(&dir.0).unwrap().unwrap().fields),
+        values
+    );
 }

@@ -300,11 +300,23 @@ Next:
 - [ ] A wrong, removed or changed key file with Face ID deletes a right stored password, so the
       master password has to be typed once more. As specified; decide whether to keep it.
 - [ ] AutoFill (the system password extension).
-- [ ] Editing and saving. Built on `feature/ios-editing-swift`: title, user name, password, URL
+- [ ] Editing and saving. Built on `feature/ios-editing`: title, user name, password, URL
       and notes of one entry, saved into the picked file with a safety copy meanwhile; what is
       being typed is kept encrypted over a lock; no "Edit" for a copy from the share sheet.
       Unit tests in Rust, the app only compiled. Not released; not tried on an iPhone, in iCloud
       Drive, in Dropbox or in the Simulator.
+- [ ] Editing, open: typing kept over a lock replaces a value that another device changed
+      meanwhile, without saying so (the newer value is in the history).
+- [ ] Editing, open: an edit can lose against a version dated later by a device whose clock is
+      ahead.
+- [ ] Editing, open: typing is lost if it cannot be written before the iPhone's own lock (about
+      10 seconds).
+- [ ] Editing, open: an interrupted save is not finished if the file was renamed meanwhile (the
+      copy stays in the app's folder).
+- [ ] Editing, open: an entry deleted elsewhere while it is edited only says "Not saved".
+- [ ] Editing, open: the document role in `Info.plist` is still Viewer.
+- [ ] Editing, open: the master password field has smart punctuation too.
+- [ ] Editing, open: there are no Swift tests.
 - [ ] Editing, left out: new entries, deleting, the password generator, groups, tags, custom
       fields, setting up a one-time code, attachments.
 - [x] Key files: one is chosen for the database, remembered with it (where it is and its name,

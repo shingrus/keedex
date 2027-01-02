@@ -670,7 +670,9 @@ fn typing_kept_over_a_lock_comes_back() {
     assert_eq!(kept.id, e.id);
     assert_eq!(kept.edit.password.as_deref(), Some("half typed"));
     assert!(kept.edit.title.is_none() && kept.edit.notes.is_none());
-    e.session.discard_kept_typing(kept_in.clone()).unwrap();
+    e.session
+        .discard_kept_typing(e.id.clone(), kept_in.clone())
+        .unwrap();
     assert!(e.session.kept_typing(kept_in.clone()).unwrap().is_none());
     typing.write(kept_in.clone()).unwrap();
     typing.discard(kept_in.clone()).unwrap();

@@ -3,14 +3,9 @@ import SwiftUI
 /// The edit form, drawn by `EntryView` in place of the entry. Not a sheet: the privacy cover of
 /// `RootView` would not cover one.
 struct EditView: View {
-    /// Apart for the two forms of a field, so that the focus can follow the eye.
-    private struct Focus: Hashable {
-        let field: EntryField
-        let isShown: Bool
-    }
-
     @Environment(AppModel.self) private var model
-    @FocusState private var focus: Focus?
+    /// The field whose mask was just tapped: it takes the focus.
+    @State private var tapped: EntryField?
 
     var body: some View {
         List {
@@ -49,7 +44,7 @@ struct EditView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if state.isHidden {
                 Button {
-                    toggle(field)
+                    model.toggleShown(field)
                 } label: {
                     Image(systemName: state.isShown ? "eye.slash" : "eye")
                         .frame(minWidth: 32, minHeight: 32)
@@ -68,15 +63,13 @@ struct EditView: View {
         let text = Binding(
             get: { model.edit?[field].text ?? "" },
             set: { model.setText($0, of: field) })
-        let focused = Focus(field: field, isShown: state.isShown)
         if !state.isLoaded || field == .notes && state.isHidden && !state.isShown {
             // The mask, not a field: nothing can be written over a value that is not there.
             Button {
                 if field == .notes {
-                    toggle(field)
+                    model.toggleShown(field)
                 } else if model.loadField(field) {
-                    // Once the field is there.
-                    Task { focus = focused }
+                    tapped = field
                 }
             } label: {
                 Text("••••••••")
@@ -85,30 +78,25 @@ struct EditView: View {
             }
             .buttonStyle(.borderless)
             .accessibilityLabel(name)
-        } else {
+        } else if !isExact {
             Group {
                 if field == .notes {
                     TextEditor(text: text)
                         .frame(minHeight: 120)
-                } else if state.isHidden && !state.isShown {
-                    SecureField("", text: text)
                 } else {
                     TextField("", text: text)
                 }
             }
-            .focused($focus, equals: focused)
-            .textInputAutocapitalization(isExact ? .never : nil)
-            .autocorrectionDisabled(isExact)
-            .keyboardType(field == .url ? .URL : .default)
             .accessibilityLabel(name)
-        }
-    }
-
-    private func toggle(_ field: EntryField) {
-        let wasFocused = focus?.field == field
-        model.toggleShown(field)
-        if wasFocused, let isShown = model.edit?[field].isShown {
-            Task { focus = Focus(field: field, isShown: isShown) }
+        } else if field == .notes {
+            ExactTextView(text: state.text, label: name) { text.wrappedValue = $0 }
+        } else {
+            ExactTextField(
+                text: state.text, isSecure: state.isHidden && !state.isShown,
+                keyboard: field == .url ? .URL : .default, label: name,
+                takesFocus: tapped == field,
+                onFocus: { if tapped == field { tapped = nil } },
+                onEdit: { text.wrappedValue = $0 })
         }
     }
 }

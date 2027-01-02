@@ -14,7 +14,9 @@ struct EditForm {
 
         /// What is to be saved: nil for a field that was not changed.
         var change: String? {
-            isLoaded && text != original ? text : nil
+            // By the bytes: Swift takes two spellings of one character for equal.
+            let isSame = original.map { $0.utf8.elementsEqual(text.utf8) } ?? false
+            return isLoaded && !isSame ? text : nil
         }
 
         mutating func load(_ value: String) {

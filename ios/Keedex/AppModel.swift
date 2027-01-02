@@ -56,6 +56,10 @@ final class AppModel {
     private var unsettled: Task<Void, Never>?
     /// The typing that a lock kept while a save was under way, to be discarded if it saves.
     private var typingOfSave: (typing: TypingToKeep, write: Task<Void, Never>)?
+    /// The write of the save under way.
+    private var saveWrite: SaveWrite?
+    /// How long a save in the foreground waits for the file.
+    private static let longestWait = Duration.seconds(30)
 
     private(set) var notice: String?
     private var noticeTask: Task<Void, Never>?
@@ -269,6 +273,9 @@ final class AppModel {
         let attempt = locks
         let session = session
         let folder = Editing.folder
+        // A save from before the lock that still waits for the file is given up, so that this
+        // unlock does not wait for it. Its typing was kept.
+        saveWrite?.giveUpWaiting()
         let previous = unsettled
         // Used for the writes of a save that was cut off, which need time if the app is left.
         let coordinator = NSFileCoordinator()
@@ -660,9 +667,9 @@ final class AppModel {
 
     /// Close the form and forget what was typed, also what a lock kept of it.
     func discardEditing() {
-        guard !isSaving else { return }
+        guard !isSaving, let id = edit?.id else { return }
         edit = nil
-        try? session.discardKeptTyping(folder: Editing.folder)
+        try? session.discardKeptTyping(id: id, folder: Editing.folder)
     }
 
     func save() {
@@ -681,19 +688,29 @@ final class AppModel {
         isSaving = true
         let attempt = locks
         let folder = Editing.folder
-        let coordinator = NSFileCoordinator()
+        let write = SaveWrite(pending)
+        saveWrite = write
         let background = BackgroundTime {
-            pending.cancel()
-            coordinator.cancel()
+            write.cancel()
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: Self.longestWait)
+            // Not after a lock: in the background the save keeps its chance.
+            if !Task.isCancelled && attempt == locks {
+                write.giveUpWaiting()
+            }
         }
         let previous = unsettled
         unsettled = Task {
             await previous?.value
             let result = await Task.detached(priority: .userInitiated) {
-                try? database.write(with: coordinator) {
-                    try pending.run(path: $0.path, folder: folder)
+                try? database.write(with: write.coordinator) {
+                    guard write.start() else { throw CancellationError() }
+                    return try pending.run(path: $0.path, folder: folder)
                 }
             }.value
+            // Not kept waiting: it holds on to the save, with its decrypted copy.
+            timeout.cancel()
             await saveEnded(result, attempt: attempt, id: form.id)
             background.end()
         }
@@ -701,6 +718,7 @@ final class AppModel {
 
     /// `result` is nil when the save failed.
     private func saveEnded(_ result: SaveResult?, attempt: Int, id: String) async {
+        saveWrite = nil
         let kept = typingOfSave
         typingOfSave = nil
         defer { isSaving = false }
@@ -716,7 +734,7 @@ final class AppModel {
             try? kept.typing.discard(folder: Editing.folder)
         }
         guard attempt == locks else { return }
-        try? session.discardKeptTyping(folder: Editing.folder)
+        try? session.discardKeptTyping(id: id, folder: Editing.folder)
         edit = nil
         revealedPassword = nil
         refreshRows()
@@ -738,7 +756,7 @@ final class AppModel {
         guard form.hasChanges else {
             // What was restored was taken back.
             if form.isRestored {
-                try? session.discardKeptTyping(folder: folder)
+                try? session.discardKeptTyping(id: form.id, folder: folder)
             }
             return
         }

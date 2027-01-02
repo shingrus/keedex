@@ -40,3 +40,44 @@ final class BackgroundTime {
         task = .invalid
     }
 }
+
+/// The one coordinated write of a save, and the ways to stop it. The wait for the file can be
+/// without end when its provider does not answer.
+final class SaveWrite: @unchecked Sendable {
+    let coordinator = NSFileCoordinator()
+    private let pending: PendingSave
+    private let lock = NSLock()
+    private var hasStarted = false
+    private var isGivenUp = false
+
+    init(_ pending: PendingSave) {
+        self.pending = pending
+    }
+
+    /// The accessor of the write has begun. False if the wait was given up: nothing is done.
+    func start() -> Bool {
+        lock.withLock {
+            hasStarted = !isGivenUp
+            return hasStarted
+        }
+    }
+
+    /// Stop it if it still waits for the file; one that has begun goes on.
+    func giveUpWaiting() {
+        let isWaiting = lock.withLock {
+            if !hasStarted {
+                isGivenUp = true
+            }
+            return isGivenUp
+        }
+        if isWaiting {
+            cancel()
+        }
+    }
+
+    /// The time is up: stop the wait, and the save if it has not begun to write.
+    func cancel() {
+        pending.cancel()
+        coordinator.cancel()
+    }
+}
