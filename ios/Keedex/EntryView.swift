@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One entry, read only.
+/// One entry. "Edit" puts the form of `EditView` in its place.
 struct EntryView: View {
     let id: String
     @Environment(AppModel.self) private var model
@@ -16,6 +16,46 @@ struct EntryView: View {
     }
 
     var body: some View {
+        // A container of its own, so that what is attached below stays when the form comes and
+        // goes.
+        ZStack {
+            if model.edit?.id == id {
+                EditView()
+            } else {
+                fields
+                    .toolbar {
+                        if model.canEdit && model.details?.id == id {
+                            ToolbarItem(placement: .primaryAction) {
+                                Button("Edit") { model.startEditing() }
+                            }
+                        }
+                    }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: id) {
+            model.showEntry(id)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                model.refreshCode()
+            }
+        }
+        // Leaving the screen drops the revealed password.
+        .onDisappear { model.closeEntry(id) }
+        // In the model, so that a lock takes it away.
+        .alert(
+            "Discard changes?",
+            isPresented: Binding(
+                get: { model.edit?.isAskingDiscard == true },
+                set: { if !$0 { model.stopAskingDiscard() } })
+        ) {
+            Button("Discard", role: .destructive) { model.discardEditing() }
+            Button("Keep editing", role: .cancel) {}
+        }
+    }
+
+    private var fields: some View {
         List {
             if let entry = model.details, entry.id == id {
                 row(
@@ -114,17 +154,6 @@ struct EntryView: View {
                 }
             }
         }
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
-        .task(id: id) {
-            model.showEntry(id)
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                model.refreshCode()
-            }
-        }
-        // Leaving the screen drops the revealed password.
-        .onDisappear { model.closeEntry(id) }
     }
 
     private var title: String {
