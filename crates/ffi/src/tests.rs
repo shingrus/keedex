@@ -1,6 +1,7 @@
 //! Against the throwaway databases in `samples/`, with a pasteboard in memory.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -455,4 +456,206 @@ fn a_damaged_or_empty_key_file_is_just_a_wrong_one() {
 fn a_key_file_the_vault_refuses_has_its_own_error() {
     let refused = vault::Error::KeyFile(std::io::ErrorKind::InvalidData.into());
     assert_eq!(VaultError::from(refused), VaultError::KeyFile);
+}
+
+// ---- editing -----------------------------------------------------------------------------------
+
+/// A database with one entry in a file of its own, opened in a session.
+struct Editing {
+    folder: PathBuf,
+    session: VaultSession,
+    id: String,
+}
+
+impl Editing {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let folder = std::env::temp_dir().join(format!(
+            "keedex-ffi-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut db = kdbx::new_database("Edited");
+        db.config.kdf_config = kdbx::KdfConfig::Aes { rounds: 10 };
+        {
+            let mut root = db.root_mut();
+            let mut entry = root.add_entry();
+            entry.set_unprotected("Title", "Entry");
+            entry.set_protected("Password", "secret");
+        }
+        let bytes = kdbx::save(&db, &kdbx::Credentials::password("edit-test")).unwrap();
+        std::fs::write(folder.join("db.kdbx"), bytes).unwrap();
+        let (session, _) = session();
+        let mut editing = Self {
+            folder,
+            session,
+            id: String::new(),
+        };
+        editing.unlock();
+        editing.id = editing.session.rows(String::new()).unwrap()[0].id.clone();
+        editing
+    }
+
+    fn path(&self) -> String {
+        self.folder.join("db.kdbx").to_str().unwrap().to_owned()
+    }
+
+    fn safety(&self) -> String {
+        self.folder.join("safety").to_str().unwrap().to_owned()
+    }
+
+    fn unlock(&self) {
+        let data = settle_interrupted_save(self.path(), self.safety()).unwrap();
+        let ticket = self.session.prepare_unlock();
+        self.session
+            .unlock(ticket, data, "edit-test".into(), None)
+            .unwrap();
+    }
+
+    fn begin(&self, password: &str) -> Arc<PendingSave> {
+        self.session
+            .begin_save(self.id.clone(), password_edit(password))
+            .unwrap()
+    }
+
+    fn run(&self, pending: &PendingSave) -> Result<SaveResult, VaultError> {
+        pending.run(self.path(), self.safety())
+    }
+
+    fn file(&self) -> Vec<u8> {
+        std::fs::read(self.path()).unwrap()
+    }
+
+    fn in_file(&self) -> String {
+        let vault = Vault::from_bytes(&self.file(), &Credentials::password("edit-test")).unwrap();
+        let secret = vault.reveal(entry_id(&self.id).unwrap(), &FieldRef::Password);
+        secret.unwrap().expose().to_owned()
+    }
+
+    fn in_session(&self) -> Result<String, VaultError> {
+        self.session.reveal_password(self.id.clone())
+    }
+}
+
+impl Drop for Editing {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn password_edit(password: &str) -> EntryEdit {
+    EntryEdit {
+        title: None,
+        username: None,
+        password: Some(password.to_owned()),
+        url: None,
+        notes: None,
+    }
+}
+
+#[test]
+fn a_save_replaces_the_open_database() {
+    let e = Editing::new();
+    let pending = e.begin("changed");
+    assert_eq!(e.in_session().unwrap(), "secret");
+    assert_eq!(e.run(&pending), Ok(SaveResult::Saved));
+    assert_eq!(e.in_session().unwrap(), "changed");
+    assert_eq!(e.in_file(), "changed");
+    assert!(!has_interrupted_saves(e.safety()));
+    assert!(e.session.begin_finish(e.path(), e.safety()).is_none());
+    // Once only.
+    let before = e.file();
+    assert_eq!(e.run(&pending), Err(VaultError::Other));
+    assert_eq!(e.file(), before);
+    // The fields of the form.
+    for (field, value) in [
+        (EntryField::Title, "Entry"),
+        (EntryField::Username, ""),
+        (EntryField::Password, "changed"),
+        (EntryField::Url, ""),
+        (EntryField::Notes, ""),
+    ] {
+        assert_eq!(e.session.reveal_field(e.id.clone(), field).unwrap(), value);
+    }
+}
+
+#[test]
+fn an_edit_that_changes_nothing_does_not_touch_the_file() {
+    let e = Editing::new();
+    let pending = e.begin("secret");
+    // Not even looked at: there is none.
+    std::fs::remove_file(e.path()).unwrap();
+    assert_eq!(e.run(&pending), Ok(SaveResult::Unchanged));
+}
+
+#[test]
+fn a_lock_during_a_save_wins() {
+    let e = Editing::new();
+    let pending = e.begin("changed");
+    e.session.lock();
+    assert_eq!(e.run(&pending), Ok(SaveResult::Saved));
+    assert_eq!(e.in_session(), Err(VaultError::Locked));
+    assert!(e.session.state().vault.is_none());
+    assert_eq!(e.in_file(), "changed");
+
+    // Also when the app was unlocked again meanwhile.
+    e.unlock();
+    let pending = e.begin("once more");
+    e.session.lock();
+    e.unlock();
+    assert_eq!(e.run(&pending), Ok(SaveResult::Saved));
+    assert_eq!(e.in_session().unwrap(), "changed");
+    assert_eq!(e.in_file(), "once more");
+}
+
+#[test]
+fn a_failed_save_then_a_second_one() {
+    let e = Editing::new();
+    let good = e.file();
+    std::fs::write(e.path(), "damaged").unwrap();
+    assert_eq!(e.run(&e.begin("changed")), Err(VaultError::Other));
+    assert_eq!(e.file(), b"damaged");
+    assert_eq!(e.in_session().unwrap(), "secret");
+    std::fs::write(e.path(), good).unwrap();
+    assert_eq!(e.run(&e.begin("changed")), Ok(SaveResult::Saved));
+    assert_eq!(e.in_file(), "changed");
+}
+
+#[test]
+fn a_cancelled_save_writes_nothing() {
+    let e = Editing::new();
+    let before = e.file();
+    let pending = e.begin("changed");
+    pending.cancel();
+    assert_eq!(e.run(&pending), Err(VaultError::Other));
+    assert_eq!(e.file(), before);
+    assert_eq!(e.in_session().unwrap(), "secret");
+    assert!(!has_interrupted_saves(e.safety()));
+}
+
+#[test]
+fn typing_kept_over_a_lock_comes_back() {
+    let e = Editing::new();
+    let kept_in = e.folder.join("kept").to_str().unwrap().to_owned();
+    let typing = e
+        .session
+        .keep_typing(e.id.clone(), password_edit("half typed"))
+        .unwrap();
+    e.session.lock();
+    assert_eq!(
+        e.session.kept_typing(kept_in.clone()).err(),
+        Some(VaultError::Locked)
+    );
+    typing.write(kept_in.clone()).unwrap();
+    e.unlock();
+    let kept = e.session.kept_typing(kept_in.clone()).unwrap().unwrap();
+    assert_eq!(kept.id, e.id);
+    assert_eq!(kept.edit.password.as_deref(), Some("half typed"));
+    assert!(kept.edit.title.is_none() && kept.edit.notes.is_none());
+    e.session.discard_kept_typing(kept_in.clone()).unwrap();
+    assert!(e.session.kept_typing(kept_in.clone()).unwrap().is_none());
+    typing.write(kept_in.clone()).unwrap();
+    typing.discard(kept_in.clone()).unwrap();
+    assert!(e.session.kept_typing(kept_in).unwrap().is_none());
 }

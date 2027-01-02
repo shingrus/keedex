@@ -158,6 +158,23 @@ impl Vault {
         })
     }
 
+    /// A second vault with the same database, credentials, options and save state, a new id and
+    /// an empty search index. For a save that can fail ([`Vault::save_in_place`]): success, the
+    /// fork replaces this vault; failure, it is dropped and this vault is exactly as it was.
+    pub fn fork(&self) -> Result<Self> {
+        Ok(Self {
+            db: self.db.clone(),
+            credentials: self.credentials.clone(),
+            options: self.options.clone(),
+            path: self.path.clone(),
+            dirty: self.dirty,
+            id: new_id()?,
+            changes: self.changes,
+            save: self.save.clone(),
+            search: Default::default(),
+        })
+    }
+
     /// Encrypt the database into the bytes of a `.kdbx` file. Does not touch the dirty flag.
     ///
     /// Uses the [`OpenOptions`] the vault was opened with: a database opened with a raised group

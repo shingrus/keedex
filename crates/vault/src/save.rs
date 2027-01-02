@@ -5,7 +5,8 @@
 //! **The core** works on bytes and knows no file: [`Vault::prepare_save`] judges whether the
 //! stored file changed since the vault read or wrote it, serialises, and verifies;
 //! [`Vault::commit_saved`] records that the shell stored exactly those bytes. A shell with no
-//! path and no rename (a mobile document provider, an iOS coordinated write) drives these two.
+//! path and no rename (a mobile document provider, an iOS coordinated write) drives these two;
+//! [`Vault::save_in_place`] (`in_place.rs`) is that for a shell with one writable file.
 //!
 //! **The file driver** ([`Vault::save`] and its relatives) does the same on a path, and adds
 //! locking and an atomic replace. The whole save runs inside an advisory lock (below), and goes
@@ -553,7 +554,7 @@ impl fmt::Debug for BaseDigests {
 }
 
 /// What the vault remembers about the file it came from, and how it saves.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct SaveState {
     /// The file as the vault read or wrote it last. `None` when the vault has no file.
     pub(crate) fingerprint: Option<Fingerprint>,
@@ -1664,7 +1665,7 @@ fn sync_unsupported(error: &io::Error) -> bool {
 #[cfg(test)]
 thread_local! {
     /// Makes [`sync_file`] on this thread answer as on a filesystem that cannot sync.
-    static INJECTED_UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static INJECTED_UNSYNCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Sync the file as well as its filesystem can. `false`: it cannot sync at all, which is not an

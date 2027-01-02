@@ -8,8 +8,7 @@ use std::io::Cursor;
 
 mod limits;
 
-use keepass::config::KdfConfig;
-pub use keepass::config::{CompressionConfig, DatabaseConfig};
+pub use keepass::config::{CompressionConfig, DatabaseConfig, KdfConfig};
 pub use keepass::db;
 use keepass::error::DatabaseKeyError;
 pub use keepass::{Database, DatabaseKey, DatabaseVersion};
