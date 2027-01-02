@@ -24,6 +24,8 @@ struct KeedexApp: App {
         .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .active {
                 model.becameActive()
+            } else {
+                model.resignedActive()
             }
         }
     }

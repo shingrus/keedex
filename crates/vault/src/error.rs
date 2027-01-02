@@ -90,6 +90,11 @@ pub enum Error {
     #[error("the file has changed on disk and was not merged")]
     FileChanged,
 
+    /// [`Vault::save_in_place`](crate::Vault::save_in_place) was cancelled before it began to
+    /// write. Nothing was written.
+    #[error("the save was cancelled")]
+    Cancelled,
+
     /// [`Vault::save_as`](crate::Vault::save_as) found a file at the new path. Nothing was
     /// written; [`Vault::save_as_overwriting`](crate::Vault::save_as_overwriting) replaces it,
     /// and the file that was there is gone.

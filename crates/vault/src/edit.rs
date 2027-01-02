@@ -1140,6 +1140,20 @@ impl Vault {
         Ok(true)
     }
 
+    /// Whether [`Vault::update_entry`] with these changes would change anything. Its errors,
+    /// without changing anything.
+    pub fn would_change(&self, id: EntryId, changes: &EntryChanges) -> Result<bool> {
+        let entry = self
+            .db()
+            .entry(id.to_kdbx())
+            .ok_or(Error::EntryNotFound(id))?;
+        let plan = self.plan_update(&entry, changes)?;
+        Ok(!plan.is_empty()
+            || changes
+                .group
+                .is_some_and(|group| entry.parent().id() != group.to_kdbx()))
+    }
+
     /// Move an entry to another group; it goes to the end of that group. Its location-changed,
     /// modification and access times become now, and no history version is added (the entry's
     /// content did not change). Returns `false` (nothing touched) when the entry is already

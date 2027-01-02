@@ -4,7 +4,8 @@ import Foundation
 /// or the app's own copy of one that was handed over (`Received`). With either goes the file's
 /// name, so that the unlock screen can show it at once. The key file that goes with it, if one
 /// was chosen, is remembered in the same way (`KeyFile`). None of this is a secret, so it is kept
-/// in UserDefaults. The files are only ever read.
+/// in UserDefaults. The key file is only ever read. The database is written only by a save of an
+/// edit, and by the finishing of one that was cut off, and only an original is.
 ///
 /// `remembered` and `save` only touch UserDefaults, and `atLaunch` and `keep` only the app's own
 /// container besides: these are quick. Everything else here asks the app that provides the file,
@@ -147,6 +148,30 @@ struct DatabaseFile: Sendable, Equatable {
             var coordinationError: NSError?
             var result: Result<T, Error> = .failure(CocoaError(.fileReadUnknown))
             NSFileCoordinator().coordinate(readingItemAt: url, error: &coordinationError) { current in
+                result = Result { try body(current) }
+            }
+            if let coordinationError {
+                throw coordinationError
+            }
+            return try result.get()
+        }
+    }
+
+    /// Run `body` inside one coordinated write of the file, which `body` may read and change.
+    /// Cancelling `coordinator` ends the wait for it.
+    func write<T>(with coordinator: NSFileCoordinator, _ body: (URL) throws -> T) throws -> T {
+        try Self.coordinatedWrite(try resolve().url, with: coordinator, body)
+    }
+
+    static func coordinatedWrite<T>(
+        _ url: URL, with coordinator: NSFileCoordinator, _ body: (URL) throws -> T
+    ) throws -> T {
+        try withAccess(url) {
+            var coordinationError: NSError?
+            var result: Result<T, Error> = .failure(CocoaError(.fileWriteUnknown))
+            coordinator.coordinate(
+                writingItemAt: url, options: .forMerging, error: &coordinationError
+            ) { current in
                 result = Result { try body(current) }
             }
             if let coordinationError {

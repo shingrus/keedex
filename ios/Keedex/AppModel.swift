@@ -9,8 +9,9 @@ enum Screen: Hashable {
 }
 
 /// The state of the screens. The open database itself is in Rust (`VaultSession`); here is only
-/// what is on screen, and `lock()` clears all of it. No secret is ever logged. The one that is
-/// stored is the master password, and only when Face ID or Touch ID is on (`StoredPassword`).
+/// what is on screen, with what is typed into the edit form, and `lock()` clears all of it. No
+/// secret is ever logged. The one that is stored as it is is the master password, and only when
+/// Face ID or Touch ID is on (`StoredPassword`); typing that a lock keeps is encrypted by Rust.
 @MainActor
 @Observable
 final class AppModel {
@@ -47,6 +48,21 @@ final class AppModel {
     private(set) var revealedPassword: String?
     private(set) var code: OneTimeCode?
 
+    /// The edit form, while it is open.
+    private(set) var edit: EditForm?
+    private(set) var isSaving = false
+    /// Writing that a lock does not stop: a save under way, typing being kept. An unlock waits
+    /// for it before it reads the file.
+    private var unsettled: Task<Void, Never>?
+    /// The typing that a lock kept while a save was under way, to be discarded if it saves.
+    private var typingOfSave: (typing: TypingToKeep, write: Task<Void, Never>)?
+    /// The write of the save under way.
+    private var saveWrite: SaveWrite?
+    /// Entries deleted elsewhere whose kept typing waits for the notice.
+    private var deletedTyping: [String] = []
+    /// How long a save in the foreground waits for the file.
+    private static let longestWait = Duration.seconds(30)
+
     private(set) var notice: String?
     private var noticeTask: Task<Void, Never>?
 
@@ -71,6 +87,8 @@ final class AppModel {
     private var isCheckDue = true
     /// The unlock under way is with the stored password.
     private var isStoredUnlock = false
+    /// The app is active now.
+    private var isActive = false
     /// The first time the app was active has passed.
     private var wasActive = false
     /// What "Yes" to "Use Face ID?" would store: a typed password that just opened the database.
@@ -258,39 +276,76 @@ final class AppModel {
         let ticket = session.prepareUnlock()
         let attempt = locks
         let session = session
+        let folder = Editing.folder
+        // A save from before the lock that still waits for the file is given up, so that this
+        // unlock does not wait for it. Its typing was kept.
+        saveWrite?.giveUpWaiting()
+        let previous = unsettled
+        // Used for the writes of a save that was cut off, which need time if the app is left.
+        let coordinator = NSFileCoordinator()
+        var background: BackgroundTime?
+        if case .original = database.source, hasInterruptedSaves(folder: folder) {
+            background = BackgroundTime { coordinator.cancel() }
+        }
         // A lock cannot stop an unlock that is under way: the password stays in memory (this
         // task's copy and the credentials in Rust) until the key derivation ends, even if a lock
         // overtook it, and the result is then discarded.
         Task {
+            defer { background?.end() }
+            await previous?.value
             // Reading (which may download) and the key derivation are slow: not on the main thread.
-            let (outcome, name) = await Task.detached(priority: .userInitiated) {
-                () -> (Outcome, String?) in
+            let (outcome, name, kept, deleted) = await Task.detached(priority: .userInitiated) {
+                () -> (Outcome, String?, KeptEdit?, [String]) in
                 // Asked here too, so that it is known when the first unlock ends.
                 let name = Biometry.name()
                 let data: Data
                 do {
-                    data = try database.read()
+                    data = try Self.read(database, folder: folder, with: coordinator)
                 } catch {
-                    return (.failed("The file cannot be read"), name)
+                    return (.failed("The file cannot be read"), name, nil, [])
                 }
                 // Read last, so that it is held for as short as can be.
                 let keyData: Data?
                 do {
                     keyData = try database.keyFile?.read()
                 } catch {
-                    return (.failed("The key file cannot be read"), name)
+                    return (.failed("The key file cannot be read"), name, nil, [])
                 }
                 do {
                     try session.unlock(
                         ticket: ticket, data: data, password: secret, keyFile: keyData)
-                    return (.opened, name)
                 } catch VaultError.WrongPassword {
-                    return (.wrongPassword, name)
+                    return (.wrongPassword, name, nil, [])
                 } catch let error as VaultError {
-                    return (.failed(Self.message(for: error)), name)
+                    return (.failed(Self.message(for: error)), name, nil, [])
                 } catch {
-                    return (.failed("The database cannot be opened"), name)
+                    return (.failed("The database cannot be opened"), name, nil, [])
                 }
+                guard case .original = database.source else { return (.opened, name, nil, []) }
+                // False when a save that was cut off could not be taken in.
+                var isComplete = true
+                if hasInterruptedSaves(folder: folder) {
+                    // Take in what a save that was cut off left. If it fails, it stays for the
+                    // next time.
+                    do {
+                        try database.write(with: coordinator) { url in
+                            _ = try session.beginFinish(path: url.path, folder: folder)?
+                                .run(path: url.path, folder: folder)
+                        }
+                    } catch {
+                        isComplete = false
+                    }
+                }
+                do {
+                    if let kept = try session.keptTyping(folder: folder) {
+                        return (.opened, name, kept, [])
+                    }
+                } catch {
+                    return (.opened, name, nil, [])
+                }
+                // Without what was cut off, an entry may seem to be deleted that is not.
+                let deleted = isComplete ? try? session.typingOfDeleted(folder: folder) : nil
+                return (.opened, name, nil, deleted ?? [])
             }.value
 
             guard attempt == locks, self.database?.id == database.id else {
@@ -310,6 +365,11 @@ final class AppModel {
                     keep(secret, for: database)
                 }
                 refreshRows()
+                if let kept {
+                    restore(kept)
+                }
+                deletedTyping = deleted
+                showDeletedTyping()
             case .wrongPassword:
                 // The stored password did not open it. It may be out of date, or the key file the
                 // wrong one; this cannot be told apart, and it is deleted. A file that cannot be
@@ -322,6 +382,20 @@ final class AppModel {
                 show(problem: line)
             }
         }
+    }
+
+    /// The bytes to unlock. A save that was cut off is settled first.
+    nonisolated private static func read(
+        _ database: DatabaseFile, folder: String, with coordinator: NSFileCoordinator
+    ) throws -> Data {
+        if case .original = database.source, hasInterruptedSaves(folder: folder),
+            let settled = try? database.write(
+                with: coordinator,
+                { try settleInterruptedSave(path: $0.path, folder: folder) })
+        {
+            return settled
+        }
+        return try database.read()
     }
 
     /// What was typed stays.
@@ -340,11 +414,13 @@ final class AppModel {
 
     /// Drop everything that came from the database, here and in Rust.
     func lock() {
+        keepTyping()
         locks += 1
         session.lock()
         endCheck()
         // An unanswered question is not an answer: it comes again after the next typed unlock.
         offer = nil
+        deletedTyping = []
         isUnlocked = false
         isUnlocking = false
         password = ""
@@ -354,6 +430,7 @@ final class AppModel {
         rows = []
         path = []
         clearEntry()
+        edit = nil
         noticeTask?.cancel()
         notice = nil
     }
@@ -376,12 +453,19 @@ final class AppModel {
 
     /// The app is active.
     func becameActive() {
+        isActive = true
         if !wasActive {
             wasActive = true
             deleteLeftover()
         }
         // It may have been set up, locked out or refused while the app was away.
         refreshBiometry()
+        showDeletedTyping()
+    }
+
+    /// The app is not active: the privacy cover is up.
+    func resignedActive() {
+        isActive = false
     }
 
     /// Keychain items outlive the app, and a delete may have failed. Not at init: a process that
@@ -436,11 +520,13 @@ final class AppModel {
         self.offer = nil
         answer(true)
         StoredPassword.store(offer.password, account: offer.account)
+        showDeletedTyping()
     }
 
     func declineOffer() {
         offer = nil
         answer(false)
+        showDeletedTyping()
     }
 
     var isChecking: Bool { check != nil }
@@ -522,6 +608,10 @@ final class AppModel {
 
     func showEntry(_ id: String) {
         clearEntry()
+        // A form that an unlock just restored is this entry's and stays.
+        if edit?.id != id {
+            edit = nil
+        }
         details = try? session.entry(id: id)
         refreshCode()
     }
@@ -549,6 +639,201 @@ final class AppModel {
     func refreshCode() {
         guard let details, details.hasCode else { return }
         code = (try? session.code(id: details.id)) ?? nil
+    }
+
+    // MARK: - Editing
+
+    /// A copy that was handed over is not written: it would not reach the original.
+    var canEdit: Bool {
+        if case .original = database?.source { true } else { false }
+    }
+
+    func startEditing() {
+        guard canEdit, let details else { return }
+        revealedPassword = nil
+        edit = EditForm(details)
+    }
+
+    private func restore(_ kept: KeptEdit) {
+        guard let entry = try? session.entry(id: kept.id) else { return }
+        details = entry
+        edit = EditForm(entry, kept: kept.edit)
+        path = [.entry(id: kept.id)]
+        refreshCode()
+    }
+
+    func setText(_ text: String, of field: EntryField) {
+        guard !isSaving, edit?[field].isLoaded == true else { return }
+        edit?[field].text = text
+    }
+
+    /// Fetch a hidden value that is about to be looked at or edited. False if it cannot be had:
+    /// the field then stays as it is.
+    @discardableResult
+    func loadField(_ field: EntryField) -> Bool {
+        guard let form = edit else { return false }
+        if form[field].isLoaded { return true }
+        guard let value = try? session.revealField(id: form.id, field: field) else { return false }
+        edit?[field].load(value)
+        return true
+    }
+
+    func toggleShown(_ field: EntryField) {
+        guard loadField(field) else { return }
+        edit?[field].isShown.toggle()
+    }
+
+    func cancelEditing() {
+        guard !isSaving, let edit else { return }
+        if edit.hasChanges {
+            self.edit?.isAskingDiscard = true
+        } else {
+            discardEditing()
+        }
+    }
+
+    func stopAskingDiscard() {
+        edit?.isAskingDiscard = false
+    }
+
+    /// Close the form and forget what was typed, also what a lock kept of it.
+    func discardEditing() {
+        guard !isSaving, let id = edit?.id else { return }
+        edit = nil
+        try? session.discardKeptTyping(id: id, folder: Editing.folder)
+    }
+
+    func save() {
+        guard !isSaving, canEdit, let database, let form = edit else { return }
+        guard form.hasChanges else {
+            discardEditing()
+            return
+        }
+        let pending: PendingSave
+        do {
+            pending = try session.beginSave(id: form.id, edit: form.edit)
+        } catch {
+            show(Self.notSaved(error))
+            return
+        }
+        isSaving = true
+        let attempt = locks
+        let folder = Editing.folder
+        let write = SaveWrite(pending)
+        saveWrite = write
+        let background = BackgroundTime {
+            write.cancel()
+        }
+        let timeout = Task {
+            try? await Task.sleep(for: Self.longestWait)
+            // Not after a lock: in the background the save keeps its chance.
+            if !Task.isCancelled && attempt == locks {
+                write.giveUpWaiting()
+            }
+        }
+        let previous = unsettled
+        unsettled = Task {
+            await previous?.value
+            let result = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try database.write(with: write.coordinator) {
+                        guard write.start() else { throw CancellationError() }
+                        return try pending.run(path: $0.path, folder: folder)
+                    }
+                }
+            }.value
+            // Not kept waiting: it holds on to the save, with its decrypted copy.
+            timeout.cancel()
+            await saveEnded(result, attempt: attempt, id: form.id)
+            background.end()
+        }
+    }
+
+    private func saveEnded(_ outcome: Result<SaveResult, Error>, attempt: Int, id: String) async {
+        saveWrite = nil
+        let kept = typingOfSave
+        typingOfSave = nil
+        defer { isSaving = false }
+        let result: SaveResult
+        switch outcome {
+        case .success(let value):
+            result = value
+        case .failure(let error):
+            if attempt == locks {
+                show(Self.notSaved(error))
+            }
+            return
+        }
+        // What a lock kept during the save is in the file now.
+        if let kept {
+            await kept.write.value
+            try? kept.typing.discard(folder: Editing.folder)
+        }
+        guard attempt == locks else { return }
+        try? session.discardKeptTyping(id: id, folder: Editing.folder)
+        edit = nil
+        revealedPassword = nil
+        refreshRows()
+        if details?.id == id {
+            details = try? session.entry(id: id)
+            code = nil
+            refreshCode()
+        }
+        if result == .saved {
+            show("Saved")
+        }
+    }
+
+    private static func notSaved(_ error: Error) -> String {
+        if case VaultError.NotFound = error { "Entry deleted" } else { "Not saved" }
+    }
+
+    /// Say that kept typing was for an entry that is gone, and only then remove it: so not
+    /// under the privacy cover or behind the Face ID question.
+    private func showDeletedTyping() {
+        guard !deletedTyping.isEmpty, isUnlocked, !isOffering, isActive else { return }
+        var isRemoved = false
+        for id in deletedTyping {
+            if (try? session.discardKeptTyping(id: id, folder: Editing.folder)) != nil {
+                isRemoved = true
+            }
+        }
+        deletedTyping = []
+        if isRemoved {
+            show("Entry deleted")
+        }
+    }
+
+    /// Before a lock: keep what was typed and is not saved. Only the taking is done here; the
+    /// writing is slow and goes on after the lock.
+    private func keepTyping() {
+        guard let form = edit else { return }
+        let folder = Editing.folder
+        guard form.hasChanges else {
+            // What was restored was taken back.
+            if form.isRestored {
+                try? session.discardKeptTyping(id: form.id, folder: folder)
+            }
+            return
+        }
+        guard let typing = try? session.keepTyping(id: form.id, edit: form.edit) else { return }
+        let background = BackgroundTime()
+        let write = Task.detached(priority: .userInitiated) {
+            // Nothing can be said on the unlock screen if it fails.
+            _ = try? typing.write(folder: folder)
+        }
+        Task {
+            await write.value
+            background.end()
+        }
+        if isSaving {
+            typingOfSave = (typing, write)
+        }
+        let previous = unsettled
+        unsettled = Task {
+            await previous?.value
+            await write.value
+        }
     }
 
     // MARK: - Copying (done in Rust: nothing copied passes through here)

@@ -11,6 +11,8 @@ pub mod generator;
 mod groups;
 mod history;
 mod ids;
+mod in_place;
+mod kept;
 mod leftovers;
 mod merge;
 mod model;
@@ -41,7 +43,9 @@ pub use generator::{
 pub use groups::{GroupChanges, GroupSetting, NewGroup};
 pub use history::HistoryLimits;
 pub use ids::{EntryId, GroupId};
+pub use in_place::{has_interrupted_saves, settle_interrupted_save};
 pub use kdbx::Credentials;
+pub use kept::{KeptTyping, TypedFields, TypingToKeep};
 pub use merge::MergeSummary;
 pub use model::{
     AttachmentInfo, BUILT_IN_ICON_COUNT, EntrySummary, EntryView, FieldView, Filter, GroupNode,

@@ -14,7 +14,8 @@ reviewed and unit tested, not always seen on screen by anyone but the owner.
 - [ ] 3. Desktop for Windows and macOS. macOS is published (0.0.8). Windows is in master with an
       installer (`scripts/package-windows.ps1`), not published.
 - [ ] 4. Android.
-- [ ] 5. iOS. The read-only app (0.0.12) is on the App Store. Editing is not built.
+- [ ] 5. iOS. The read-only app (0.0.12) is on the App Store. Editing an entry is in
+      master as 0.0.13, not released.
 
 ## Desktop: done
 
@@ -300,7 +301,28 @@ Next:
 - [ ] A wrong, removed or changed key file with Face ID deletes a right stored password, so the
       master password has to be typed once more. As specified; decide whether to keep it.
 - [ ] AutoFill (the system password extension).
-- [ ] Editing and saving.
+- [ ] Editing and saving. In master as 0.0.13: title, user name, password, URL
+      and notes of one entry, saved into the picked file with a safety copy meanwhile; what is
+      being typed is kept encrypted over a lock; no "Edit" for a copy from the share sheet.
+      Unit tests in Rust; tried in the Simulator on 2027-01-02. Not released; not tried on an
+      iPhone, in iCloud Drive or Dropbox, nor with VoiceOver.
+- [ ] Editing, open: typing kept over a lock replaces a value that another device changed
+      meanwhile, without saying so (the newer value is in the history).
+- [ ] Editing, open: an edit can lose against a version dated later by a device whose clock is
+      ahead.
+- [ ] Editing, open: typing is lost if it cannot be written before the iPhone's own lock (about
+      10 seconds).
+- [ ] Editing, open: an interrupted save is not finished if the file was renamed meanwhile (the
+      copy stays in the app's folder).
+- [ ] Editing, open: an entry that another device moved to the recycle bin is still saved into,
+      in the bin, and nothing says so.
+- [ ] Editing, open: typing for an entry deleted elsewhere can also be removed by opening another
+      copy of the database with the same password in which the entry was deleted.
+- [ ] Editing, open: the document role in `Info.plist` is still Viewer.
+- [ ] Editing, open: the master password field has smart punctuation too.
+- [ ] Editing, open: there are no Swift tests.
+- [ ] Editing, left out: new entries, deleting, the password generator, groups, tags, custom
+      fields, setting up a one-time code, attachments.
 - [x] Key files: one is chosen for the database, remembered with it (where it is and its name,
       never its content) and read at every unlock. With or without a password. In 0.0.12. Unit tests in
       Rust; tried in the Simulator on 2026-12-30, with Face ID too. Not tried on an iPhone, with iCloud
