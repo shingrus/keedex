@@ -81,8 +81,11 @@ struct EditView: View {
         } else if !isExact {
             Group {
                 if field == .notes {
+                    // The insets of its UITextView are cancelled: the text lines up with the other fields.
                     TextEditor(text: text)
                         .frame(minHeight: 120)
+                        .padding(.horizontal, -5)
+                        .padding(.top, -8)
                 } else {
                     TextField("", text: text)
                 }
