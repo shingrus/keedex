@@ -678,3 +678,60 @@ fn typing_kept_over_a_lock_comes_back() {
     typing.discard(kept_in.clone()).unwrap();
     assert!(e.session.kept_typing(kept_in).unwrap().is_none());
 }
+
+/// Delete the entry for good in the file, as another device would.
+fn delete_elsewhere(e: &Editing) {
+    let mut vault = Vault::from_bytes(&e.file(), &Credentials::password("edit-test")).unwrap();
+    vault
+        .delete_entry_permanently(entry_id(&e.id).unwrap())
+        .unwrap();
+    vault
+        .save_in_place(None, Path::new(&e.path()), Path::new(&e.safety()), &|| {
+            false
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_save_of_an_entry_deleted_elsewhere_says_not_found() {
+    let e = Editing::new();
+    delete_elsewhere(&e);
+    let before = e.file();
+    assert_eq!(e.run(&e.begin("changed")), Err(VaultError::NotFound));
+    assert_eq!(e.file(), before);
+    assert_eq!(e.in_session().unwrap(), "secret");
+    assert_eq!(
+        e.session
+            .reveal_field(e.id.clone(), EntryField::Title)
+            .unwrap(),
+        "Entry"
+    );
+}
+
+#[test]
+fn typing_of_a_deleted_entry_is_removed_once() {
+    let e = Editing::new();
+    let kept_in = e.folder.join("kept").to_str().unwrap().to_owned();
+    let typing = e
+        .session
+        .keep_typing(e.id.clone(), password_edit("half typed"))
+        .unwrap();
+    typing.write(kept_in.clone()).unwrap();
+    e.session.lock();
+    delete_elsewhere(&e);
+    e.unlock();
+    assert!(e.session.kept_typing(kept_in.clone()).unwrap().is_none());
+    assert_eq!(
+        e.session.discard_typing_of_deleted(kept_in.clone()),
+        Ok(true)
+    );
+    assert_eq!(
+        e.session.discard_typing_of_deleted(kept_in.clone()),
+        Ok(false)
+    );
+    e.session.lock();
+    assert_eq!(
+        e.session.discard_typing_of_deleted(kept_in),
+        Err(VaultError::Locked)
+    );
+}

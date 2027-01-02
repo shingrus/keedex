@@ -290,8 +290,9 @@ final class AppModel {
             defer { background?.end() }
             await previous?.value
             // Reading (which may download) and the key derivation are slow: not on the main thread.
-            let (outcome, name, kept) = await Task.detached(priority: .userInitiated) {
-                () -> (Outcome, String?, KeptEdit?) in
+            // `typing` is nil when kept typing was not asked for.
+            let (outcome, name, typing) = await Task.detached(priority: .userInitiated) {
+                () -> (Outcome, String?, Result<KeptEdit?, Error>?) in
                 // Asked here too, so that it is known when the first unlock ends.
                 let name = Biometry.name()
                 let data: Data
@@ -326,7 +327,7 @@ final class AppModel {
                             .run(path: url.path, folder: folder)
                     }
                 }
-                return (.opened, name, try? session.keptTyping(folder: folder))
+                return (.opened, name, Result { try session.keptTyping(folder: folder) })
             }.value
 
             guard attempt == locks, self.database?.id == database.id else {
@@ -346,8 +347,17 @@ final class AppModel {
                     keep(secret, for: database)
                 }
                 refreshRows()
-                if let kept {
-                    restore(kept)
+                // Only for an original, and not when reading the kept typing failed.
+                if case .success(let kept) = typing {
+                    if let kept {
+                        restore(kept)
+                    } else if !isOffering,
+                        (try? session.discardTypingOfDeleted(folder: folder)) == true
+                    {
+                        // Not behind the Face ID question: it stays for the next unlock. With
+                        // typing restored it waits too, as it would seem to be about that.
+                        show("Entry deleted")
+                    }
                 }
             case .wrongPassword:
                 // The stored password did not open it. It may be out of date, or the key file the
@@ -682,7 +692,7 @@ final class AppModel {
         do {
             pending = try session.beginSave(id: form.id, edit: form.edit)
         } catch {
-            show("Not saved")
+            show(Self.notSaved(error))
             return
         }
         isSaving = true
@@ -704,9 +714,11 @@ final class AppModel {
         unsettled = Task {
             await previous?.value
             let result = await Task.detached(priority: .userInitiated) {
-                try? database.write(with: write.coordinator) {
-                    guard write.start() else { throw CancellationError() }
-                    return try pending.run(path: $0.path, folder: folder)
+                Result {
+                    try database.write(with: write.coordinator) {
+                        guard write.start() else { throw CancellationError() }
+                        return try pending.run(path: $0.path, folder: folder)
+                    }
                 }
             }.value
             // Not kept waiting: it holds on to the save, with its decrypted copy.
@@ -716,15 +728,18 @@ final class AppModel {
         }
     }
 
-    /// `result` is nil when the save failed.
-    private func saveEnded(_ result: SaveResult?, attempt: Int, id: String) async {
+    private func saveEnded(_ outcome: Result<SaveResult, Error>, attempt: Int, id: String) async {
         saveWrite = nil
         let kept = typingOfSave
         typingOfSave = nil
         defer { isSaving = false }
-        guard let result else {
+        let result: SaveResult
+        switch outcome {
+        case .success(let value):
+            result = value
+        case .failure(let error):
             if attempt == locks {
-                show("Not saved")
+                show(Self.notSaved(error))
             }
             return
         }
@@ -746,6 +761,10 @@ final class AppModel {
         if result == .saved {
             show("Saved")
         }
+    }
+
+    private static func notSaved(_ error: Error) -> String {
+        if case VaultError.NotFound = error { "Entry deleted" } else { "Not saved" }
     }
 
     /// Before a lock: keep what was typed and is not saved. Only the taking is done here; the

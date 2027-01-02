@@ -3,7 +3,9 @@
 //!
 //! One file per database and entry in a private folder of the shell,
 //! `<hash of the root group UUID>-<hash of the entry UUID>.typing`, so that typing for an entry
-//! that is not in the file at the moment is not replaced or removed by work on another one.
+//! that is not in the file at the moment is not replaced or removed by work on another one. Only
+//! typing for an entry whose deletion the database records is removed without the entry being there
+//! ([`Vault::discard_typing_of_deleted`]).
 //! It is a small KDBX made with the database's own cipher and key derivation settings and the
 //! vault's own credentials: no other kind of encryption and no other key. It holds the root group
 //! UUID of the database, the UUID of the entry and only the changed fields, all protected.
@@ -11,7 +13,7 @@
 //! Making it has two steps, so that the vault can be locked at once: [`Vault::keep_typing`] takes
 //! what it needs, [`TypingToKeep::write`] does the key derivation.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -172,9 +174,9 @@ impl Vault {
         format!("{}-{}", self.database_key(), entry_hash(entry))
     }
 
-    /// The files in `folder` that are named after this database and one of its entries, newest
-    /// first.
-    fn kept_files(&self, folder: &Path) -> Result<Vec<(PathBuf, String, EntryId)>> {
+    /// The files in `folder` that are named after this database and an entry, whether or not it
+    /// is there: each with its name without the extension and the hash of the entry.
+    fn database_files(&self, folder: &Path) -> Result<Vec<(fs::DirEntry, String, String)>> {
         let io = |source| Error::Io {
             path: folder.to_path_buf(),
             source,
@@ -184,12 +186,6 @@ impl Vault {
             Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(source) => return Err(io(source)),
         };
-        let entries: HashMap<String, EntryId> = self
-            .db()
-            .iter_all_entries()
-            .map(|entry| EntryId::from_kdbx(entry.id()))
-            .map(|id| (entry_hash(id), id))
-            .collect();
         let database = self.database_key();
         let mut files = Vec::new();
         for file in listed {
@@ -204,16 +200,74 @@ impl Vault {
             if ours != database || !is_hex(entry, KEY_DIGITS) {
                 continue;
             }
-            if let Some(&id) = entries.get(entry) {
+            let (key, entry) = (key.to_owned(), entry.to_owned());
+            files.push((file, key, entry));
+        }
+        Ok(files)
+    }
+
+    /// The files in `folder` that are named after this database and one of its entries, newest
+    /// first.
+    fn kept_files(&self, folder: &Path) -> Result<Vec<(PathBuf, String, EntryId)>> {
+        let entries: HashMap<String, EntryId> = self
+            .db()
+            .iter_all_entries()
+            .map(|entry| EntryId::from_kdbx(entry.id()))
+            .map(|id| (entry_hash(id), id))
+            .collect();
+        let mut files = Vec::new();
+        for (file, key, entry) in self.database_files(folder)? {
+            if let Some(&id) = entries.get(&entry) {
                 let modified = file.metadata().and_then(|m| m.modified());
                 files.push((
                     modified.unwrap_or(SystemTime::UNIX_EPOCH),
-                    (file.path(), key.to_owned(), id),
+                    (file.path(), key, id),
                 ));
             }
         }
         files.sort_by(|a, b| (b.0, &b.1.0).cmp(&(a.0, &a.1.0)));
         Ok(files.into_iter().map(|(_, file)| file).collect())
+    }
+
+    /// Remove what is kept for entries of this database that were deleted: not among its entries,
+    /// with the deletion recorded in `DeletedObjects`. An entry that is just absent (an older
+    /// copy of the file) keeps its typing, as does one in the recycle bin, which is still an
+    /// entry. Says whether any was removed; an error when one could not be and none was. Quick:
+    /// no key derivation.
+    pub fn discard_typing_of_deleted(&self, folder: impl AsRef<Path>) -> Result<bool> {
+        let folder = folder.as_ref();
+        let files = self.database_files(folder)?;
+        if files.is_empty() {
+            return Ok(false);
+        }
+        let present: HashSet<EntryId> = self
+            .db()
+            .iter_all_entries()
+            .map(|entry| EntryId::from_kdbx(entry.id()))
+            .collect();
+        let deleted: HashSet<String> = self
+            .db()
+            .deleted_objects
+            .keys()
+            .map(|&uuid| EntryId::from_uuid(uuid))
+            .filter(|id| !present.contains(id))
+            .map(entry_hash)
+            .collect();
+        let mut removed = false;
+        let mut failed = None;
+        for (_, key, entry) in files {
+            if !deleted.contains(&entry) {
+                continue;
+            }
+            match discard(folder, &key) {
+                Ok(()) => removed = true,
+                Err(error) => failed = Some(error),
+            }
+        }
+        match failed {
+            Some(error) if !removed => Err(error),
+            _ => Ok(removed),
+        }
     }
 
     /// Take what is needed to keep `typed`, without deriving a key, so that the vault can be
@@ -248,7 +302,8 @@ impl Vault {
     /// there is something (one key derivation).
     ///
     /// Only the files of entries that are in the database are looked at; the others stay for
-    /// when their entry is back. A file is deleted and passed over when the master key changed
+    /// when their entry is back, unless it was deleted ([`Vault::discard_typing_of_deleted`]).
+    /// A file is deleted and passed over when the master key changed
     /// since (nobody can open it), it is damaged, or every field is what the entry holds now. One
     /// that holds another database or entry than its name says is passed over and stays.
     pub fn kept_typing(&self, folder: impl AsRef<Path>) -> Result<Option<KeptTyping>> {

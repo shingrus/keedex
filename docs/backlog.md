@@ -313,7 +313,8 @@ Next:
       10 seconds).
 - [ ] Editing, open: an interrupted save is not finished if the file was renamed meanwhile (the
       copy stays in the app's folder).
-- [ ] Editing, open: an entry deleted elsewhere while it is edited only says "Not saved".
+- [ ] Editing, open: an entry that another device moved to the recycle bin is still saved into,
+      in the bin, and nothing says so.
 - [ ] Editing, open: the document role in `Info.plist` is still Viewer.
 - [ ] Editing, open: the master password field has smart punctuation too.
 - [ ] Editing, open: there are no Swift tests.

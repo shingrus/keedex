@@ -329,3 +329,95 @@ fn a_second_file_with_the_same_root_group_gets_it_too() {
         values
     );
 }
+
+#[test]
+fn typing_of_an_entry_deleted_for_good_is_removed() {
+    let (mut vault, id) = vault();
+    let dir = Dir::new();
+    assert!(!vault.discard_typing_of_deleted(&dir.0).unwrap());
+    keep(&vault, id, &dir, [Some("typed"), None, None, None, None]);
+    let key = vault.typing_key(id);
+    let temporary = dir.0.join(format!("{key}-0.typing.tmp"));
+    fs::write(&temporary, "left").unwrap();
+    assert!(!vault.discard_typing_of_deleted(&dir.0).unwrap());
+    vault.delete_entry_permanently(id).unwrap();
+    assert!(vault.discard_typing_of_deleted(&dir.0).unwrap());
+    assert!(dir.files().is_empty());
+    assert!(!vault.discard_typing_of_deleted(&dir.0).unwrap());
+}
+
+#[test]
+fn typing_of_a_merely_absent_entry_stays() {
+    let (mut vault, _) = vault();
+    let older = vault.fork().unwrap();
+    let added = add_entry(&mut vault, "Added");
+    let dir = Dir::new();
+    keep(&vault, added, &dir, [Some("typed"), None, None, None, None]);
+    assert!(!older.discard_typing_of_deleted(&dir.0).unwrap());
+    assert_eq!(dir.files().len(), 1);
+}
+
+#[test]
+fn typing_of_an_entry_in_the_recycle_bin_stays() {
+    let (mut vault, id) = vault();
+    let dir = Dir::new();
+    keep(&vault, id, &dir, [Some("typed"), None, None, None, None]);
+    vault.delete_entry(id).unwrap();
+    assert!(!vault.discard_typing_of_deleted(&dir.0).unwrap());
+    assert_eq!(dir.files().len(), 1);
+}
+
+#[test]
+fn only_the_typing_of_the_deleted_entry_goes() {
+    let (mut ours, x) = vault();
+    let y = add_entry(&mut ours, "Y");
+    let (other, other_id) = vault();
+    let dir = Dir::new();
+    keep(&ours, x, &dir, [Some("for x"), None, None, None, None]);
+    keep(&ours, y, &dir, [Some("for y"), None, None, None, None]);
+    keep(
+        &other,
+        other_id,
+        &dir,
+        [Some("other"), None, None, None, None],
+    );
+    // Another database's, for an entry with the deleted one's UUID, and another name.
+    let foreign = kept_path(
+        &dir.0,
+        &format!("{}-{}", other.database_key(), entry_hash(x)),
+    );
+    let unrelated = dir.0.join("unrelated.typing");
+    fs::write(&foreign, "foreign").unwrap();
+    fs::write(&unrelated, "unrelated").unwrap();
+    ours.delete_entry_permanently(x).unwrap();
+    assert!(ours.discard_typing_of_deleted(&dir.0).unwrap());
+    assert!(!kept_path(&dir.0, &ours.typing_key(x)).exists());
+    assert!(kept_path(&dir.0, &ours.typing_key(y)).exists());
+    assert!(kept_path(&dir.0, &other.typing_key(other_id)).exists());
+    assert!(foreign.exists() && unrelated.exists());
+    assert_eq!(dir.files().len(), 4);
+}
+
+#[test]
+fn a_deletion_that_arrives_by_a_merge_is_seen() {
+    let (mut vault, id) = vault();
+    let mut other = vault.fork().unwrap();
+    other.delete_entry_permanently(id).unwrap();
+    let file = kdbx::save(other.db(), &Credentials::password(PASSWORD)).unwrap();
+    let dir = Dir::new();
+    keep(&vault, id, &dir, [Some("typed"), None, None, None, None]);
+    assert!(!vault.discard_typing_of_deleted(&dir.0).unwrap());
+    vault.merge_bytes(&file).unwrap();
+    assert!(vault.discard_typing_of_deleted(&dir.0).unwrap());
+    assert!(dir.files().is_empty());
+}
+
+#[test]
+fn a_file_that_cannot_be_removed_is_not_reported_as_removed() {
+    let (mut vault, id) = vault();
+    let dir = Dir::new();
+    // A folder under the name is not removed by `remove_file`.
+    fs::create_dir_all(kept_path(&dir.0, &vault.typing_key(id))).unwrap();
+    vault.delete_entry_permanently(id).unwrap();
+    assert!(vault.discard_typing_of_deleted(&dir.0).is_err());
+}

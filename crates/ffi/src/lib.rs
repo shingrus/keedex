@@ -458,8 +458,8 @@ impl VaultSession {
         self.with_vault(|vault| Ok(Arc::new(TypingToKeep(vault.keep_typing(id, &typed)))))
     }
 
-    /// An edit that was kept for an entry of this database, the newest first. Slow when there is one (key derivation): call
-    /// it off the main thread. It stays kept until a save or
+    /// An edit that was kept for an entry of this database, the newest first. Slow when there is
+    /// one (key derivation): call it off the main thread. It stays kept until a save or
     /// [`VaultSession::discard_kept_typing`].
     pub fn kept_typing(&self, folder: String) -> Result<Option<KeptEdit>, VaultError> {
         // Not held during the key derivation, so that `lock` never waits for it.
@@ -477,6 +477,12 @@ impl VaultSession {
     /// Remove what is kept for this entry.
     pub fn discard_kept_typing(&self, id: String, folder: String) -> Result<(), VaultError> {
         self.with_vault(|vault| Ok(vault.discard_kept_typing(entry_id(&id)?, folder)?))
+    }
+
+    /// Remove what is kept for entries of this database that were deleted; true if there was
+    /// any. Quick: it may be called on the main thread.
+    pub fn discard_typing_of_deleted(&self, folder: String) -> Result<bool, VaultError> {
+        self.with_vault(|vault| Ok(vault.discard_typing_of_deleted(folder)?))
     }
 }
 
