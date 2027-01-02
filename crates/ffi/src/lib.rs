@@ -103,7 +103,9 @@ pub struct EntryRow {
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EntryDetails {
     pub id: String,
+    /// Empty when `title_hidden`: the file protects it.
     pub title: String,
+    pub title_hidden: bool,
     /// Empty when `username_hidden`: the file protects it. It can still be copied. The same
     /// goes for `url` with `url_hidden` and `notes` with `notes_hidden`.
     pub username: String,
@@ -354,6 +356,7 @@ impl VaultSession {
             let hidden = |field| summary.hidden.contains(&field);
             Ok(EntryDetails {
                 id,
+                title_hidden: hidden(StandardField::Title),
                 username_hidden: hidden(StandardField::UserName),
                 url_hidden: hidden(StandardField::Url),
                 web_url: vault::is_web_url(&summary.url).then(|| summary.url.trim().to_owned()),

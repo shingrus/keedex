@@ -131,6 +131,7 @@ fn the_entry_view_has_the_fields_and_no_password() {
     let EntryDetails {
         id,
         title,
+        title_hidden: _,
         username,
         username_hidden: _,
         url,
@@ -312,6 +313,22 @@ fn a_protected_user_name_and_address_are_not_shown() {
     assert_eq!(pasteboard.last().unwrap().0, "https://hidden.example");
     assert_eq!(session.copy_notes(id), Ok(30));
     assert_eq!(pasteboard.last().unwrap().0, "plain notes\nsecond line");
+}
+
+#[test]
+fn a_protected_title_is_not_shown() {
+    let (session, _, id) = built(|db| {
+        db.root_mut()
+            .add_entry()
+            .set_protected("Title", "hidden title");
+    });
+    let details = session.entry(id.clone()).unwrap();
+    assert!(details.title_hidden && details.title.is_empty());
+    // The edit form can still have it.
+    assert_eq!(
+        session.reveal_field(id, EntryField::Title),
+        Ok("hidden title".to_owned())
+    );
 }
 
 #[test]
